@@ -33,19 +33,16 @@ impl CommandExecutor for WeatherExecutor {
         };
 
         let world = context.source.world();
-        let (message, return_val) = {
-            let mut weather = world
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            match self.mode {
+        let result = world.update_weather(|weather| {
+            let (packet, message, duration) = match self.mode {
                 WeatherMode::Clear => {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=180_000));
 
-                    weather.set_weather_parameters(world, processed_duration, 0, false, false);
+                    let packet =
+                        weather.set_weather_parameters(processed_duration, 0, false, false);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_CLEAR,
                             translation::bedrock::COMMANDS_WEATHER_CLEAR,
@@ -58,8 +55,9 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=24_000));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, false);
+                    let packet = weather.set_weather_parameters(0, processed_duration, true, false);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_RAIN,
                             translation::bedrock::COMMANDS_WEATHER_RAIN,
@@ -72,8 +70,9 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(3600..=15_600));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, true);
+                    let packet = weather.set_weather_parameters(0, processed_duration, true, true);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_THUNDER,
                             translation::bedrock::COMMANDS_WEATHER_THUNDER,
@@ -82,6 +81,14 @@ impl CommandExecutor for WeatherExecutor {
                         duration.unwrap_or(-1),
                     )
                 }
+            };
+            ((message, duration), packet)
+        });
+        let (message, return_val) = match result {
+            Ok(value) => value,
+            Err(err) => {
+                context.source.send_error(TextComponent::text(err));
+                return Ok(0);
             }
         };
 

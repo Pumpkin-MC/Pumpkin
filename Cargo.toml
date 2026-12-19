@@ -253,6 +253,7 @@ pumpkin-macros = { path = "crates/pumpkin-macros", default-features = false }
 pumpkin-nbt = { path = "crates/pumpkin-nbt", default-features = false }
 pumpkin-native-wit = { path = "crates/pumpkin-native-wit", default-features = false }
 pumpkin-native-wit-macro = { path = "crates/pumpkin-native-wit-macro", default-features = false }
+pumpkin-scheduler = { path = "crates/pumpkin-scheduler" }
 pumpkin-plugin-api = { path = "crates/pumpkin-plugin-api", default-features = false }
 pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-features = false }
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }

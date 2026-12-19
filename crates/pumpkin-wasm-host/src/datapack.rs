@@ -11,6 +11,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl DatapackHost for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl HostDatapackManager for PluginHostState {
     fn list_all_packs(
         &mut self,
@@ -63,6 +64,12 @@ impl HostDatapackManager for PluginHostState {
     }
 }
 
+// Reloading or changing the enabled packs can run #minecraft:load functions
+// that modify blocks or entities in several regions.
+const REGIONAL_DATAPACK_ERROR: &str =
+    "Datapack commands are unavailable while regional ticking is enabled";
+
+#[pumpkin_macros::owner_access]
 impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn enable_pack(
         accessor: &Accessor<PluginHostState, Self>,
@@ -71,6 +78,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         position: WitEnablePosition,
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
+        if server.advanced_config.world.region_tick_scheduler {
+            return Ok(Err(REGIONAL_DATAPACK_ERROR.into()));
+        }
         let position = to_data_enable_position(position);
 
         run_blocking(accessor, move || {
@@ -85,6 +95,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         name: String,
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
+        if server.advanced_config.world.region_tick_scheduler {
+            return Ok(Err(REGIONAL_DATAPACK_ERROR.into()));
+        }
 
         run_blocking(accessor, move || {
             DatapackManager::disable_pack(&server, &name)
@@ -97,6 +110,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         _res: Resource<WitDatapackManager>,
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
+        if server.advanced_config.world.region_tick_scheduler {
+            return Ok(Err(REGIONAL_DATAPACK_ERROR.into()));
+        }
 
         run_blocking(accessor, move || DatapackManager::reload(&server)).await
     }
@@ -107,6 +123,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         name: String,
     ) -> wasmtime::Result<Result<u32, String>> {
         let server = accessor.server()?;
+        if server.advanced_config.world.region_tick_scheduler {
+            return Ok(Err(REGIONAL_DATAPACK_ERROR.into()));
+        }
 
         run_blocking(accessor, move || {
             DatapackManager::execute_function_from_console(&server, &name).map(|count| count as u32)

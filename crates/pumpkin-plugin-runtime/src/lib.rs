@@ -1,16 +1,21 @@
 mod chain;
 mod executor;
 mod lifecycle;
+mod origin;
 mod policy;
 mod spawn;
 
 pub use chain::current_packet_writer;
 pub use executor::{
-    LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
+    GuestScope, PluginStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
 };
 pub use lifecycle::{DriverError, DriverJoin, DriverState};
-pub use policy::{LegacySyncReentry, StorePolicy};
+pub use policy::{ReentryPolicy, StorePolicy};
 pub use spawn::{RuntimeSpawner, SpawnError, SpawnFuture};
+
+// Keep the names used by hosts built against the v0.2 runtime.
+pub use executor::{GuestScope as LegacyGuestScope, PluginStore as LegacyStore};
+pub use policy::ReentryPolicy as LegacySyncReentry;
 
 #[cfg(test)]
 pub(crate) use chain::MAX_SYNC_REENTRY_DEPTH;

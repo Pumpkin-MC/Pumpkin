@@ -1560,23 +1560,9 @@ impl MobEntity {
 
         let world = entity.world.load();
         let pos = entity.pos.load();
-        let players = world.players.load();
-
-        let nearest_dist_sq = players
-            .iter()
-            .filter(|p| p.gamemode.load() != pumpkin_util::GameMode::Spectator)
-            .map(|p| {
-                let pp = p.get_entity().pos.load();
-                let dx = pp.x - pos.x;
-                let dy = pp.y - pos.y;
-                let dz = pp.z - pos.z;
-                dx * dx + dy * dy + dz * dz
-            })
-            .fold(f64::MAX, f64::min);
-
-        if nearest_dist_sq == f64::MAX {
+        let Some(nearest_dist_sq) = world.nearest_player_distance_sq(pos) else {
             return;
-        }
+        };
 
         let no_despawn_distance = f64::from(pumpkin_data::entity::MobCategory::NO_DESPAWN_DISTANCE);
         if nearest_dist_sq < no_despawn_distance * no_despawn_distance {
@@ -1862,10 +1848,8 @@ impl MobEntity {
 
         let mut links = entity_islands::links_of(mob);
         links.extend(goals.links);
-        let moved = entity
-            .bounding_box
-            .load()
-            .expand(horizontal, vertical, horizontal);
+        let bounding_box = entity.bounding_box.load();
+        let moved = bounding_box.expand(horizontal, vertical, horizontal);
         game_event_listener_links(
             &world,
             mob.movement_emission().emits_events(),
@@ -1873,7 +1857,7 @@ impl MobEntity {
             &mut links,
         );
         let mut reach = AuditedReach {
-            bounding_box: entity.bounding_box.load(),
+            bounding_box,
             motion: (horizontal, vertical),
             entities: goals.entities,
             players: goals.players,

@@ -1,6 +1,67 @@
+//! Tracks which chunks the world should simulate as players move around.
+//!
+//! A player's simulation distance defines a square of chunks around them.
+//! Moving one chunk east adds a strip along the eastern edge and removes
+//! one along the western edge. Chunks in the overlap keep ticking without
+//! going through activation again.
+//!
+//! Each player in range contributes one to the chunk's count. Forcing the
+//! chunk adds one more. This way a player can leave without stopping ticks
+//! in a chunk that another player or a command is keeping active.
+
+use std::sync::Arc;
+
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::{
+    chunk_system::ChunkPos, level::Level, region::DeferredRegions, tick::ActiveChunks,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
+
+/// A turn keeps its simulation area even if another tick moves a player.
+/// Only the regions due for this turn may use it. Apply that restriction
+/// to the chunks we visit so late regions can share the same area.
+#[derive(Clone, Default)]
+pub(super) struct TickingChunks {
+    pub area: Arc<ActiveChunks>,
+    pub deferred: Option<Arc<DeferredRegions>>,
+}
+
+impl TickingChunks {
+    pub fn includes(&self, pos: ChunkPos) -> bool {
+        self.deferred
+            .as_ref()
+            .is_none_or(|skip| !skip.contains_chunk(pos))
+    }
+
+    pub fn contains(&self, pos: ChunkPos) -> bool {
+        self.area.contains(&pos) && self.includes(pos)
+    }
+
+    /// A chunk can finish loading between callbacks, weather and spawning.
+    /// Each phase gets the latest positions in the original tick order.
+    pub fn loaded(&self, level: &Level) -> Arc<[ChunkPos]> {
+        let loaded = level.loaded_active_chunks(&self.area);
+        let Some(skip) = &self.deferred else {
+            return loaded;
+        };
+        loaded
+            .iter()
+            .copied()
+            .filter(|&pos| !skip.contains_chunk(pos))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<ChunkPos> for TickingChunks {
+    fn from_iter<T: IntoIterator<Item = ChunkPos>>(iter: T) -> Self {
+        Self {
+            area: Arc::new(iter.into_iter().collect()),
+            deferred: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ActivePlayerArea {
@@ -8,18 +69,23 @@ pub(super) struct ActivePlayerArea {
     pub simulation_distance: i32,
 }
 
+/// Maintains the counts behind the world's active chunks.
+///
+/// A chunk can enter simulation distance before it finishes loading.
+/// The world checks both activation and chunk load events before
+/// processing the chunk's contents.
 #[derive(Default)]
 pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
-    forced_chunks: FxHashSet<Vector2<i32>>,
+    pub(super) forced_chunks: FxHashSet<Vector2<i32>>,
 }
 
 impl ActiveChunkTracker {
     fn add_chunk(
         &mut self,
         pos: Vector2<i32>,
-        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        active_chunks: &mut ActiveChunks,
         newly_active: &mut Vec<Vector2<i32>>,
     ) {
         let count = self.watcher_counts.entry(pos).or_default();
@@ -30,7 +96,7 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_chunk(&mut self, pos: Vector2<i32>, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_chunk(&mut self, pos: Vector2<i32>, active_chunks: &mut ActiveChunks) {
         let Some(count) = self.watcher_counts.get_mut(&pos) else {
             return;
         };
@@ -44,7 +110,7 @@ impl ActiveChunkTracker {
     fn add_area(
         &mut self,
         area: ActivePlayerArea,
-        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        active_chunks: &mut ActiveChunks,
         newly_active: &mut Vec<Vector2<i32>>,
     ) {
         let offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
@@ -59,7 +125,7 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_area(&mut self, area: ActivePlayerArea, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_area(&mut self, area: ActivePlayerArea, active_chunks: &mut ActiveChunks) {
         let offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
             area.simulation_distance.max(0) as u8,
         );
@@ -68,11 +134,12 @@ impl ActiveChunkTracker {
         }
     }
 
+    /// Appends a chunk to `newly_active` only when its count goes from zero to one.
     pub fn update_player(
         &mut self,
         id: Uuid,
         area: ActivePlayerArea,
-        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        active_chunks: &mut ActiveChunks,
         newly_active: &mut Vec<Vector2<i32>>,
     ) {
         let previous = self.players.insert(id, area);
@@ -106,7 +173,7 @@ impl ActiveChunkTracker {
         }
     }
 
-    pub fn remove_player(&mut self, id: Uuid, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    pub fn remove_player(&mut self, id: Uuid, active_chunks: &mut ActiveChunks) {
         if let Some(area) = self.players.remove(&id) {
             self.remove_area(area, active_chunks);
         }
@@ -115,7 +182,7 @@ impl ActiveChunkTracker {
     pub fn sync_forced_chunks(
         &mut self,
         forced_chunks: &FxHashSet<Vector2<i32>>,
-        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        active_chunks: &mut ActiveChunks,
         newly_active: &mut Vec<Vector2<i32>>,
     ) {
         let removed: Vec<_> = self
@@ -152,7 +219,7 @@ mod tests {
     fn follows_player_boundary_crossing() {
         let id = Uuid::from_u128(1);
         let mut tracker = ActiveChunkTracker::default();
-        let mut active = FxHashSet::default();
+        let mut active = ActiveChunks::default();
         let mut newly_active = Vec::new();
 
         tracker.update_player(id, area(0, 0, 1), &mut active, &mut newly_active);
@@ -171,7 +238,7 @@ mod tests {
     fn removes_chunks_when_player_leaves() {
         let id = Uuid::from_u128(1);
         let mut tracker = ActiveChunkTracker::default();
-        let mut active = FxHashSet::default();
+        let mut active = ActiveChunks::default();
         let mut newly_active = Vec::new();
 
         tracker.update_player(id, area(0, 0, 1), &mut active, &mut newly_active);
@@ -186,7 +253,7 @@ mod tests {
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
         let mut tracker = ActiveChunkTracker::default();
-        let mut active = FxHashSet::default();
+        let mut active = ActiveChunks::default();
         let mut newly_active = Vec::new();
 
         tracker.update_player(first, area(0, 0, 1), &mut active, &mut newly_active);

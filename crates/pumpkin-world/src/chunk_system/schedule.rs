@@ -1,17 +1,50 @@
+//! This module decides which chunks to load or generate and when each
+//! generation stage can run.
+//!
+//! When a player walks toward the edge of the loaded world, the chunks ahead
+//! of them need terrain. Some of that work reaches beyond the player's view.
+//! For example, building the surface of a chunk requires biome data from its
+//! eight neighbors. The scheduler can request just the missing stages in
+//! those neighbors without generating eight more full chunks.
+//!
+//! # Scheduling a stage
+//!
+//! A generation task represents a chunk at a particular stage. The
+//! dependency graph determines which tasks can run and the priority queue
+//! chooses among them. A change in player position can change the order of
+//! the queue without changing the dependencies between stages.
+//!
+//! A task can have all its dependencies satisfied while another worker still
+//! holds a chunk it needs. The scheduler sets that task aside until the chunk
+//! returns. The scheduler can then dispatch work elsewhere in the world.
+//!
+//! # Sharing chunks between workers
+//!
+//! The scheduler moves the chunks a stage may write into a [`Cache`] for
+//! the worker. For the surface stage it copies the neighboring biomes and
+//! moves only the center chunk. Two surface tasks can then read the same
+//! neighbor's biomes while each writes its own terrain.
+//!
+//! A worker returns the cache after advancing the stage. The scheduler
+//! updates every affected [`ChunkHolder`] because work on a neighboring chunk
+//! can also have advanced its stage. Once a full chunk becomes available to
+//! gameplay, the level can include its position in the [region map](crate::region).
+
 use super::channel::LevelChange;
 use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{DAG, EdgeKey, Node, NodeKey};
 use super::generation_cache::{Cache, SurfaceBiomeNeighborhood};
-use super::worker_logic::{RecvChunk, io_read_work, io_write_work};
+use super::worker_logic::{ChunkWrite, RecvChunk, io_read_work, io_write_work};
 use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
 use crate::chunk::io::Dirtiable;
-use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::level::{Level, LoadedChunkChange, LoadedChunkChanges, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
+use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxBuildHasher;
 use slotmap::Key;
@@ -65,6 +98,12 @@ enum BlockedStage {
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
 }
 
+/// Tracks the generation tasks and chunk data for one level.
+///
+/// [`Self::create`] starts a dedicated thread that owns the dependency graph,
+/// queue, and chunk holders. I/O tasks and generation workers send results
+/// back to that thread. Only the scheduling thread updates the graph when a
+/// task finishes or a loading ticket changes.
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
@@ -74,13 +113,13 @@ pub struct GenerationSchedule {
     send_level: Arc<LevelChannel>,
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
-    loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    loaded_chunk_changes: Arc<LoadedChunkChanges>,
+    regions: Arc<crate::region::RegionDirectory>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
-    /// Tasks that are graph-ready (`in_degree` == 0) but cannot yet run because
-    /// one or more of their required neighbor chunks haven't been delivered yet.
-    /// Parked here and re-queued by `check_waiting_tasks()` as chunk data arrives.
+    /// Tasks whose dependencies are complete but whose chunks are still
+    /// on disk or in another worker's cache.
     waiting_for_chunks: HashSetType<NodeKey>,
     // Retain the last valid stage until the missing biome or failed generator changes.
     blocked_stages: HashMapType<NodeKey, BlockedStage>,
@@ -90,23 +129,32 @@ pub struct GenerationSchedule {
     running_gen_count: u16,
     max_in_flight: u16,
     queue_dirty: bool,
+    closing: bool,
     /// A level change lowered a target stage, so some dependencies may no longer be needed.
     dependency_gc_pending: bool,
     last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
-    io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
+    io_write: tokio::sync::mpsc::Sender<ChunkWrite>,
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
     last_unload: std::time::Instant,
-    generation_pool: Arc<rayon::ThreadPool>,
+    generation_executor: CpuExecutor,
 }
 
 impl GenerationSchedule {
-    fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
-        let previous = self.public_chunk_map.insert(pos, chunk);
+    // Replacing the chunk at an occupied position leaves the region map
+    // unchanged, but the world still needs to activate the new instance.
+    fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
+        let previous = self.public_chunk_map.insert(pos, chunk.clone());
         if previous.is_none() {
+            self.regions.chunk_changed(pos);
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, chunk))
+        {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -116,6 +164,7 @@ impl GenerationSchedule {
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
+            self.regions.chunk_changed(pos);
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
         }
@@ -155,13 +204,8 @@ impl GenerationSchedule {
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);
-        let generation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(gen_threads)
-                .thread_name(|i| format!("ChunkGen-{i}"))
-                .build()
-                .expect("Failed to build Chunk Generation ThreadPool"),
-        );
+        let generation_executor = CpuExecutor::shared(CpuWorkClass::Generation)
+            .expect("Failed to start chunk generation workers");
         let max_in_flight = (gen_threads * 2) as u16;
 
         let level_sched = level;
@@ -177,6 +221,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    regions: level_sched.regions.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),
@@ -185,6 +230,7 @@ impl GenerationSchedule {
                     running_gen_count: 0,
                     max_in_flight,
                     queue_dirty: false,
+                    closing: false,
                     dependency_gc_pending: false,
                     last_dependency_gc: Instant::now(),
                     recv_chunk,
@@ -195,7 +241,7 @@ impl GenerationSchedule {
                     chunk_map: HashMap::default(),
                     lighting_config,
                     last_unload: std::time::Instant::now(),
-                    generation_pool,
+                    generation_executor,
                 };
                 scheduler.work(&level_sched);
             })
@@ -317,7 +363,8 @@ impl GenerationSchedule {
         self.queue = BinaryHeap::from(tasks);
     }
 
-    /// TODO: will remove at some point
+    /// Recovers runnable tasks when the queue is empty and no worker
+    /// can return a result that would put them back in the queue.
     fn restore_ready_tasks(
         graph: &mut DAG,
         queue: &mut BinaryHeap<TaskHeapNode>,
@@ -407,13 +454,11 @@ impl GenerationSchedule {
         queue.len()
     }
 
-    /// Ensure that the dependency chain for `req_stage` exists on `holder` (for chunk at
-    /// `chunk_pos`) and wire it to depend on `dependency_task`.
+    /// Makes `dependency_task` wait for `chunk_pos` to reach `req_stage`.
     ///
-    /// Bumps `holder.dependency_stage` (NOT `target_stage`) to at least `req_stage` so
-    /// that neighbor chunks pulled in as generation dependencies are not discarded before
-    /// their dependency is satisfied. `target_stage` is left alone so the level-change
-    /// bookkeeping invariant (`old_stage == holder.target_stage`) is never violated.
+    /// The holder records this requirement separately from its ticket level.
+    /// The returned flags identify newly created stages whose own neighbors
+    /// still need to be added to the graph.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_dependency_chain(
         graph: &mut DAG,
@@ -435,10 +480,8 @@ impl GenerationSchedule {
             graph.add_edge(holder.occupied, dependency_task);
         }
 
-        // Bump dependency_stage so this chunk's IO/generation tasks are scheduled and
-        // kept alive even if target_stage is None (outside player view radius).
-        // We deliberately do NOT touch target_stage — that field is owned by resort_work
-        // and must match the level-change bookkeeping or the debug_assert will fire.
+        // Only a ticket change can change target_stage. The next level
+        // update checks it against the previous ticket level.
         if holder.dependency_stage < req_stage {
             holder.dependency_stage = req_stage;
         }
@@ -509,18 +552,12 @@ impl GenerationSchedule {
             }
         }
 
-        // If req_stage is already satisfied, dependency_task doesn't need to wait —
-        // it was only blocked on `occupied` (handled above) and the stage itself is done.
-        // Do NOT add an edge here: tasks[req_stage] is null (completed and dropped).
+        // Completed stages have no node left to wait on. A worker holding
+        // this chunk is already accounted for by the occupied edge above.
         if holder.current_stage >= req_stage {
             return newly_created;
         }
 
-        // Wire req_stage task → dependency_task so dependency_task can't run until
-        // this chunk reaches req_stage. tasks[req_stage] is guaranteed non-null here:
-        // effective_target >= req_stage (we just set dependency_stage = req_stage) and
-        // current_stage < req_stage, so the task was created in the loop above (or
-        // already existed).
         let req_end = req_stage as u8 as usize;
         let ano_task = holder.tasks[req_end];
         debug_assert!(
@@ -601,13 +638,22 @@ impl GenerationSchedule {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn resort_work(&mut self, new_data: (Option<LevelChange>, Option<Vec<ChunkPos>>)) -> bool {
+    fn resort_work(
+        &mut self,
+        level: &Level,
+        new_data: (Option<LevelChange>, Option<Vec<ChunkPos>>),
+    ) -> bool {
         if new_data.0.is_none() && new_data.1.is_none() {
             return false;
         }
         if let Some(high_priority) = new_data.1 {
             self.last_high_priority = high_priority;
             self.queue_dirty = true;
+            // A new force ticket may be the first request after a plugin registered
+            // its biome. The required generation stage can stay unchanged.
+            if !self.blocked_stages.is_empty() && self.listener.has_pending_requests() {
+                self.retry_blocked_stages(level);
+            }
         }
         let Some(new_level) = new_data.0 else {
             return false;
@@ -695,7 +741,7 @@ impl GenerationSchedule {
                         match holder.chunk.as_ref().expect("chunk exists") {
                             Chunk::Level(chunk) => {
                                 self.apply_lighting_override(chunk);
-                                self.publish_chunk(pos, chunk.clone());
+                                self.publish_chunk(pos, chunk);
                                 self.listener.process_new_chunk(pos, chunk);
                             }
                             Chunk::Proto(_) => panic!(),
@@ -1049,10 +1095,12 @@ impl GenerationSchedule {
         if chunks.is_empty() {
             return;
         }
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self.io_write.blocking_send(ChunkWrite::Save(chunks))
+            && let ChunkWrite::Save(chunks) = &e.0
+        {
             super::worker_logic::release_chunk_writes(
                 &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
+                chunks.iter().map(|(pos, _)| *pos),
             );
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
@@ -1114,10 +1162,12 @@ impl GenerationSchedule {
         }
         drop(data);
 
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self.io_write.blocking_send(ChunkWrite::Save(chunks))
+            && let ChunkWrite::Save(chunks) = &e.0
+        {
             super::worker_logic::release_chunk_writes(
                 &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
+                chunks.iter().map(|(pos, _)| *pos),
             );
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
@@ -1150,7 +1200,16 @@ impl GenerationSchedule {
             let blocked = match reason {
                 BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
                 BlockedStage::FailedNoise(generator) => {
-                    std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
+                    let current = level.world_gen_snapshot();
+                    if std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&current.generator)) {
+                        return true;
+                    }
+                    // Retry from the last good stage. Keeping the original snapshot
+                    // here would send the same chunk back to the failed generator.
+                    if let Some(holder) = self.chunk_map.get_mut(&node.pos) {
+                        holder.generator = Some(current);
+                    }
+                    false
                 }
             };
             if blocked {
@@ -1242,8 +1301,9 @@ impl GenerationSchedule {
     #[expect(clippy::too_many_lines)]
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
         match data {
-            RecvChunk::IO(chunk) => {
+            RecvChunk::IO { chunk, generator } => {
                 let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
+                holder.generator = matches!(chunk, Chunk::Proto(_)).then_some(generator);
                 if holder.chunk.is_some() {
                     warn!(
                         "receive_chunk(IO): holder already has chunk at {:?}; replacing",
@@ -1260,9 +1320,9 @@ impl GenerationSchedule {
                 holder.occupied = NodeKey::null();
 
                 match &chunk {
-                    Chunk::Level(data) => {
+                    Chunk::Level(data) if !self.closing => {
                         self.apply_lighting_override(data);
-                        let result = self.publish_chunk(pos, data.clone());
+                        let result = self.publish_chunk(pos, data);
                         if result.is_some() {
                             warn!(
                                 "receive_chunk(IO): replacing existing public chunk at {:?}",
@@ -1276,6 +1336,7 @@ impl GenerationSchedule {
                         );
                         self.listener.process_new_chunk(pos, data);
                     }
+                    Chunk::Level(_) => {}
                     Chunk::Proto(_) => {
                         if holder.public {
                             debug!(
@@ -1295,6 +1356,10 @@ impl GenerationSchedule {
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
+                // A direct fetch holds a force ticket until its listener returns.
+                // Release it now, even if no further generation work is ready.
+                self.listener
+                    .fail_single_chunk_listeners(pos, &format!("Missing custom biome {name}"));
                 self.park_stage(
                     pos,
                     StagedChunkEnum::Empty,
@@ -1324,6 +1389,7 @@ impl GenerationSchedule {
                             let mut holder =
                                 self.chunk_map.remove(&new_pos).expect("holder exists");
                             let stage = StagedChunkEnum::Full;
+                            holder.generator = None;
                             if new_pos == pos {
                                 if holder.current_stage != StagedChunkEnum::Spawn {
                                     warn!(
@@ -1340,37 +1406,41 @@ impl GenerationSchedule {
                                 }
                                 holder.current_stage = stage;
 
-                                let was_public = holder.public;
-                                self.apply_lighting_override(&chunk);
-                                let public_chunk = chunk.clone();
-                                if was_public {
-                                    self.publish_chunk(new_pos, public_chunk);
-                                    info!(
-                                        "Notifying players: regenerated chunk at {:?} (was already public)",
-                                        new_pos
-                                    );
-                                    self.listener.process_new_chunk(new_pos, &chunk);
+                                if self.closing {
                                     holder.chunk = Some(Chunk::Level(chunk));
                                 } else {
-                                    holder.chunk = Some(Chunk::Level(chunk));
-                                    let result = self.publish_chunk(new_pos, public_chunk);
-                                    holder.public = true;
-                                    if result.is_some() {
-                                        warn!(
-                                            "public_chunk_map.insert returned existing chunk for {new_pos:?}"
-                                        );
-                                    }
-                                    if let Some(pc) = self.public_chunk_map.get(&new_pos) {
-                                        trace!(
-                                            "Notifying players: new chunk at {:?} (generation complete)",
+                                    let was_public = holder.public;
+                                    self.apply_lighting_override(&chunk);
+                                    let public_chunk = chunk.clone();
+                                    if was_public {
+                                        self.publish_chunk(new_pos, &public_chunk);
+                                        info!(
+                                            "Notifying players: regenerated chunk at {:?} (was already public)",
                                             new_pos
                                         );
-                                        self.listener.process_new_chunk(new_pos, &pc);
+                                        self.listener.process_new_chunk(new_pos, &chunk);
+                                        holder.chunk = Some(Chunk::Level(chunk));
                                     } else {
-                                        error!(
-                                            "CRITICAL: Failed to retrieve chunk {:?} from public_chunk_map immediately after insert!",
-                                            new_pos
-                                        );
+                                        holder.chunk = Some(Chunk::Level(chunk));
+                                        let result = self.publish_chunk(new_pos, &public_chunk);
+                                        holder.public = true;
+                                        if result.is_some() {
+                                            warn!(
+                                                "public_chunk_map.insert returned existing chunk for {new_pos:?}"
+                                            );
+                                        }
+                                        if let Some(pc) = self.public_chunk_map.get(&new_pos) {
+                                            trace!(
+                                                "Notifying players: new chunk at {:?} (generation complete)",
+                                                new_pos
+                                            );
+                                            self.listener.process_new_chunk(new_pos, &pc);
+                                        } else {
+                                            error!(
+                                                "CRITICAL: Failed to retrieve chunk {:?} from public_chunk_map immediately after insert!",
+                                                new_pos
+                                            );
+                                        }
                                     }
                                 }
                             } else {
@@ -1536,6 +1606,43 @@ impl GenerationSchedule {
         self.running_task_count -= 1;
     }
 
+    // Only the scheduler knows which chunks are loading but not yet visible
+    // to gameplay. Queue deletions on the same writer as unload saves.
+    fn process_deletions(&self, level: &Level) {
+        while let Some((pos, accepted)) = level.pending_deletions.pop() {
+            if level.regions().is_closed()
+                || self.chunk_map.contains_key(&pos)
+                || level.is_chunk_retained(&pos)
+            {
+                continue;
+            }
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if accepted.send(result).is_err() {
+                continue;
+            }
+            let mut writes = self
+                .io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let count = writes.entry(pos).or_default();
+            let Some(next) = count.checked_add(1) else {
+                let _ = reply.send(false);
+                continue;
+            };
+            *count = next;
+            drop(writes);
+            if self
+                .io_write
+                .blocking_send(ChunkWrite::Delete(pos, reply))
+                .is_err()
+            {
+                super::worker_logic::release_chunk_writes(&self.io_lock, [pos]);
+                break;
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     fn work(mut self, level: &Arc<Level>) {
         debug!(
@@ -1577,7 +1684,7 @@ impl GenerationSchedule {
                     self.queue.shrink_to_fit();
                     self.waiting_for_chunks.shrink_to_fit();
                     self.unload_chunks.shrink_to_fit();
-                    self.generation_pool.spawn_broadcast(|_| {
+                    self.generation_executor.spawn_broadcast(|| {
                         crate::generation::noise::router::density_volume::clear_density_buffers();
                     });
                 }
@@ -1586,6 +1693,7 @@ impl GenerationSchedule {
                 self.save_all_chunk(false, level);
             }
             if level.shut_down_chunk_system.load(Relaxed) {
+                self.closing = true;
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
@@ -1593,8 +1701,10 @@ impl GenerationSchedule {
                 break;
             }
 
+            self.process_deletions(level);
+
             // 1. Get latest world state (player moves, etc)
-            if self.resort_work(self.send_level.get()) {
+            if self.resort_work(level, self.send_level.get()) {
                 self.check_waiting_tasks();
             }
             if self.dependency_gc_pending
@@ -1634,7 +1744,7 @@ impl GenerationSchedule {
                 // for closer chunks enter the priority queue immediately.
                 while let Ok((pos, data)) = self.recv_chunk.try_recv() {
                     self.receive_chunk(pos, data);
-                    if self.resort_work(self.send_level.get()) {
+                    if self.resort_work(level, self.send_level.get()) {
                         self.check_waiting_tasks();
                         self.queue_dirty = true;
                         break 'out2;
@@ -1646,6 +1756,7 @@ impl GenerationSchedule {
                 };
 
                 if level.shut_down_chunk_system.load(Relaxed) {
+                    self.closing = true;
                     self.queue.push(task);
                     info!("Shutdown detected during task processing, saving chunks...");
                     self.save_all_chunk(true, level);
@@ -1759,6 +1870,11 @@ impl GenerationSchedule {
                             break 'out2;
                         }
 
+                        let generator = self
+                            .chunk_map
+                            .get(&node.pos)
+                            .and_then(|holder| holder.generator.clone())
+                            .unwrap_or_else(|| level.world_gen_snapshot());
                         let write_radius = node.stage.get_write_radius();
 
                         // Pre-validate that every chunk in the read area has its data present
@@ -1868,9 +1984,9 @@ impl GenerationSchedule {
                         let send_chunk = self.send_chunk.clone();
                         let level = level.clone();
 
-                        self.generation_pool.spawn(move || {
+                        self.generation_executor.spawn(move || {
                             let result = crate::chunk_system::worker_logic::run_generation(
-                                pos, cache, stage, &level,
+                                pos, cache, stage, &level, &generator,
                             );
                             let _ = send_chunk.send((pos, result));
                         });
@@ -1895,13 +2011,13 @@ impl GenerationSchedule {
                     match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                         Ok((pos, data)) => {
                             self.receive_chunk(pos, data);
-                            if self.resort_work(self.send_level.get()) {
+                            if self.resort_work(level, self.send_level.get()) {
                                 self.check_waiting_tasks();
                             }
                         }
                         Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                             // Periodically check LevelChannel for new requests
-                            if self.resort_work(self.send_level.get()) {
+                            if self.resort_work(level, self.send_level.get()) {
                                 self.check_waiting_tasks();
                             }
                         }
@@ -1946,7 +2062,7 @@ impl GenerationSchedule {
                     if matches!(changes, (None, None)) {
                         level.world_gen().trim_idle_workers();
                     }
-                    if self.resort_work(changes) {
+                    if self.resort_work(level, changes) {
                         self.check_waiting_tasks();
                     }
                 }
@@ -1962,12 +2078,12 @@ impl GenerationSchedule {
                 match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                     Ok((pos, data)) => {
                         self.receive_chunk(pos, data);
-                        if self.resort_work(self.send_level.get()) {
+                        if self.resort_work(level, self.send_level.get()) {
                             self.check_waiting_tasks();
                         }
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
-                        if self.resort_work(self.send_level.get()) {
+                        if self.resort_work(level, self.send_level.get()) {
                             self.check_waiting_tasks();
                         }
                     }

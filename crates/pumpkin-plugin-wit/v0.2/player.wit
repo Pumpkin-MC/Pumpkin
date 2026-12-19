@@ -891,9 +891,11 @@ interface player {
 
         // Messaging, Chat & Commands
 
-        /// Executes a command as this player, checking permissions and returning true if parsed successfully.
+        /// Dispatches a command with the player's permissions. Returns `false` when
+        /// regional ticking prevents plugins from dispatching commands.
         perform-command: async func (command: string) -> bool;
-        /// Makes the player send a chat message, or executes a command if it begins with '/'.
+        /// Sends chat as this player. Messages starting with '/' are commands and
+        /// are ignored when regional ticking is enabled.
         chat: async func (message: string);
 
         /// Adds custom chat completions to this player's client.
@@ -1036,9 +1038,11 @@ interface player {
 
         // Teleport & kick
 
-        /// Teleports the player to a position in a world.
+        /// Requests a teleport. A plugin can cancel the move, and a move across
+        /// regions may run after this callback returns.
         teleport: async func (position: position, yaw: option<f32>, pitch: option<f32>, %world: %world);
-        /// Teleports the player to another world at a specific position.
+        /// Requests a world change. The player may still be in the source world
+        /// when this call returns.
         teleport-world: async func (world-ref: %world, position: position, yaw: option<f32>, pitch: option<f32>);
         /// Forces the player to respawn.
         respawn: async func ();

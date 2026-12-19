@@ -55,6 +55,7 @@ use pumpkin_core::block::entities::BlockEntity as InternalBlockEntity;
 use pumpkin_core::block::entities::furnace_like_block_entity::CookingBlockEntityBase;
 use pumpkin_core::block::entities::sign::{DyeColor as InternalDyeColor, Text as InternalText};
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::block_entity::Host for PluginHostState {}
 
 const fn from_wasm_dye_color(color: DyeColor) -> InternalDyeColor {
@@ -132,14 +133,16 @@ fn from_wasm_sign_text(text: SignText) -> InternalText {
     }))
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBlockEntity for PluginHostState {
     fn resource_location(&mut self, res: Resource<BlockEntity>) -> wasmtime::Result<String> {
         let entity = self.get(&res)?;
         Ok(entity.resource_location().to_string())
     }
 
+    #[owner_unchecked]
     fn get_position(&mut self, res: Resource<BlockEntity>) -> wasmtime::Result<WitBlockPos> {
-        let entity = self.get(&res)?;
+        let entity = self.get_unchecked(&res)?;
         let pos = entity.get_position();
         Ok(WitBlockPos {
             x: pos.0.x,
@@ -266,12 +269,14 @@ fn get_container_from_be(
     )
 }
 
+#[pumpkin_macros::owner_access]
 impl HostContainerBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<ContainerBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.provider.clone())
+        self.add(self.get_unchecked(&res)?.provider.clone())
     }
 
     fn get_inventory(
@@ -329,6 +334,7 @@ impl HostContainerBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostContainerBlockEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_stack(
         accessor: &Accessor<PluginHostState, Self>,
@@ -347,12 +353,14 @@ impl HostContainerBlockEntityWithStore<PluginHostState> for HasSelf<PluginHostSt
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostCommandBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<CommandBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn last_output(&mut self, res: Resource<CommandBlockEntity>) -> wasmtime::Result<String> {
@@ -388,12 +396,14 @@ impl HostCommandBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostSignBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<SignBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_front_text(&mut self, res: Resource<SignBlockEntity>) -> wasmtime::Result<SignText> {
@@ -452,12 +462,14 @@ impl HostSignBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostJukeboxBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<JukeboxBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -490,12 +502,14 @@ impl HostJukeboxBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostChestBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<ChestBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -514,12 +528,14 @@ impl HostChestBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostMobSpawnerBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<MobSpawnerBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_spawn_count(&mut self, res: Resource<MobSpawnerBlockEntity>) -> wasmtime::Result<i32> {
@@ -539,12 +555,14 @@ impl HostMobSpawnerBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostMapBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<MapBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_map_id(&mut self, res: Resource<MapBlockEntity>) -> wasmtime::Result<i32> {
@@ -608,12 +626,14 @@ impl HostMapBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostHangingSignBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<HangingSignBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_front_text(
@@ -682,12 +702,14 @@ impl HostHangingSignBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostTrappedChestBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<TrappedChestBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -708,12 +730,14 @@ impl HostTrappedChestBlockEntity for PluginHostState {
 
 macro_rules! impl_basic_block_entity {
     ($trait_name:ident, $resource_name:ident, $name_str:expr) => {
+        #[pumpkin_macros::owner_access]
         impl $trait_name for PluginHostState {
+            #[owner_identity]
             fn get_block_entity(
                 &mut self,
                 res: Resource<$resource_name>,
             ) -> wasmtime::Result<Resource<BlockEntity>> {
-                self.add(self.get(&res)?.clone() as _)
+                self.add(self.get_unchecked(&res)?.clone() as _)
             }
 
             fn drop(&mut self, rep: Resource<$resource_name>) -> wasmtime::Result<()> {
@@ -725,12 +749,14 @@ macro_rules! impl_basic_block_entity {
 
 macro_rules! impl_container_basic_block_entity {
     ($trait_name:ident, $resource_name:ident, $name_str:expr) => {
+        #[pumpkin_macros::owner_access]
         impl $trait_name for PluginHostState {
+            #[owner_identity]
             fn get_block_entity(
                 &mut self,
                 res: Resource<$resource_name>,
             ) -> wasmtime::Result<Resource<BlockEntity>> {
-                self.add(self.get(&res)?.clone() as _)
+                self.add(self.get_unchecked(&res)?.clone() as _)
             }
 
             fn get_container(
@@ -749,12 +775,14 @@ macro_rules! impl_container_basic_block_entity {
 
 macro_rules! impl_cooking_host_block_entity {
     ($trait_name:ident, $resource_name:ident, $internal_type:ty, $name_str:expr) => {
+        #[pumpkin_macros::owner_access]
         impl $trait_name for PluginHostState {
+            #[owner_identity]
             fn get_block_entity(
                 &mut self,
                 res: Resource<$resource_name>,
             ) -> wasmtime::Result<Resource<BlockEntity>> {
-                self.add(self.get(&res)?.clone() as _)
+                self.add(self.get_unchecked(&res)?.clone() as _)
             }
 
             fn get_container(
@@ -822,12 +850,14 @@ impl_cooking_host_block_entity!(
     "smoker block entity"
 );
 
+#[pumpkin_macros::owner_access]
 impl HostBannerBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BannerBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_custom_name(
@@ -847,12 +877,14 @@ impl HostBannerBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBarrelBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BarrelBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -871,12 +903,14 @@ impl HostBarrelBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBeaconBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BeaconBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -903,12 +937,14 @@ impl HostBeaconBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBeehiveBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BeehiveBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_bee_count(&mut self, res: Resource<BeehiveBlockEntity>) -> wasmtime::Result<u32> {
@@ -926,12 +962,14 @@ impl HostBeehiveBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBellBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BellBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn is_ringing(&mut self, res: Resource<BellBlockEntity>) -> wasmtime::Result<bool> {
@@ -947,12 +985,14 @@ impl HostBellBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBrewingStandBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<BrewingStandBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -975,12 +1015,14 @@ impl HostBrewingStandBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostChiseledBookshelfBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<ChiseledBookshelfBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -1002,12 +1044,14 @@ impl HostChiseledBookshelfBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostComparatorBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<ComparatorBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_output_signal(&mut self, res: Resource<ComparatorBlockEntity>) -> wasmtime::Result<u8> {
@@ -1019,12 +1063,14 @@ impl HostComparatorBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostCrafterBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<CrafterBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -1053,12 +1099,14 @@ impl HostCrafterBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostCreakingHeartBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<CreakingHeartBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_creaking_uuid(
@@ -1073,12 +1121,14 @@ impl HostCreakingHeartBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostEndGatewayBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<EndGatewayBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_age(&mut self, res: Resource<EndGatewayBlockEntity>) -> wasmtime::Result<i64> {
@@ -1097,12 +1147,14 @@ impl HostEndGatewayBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostEnderChestBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<EnderChestBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn viewer_count(&mut self, _res: Resource<EnderChestBlockEntity>) -> wasmtime::Result<u32> {
@@ -1114,12 +1166,14 @@ impl HostEnderChestBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostShulkerBoxBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<ShulkerBoxBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -1138,12 +1192,14 @@ impl HostShulkerBoxBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostHopperBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<HopperBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -1162,12 +1218,14 @@ impl HostHopperBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostJigsawBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<JigsawBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_name(&mut self, res: Resource<JigsawBlockEntity>) -> wasmtime::Result<String> {
@@ -1225,12 +1283,14 @@ impl HostJigsawBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostLecternBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<LecternBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_container(
@@ -1249,12 +1309,14 @@ impl HostLecternBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostPistonBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<PistonBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_progress(&mut self, res: Resource<PistonBlockEntity>) -> wasmtime::Result<f32> {
@@ -1274,12 +1336,14 @@ impl HostPistonBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostSculkShriekerBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<SculkShriekerBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_warning_level(
@@ -1294,12 +1358,14 @@ impl HostSculkShriekerBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostSkullBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<SkullBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_note_block_sound(
@@ -1319,12 +1385,14 @@ impl HostSkullBlockEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostStructureBlockBlockEntity for PluginHostState {
+    #[owner_identity]
     fn get_block_entity(
         &mut self,
         res: Resource<StructureBlockBlockEntity>,
     ) -> wasmtime::Result<Resource<BlockEntity>> {
-        self.add(self.get(&res)?.clone() as _)
+        self.add(self.get_unchecked(&res)?.clone() as _)
     }
 
     fn get_name(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<String> {

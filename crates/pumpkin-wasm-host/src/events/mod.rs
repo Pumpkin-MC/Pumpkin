@@ -37,6 +37,7 @@ pub mod world;
 
 pub use cleanup::*;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::event::Host for PluginHostState {}
 
 fn get_event_inner<E: Payload + ToFromWasmEvent + 'static>(
@@ -134,6 +135,7 @@ macro_rules! impl_event_getter_setter {
     };
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::event::HostEvent for PluginHostState {
     fn drop(&mut self, rep: Resource<WasmEvent>) -> wasmtime::Result<()> {
         self.drop(rep)
@@ -1760,8 +1762,9 @@ pub(super) fn consume_player(
     player: &Resource<pumpkin::plugin::player::Player>,
 ) -> Arc<Player> {
     state
-        .resource_table
-        .delete::<Arc<Player>>(Resource::new_own(player.rep()))
+        .take_unchecked(Resource::<pumpkin::plugin::player::Player>::new_own(
+            player.rep(),
+        ))
         .expect("invalid player resource handle")
 }
 
@@ -1770,8 +1773,9 @@ pub(super) fn consume_text_component(
     text_component: &Resource<pumpkin::plugin::text::TextComponent>,
 ) -> pumpkin_util::text::TextComponent {
     state
-        .resource_table
-        .delete::<pumpkin_util::text::TextComponent>(Resource::new_own(text_component.rep()))
+        .take_unchecked(Resource::<pumpkin::plugin::text::TextComponent>::new_own(
+            text_component.rep(),
+        ))
         .expect("invalid text-component resource handle")
 }
 
@@ -1780,8 +1784,9 @@ pub(super) fn consume_world(
     world: &Resource<pumpkin::plugin::world::World>,
 ) -> Arc<World> {
     state
-        .resource_table
-        .delete::<Arc<World>>(Resource::new_own(world.rep()))
+        .take_unchecked(Resource::<pumpkin::plugin::world::World>::new_own(
+            world.rep(),
+        ))
         .expect("invalid world resource handle")
 }
 

@@ -3,6 +3,7 @@ use crate::state::PluginHostState;
 use pumpkin_util::translation::{Locale as UtilLocale, add_translation_file, get_translation};
 use std::str::FromStr;
 
+#[pumpkin_macros::owner_access]
 impl Host for PluginHostState {
     fn translate(&mut self, key: String, locale: WitLocale) -> wasmtime::Result<String> {
         let util_locale = wit_to_util_locale(locale);

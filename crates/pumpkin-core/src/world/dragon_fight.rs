@@ -326,6 +326,25 @@ impl DragonFight {
         self.skip_arena_loaded_check = true;
     }
 
+    /// An empty arena only advances the player scan. Leave the scan due if
+    /// a player entered range so the regular tick can add the ticket and
+    /// publish the boss bar with the player's region held.
+    pub(super) fn tick_if_idle(&mut self, world: &World) -> bool {
+        if self.has_players() {
+            return false;
+        }
+        if self.ticks_since_last_player_scan + 1 >= TIME_BETWEEN_PLAYER_SCANS {
+            if self.nearby_players(&world.players.load()).next().is_some() {
+                return false;
+            }
+            self.ticks_since_last_player_scan = 0;
+        } else {
+            self.ticks_since_last_player_scan += 1;
+        }
+        self.visible = !self.dragon_killed;
+        true
+    }
+
     pub fn tick(fight_mutex: &Mutex<Self>, world: &Arc<World>) {
         let mut fight = fight_mutex
             .lock()
@@ -1514,14 +1533,20 @@ impl DragonFight {
     }
 
     fn update_players(&mut self, world: &Arc<World>) {
-        let players = world.players.load();
+        self.bossbar_players = self.nearby_players(&world.players.load()).collect();
+    }
+
+    fn nearby_players<'a>(
+        &self,
+        players: &'a [Arc<crate::entity::player::Player>],
+    ) -> impl Iterator<Item = Uuid> + 'a + use<'a> {
         let target_y = self.origin.0.y as f64 + DRAGON_SPAWN_Y as f64;
         let origin_x = self.origin.0.x as f64;
         let origin_z = self.origin.0.z as f64;
 
-        let current: Vec<Uuid> = players
+        players
             .iter()
-            .filter(|p| {
+            .filter(move |p| {
                 let pos = p.living_entity.entity.pos.load();
                 let dx = pos.x - origin_x;
                 let dy = pos.y - target_y;
@@ -1530,9 +1555,6 @@ impl DragonFight {
                     && dx * dx + dy * dy + dz * dz <= ARENA_RADIUS * ARENA_RADIUS
             })
             .map(|p| p.gameprofile.id)
-            .collect();
-
-        self.bossbar_players = current;
     }
 
     // ── Public queries ────────────────────────────────────────────────────────
@@ -1919,6 +1941,9 @@ mod tests {
         assert!(server.unload_world("arena").await.is_err());
         assert!(!world.level.cancel_token.is_cancelled());
         drop(update);
+        let age = world.get_world_age();
+        world.tick(&server).await?;
+        assert_eq!(world.get_world_age(), age + 1);
         server.unload_world("arena").await?;
         server.shutdown().await;
         Ok(())

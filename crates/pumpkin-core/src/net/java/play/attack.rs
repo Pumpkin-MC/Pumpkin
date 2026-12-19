@@ -2,7 +2,13 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_attack(&self, player: &Arc<Player>, attack: &SAttack, server: &Arc<Server>) {
+    pub(crate) fn handle_attack(
+        &self,
+        player: &Arc<Player>,
+        attack: &SAttack,
+        server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
         if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
             return;
         }
@@ -52,7 +58,24 @@ impl JavaClient {
         if event.cancelled || event.action != ActionType::Attack || !config.enabled {
             return;
         }
-        let target = event.target;
+        Self::finish_attack(player, event.target, server, regions);
+    }
+
+    pub(crate) fn finish_attack(
+        player: &Arc<Player>,
+        target: Arc<dyn EntityBase>,
+        server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
+        // The target's region may have been busy when the plugin returned.
+        if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
+        let Some(target) = regions.interaction_target(target, ActionType::Attack) else {
+            return;
+        };
+        let world = player.world();
+        let config = &server.advanced_config.pvp;
         if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
             return;
         }

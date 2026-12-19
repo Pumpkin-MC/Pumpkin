@@ -173,6 +173,12 @@ impl ChunkLoading {
         }
     }
 
+    /// A ticket can change the load priority without changing a chunk's stage.
+    #[must_use]
+    pub fn has_pending_changes(&self) -> bool {
+        self.is_priority_dirty || !self.change.is_empty() || !self.level_change.is_empty()
+    }
+
     pub fn send_change(&mut self) {
         // debug!("sending change");
         // Stage changes can cancel out while their level writes stay, so check both.
@@ -441,7 +447,9 @@ fn canceled_stage_changes_still_send_levels() {
     let mut loading = ChunkLoading::new(channel.clone());
     loading.add_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
     loading.remove_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
+    assert!(loading.has_pending_changes());
     loading.send_change();
+    assert!(!loading.has_pending_changes());
     let (Some((stages, levels)), _) = channel.get() else {
         panic!("level writes were not sent");
     };

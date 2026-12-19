@@ -28,6 +28,11 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
+    /// Tick separate regions in parallel. If a region falls behind, other regions
+    /// can start their next tick unless they need to interact with it.
+    #[serde(default, alias = "region_tick_preparation")]
+    #[toml(default = Self::default().region_tick_scheduler)]
+    pub region_tick_scheduler: bool,
     // TODO: More options
 }
 
@@ -95,6 +100,7 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
+            region_tick_scheduler: false,
         }
     }
 }

@@ -1,6 +1,23 @@
+//! A [`Level`] manages the chunks in one dimension, from the first request
+//! for a chunk through its last save.
+//!
+//! When a player moves, loading tickets change which chunks the level needs.
+//! The [generation scheduler](crate::chunk_system::schedule) loads those chunks
+//! and runs any missing generation stages. The level makes finished chunks
+//! available to gameplay through its loaded chunk map.
+//!
+//! The loaded chunk map and the [gameplay region map](crate::region) answer
+//! different questions. The first tells the caller whether the chunk data is
+//! available now. The second tells it which region to acquire before changing
+//! the world at that position. A chunk can finish loading in the middle of a
+//! tick, so the two maps can briefly disagree. [`Level::maintain_regions`]
+//! applies pending changes between gameplay phases.
+
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::coordination::{GeneratorSnapshot, WorldCoordinator};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
+use crate::tick::region::{RegionTickScheduler, sample_chunk, step_scheduled};
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
@@ -10,19 +27,18 @@ use crate::{
             converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
         },
-        palette::has_random_ticking_fluid,
     },
     generation::get_world_gen_with_all_settings,
-    tick::{OrderedTick, ScheduledTick, TickPriority, order},
+    tick::{ActiveChunks, OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
+use pumpkin_data::{Block, BlockStateId, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashSet};
@@ -47,6 +63,8 @@ use tokio::{
 };
 use tokio_util::task::TaskTracker;
 
+const ENTITY_CHUNK_CHANNEL_CAPACITY: usize = 64;
+
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
@@ -62,19 +80,42 @@ pub enum LoadedChunkChange {
     Unloaded(Vector2<i32>),
 }
 
+/// The world drains load events during activation. Other tick phases only
+/// need to know whether the set of loaded positions may have changed since
+/// they last read it, even if the world already drained the events.
+#[derive(Default)]
+pub(crate) struct LoadedChunkChanges {
+    pending: SegQueue<LoadedChunkChange>,
+    revision: AtomicU64,
+}
+
+impl LoadedChunkChanges {
+    pub(crate) fn push(&self, change: LoadedChunkChange) {
+        self.revision.fetch_add(1, Ordering::Release);
+        self.pending.push(change);
+    }
+}
+
+/// Positions in random tick order. Keeping only coordinates lets the level
+/// unload or replace a chunk while another region is still finishing its tick.
+struct LoadedActiveChunks {
+    active: Weak<ActiveChunks>,
+    revision: u64,
+    positions: Arc<[Vector2<i32>]>,
+}
+
 pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
-/// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
+/// Holds the loaded chunks, generator, and scheduling state for one dimension.
 ///
-/// Key features include:
+/// Use [`Self::read_chunk_sync`] when the operation only applies to a loaded
+/// chunk. [`Self::get_or_fetch_chunk`] can load or generate a missing chunk.
+/// Neither method acquires a gameplay region for the caller.
 ///
-/// - **Chunk Loading:** Efficiently loads chunks from disk.
-/// - **Chunk Caching:** Stores accessed chunks in memory for faster access.
-/// - **Chunk Generation:** Generates new chunks on-demand using a specified `WorldGenerator`.
-///
-/// For more details on world generation, refer to the `WorldGenerator` module.
+/// Call [`Self::shutdown`] before discarding the level so its workers can
+/// finish saving chunks.
 pub struct Level {
     pub seed: Seed,
     biome_zoom_seed: i64,
@@ -83,14 +124,16 @@ pub struct Level {
     pub level_folder: Arc<LevelFolder>,
     pub lighting_config: LightingEngineConfig,
 
-    /// Counts the number of ticks that have been scheduled for this world
+    /// Supplies ordering values for scheduled updates and parallel entity ticks.
     schedule_tick_counts: AtomicU64,
 
-    // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
-    // from the loaded chunks map and sent to the underlying ChunkIO
+    /// Chunks available to gameplay. A loading ticket can keep a chunk
+    /// here after the last player has stopped watching it.
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
-    pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) loaded_chunk_changes: Arc<LoadedChunkChanges>,
+    loaded_active_chunks: ArcSwapOption<LoadedActiveChunks>,
+    pub(crate) regions: Arc<crate::region::RegionDirectory>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
@@ -101,7 +144,8 @@ pub struct Level {
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
 
-    pub world_gen: ArcSwap<WorldGenerator>,
+    coordinator: WorldCoordinator,
+    region_tick_scheduler: Option<RegionTickScheduler>,
 
     /// Handles runtime lighting updates
     pub light_engine: DynamicLightEngine,
@@ -124,18 +168,28 @@ pub struct Level {
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
+    pub(crate) pending_deletions:
+        SegQueue<(Vector2<i32>, oneshot::Sender<oneshot::Receiver<bool>>)>,
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+/// The block, fluid, and random ticks collected for the world to run.
+///
+/// Collection has already advanced the scheduled queues. Keep these lists
+/// until the callbacks finish, even when a region misses its deadline.
+#[derive(Default)]
 pub struct TickData {
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
 }
 
-#[derive(Clone, Copy)]
+/// A sampled position and the kinds of random tick it needs.
+///
+/// Both flags can be set when a block and its fluid tick at the same position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RandomTickSample {
     pub position: BlockPos,
     pub tick_block: bool,
@@ -391,7 +445,10 @@ impl Level {
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
-            world_gen: ArcSwap::new(world_gen),
+            coordinator: WorldCoordinator::new(world_gen),
+            region_tick_scheduler: level_config
+                .region_tick_scheduler
+                .then(RegionTickScheduler::new),
             level_folder,
             lighting_config: level_config.lighting,
             light_engine: DynamicLightEngine::new(),
@@ -400,7 +457,9 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
-            loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunk_changes: Arc::default(),
+            loaded_active_chunks: ArcSwapOption::empty(),
+            regions: Arc::default(),
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
@@ -416,6 +475,7 @@ impl Level {
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
+            pending_deletions: SegQueue::new(),
             level_channel: level_channel.clone(),
             thread_tracker,
             chunk_listener: listener.clone(),
@@ -444,13 +504,68 @@ impl Level {
             .and_then(Weak::upgrade)
     }
 
-    pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) {
-        self.world_gen.store(generator);
+    /// Replaces the generator and waits for the world scheduler to apply the change.
+    ///
+    /// This requires a multithreaded runtime when called from within Tokio.
+    /// Asynchronous callers should use [`Self::update_world_gen`] instead.
+    pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) -> Result<(), String> {
+        let runtime = self.world_runtime()?;
+        let update = self.update_world_gen(None, move |_| Ok((generator, ())));
+        match tokio::runtime::Handle::try_current() {
+            Ok(current)
+                if current.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread =>
+            {
+                Err("synchronous generator changes require a multithreaded runtime".to_string())
+            }
+            Ok(_) => tokio::task::block_in_place(|| runtime.block_on(update)),
+            Err(_) => runtime.block_on(update),
+        }
+    }
+
+    fn world_runtime(&self) -> Result<tokio::runtime::Handle, String> {
+        self.rt_handle
+            .get()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .ok_or_else(|| "world coordination requires an active runtime".to_string())
+    }
+
+    /// Applies a short change to the current generator on the world scheduler.
+    ///
+    /// Supply the revision from [`Self::world_gen_snapshot`] if the change
+    /// depends on that configuration. The update fails if another generator
+    /// has replaced it. Build the new generator before calling this method
+    /// so other world updates can proceed while it is being built.
+    pub async fn update_world_gen<T: Send + 'static>(
+        &self,
+        expected_revision: Option<u64>,
+        update: impl FnOnce(&Arc<WorldGenerator>) -> Result<(Arc<WorldGenerator>, T), String>
+        + Send
+        + 'static,
+    ) -> Result<T, String> {
+        self.coordinator
+            .update(&self.world_runtime()?, expected_revision, update)
+            .await
+    }
+
+    /// Changes shared world settings while excluding generator updates and unloading.
+    /// The operation must not call plugins, wait for work, or call this method recursively.
+    pub fn coordinate_world_sync<T>(&self, operation: impl FnOnce() -> T) -> Result<T, String> {
+        self.coordinator.coordinate(operation)
     }
 
     #[must_use]
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
-        self.world_gen.load_full()
+        self.coordinator.snapshot().generator.clone()
+    }
+
+    /// Returns the current generator and revision together.
+    ///
+    /// Hold on to the snapshot across generation stages. A later call can
+    /// return a different generator if a plugin has replaced it.
+    #[must_use]
+    pub fn world_gen_snapshot(&self) -> Arc<GeneratorSnapshot> {
+        self.coordinator.snapshot()
     }
 
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
@@ -461,9 +576,7 @@ impl Level {
                 Arc::new(ChunkEntityData {
                     x: pos.x,
                     z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    dirty: AtomicBool::new(false),
+                    ..Default::default()
                 })
             })
             .clone();
@@ -475,8 +588,10 @@ impl Level {
         }
     }
 
-    /// Spawns a task associated with this world. All tasks spawned with this method are awaited
-    /// when the client. This means tasks should complete in a reasonable (no looping) amount of time.
+    /// Starts a task that the level waits for during shutdown.
+    ///
+    /// Long-running tasks should watch [`Self::cancel_token`] so the level can
+    /// finish unloading. Returns `None` if no runtime is available.
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -492,9 +607,18 @@ impl Level {
         }
     }
 
+    /// Stops regional work and generator updates, then drains level tasks and flushes saves.
+    ///
+    /// Release any regions held by the caller first. Shutdown waits for their
+    /// running operations to finish before it stops the chunk system.
     pub async fn shutdown(&self) {
+        self.regions.close_and_wait().await;
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
+        self.coordinator.stop();
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            scheduler.shutdown().await;
+        }
         self.cancel_token.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
@@ -694,6 +818,9 @@ impl Level {
 
                 if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
                     && Arc::ptr_eq(entry.get(), &saved_chunk)
+                    && let Ok(_idle) = saved_chunk.activation_lock.try_lock()
+                    && !saved_chunk.live.load(Ordering::Acquire)
+                    && !saved_chunk.is_dirty()
                 {
                     entry.remove();
                 }
@@ -701,94 +828,129 @@ impl Level {
         });
     }
 
+    /// Collects random ticks and advances scheduled queues for one world tick.
+    ///
+    /// Use [`Self::get_tick_data_except`] when some regions are still finishing
+    /// an earlier tick.
     pub fn get_tick_data(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
     ) -> TickData {
-        let samples_per_section = random_tick_speed.max(0);
+        self.get_tick_data_except(
+            active_chunks,
+            random_tick_speed,
+            &crate::region::DeferredRegions::default(),
+        )
+    }
 
-        let mut ticks = TickData {
-            block_ticks: Vec::new(),
-            fluid_ticks: Vec::new(),
-            random_ticks: Vec::with_capacity(active_chunks.len() * 3),
-        };
+    /// Collects ticks for the chunks allowed by `deferred`.
+    ///
+    /// The active set only controls random ticks. Scheduled updates can
+    /// also run outside that set, so removing a chunk from `active_chunks`
+    /// alone would still advance its block and fluid queues.
+    pub fn get_tick_data_except(
+        &self,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
+        self.collect_ticks(active_chunks.iter(), random_tick_speed, deferred)
+    }
 
-        // 1. Process active chunks (random ticks, block entities)
-        for pos in active_chunks {
-            if let Some(chunk) = self.loaded_chunks.get(pos) {
-                let chunk = chunk.value();
-                let chunk_x_base = chunk.x * 16;
-                let chunk_z_base = chunk.z * 16;
-                let section_count = chunk.section.count;
+    /// Collects the same updates as [`Self::get_tick_data_except`] using the
+    /// loaded positions shared with weather and spawning for this tick.
+    pub fn collect_chunk_ticks(
+        &self,
+        active_chunks: &Arc<ActiveChunks>,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
+        let loaded = self.loaded_active_chunks(active_chunks);
+        self.collect_ticks(loaded.iter(), random_tick_speed, deferred)
+    }
 
-                // Use the bitmask to skip sections
-                let mask = chunk.section.randomly_ticking_mask.load();
-                if mask.iter().any(|&word| word != 0) {
-                    let sections = chunk
-                        .section
-                        .block_sections
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let min_y = chunk.section.min_y;
-
-                    for i in crate::chunk::iter_random_tick_sections(mask)
-                        .take_while(|&i| i < section_count.min(sections.len()))
-                    {
-                        let y_base = min_y + (i as i32 * 16);
-                        for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
-                            let x_offset = (r & 0xF) as usize;
-                            let z_offset = (r >> 8 & 0xF) as usize;
-                            let y_in_section = ((r >> 4) & 0xF) as usize;
-
-                            let block_state_id = sections[i].get(x_offset, y_in_section, z_offset);
-                            let tick_block = has_random_ticks(block_state_id);
-                            let tick_fluid = has_random_ticking_fluid(block_state_id);
-                            if tick_block || tick_fluid {
-                                ticks.random_ticks.push(RandomTickSample {
-                                    position: BlockPos::new(
-                                        chunk_x_base + x_offset as i32,
-                                        y_base + y_in_section as i32,
-                                        chunk_z_base + z_offset as i32,
-                                    ),
-                                    tick_block,
-                                    tick_fluid,
-                                });
-                            }
-                        }
-                    }
+    fn collect_ticks<'a>(
+        &self,
+        active_chunks: impl ExactSizeIterator<Item = &'a Vector2<i32>> + Clone,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            match scheduler.tick_sync_except(
+                &self.loaded_chunks,
+                &self.chunks_with_scheduled_ticks,
+                active_chunks.clone(),
+                random_tick_speed.max(0),
+                rand::random(),
+                deferred,
+            ) {
+                Ok(ticks) => return ticks,
+                Err(pumpkin_scheduler::SchedulerError::QueueBytesFull { .. }) => {
+                    let speed = RegionTickScheduler::serial_sample_speed(
+                        active_chunks.len(),
+                        random_tick_speed,
+                    );
+                    warn!(
+                        "Regional tick buffers are full, collecting serially at random tick speed {speed}"
+                    );
+                    return scheduler
+                        .run_serial(|| self.get_tick_data_serial(active_chunks, speed, deferred))
+                        .unwrap_or_default();
                 }
+                Err(err) => warn!("Failed to collect region ticks before commit: {err}"),
             }
         }
+        let collect = || self.get_tick_data_serial(active_chunks, random_tick_speed, deferred);
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            return scheduler.run_serial(collect).unwrap_or_default();
+        }
+        collect()
+    }
 
-        // 2. Process chunks with scheduled ticks
-        // We collect keys first to avoid holding DashSet shard lock while accessing loaded_chunks (deadlock risk)
-        let scheduled_chunk_pos: Vec<_> = self
+    fn get_tick_data_serial<'a>(
+        &self,
+        active_chunks: impl ExactSizeIterator<Item = &'a Vector2<i32>>,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
+        let mut ticks = TickData::default();
+        if random_tick_speed > 0 {
+            ticks
+                .random_ticks
+                .reserve((active_chunks.len() * 3).next_power_of_two());
+        }
+        for pos in active_chunks {
+            if deferred.contains_chunk(*pos) {
+                continue;
+            }
+            if let Some(chunk) = self.loaded_chunks.get(pos) {
+                sample_chunk(
+                    chunk.value(),
+                    random_tick_speed.max(0),
+                    rand::random,
+                    &mut ticks.random_ticks,
+                );
+            }
+        }
+        let scheduled: Vec<_> = self
             .chunks_with_scheduled_ticks
             .iter()
-            .map(|p| *p)
+            .map(|pos| *pos)
             .collect();
-        for pos in scheduled_chunk_pos {
-            if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                let chunk = chunk.value();
-                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
-
-                // Enqueue releases the queue lock before registering the chunk.
-                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
-                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
-                });
-            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
-                self.loaded_chunks.entry(pos)
-            {
-                self.chunks_with_scheduled_ticks.remove(&pos);
+        for pos in scheduled {
+            if deferred.contains_chunk(pos) {
+                continue;
             }
+            step_scheduled(
+                &self.loaded_chunks,
+                &self.chunks_with_scheduled_ticks,
+                pos,
+                &mut ticks,
+            );
         }
-
         ticks.block_ticks.sort_unstable();
         ticks.fluid_ticks.sort_unstable();
-
         ticks
     }
 
@@ -860,6 +1022,7 @@ impl Level {
         }
         let chunk = self.fetch_chunk(pos).await?;
         if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+            self.regions.chunk_changed(pos);
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -877,10 +1040,57 @@ impl Level {
     }
 
     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    /// Returns `false` if the chunk is in use, missing, or the level is shutting down.
     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
+        if self.regions.is_closed()
+            || self.is_chunk_loaded(&pos)
+            || self.cancel_token.is_cancelled()
+        {
             return false;
+        }
+        let (send, accepted) = oneshot::channel();
+        self.pending_deletions.push((pos, send));
+        self.level_channel.notify();
+        Self::await_deletion(&self.cancel_token, accepted).await
+    }
+
+    async fn await_deletion(
+        cancel: &CancellationToken,
+        mut accepted: oneshot::Receiver<oneshot::Receiver<bool>>,
+    ) -> bool {
+        // Shutdown can cancel a queued request. Once the scheduler hands us the
+        // writer's reply, the deletion can still complete during shutdown.
+        let result = select! {
+            result = &mut accepted => result.ok(),
+            () = cancel.cancelled() => {
+                accepted.close();
+                accepted.try_recv().ok()
+            },
+        };
+        match result {
+            Some(result) => result.await.unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// Called by the chunk writer after earlier saves and before the next load.
+    pub(crate) async fn delete_stored_chunk(&self, pos: Vector2<i32>) -> bool {
+        if self.is_chunk_loaded(&pos)
+            || self.is_chunk_retained(&pos)
+            || self.pending_entity_generations.contains_key(&pos)
+        {
+            return false;
+        }
+        if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
+            let chunk = entry.get();
+            // A read can leave a clean copy in the cache without activating it.
+            if chunk.live.load(Ordering::Acquire)
+                || chunk.is_dirty()
+                || Arc::strong_count(chunk) != 1
+            {
+                return false;
+            }
+            entry.remove();
         }
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
         let entity_deleted = self
@@ -890,8 +1100,111 @@ impl Level {
         chunk_deleted || entity_deleted
     }
 
+    /// Returns the loaded part of the simulation area in the order used to
+    /// assign random tick seeds. The world updates the area with `Arc::make_mut`,
+    /// so a weak reference identifies it until a player or forced chunk moves.
+    ///
+    /// Callers still look up the current chunk before applying an update.
+    /// Loads and unloads can happen while a worker waits for its region.
+    #[must_use]
+    pub fn loaded_active_chunks(&self, active: &Arc<ActiveChunks>) -> Arc<[Vector2<i32>]> {
+        const SPARSE_RATIO: usize = 4;
+
+        let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
+        if let Some(saved) = self.loaded_active_chunks.load().as_ref()
+            && saved.revision == revision
+            && std::ptr::eq(saved.active.as_ptr(), Arc::as_ptr(active))
+        {
+            return saved.positions.clone();
+        }
+
+        // Sorting pays off when most of the simulation area is still
+        // loading. Otherwise keep the active order and filter in one pass.
+        let count = self.loaded_chunk_count();
+        let positions: Arc<[_]> = if let Some(order) = active.tick_order()
+            && count < active.len() / SPARSE_RATIO
+        {
+            let mut loaded = Vec::with_capacity(count);
+            loaded.extend(self.loaded_chunks.iter().filter_map(|entry| {
+                let pos = *entry.key();
+                order.get(&pos).map(|&index| (index, pos))
+            }));
+            loaded.sort_unstable_by_key(|&(index, _)| index);
+            loaded.into_iter().map(|(_, pos)| pos).collect()
+        } else if count < active.len() {
+            let loaded: FxHashSet<_> = self
+                .loaded_chunks
+                .iter()
+                .map(|entry| *entry.key())
+                .collect();
+            active
+                .iter()
+                .copied()
+                .filter(|pos| loaded.contains(pos))
+                .collect()
+        } else {
+            active
+                .iter()
+                .copied()
+                .filter(|pos| self.is_chunk_loaded(pos))
+                .collect()
+        };
+        self.loaded_active_chunks
+            .store(Some(Arc::new(LoadedActiveChunks {
+                active: Arc::downgrade(active),
+                revision,
+                positions: positions.clone(),
+            })));
+        positions
+    }
+
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
-        std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+        std::iter::from_fn(|| self.loaded_chunk_changes.pending.pop())
+    }
+
+    #[must_use]
+    pub const fn regions(&self) -> &Arc<crate::region::RegionDirectory> {
+        &self.regions
+    }
+
+    /// Applies pending chunk and member changes to the gameplay region map.
+    ///
+    /// Call this between gameplay phases, after releasing the level's regions.
+    /// A merge or split may have to wait for operations in the old regions
+    /// to finish. Calling from inside one of the level's regions returns
+    /// [`RegionBusy`](pumpkin_scheduler::SchedulerError::RegionBusy).
+    pub async fn maintain_regions(&self) -> Result<(), pumpkin_scheduler::SchedulerError> {
+        loop {
+            let result = self
+                .regions
+                .maintain(|position| self.is_chunk_loaded(&position))
+                .await;
+            // The directory has released its reservations and restored the changes.
+            // A nested caller must unwind its own region before it can retry.
+            if matches!(
+                result,
+                Err(pumpkin_scheduler::SchedulerError::RegionDependencyCycle { .. })
+            ) && pumpkin_scheduler::RegionContext::current().is_none()
+            {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            return result;
+        }
+    }
+
+    /// Rechecks the supplied chunk positions while applying pending region changes.
+    ///
+    /// Use this after loading chunks whose routes are still missing. The level
+    /// checks its cache again in case any of them have already unloaded.
+    pub async fn maintain_regions_for(
+        &self,
+        chunks: impl IntoIterator<Item = Vector2<i32>>,
+    ) -> Result<(), pumpkin_scheduler::SchedulerError> {
+        for chunk in chunks {
+            self.regions.chunk_changed(chunk);
+        }
+        self.maintain_regions().await
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
@@ -943,40 +1256,52 @@ impl Level {
         self: &Arc<Self>,
         chunks: Vec<Vector2<i32>>,
     ) -> Receiver<(Weak<ChunkEntityData>, bool)> {
-        let (sender, receiver) = mpsc::channel(64);
+        let (sender, receiver) = mpsc::channel(ENTITY_CHUNK_CHANNEL_CAPACITY);
         let level = self.clone();
 
         self.spawn_task(async move {
             let cancel_notifier = level.cancel_token.cancelled();
 
             let fetch_task = async {
-                let to_fetch: Vec<_> = chunks
-                    .iter()
-                    .filter(|pos| {
-                        level.loaded_entity_chunks.get(pos).is_none_or(|chunk| {
-                            let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
-                            false // Don't fetch
-                        })
-                    })
-                    .copied()
-                    .collect();
+                let mut to_fetch = Vec::new();
+                let mut cached = Vec::new();
+                for pos in chunks {
+                    if let Some(chunk) = level.get_entity_chunk_sync(&pos) {
+                        cached.push(Arc::downgrade(&chunk));
+                    } else {
+                        to_fetch.push(pos);
+                    }
+                }
 
-                if !to_fetch.is_empty() {
+                // Start disk reads even when the player has filled the delivery
+                // channel. Cached chunks still reach the player first.
+                let deliver_cached = async {
+                    for chunk in cached {
+                        sender.send((chunk, false)).await?;
+                    }
+                    Ok::<_, mpsc::error::SendError<_>>(())
+                };
+                if to_fetch.is_empty() {
+                    let _ = deliver_cached.await;
+                } else {
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
                         LoadedData<SyncEntityChunk, ChunkReadingError>,
                     >(to_fetch.len());
 
-                    level
-                        .entity_saver
-                        .fetch_chunks(&level.level_folder, &to_fetch, tx)
-                        .await;
+                    let read = level.entity_saver.fetch_chunks(&level.level_folder, &to_fetch, tx);
+                    let (sent, ()) = tokio::join!(deliver_cached, read);
+                    if sent.is_err() {
+                        return;
+                    }
 
                     while let Some(data) = rx.recv().await {
                         match data {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
                                 let chunk = level.cache_entity_chunk(pos, chunk);
-                                let _ = sender.send((Arc::downgrade(&chunk), true)).await;
+                                if sender.send((Arc::downgrade(&chunk), true)).await.is_err() {
+                                    return;
+                                }
                             }
                             LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
                                 tracing::error!(
@@ -996,13 +1321,13 @@ impl Level {
                                         level.spawn_entity_generation(pos);
                                     }
                                 }
-                                let sender_clone = sender.clone();
-                                level.spawn_task(async move {
-                                    if let Ok(chunk) = rx.await {
-                                        let _ =
-                                            sender_clone.send((Arc::downgrade(&chunk), true)).await;
-                                    }
-                                });
+                                // A player waiting for terrain can leave the channel full.
+                                // Keep the send in this task so shutdown cancels it too.
+                                if let Ok(chunk) = rx.await
+                                    && sender.send((Arc::downgrade(&chunk), true)).await.is_err()
+                                {
+                                    return;
+                                }
                             }
                         }
                     }
@@ -1034,9 +1359,7 @@ impl Level {
                 Arc::new(ChunkEntityData {
                     x: pos.x,
                     z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    dirty: AtomicBool::new(false),
+                    ..Default::default()
                 })
             }
             Err(err) => {
@@ -1059,9 +1382,7 @@ impl Level {
                         Arc::new(ChunkEntityData {
                             x: pos.x,
                             z: pos.y,
-                            data: std::sync::Mutex::new(Vec::new()),
-                            live: AtomicBool::new(false),
-                            dirty: AtomicBool::new(false),
+                            ..Default::default()
                         }),
                     )
                 })
@@ -1174,21 +1495,79 @@ impl Level {
         }
     }
 
-    pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if chunks_to_write.is_empty() {
-            return;
+    pub async fn write_entity_chunks(&self, chunks: Vec<(Vector2<i32>, SyncEntityChunk)>) {
+        if let Err(error) = self.save_entity_chunks(chunks).await {
+            error!("Failed writing entity chunks to disk: {error}");
+        }
+    }
+
+    /// Save each new batch at its origin before a live snapshot can move its
+    /// records to another region file. The caller holds the activation locks.
+    pub async fn sync_generated_entities<'a>(
+        &self,
+        chunks: impl Iterator<Item = &'a SyncEntityChunk>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let pending = chunks
+            .filter(|chunk| chunk.generation_pending_sync.load(Ordering::Acquire))
+            .map(|chunk| (Vector2::new(chunk.x, chunk.z), chunk.clone()))
+            .collect();
+        self.save_entity_chunks(pending).await
+    }
+
+    /// Flush destination files before the origin drops its copy of a moved entity.
+    pub async fn sync_entity_chunks(
+        &self,
+        chunks: &[(Vector2<i32>, SyncEntityChunk)],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let positions = chunks.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks.to_vec())
+            .await?;
+        self.entity_saver.sync_regions(&positions).await
+    }
+
+    async fn save_entity_chunks(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncEntityChunk)>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let mut batches = Vec::new();
+        let mut positions = Vec::new();
+        for (pos, chunk) in &chunks {
+            let batch = chunk.applied_generation.load(Ordering::Acquire);
+            if batch != 0
+                && (chunk.generation_pending_sync.load(Ordering::Acquire)
+                    || self.read_chunk_sync(pos, |terrain| {
+                        terrain
+                            .generation_entities
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .id
+                            == batch
+                    }) == Some(true))
+            {
+                batches.push((chunk.clone(), batch));
+                positions.push(*pos);
+            }
         }
 
-        let chunk_saver = self.entity_saver.clone();
-        let level_folder = self.level_folder.clone();
-
-        trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
-            error!("Failed writing Chunk to disk {error}");
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await?;
+        if !positions.is_empty() {
+            self.entity_saver.sync_regions(&positions).await?;
+            for (pos, (chunk, batch)) in positions.into_iter().zip(batches) {
+                if chunk.applied_generation.load(Ordering::Acquire) == batch {
+                    chunk
+                        .generation_pending_sync
+                        .store(false, Ordering::Release);
+                }
+                self.read_chunk_sync(&pos, |terrain| terrain.clear_generated_entities(batch));
+            }
         }
+        Ok(())
     }
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
@@ -1300,7 +1679,7 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
-        let world_gen = self.world_gen.load();
+        let world_gen = self.world_gen();
         if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
             && cached
                 .source
@@ -1349,24 +1728,20 @@ impl Level {
             .map(|x| x.value().clone())
     }
 
+    /// Records which entity chunks are live when a save starts. Before writing
+    /// the records, the save checks that the same chunk and revision are still live.
     #[must_use]
-    pub fn live_entity_chunk_positions(&self) -> Vec<Vector2<i32>> {
-        let mut live = Vec::new();
-        let mut dormant = Vec::new();
-        for entry in self.loaded_entity_chunks.iter() {
-            if entry.live.load(Ordering::Acquire) {
-                live.push(*entry.key());
-            } else {
-                dormant.push((*entry.key(), entry.value().clone()));
-            }
-        }
-        // Never wait on activation while holding a map shard.
-        for (pos, chunk) in dormant {
-            if chunk.is_live_for_save() {
-                live.push(pos);
-            }
-        }
-        live
+    pub fn snapshot_live_entity_chunks(
+        &self,
+    ) -> rustc_hash::FxHashMap<Vector2<i32>, (SyncEntityChunk, u64)> {
+        self.loaded_entity_chunks
+            .iter()
+            .filter_map(|entry| {
+                let chunk = entry.value();
+                let revision = chunk.live_revision()?;
+                Some((*entry.key(), (chunk.clone(), revision)))
+            })
+            .collect()
     }
 
     pub async fn get_or_fetch_entity_chunk<R, F: Fn(&SyncEntityChunk) -> R>(
@@ -1388,8 +1763,11 @@ impl Level {
         self.loaded_entity_chunks.try_get(&coordinates).try_unwrap()
     }
 
-    /// Reserves tick orders for `entities` entities; entity `i` starts at
-    /// `first + i * ORDERS_PER_ENTITY`.
+    /// Reserves a range of ordering values for each entity before parallel ticking.
+    ///
+    /// Entity `i` starts at `first + i * ORDERS_PER_ENTITY`. This preserves
+    /// entity list order for scheduled updates even when workers finish in
+    /// a different order.
     pub fn reserve_entity_tick_orders(&self, entities: usize) -> u64 {
         self.schedule_tick_counts.fetch_add(
             entities as u64 * order::ORDERS_PER_ENTITY,
@@ -1501,6 +1879,143 @@ mod tests {
     use tempfile::TempDir;
 
     #[tokio::test]
+    async fn loaded_positions_keep_tick_order_when_the_active_area_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let mut active = Arc::new(
+            (0..64)
+                .map(|x| Vector2::new(x, 0))
+                .collect::<ActiveChunks>(),
+        );
+        let expected: Vec<_> = active.iter().copied().step_by(7).collect();
+        for pos in expected.iter().rev() {
+            level
+                .loaded_chunks
+                .insert(*pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        let all = level.loaded_active_chunks(&active);
+        assert_eq!(&*all, expected.as_slice());
+        assert!(Arc::ptr_eq(&all, &level.loaded_active_chunks(&active)));
+
+        // A delayed turn gets its own selection, even if the number of loaded chunks is unchanged.
+        for pos in &expected[1..] {
+            Arc::make_mut(&mut active).remove(pos);
+        }
+        Arc::make_mut(&mut active).index_tick_order();
+        assert_eq!(&*level.loaded_active_chunks(&active), &expected[..1]);
+        assert_eq!(&*all, expected.as_slice());
+        level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn region_tick_bridge_drains_due_work_once_through_region_owners() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            region_tick_scheduler: true,
+            ..LevelConfig::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let active: FxHashSet<_> = [Vector2::new(-33, 0), Vector2::new(32, 0)]
+            .into_iter()
+            .collect();
+        for pos in &active {
+            level
+                .loaded_chunks
+                .insert(*pos, ChunkData::empty_sync(pos.x, pos.y));
+            level.schedule_block_tick(
+                &Block::STONE,
+                BlockPos::new(pos.x * 16, 0, pos.y * 16),
+                0,
+                TickPriority::Normal,
+            );
+        }
+        let first = level.get_tick_data(&active, 0);
+        assert_eq!(first.block_ticks.len(), 2);
+        assert_eq!(
+            level.region_tick_scheduler.as_ref().unwrap().region_count(),
+            2
+        );
+        assert!(level.get_tick_data(&active, 0).block_ticks.is_empty());
+
+        level.schedule_block_tick(
+            &Block::STONE,
+            BlockPos::new(512, 0, 0),
+            0,
+            TickPriority::Normal,
+        );
+        let fallback = level.get_tick_data(&active, i64::MAX);
+        assert_eq!(fallback.block_ticks.len(), 1);
+        assert!(level.get_tick_data(&active, 0).block_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_entity_chunk_delivery_to_a_full_channel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = TempDir::new()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let chunks = (0..=i32::try_from(ENTITY_CHUNK_CHANNEL_CAPACITY)?)
+            .map(|x| Vector2::new(x, 0))
+            .collect();
+        let receiver = level.receive_entity_chunks(chunks);
+        // Leave the receiver open, just as a player waiting for terrain would.
+        timeout(Duration::from_secs(5), async {
+            while level.loaded_entity_chunks.len() <= receiver.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert_eq!(receiver.capacity(), 0);
+        timeout(Duration::from_secs(5), level.shutdown()).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cached_entity_chunks_are_delivered_even_when_the_channel_fills()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = TempDir::new()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let chunks: Vec<_> = (0..=i32::try_from(ENTITY_CHUNK_CHANNEL_CAPACITY)?)
+            .map(|x| Vector2::new(x, 0))
+            .collect();
+        for &pos in &chunks {
+            level.spawn_entity_generation(pos);
+        }
+        let mut receiver = level.receive_entity_chunks(chunks.clone());
+        for pos in chunks {
+            let (chunk, first_load) = receiver.recv().await.ok_or("Missing cached entity chunk")?;
+            let chunk = chunk.upgrade().ok_or("Entity chunk was evicted")?;
+            assert_eq!((chunk.x, chunk.z), (pos.x, pos.y));
+            assert!(!first_load);
+        }
+        level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
         let folder = TempDir::new().unwrap();
         let level = Level::from_root_folder(
@@ -1554,6 +2069,61 @@ mod tests {
         let cached = level.get_entity_chunk(pos).await;
         assert!(Arc::ptr_eq(&first, &cached));
         assert_eq!(cached.data.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_dispatched_deletions_only() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (send, accepted) = tokio::sync::oneshot::channel();
+        let (writer, result) = tokio::sync::oneshot::channel();
+        send.send(result).unwrap();
+        cancel.cancel();
+        let mut deletion = std::pin::pin!(Level::await_deletion(&cancel, accepted));
+        assert!(futures::poll!(&mut deletion).is_pending());
+        writer.send(true).unwrap();
+        assert!(deletion.await);
+
+        let (send, queued) = tokio::sync::oneshot::channel();
+        assert!(!Level::await_deletion(&cancel, queued).await);
+        assert!(send.is_closed());
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unloaded_chunk_needs_no_gameplay_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = TempDir::new()?;
+        let config = LevelConfig {
+            region_tick_scheduler: true,
+            ..Default::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let pos = Vector2::new(320, 16);
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        chunk.mark_dirty(true);
+        level.write_chunks(vec![(pos, chunk.clone())]).await;
+        level.chunk_saver.flush_all().await;
+        assert!(level.is_chunk_generated(pos).await);
+        level.loaded_chunks.insert(pos, chunk);
+        assert!(!level.delete_chunk(pos).await);
+        level.loaded_chunks.remove(&pos);
+        let cached = level.get_entity_chunk(pos).await;
+        assert!(!level.delete_chunk(pos).await);
+        drop(cached);
+        assert!(level.regions().region_at(pos).is_none());
+        assert!(tokio::time::timeout(Duration::from_secs(5), level.delete_chunk(pos)).await?);
+        assert!(!level.is_chunk_generated(pos).await);
+        assert!(!level.delete_chunk(pos).await);
+        assert!(!level.is_chunk_loaded(&pos));
+        level.regions().close_and_wait().await;
+        assert!(!level.delete_chunk(pos).await);
+        level.shutdown().await;
+        assert!(!level.delete_chunk(pos).await);
+        Ok(())
     }
 
     #[tokio::test]

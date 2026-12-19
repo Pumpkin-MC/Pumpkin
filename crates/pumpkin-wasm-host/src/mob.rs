@@ -316,9 +316,11 @@ impl Goal for CustomWasmGoal {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostMob for PluginHostState {
+    #[owner_unchecked]
     fn as_entity(&mut self, this: Resource<WitMob>) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&this)?.clone())
+        self.add(self.get_unchecked(&this)?.clone())
     }
 
     fn as_living(&mut self, this: Resource<WitMob>) -> wasmtime::Result<Resource<WitLivingEntity>> {
@@ -893,6 +895,7 @@ impl HostMob for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostMobWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn clear_ai_goals(
         accessor: &Accessor<PluginHostState, Self>,

@@ -10,12 +10,14 @@ use pumpkin_data::enchantment::{AttributeModifierSlot, Enchantment};
 use pumpkin_util::text::TextComponent;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
+#[pumpkin_macros::owner_access]
 impl HostEnchantmentManager for PluginHostState {
     fn drop(&mut self, rep: Resource<WitEnchantmentManager>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostEnchantmentManagerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn register_enchantment(
         accessor: &Accessor<PluginHostState, Self>,

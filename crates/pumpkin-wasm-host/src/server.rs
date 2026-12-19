@@ -37,8 +37,10 @@ use pumpkin_core::data::SaveJSONConfiguration;
 use pumpkin_core::data::datapack::dynamic_registry_manager::RegisterEntryError;
 use pumpkin_core::plugin::permissions;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostServer for PluginHostState {
     fn get_sys_info(&mut self, _res: Resource<Server>) -> wasmtime::Result<SysInfo> {
         let has_perm = |p: &str| self.permissions.iter().any(|perm| perm == p);
@@ -639,6 +641,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_difficulty(
         accessor: &Accessor<PluginHostState, Self>,
@@ -809,7 +812,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
 
-        in_active_context(accessor, server.unload_world(&name)).await
+        Box::pin(in_active_context(accessor, server.unload_world(&name))).await
     }
 
     async fn save_all(
@@ -818,7 +821,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
 
-        in_active_context(accessor, server.save_all()).await
+        Box::pin(in_active_context(accessor, server.save_all())).await
     }
 
     async fn broadcast_message(
@@ -859,7 +862,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 pumpkin_core::plugin::permissions::SERVER_SHUTDOWN
             )));
         }
-        if save && let Err(error) = in_active_context(accessor, server.save_all()).await? {
+        if save && let Err(error) = Box::pin(in_active_context(accessor, server.save_all())).await?
+        {
             return Ok(Err(error));
         }
         server.stop();
@@ -872,9 +876,16 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         command: String,
         sender: WasmCommandSender,
     ) -> wasmtime::Result<()> {
-        let (server, native_sender) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let request = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let server = state.require_server().cloned()?;
+            if !crate::commands::can_dispatch_command(&server) {
+                // The guest transfers the handle even when the command cannot run.
+                if let WasmCommandSender::Player(player) = sender {
+                    state.drop(player)?;
+                }
+                return Ok(None);
+            }
             let native_sender = match sender {
                 WasmCommandSender::Console => CommandSender::Console,
                 WasmCommandSender::Player(player_res) => {
@@ -882,9 +893,11 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                     CommandSender::Player(player)
                 }
             };
-            Ok((server, native_sender))
+            Ok(Some((server, native_sender)))
         })?;
-
+        let Some((server, native_sender)) = request else {
+            return Ok(());
+        };
         run_blocking(accessor, move || {
             let dispatcher = server.command_dispatcher.load();
             dispatcher.handle_command(&native_sender.into_source(&server), &command);
@@ -893,6 +906,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostOpManager for PluginHostState {
     fn is_op(&mut self, _res: Resource<WitOpManager>, id: WitUuid) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
@@ -951,6 +965,7 @@ impl pumpkin::plugin::server::HostOpManager for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostOpManagerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn op_player(
         accessor: &Accessor<PluginHostState, Self>,
@@ -1023,6 +1038,7 @@ impl pumpkin::plugin::server::HostOpManagerWithStore<PluginHostState> for HasSel
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostBanManager for PluginHostState {
     fn is_player_banned(
         &mut self,
@@ -1221,6 +1237,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
     for HasSelf<PluginHostState>
 {
@@ -1350,6 +1367,7 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
     fn is_enabled(&mut self, _res: Resource<WitWhitelistManager>) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
@@ -1427,6 +1445,7 @@ impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::server::HostWhitelistManagerWithStore<PluginHostState>
     for HasSelf<PluginHostState>
 {

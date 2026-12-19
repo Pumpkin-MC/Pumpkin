@@ -287,6 +287,7 @@ impl PortalType {
     }
 }
 
+#[derive(Clone)]
 pub struct TeleportTransition {
     pub new_world: Arc<World>,
     pub position: Vector3<f64>,

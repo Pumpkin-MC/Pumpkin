@@ -1,6 +1,7 @@
 use crate::pumpkin::plugin::uuid::{Host, Uuid};
 use crate::state::PluginHostState;
 
+#[pumpkin_macros::owner_access]
 impl Host for PluginHostState {
     fn generate(&mut self) -> wasmtime::Result<Uuid> {
         let u = uuid::Uuid::new_v4();

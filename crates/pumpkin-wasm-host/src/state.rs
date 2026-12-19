@@ -104,6 +104,7 @@ pub enum ScoreboardProvider {
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn pumpkin_inventory::Inventory>),
+    Plugin(Arc<dyn pumpkin_inventory::Inventory>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
 }
@@ -128,6 +129,7 @@ pub struct PluginHostState {
     pub wasi_http_ctx: WasiHttpCtx,
     pub wasi_http_hooks: PluginHttpHooks,
     pub resource_table: ResourceTable,
+    resource_owners: std::collections::HashMap<u32, crate::ownership::ResourceOwner>,
     pub limits: wasmtime::StoreLimits,
     pub plugin: Option<Weak<WasmPlugin>>,
     pub server: Option<Arc<Server>>,
@@ -158,6 +160,7 @@ impl PluginHostState {
             wasi_http_ctx: WasiHttpCtx::new(),
             wasi_http_hooks: PluginHttpHooks::new(),
             resource_table,
+            resource_owners: std::collections::HashMap::new(),
             limits: wasmtime::StoreLimitsBuilder::new().build(),
             plugin: None,
             server: None,
@@ -169,15 +172,124 @@ impl PluginHostState {
         }
     }
 
+    pub(crate) fn active_region_context(&self) -> Option<pumpkin_scheduler::RegionContext> {
+        if !self.regional() {
+            return None;
+        }
+        self.plugin
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .and_then(|plugin| plugin.store.active_region_context())
+            .or_else(pumpkin_scheduler::RegionContext::current)
+    }
+
+    pub(crate) fn resource_owner<T: FromResource>(
+        &self,
+        resource: &Resource<T>,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        if !self
+            .server
+            .as_ref()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+        {
+            return Ok(None);
+        }
+        let item = self
+            .resource_table
+            .get(&Resource::<T::Internal>::new_borrow(resource.rep()))?;
+        Ok(self
+            .resource_owners
+            .get(&resource.rep())
+            .cloned()
+            .or_else(|| T::owner(item)))
+    }
+
+    pub(crate) fn owner_block_update(
+        &self,
+        world: &Resource<crate::pumpkin::plugin::world::World>,
+        pos: pumpkin_util::math::position::BlockPos,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        self.regional()
+            .then(|| {
+                self.get_unchecked(world)
+                    .map(|world| crate::ownership::ResourceOwner::block_update(world, pos))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn owner_at(
+        &self,
+        world: &Resource<crate::pumpkin::plugin::world::World>,
+        pos: pumpkin_util::math::position::BlockPos,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        self.regional()
+            .then(|| {
+                self.get_unchecked(world)
+                    .map(|world| crate::ownership::ResourceOwner::block(world, pos))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn owner_chunk(
+        &self,
+        world: &Resource<crate::pumpkin::plugin::world::World>,
+        x: i32,
+        z: i32,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        self.regional()
+            .then(|| {
+                self.get_unchecked(world).map(|world| {
+                    crate::ownership::ResourceOwner::chunk(
+                        world,
+                        pumpkin_util::math::vector2::Vector2::new(x, z),
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) fn owner_area(
+        &self,
+        world: &Resource<crate::pumpkin::plugin::world::World>,
+        min: pumpkin_util::math::position::BlockPos,
+        max: pumpkin_util::math::position::BlockPos,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        self.regional()
+            .then(|| {
+                self.get_unchecked(world)
+                    .map(|world| crate::ownership::ResourceOwner::area(world, min, max))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn regional(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+    }
+
+    pub(crate) fn get_unchecked<T: FromResource>(
+        &self,
+        res: &Resource<T>,
+    ) -> wasmtime::Result<&T::Internal> {
+        Ok(self.resource_table.get(&Resource::new_borrow(res.rep()))?)
+    }
+
     /// get a **borrowed** (or **owned**) [`Resource`]'s value from the resource table
     pub fn get<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<&T::Internal> {
-        Ok(self.resource_table.get(&Resource::new_borrow(res.rep()))?)
+        if let Some(owner) = self.resource_owner(res)? {
+            owner.validate()?;
+        }
+        self.get_unchecked(res)
     }
 
     pub fn get_mut<T: FromResource>(
         &mut self,
         res: &Resource<T>,
     ) -> wasmtime::Result<&mut T::Internal> {
+        if let Some(owner) = self.resource_owner(res)? {
+            owner.validate()?;
+        }
         Ok(self
             .resource_table
             .get_mut(&Resource::new_borrow(res.rep()))?)
@@ -185,22 +297,69 @@ impl PluginHostState {
 
     /// always returns an owned [`Resource`]
     pub fn add<T: FromResource>(&mut self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
-        Ok(Resource::new_own(self.resource_table.push(item)?.rep()))
+        let owner = if self
+            .server
+            .as_ref()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+        {
+            T::owner(&item)
+                .or_else(|| {
+                    T::INHERIT_OWNER
+                        .then(crate::ownership::current_owner)
+                        .flatten()
+                })
+                .or_else(|| {
+                    T::requires_owner(&item).then(crate::ownership::ResourceOwner::unresolved)
+                })
+        } else {
+            None
+        };
+        let rep = self.resource_table.push(item)?.rep();
+        self.resource_owners.remove(&rep);
+        if let Some(owner) = owner {
+            self.resource_owners.insert(rep, owner);
+        }
+        Ok(Resource::new_own(rep))
+    }
+
+    pub(crate) fn add_with_owner<T: FromResource>(
+        &mut self,
+        item: T::Internal,
+        owner: crate::ownership::ResourceOwner,
+    ) -> wasmtime::Result<Resource<T>> {
+        let resource = self.add(item)?;
+        if self.regional() {
+            self.resource_owners.insert(resource.rep(), owner);
+        }
+        Ok(resource)
     }
 
     /// take the value of an **owned** [`Resource`] from the resource table
+    pub fn take<T: FromResource>(&mut self, res: Resource<T>) -> wasmtime::Result<T::Internal> {
+        debug_assert!(res.owned());
+        if let Some(owner) = self.resource_owner(&res)? {
+            owner.validate()?;
+        }
+        self.take_unchecked(res)
+    }
+
     #[expect(
         clippy::needless_pass_by_value,
         reason = "Our 'cloning' then deletion of the handle wouldn't be sound if it still exists"
     )]
-    pub fn take<T: FromResource>(&mut self, res: Resource<T>) -> wasmtime::Result<T::Internal> {
+    pub(crate) fn take_unchecked<T: FromResource>(
+        &mut self,
+        res: Resource<T>,
+    ) -> wasmtime::Result<T::Internal> {
         debug_assert!(res.owned());
-        Ok(self.resource_table.delete(Resource::new_own(res.rep()))?)
+        let item = self.resource_table.delete(Resource::new_own(res.rep()))?;
+        self.resource_owners.remove(&res.rep());
+        Ok(item)
     }
 
     /// requires an **owned** [`Resource`]
     pub fn drop<T: FromResource>(&mut self, res: Resource<T>) -> wasmtime::Result<()> {
-        self.take(res)?;
+        self.take_unchecked(res)?;
         Ok(())
     }
 
@@ -210,6 +369,7 @@ impl PluginHostState {
 
     pub fn discard_to_be_removed<T: FromResource>(&mut self, res: &Resource<T>) {
         assert!(res.owned());
+        self.resource_owners.remove(&res.rep());
         let _ = self
             .resource_table
             .delete::<T::Internal>(Resource::new_own(res.rep()));
@@ -223,6 +383,13 @@ where
     Resource<Self>: Send + Sync + 'static,
 {
     type Internal: Send + Sync + 'static;
+    const INHERIT_OWNER: bool = false;
+    fn requires_owner(_item: &Self::Internal) -> bool {
+        false
+    }
+    fn owner(_item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+        None
+    }
 }
 
 pub struct PluginHttpHooks {

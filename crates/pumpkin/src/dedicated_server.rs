@@ -168,9 +168,11 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
-    let wasm_loader = Arc::new(WasmPluginLoader::new(
-        config.advanced.plugins.verify_signatures,
-    ));
+    let wasm_loader = Arc::new(if config.advanced.world.region_tick_scheduler {
+        WasmPluginLoader::new_for_regions(config.advanced.plugins.verify_signatures)
+    } else {
+        WasmPluginLoader::new(config.advanced.plugins.verify_signatures)
+    });
     let native_wit_loader = Arc::new(wasm_loader.native_wit_loader());
     let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![wasm_loader, native_wit_loader];
 

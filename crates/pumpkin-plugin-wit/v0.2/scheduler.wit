@@ -1,25 +1,49 @@
-/// Provides functionality to schedule tasks to be executed later on the server.
+/// Schedules callbacks for a later server tick or runs them with access to a region.
+///
+/// A delayed or repeating callback starts without access to any region. For
+/// example, to restore a block after a delay, schedule a callback and have it
+/// call `run-region-task` for the block's position. Check the block again in
+/// that callback, since another player may have changed it during the delay.
+///
+/// The `run-*` calls wait for the requested regions and keep them until the
+/// callback returns, including while it awaits a future. They do not add a
+/// tick delay.
 @since(version = 0.1.0)
 interface scheduler {
-    /// Schedules a task to be executed once after the specified number of ticks.
+    use %world.{%world, entity, block-pos};
+
+    /// Runs the callback in the region containing `pos`. Load the chunk before
+    /// making this call.
+    // ASYNC: Waits for the region and callback without keeping the plugin Store borrowed.
+    @since(version = 0.2.1)
+    run-region-task: async func(world-ref: borrow<%world>, pos: block-pos, handler-id: u32) -> result<_, string>;
+
+    /// Acquires all regions covering the horizontal rectangle from `min` to `max`.
+    /// The call fails if any part of the rectangle has no region, including a gap
+    /// between two loaded areas, or if a nested request would deadlock.
+    // ASYNC: Waits for all regions and the callback without keeping the plugin Store borrowed.
+    @since(version = 0.2.1)
+    run-area-task: async func(world-ref: borrow<%world>, min: block-pos, max: block-pos, handler-id: u32) -> result<_, string>;
+
+    /// Runs the callback in the entity's current region. If the entity is
+    /// removed or changes regions while the call waits, the host returns an
+    /// error without starting the callback.
+    // ASYNC: Waits for the entity's region and callback without keeping the plugin Store borrowed.
+    @since(version = 0.2.1)
+    run-entity-task: async func(entity-ref: borrow<entity>, handler-id: u32) -> result<_, string>;
+
+    /// Runs `handler-id` once after `delay-ticks` server ticks.
     ///
-    /// * `handler-id`: The unique ID of the handler to call when the task executes.
-    /// * `delay-ticks`: The number of game ticks to wait before execution (20 ticks = 1 second).
-    ///
-    /// Returns a unique task ID that can be used to cancel the task.
+    /// Pass the returned task ID to `cancel-task` to cancel a pending run.
     schedule-delayed-task: func(handler-id: u32, delay-ticks: u64) -> u32;
 
-    /// Schedules a task to be executed repeatedly.
+    /// Runs `handler-id` after `delay-ticks` and every `period-ticks` thereafter.
     ///
-    /// * `handler-id`: The unique ID of the handler to call when the task executes.
-    /// * `delay-ticks`: The number of game ticks to wait before the first execution.
-    /// * `period-ticks`: The number of game ticks between subsequent executions.
-    ///
-    /// Returns a unique task ID that can be used to cancel the task.
+    /// The next run can start while the previous callback is waiting. Pass
+    /// the returned task ID to `cancel-task` to stop future runs.
     schedule-repeating-task: func(handler-id: u32, delay-ticks: u64, period-ticks: u64) -> u32;
 
-    /// Cancels a scheduled task if it hasn't finished yet.
-    ///
-    /// * `task-id`: The ID of the task to cancel.
+    /// Cancels queued runs of `task-id`. The server takes all due tasks off the
+    /// queue together. A callback in that batch can still run after cancellation.
     cancel-task: func(task-id: u32);
 }

@@ -203,6 +203,39 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
 }
 
 #[test]
+fn saving_during_relighting_preserves_an_empty_spawn_pass() {
+    use crate::chunk::ChunkData;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mut proto = ProtoChunk::new(0, 0, &generator);
+    // A relight starts at Features even when the chunk has already spawned its mobs.
+    proto.stage = StagedChunkEnum::Features;
+    proto.entities_generated = true;
+    let mut chunk = Chunk::Proto(Box::new(proto));
+    chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(data) = chunk else {
+        unreachable!()
+    };
+    for bytes in [
+        data.internal_to_bytes(),
+        data.internal_to_pump_bytes().unwrap(),
+    ] {
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
+        let resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+        assert_eq!(resumed.stage, StagedChunkEnum::Features);
+        assert!(resumed.entities_generated);
+    }
+}
+
+#[test]
 fn block_entities_survive_chunk_data_resume() {
     use crate::chunk_system::chunk_state::Chunk;
     use pumpkin_config::lighting::LightingEngineConfig;

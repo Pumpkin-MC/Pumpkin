@@ -42,6 +42,10 @@ impl Default for CatSpawner {
 }
 
 impl CatSpawner {
+    pub(super) fn is_due(&self) -> bool {
+        self.next_tick.load(Relaxed) <= 1
+    }
+
     pub fn tick(&self, world: &Arc<World>) {
         if self.next_tick.fetch_sub(1, Relaxed) - 1 > 0 {
             return;

@@ -56,8 +56,48 @@ pub struct VillageSiege {
     siege: Mutex<Siege>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SiegeTick {
+    Roll,
+    Wave,
+}
+
 impl VillageSiege {
+    fn is_roll_time(world: &World) -> bool {
+        !world.dimension.has_fixed_time
+            && world
+                .get_time_of_day()
+                .rem_euclid(i64::from(DayTimeline::PERIOD_TICKS))
+                == i64::from(DayTimeline::ROLL_VILLAGE_SIEGE_TIME_MARKER)
+    }
+
+    /// Reset a finished siege at daylight even when no zombies are due.
+    /// Only a new roll or an active wave needs access to village chunks.
+    pub(super) fn prepare_tick(&self, world: &World, spawn_enemies: bool) -> Option<SiegeTick> {
+        let mut siege = self
+            .siege
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tick = if Self::is_roll_time(world) {
+            Some(SiegeTick::Roll)
+        } else {
+            (siege.state == SiegeState::SiegeTonight).then_some(SiegeTick::Wave)
+        };
+        if (tick.is_some() || siege.is_set_up) && (!spawn_enemies || world.is_bright_outside()) {
+            siege.state = SiegeState::SiegeDone;
+            siege.is_set_up = false;
+            return None;
+        }
+        tick
+    }
+
     pub fn tick(&self, world: &Arc<World>, spawn_enemies: bool) {
+        if let Some(tick) = self.prepare_tick(world, spawn_enemies) {
+            self.run_tick(world, spawn_enemies, tick);
+        }
+    }
+
+    pub(super) fn run_tick(&self, world: &Arc<World>, spawn_enemies: bool, tick: SiegeTick) {
         let spawn_pos = {
             let mut siege = self
                 .siege
@@ -68,12 +108,8 @@ impl VillageSiege {
                 siege.is_set_up = false;
                 return;
             }
-            if !world.dimension.has_fixed_time
-                && world
-                    .get_time_of_day()
-                    .rem_euclid(i64::from(DayTimeline::PERIOD_TICKS))
-                    == i64::from(DayTimeline::ROLL_VILLAGE_SIEGE_TIME_MARKER)
-            {
+            // A delayed tick may resume after the clock has passed the roll marker.
+            if tick == SiegeTick::Roll {
                 siege.state = if rand::random_range(0..SIEGE_CHANCE) == 0 {
                     SiegeState::SiegeTonight
                 } else {
@@ -181,4 +217,88 @@ fn find_random_spawn_pos(world: &Arc<World>, pos: BlockPos) -> Option<Vector3<f6
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SiegeState;
+    use crate::entity::ai::test_support;
+    use crate::world::TickingChunks;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::Difficulty;
+
+    fn set_up_wave(world: &crate::world::World, next_spawn_time: i32) {
+        let mut wave = world.village_siege.siege.lock().unwrap();
+        wave.state = SiegeState::SiegeTonight;
+        wave.is_set_up = true;
+        wave.next_spawn_time = next_spawn_time;
+        wave.zombies_to_spawn = 0;
+    }
+
+    #[tokio::test]
+    async fn a_completed_siege_resets_before_the_next_wave()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let siege = &world.village_siege;
+        for (time, spawn_monsters) in [(6000, true), (16500, false)] {
+            world.set_time_of_day(16500);
+            // The last zombie has spawned and the next tick ends the wave.
+            set_up_wave(&world, 0);
+            siege.tick(&world, true);
+            assert!(siege.siege.lock().unwrap().state == SiegeState::SiegeDone);
+            world.set_time_of_day(time);
+            world.level_info.rcu(|info| {
+                let mut info = (**info).clone();
+                info.difficulty = Difficulty::Normal;
+                info.game_rules.spawn_mobs = true;
+                info.game_rules.spawn_monsters = spawn_monsters;
+                info
+            });
+            world
+                .tick_weather_and_spawning(TickingChunks::default(), 0)
+                .await?;
+            assert!(!siege.siege.lock().unwrap().is_set_up);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_late_chunk_advances_inhabited_time_without_ticking_the_siege_twice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(8, 8);
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        world.level.loaded_chunks.insert(pos, chunk.clone());
+        world.level.maintain_regions_for([pos]).await?;
+        world.set_time_of_day(16500);
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.difficulty = Difficulty::Normal;
+            info.game_rules.spawn_mobs = true;
+            info.game_rules.spawn_monsters = true;
+            info
+        });
+        let siege = &world.village_siege;
+        set_up_wave(&world, 2);
+        world
+            .tick_weather_and_spawning(TickingChunks::default(), 0)
+            .await?;
+        assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
+        world
+            .tick_late_chunks(std::iter::once(pos).collect(), 0, false, &mut Vec::new())
+            .await?;
+        assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
+        assert_eq!(chunk.inhabited_time.load(Relaxed), 1);
+        server.shutdown().await;
+        Ok(())
+    }
 }
