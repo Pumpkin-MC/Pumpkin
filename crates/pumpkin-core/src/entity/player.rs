@@ -1721,10 +1721,14 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        let cylindrical = {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sender.reset();
-        }
+            self.watched_section.load()
+        };
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
         // Given enough time, all of these chunks will be in memory.

@@ -7,6 +7,7 @@ use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
+use futures::{StreamExt, stream};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
@@ -325,7 +326,47 @@ impl JavaClient {
         self.player.store(Arc::new(Some(player)));
     }
 
+    async fn read_player_packet(
+        &self,
+        reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
+        server: &Server,
+    ) -> Option<RawPacket> {
+        let packet = self.get_packet_with_reader(reader).await?;
+        self.last_packet_time.store(Instant::now());
+
+        if !self.packet_limiter.check_packet() {
+            warn!(
+                "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
+                self.id,
+                self.gameprofile.name,
+                self.packet_limiter.max_rate()
+            );
+            self.kick(TextComponent::text(
+                server
+                    .advanced_config
+                    .networking
+                    .java
+                    .packet_limiter
+                    .kick_message
+                    .clone(),
+            ))
+            .await;
+            return None;
+        }
+        Some(packet)
+    }
+
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        self.progress_with_spawn(player, server, std::future::ready(()))
+            .await;
+    }
+
+    pub(crate) async fn progress_with_spawn(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        spawn: impl Future<Output = ()>,
+    ) {
         let Some(mut network_reader) = self
             .network_reader
             .lock()
@@ -341,13 +382,31 @@ impl JavaClient {
         let timeout_duration =
             std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
 
-        // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
-        keep_alive_interval.tick().await;
+        // Keep a partial frame alive across spawn completion and keep-alive ticks.
+        let packets = stream::unfold(&mut network_reader, |reader| async move {
+            self.read_player_packet(reader, server)
+                .await
+                .map(|packet| (packet, reader))
+        });
+        tokio::pin!(packets, spawn);
+        let mut joining = true;
+        let mut buffered = Vec::new();
+        let mut buffered_bytes = 0;
 
         loop {
             tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
+                () = &mut spawn, if joining => {
+                    if self.is_closed() {
+                        return;
+                    }
+                    joining = false;
+                    self.last_packet_time.store(Instant::now());
+                    for packet in std::mem::take(&mut buffered) {
+                        player.inbound_packets.push(packet);
+                    }
+                    keep_alive_interval.reset();
+                }
+                _ = keep_alive_interval.tick(), if !joining => {
                     // Check if the client has timed out on keep-alive responses or no packet activity
                     let has_timed_out = {
                         let pending = self
@@ -392,35 +451,28 @@ impl JavaClient {
                 }
 
                 // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
+                packet_opt = packets.next() => {
                     let Some(packet) = packet_opt else {
                         break;
                     };
-                    self.last_packet_time.store(Instant::now());
-
-                    if !self.packet_limiter.check_packet() {
-                        warn!(
-                            "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
-                            self.id,
-                            self.gameprofile.name,
-                            self.packet_limiter.max_rate()
-                        );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
-                        break;
+                    if joining {
+                        buffered_bytes += size_of::<RawPacket>() + packet.payload.len();
+                        if buffered_bytes > pumpkin_protocol::MAX_PACKET_DATA_SIZE {
+                            warn!("Client {} exceeded the join packet buffer", self.id);
+                            break;
+                        }
+                        buffered.push(packet);
+                    } else {
+                        player.inbound_packets.push(packet);
                     }
-
-                    player.inbound_packets.push(packet);
                 }
             }
+        }
+
+        if joining {
+            // Only spawn knows where it is safe to stop, particularly during plugin teleports.
+            self.close();
+            spawn.await;
         }
     }
 

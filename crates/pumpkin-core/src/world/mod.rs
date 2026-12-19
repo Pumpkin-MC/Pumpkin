@@ -5013,9 +5013,29 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
-        chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
+        if client.is_closed() {
             return;
+        }
+        chunker::update_position(player);
+        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+        let send = self.send_center_chunk(player);
+        tokio::pin!(send);
+        tokio::select! {
+            biased;
+            () = client.await_close_interrupt() => {
+                // A ChunkSend handler may already have moved the player out of this world.
+                if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                    || !self.players.load().iter().any(|p| Arc::ptr_eq(p, player))
+                {
+                    send.await;
+                }
+                return;
+            }
+            sent = &mut send => {
+                if !sent || client.is_closed() {
+                    return;
+                }
+            }
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);

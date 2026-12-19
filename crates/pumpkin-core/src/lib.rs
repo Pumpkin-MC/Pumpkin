@@ -250,14 +250,8 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 Some(config),
             ) {
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.set_player(player.clone());
-                }
-                world
-                    .spawn_java_player(&server.basic_config, &player, &server)
-                    .await;
-
-                if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.progress_player_packets(&player, &server).await;
+                    let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
+                    client.progress_with_spawn(&player, &server, spawn).await;
 
                     // Close when done
                     client.close();
