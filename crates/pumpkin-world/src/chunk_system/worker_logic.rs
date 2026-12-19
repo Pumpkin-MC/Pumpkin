@@ -73,7 +73,11 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
         .heightmap
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if stored.same_columns(&rebuilt, chunk.section.min_y) {
+    if stored.same_columns(
+        &rebuilt,
+        chunk.section.min_y,
+        (chunk.section.count * 16) as u32,
+    ) {
         return;
     }
     *stored = rebuilt;

@@ -474,7 +474,7 @@ impl ChunkHeightmaps {
     }
 
     #[must_use]
-    pub fn same_columns(&self, other: &Self, min_y: i32) -> bool {
+    pub fn same_columns(&self, other: &Self, min_y: i32, dimension_height: u32) -> bool {
         for heightmap in [
             ChunkHeightmapType::WorldSurface,
             ChunkHeightmapType::MotionBlocking,
@@ -482,7 +482,9 @@ impl ChunkHeightmaps {
         ] {
             for x in 0..16i32 {
                 for z in 0..16i32 {
-                    if self.get(heightmap, x, z, min_y) != other.get(heightmap, x, z, min_y) {
+                    if self.get_with_height(heightmap, x, z, min_y, dimension_height)
+                        != other.get_with_height(heightmap, x, z, min_y, dimension_height)
+                    {
                         return false;
                     }
                 }
@@ -856,13 +858,21 @@ impl ChunkSections {
 
     #[must_use]
     pub fn get_noise_biome_quart(&self, x: i32, y: i32, z: i32) -> Option<u8> {
-        let min_biome_y = self.min_y.div_euclid(4);
-        let relative_y = y.saturating_sub(min_biome_y);
-        if relative_y < 0 {
+        let section_count = self
+            .biome_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        if section_count == 0 {
             return None;
         }
+
+        let min_quart_y = self.min_y.div_euclid(4);
+        let max_quart_y = (self.min_y + section_count as i32 * 16 - 1).div_euclid(4);
+        let y = y.clamp(min_quart_y, max_quart_y);
+        let relative_y = y - min_quart_y;
         self.get_noise_biome(
-            relative_y.div_euclid(4) as usize,
+            (relative_y.div_euclid(4)) as usize,
             x.rem_euclid(4) as usize,
             relative_y.rem_euclid(4) as usize,
             z.rem_euclid(4) as usize,

@@ -409,7 +409,11 @@ impl ProtoChunk {
         if saved_stage >= StagedChunkEnum::Carvers {
             proto_chunk.recompute_heightmaps_from_blocks();
         } else {
-            proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+            proto_chunk.copy_heightmaps_from(
+                &chunk_data.heightmap,
+                chunk_data.section.min_y,
+                (chunk_data.section.count * 16) as u32,
+            );
         }
         proto_chunk.stage = saved_stage;
         proto_chunk.spawning_completed =
@@ -461,11 +465,37 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let y_offset = section_data.min_y - i32::from(self.bottom_y());
+        let active_bottom_y = i32::from(self.bottom_y());
+        let source_bottom_y = section_data.min_y;
+        let source_quart_bottom = source_bottom_y.div_euclid(4);
+        let active_quart_bottom = active_bottom_y.div_euclid(4);
+        let active_biome_height = (height + 3).div_euclid(4);
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
-            let section_base_y = section_idx as i32 * 16;
+            let source_section_base_y = source_bottom_y + section_idx as i32 * 16;
+            let destination_section_base_y = source_section_base_y - active_bottom_y;
 
-            if section_base_y >= height {
+            if destination_section_base_y >= height || destination_section_base_y + 16 <= 0 {
+                if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
+                    for x in 0..4 {
+                        for y in 0..4 {
+                            let source_quart_y =
+                                source_quart_bottom + section_idx as i32 * 4 + y as i32;
+                            let destination_quart_y = source_quart_y - active_quart_bottom;
+                            if !(0..active_biome_height).contains(&destination_quart_y) {
+                                continue;
+                            }
+                            for z in 0..4 {
+                                let biome_id = biome_palette.get(x, y, z);
+                                let index = self.local_biome_pos_to_biome_index(
+                                    x as i32,
+                                    destination_quart_y,
+                                    z as i32,
+                                );
+                                self.flat_biome_map[index] = biome_id;
+                            }
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -477,7 +507,7 @@ impl ProtoChunk {
                 let emits = block_palette.max_luminance() > 0;
                 for x in 0..16 {
                     for y in 0..16 {
-                        let local_y = section_base_y + y as i32 + y_offset;
+                        let local_y = destination_section_base_y + y as i32;
                         if !(0..height).contains(&local_y) {
                             continue;
                         }
@@ -502,12 +532,17 @@ impl ProtoChunk {
             if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
                 for x in 0..4 {
                     for y in 0..4 {
+                        let source_quart_y =
+                            source_quart_bottom + section_idx as i32 * 4 + y as i32;
+                        let destination_quart_y = source_quart_y - active_quart_bottom;
+                        if !(0..active_biome_height).contains(&destination_quart_y) {
+                            continue;
+                        }
                         for z in 0..4 {
                             let biome_id = biome_palette.get(x, y, z);
-                            let biome_y_idx = (section_idx * 4) + y;
                             let index = self.local_biome_pos_to_biome_index(
                                 x as i32,
-                                biome_y_idx as i32,
+                                destination_quart_y,
                                 z as i32,
                             );
                             self.flat_biome_map[index] = biome_id;
@@ -519,7 +554,12 @@ impl ProtoChunk {
     }
 
     /// Copies the stored heightmaps into the flat maps.
-    fn copy_heightmaps_from(&mut self, heightmaps: &std::sync::Mutex<ChunkHeightmaps>, min_y: i32) {
+    fn copy_heightmaps_from(
+        &mut self,
+        heightmaps: &std::sync::Mutex<ChunkHeightmaps>,
+        min_y: i32,
+        saved_height: u32,
+    ) {
         let heightmap_data = heightmaps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -530,13 +570,28 @@ impl ProtoChunk {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
 
-                self.flat_motion_blocking_height_map[index] =
-                    heightmap_data.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) as i16;
+                self.flat_motion_blocking_height_map[index] = heightmap_data.get_with_height(
+                    ChunkHeightmapType::MotionBlocking,
+                    x,
+                    z,
+                    min_y,
+                    saved_height,
+                ) as i16;
                 self.flat_motion_blocking_no_leaves_height_map[index] =
-                    heightmap_data.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y)
-                        as i16;
-                let surface_height =
-                    heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, min_y) as i16;
+                    heightmap_data.get_with_height(
+                        ChunkHeightmapType::MotionBlockingNoLeaves,
+                        x,
+                        z,
+                        min_y,
+                        saved_height,
+                    ) as i16;
+                let surface_height = heightmap_data.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    saved_height,
+                ) as i16;
                 self.flat_surface_height_map[index] = surface_height;
                 self.flat_surface_wg_height_map[index] = surface_height;
 
@@ -751,7 +806,7 @@ impl ProtoChunk {
                 } else {
                     (prev_surface as i32).min(top_y)
                 };
-                self.scan_heightmap_column(index, lx, lz, bottom_y, col_top_y);
+                self.scan_heightmap_column(index, lx, lz, chunk_bottom_y, bottom_y, col_top_y);
             }
         }
     }
@@ -765,7 +820,7 @@ impl ProtoChunk {
         for lx in 0..16 {
             for lz in 0..16 {
                 let index = Self::local_position_to_height_map_index(lx, lz);
-                self.scan_heightmap_column(index, lx, lz, bottom_y, top_y);
+                self.scan_heightmap_column(index, lx, lz, bottom_y, bottom_y, top_y);
             }
         }
         self.snapshot_wg_heightmaps();
@@ -773,7 +828,15 @@ impl ProtoChunk {
 
     /// Sets the four heightmaps of one column from its highest matching block at or below
     /// `top_y`, or to below the world when there is none.
-    fn scan_heightmap_column(&mut self, index: usize, lx: i32, lz: i32, bottom_y: i32, top_y: i32) {
+    fn scan_heightmap_column(
+        &mut self,
+        index: usize,
+        lx: i32,
+        lz: i32,
+        storage_bottom_y: i32,
+        bottom_y: i32,
+        top_y: i32,
+    ) {
         let default_y = (self.bottom_y() as i32 - 1) as i16;
         let mut surface_found = false;
         let mut ocean_floor_found = false;
@@ -786,7 +849,7 @@ impl ProtoChunk {
         self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
 
         for y in (bottom_y..=top_y).rev() {
-            let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
+            let block_index = Self::local_pos_to_block_index(lx, y - storage_bottom_y, lz);
             let Some(&state_id) = self.flat_block_map.get(block_index) else {
                 continue;
             };
