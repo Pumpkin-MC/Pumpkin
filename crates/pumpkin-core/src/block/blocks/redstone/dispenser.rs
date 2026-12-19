@@ -124,6 +124,40 @@ fn triangle<R: Rng>(rng: &mut R, min: f64, max: f64) -> f64 {
     (rng.random::<f64>() - rng.random::<f64>()).mul_add(max, min)
 }
 
+/// Vanilla `DropItemDispenseBehavior.spawnItem`: place an item with a triangular random
+/// velocity in `direction`. Dispensers use accuracy 6, the vault uses 2 and no pickup delay.
+pub(crate) fn spawn_dispensed_item(
+    world: &Arc<World>,
+    stack: ItemStack,
+    accuracy: i32,
+    direction: Vector3<f64>,
+    mut position: Vector3<f64>,
+    pickup_delay: u8,
+) {
+    if direction.y == 0.0 {
+        position.y -= 0.15625;
+    } else {
+        position.y -= 0.125;
+    }
+
+    let mut rng = rng();
+    let spread = 0.017_227_5 * f64::from(accuracy);
+    let pow = rng.random::<f64>().mul_add(0.1, 0.2);
+    let velocity = Vector3::new(
+        triangle(&mut rng, direction.x * pow, spread),
+        triangle(&mut rng, 0.2, spread),
+        triangle(&mut rng, direction.z * pow, spread),
+    );
+
+    let entity = Entity::new(world.clone(), position, &EntityType::ITEM);
+    world.spawn_entity(Arc::new(ItemEntity::new_with_velocity(
+        entity,
+        stack,
+        velocity,
+        pickup_delay,
+    )));
+}
+
 const fn to_normal(facing: Facing) -> Vector3<f64> {
     match facing {
         Facing::North => Vector3::new(0., 0., -1.),
@@ -1504,24 +1538,8 @@ impl DispenserBlock {
 
     fn eject_item(ctx: &DispenseContext<'_>, stack: ItemStack) {
         let facing = to_normal(ctx.facing);
-        let mut position = ctx.position.to_centered_f64().add(&(facing * 0.7));
-
-        position.y -= match ctx.facing {
-            Facing::Up | Facing::Down => 0.125,
-            _ => 0.15625,
-        };
-
-        let entity = Entity::new(ctx.world.clone(), position, &EntityType::ITEM);
-        let rd = rng().random::<f64>().mul_add(0.1, 0.2);
-
-        let velocity = Vector3::new(
-            triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
-            triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
-            triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
-        );
-
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
-        ctx.world.spawn_entity(item_entity);
+        let position = ctx.position.to_centered_f64().add(&(facing * 0.7));
+        spawn_dispensed_item(ctx.world, stack, 6, facing, position, 40);
     }
 }
 
