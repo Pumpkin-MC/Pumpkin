@@ -897,4 +897,23 @@ mod view_tests {
         assert_eq!(events.load(Ordering::Relaxed), 2);
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extra_packets_count_towards_the_limit_per_tick() -> TestResult<()> {
+        let (_directory, server, _world, player, _peer) = java_player_with_peer().await?;
+        let slot_packet = || (SSetHeldItem::to_id(CURRENT_MC_VERSION), vec![0, 1].into());
+        listen(&server, move |event: &mut PacketReceivedEvent| {
+            event.extra_packets.push(slot_packet());
+        });
+        for _ in 0..64 {
+            let (id, payload) = slot_packet();
+            player.inbound_packets.push(RawPacket { id, payload });
+        }
+
+        player.process_inbound_packets();
+        assert_eq!(player.inbound_packets.len(), 32);
+        player.process_inbound_packets();
+        assert!(player.inbound_packets.is_empty());
+        Ok(())
+    }
 }

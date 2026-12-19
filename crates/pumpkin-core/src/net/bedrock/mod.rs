@@ -1689,24 +1689,21 @@ impl BedrockClient {
         (packet, event.extra_packets)
     }
 
-    /// Handles `SRequestNetworkSettings`. `false` ends the login.
-    async fn negotiate_network_settings(&self, packet: &RawPacket, server: &Server) -> bool {
-        match SRequestNetworkSettings::read(&mut Cursor::new(&packet.payload)) {
-            Ok(packet) => self.handle_request_network_settings(packet, server).await,
-            Err(err) => {
-                error!("Failed to read SRequestNetworkSettings: {err}");
-                true
-            }
-        }
-    }
-
     pub async fn handle_login_sequence(
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> PacketHandlerResult {
         while let Some(packet) = self.get_packet().await {
             if packet.id == SRequestNetworkSettings::PACKET_ID {
-                if !self.negotiate_network_settings(&packet, server).await {
+                let payload = &mut Cursor::new(&packet.payload);
+                let packet = match SRequestNetworkSettings::read(payload) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        error!("Failed to read SRequestNetworkSettings: {err}");
+                        continue;
+                    }
+                };
+                if !self.handle_request_network_settings(packet, server).await {
                     return PacketHandlerResult::Stop;
                 }
                 continue;
@@ -1728,14 +1725,14 @@ impl BedrockClient {
             }
 
             let (packet, extras) = self.translate_incoming_login(server, packet).await;
+            // Without `SRequestNetworkSettings`: protocol and compression are the client's own, and
+            // negotiated before the first event.
             for packet in packets_to_handle(packet, extras) {
+                if self.is_closed() {
+                    return PacketHandlerResult::Stop;
+                }
                 let payload = &mut Cursor::new(&packet.payload);
                 match packet.id {
-                    SRequestNetworkSettings::PACKET_ID => {
-                        if !self.negotiate_network_settings(&packet, server).await {
-                            return PacketHandlerResult::Stop;
-                        }
-                    }
                     SDisconnect::PACKET_ID => {
                         self.close().await;
                         return PacketHandlerResult::Stop;
@@ -2032,9 +2029,7 @@ mod tests {
         plugin::{BoxFuture, EventPriority, EventRwHandler},
     };
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_protocol::bedrock::client::{
-        biome_definition_list::CBiomeDefinitionList, network_settings::CNetworkSettings,
-    };
+    use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
 
     /// Replaces every packet with `packets`.
     struct Replace(Vec<(i32, Bytes)>);
@@ -2052,10 +2047,10 @@ mod tests {
         }
     }
 
-    /// Extra packets can do everything the client's own can before play.
+    /// Extra packets are in the server's format, so they must not change the client's.
     #[tokio::test]
-    async fn extra_login_packets_negotiate_and_disconnect() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn extra_login_packets_disconnect_but_do_not_negotiate()
+    -> Result<(), Box<dyn std::error::Error>> {
         const OLDER_PROTOCOL: u32 = CURRENT_BEDROCK_MC_PROTOCOL - 1;
         let folder = tempfile::tempdir()?;
         let basic = BasicConfiguration {
@@ -2121,14 +2116,9 @@ mod tests {
         assert!(client.is_closed());
         assert_eq!(
             client.protocol_version.load(Ordering::Relaxed),
-            CURRENT_BEDROCK_MC_PROTOCOL
+            OLDER_PROTOCOL
         );
-        let sent: Vec<_> = sent
-            .iter()
-            .filter_map(split_raw_packet)
-            .map(|(id, _)| i32::from(id))
-            .collect();
-        assert_eq!(sent, [CNetworkSettings::PACKET_ID]);
+        assert!(sent.is_empty());
 
         for world in server.worlds.load().iter() {
             world.level.shutdown().await;

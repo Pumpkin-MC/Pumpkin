@@ -3655,15 +3655,18 @@ impl Player {
                 break;
             }
 
+            let mut handled = 0;
             let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
             for packet in packets_to_handle(packet, extras) {
                 if self.client.closed() {
                     break;
                 }
                 self.handle_play_packet(&player_arc, &server_arc, &packet);
+                handled += 1;
             }
 
-            count += 1;
+            // Extra packets are work like the client's own, and a cancelled one had its event
+            count += handled.max(1);
             if count >= MAX_PACKETS_PER_TICK {
                 break;
             }

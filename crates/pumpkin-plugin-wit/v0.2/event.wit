@@ -492,6 +492,7 @@ interface event {
         packet-id: s32,
         raw-payload: list<u8>,
         /// As for packet-received-event, but dropped once a packet ends the login.
+        /// Network settings requests are ignored, as the client negotiated its own before.
         extra-packets: list<raw-packet>,
         cancelled: bool
     }
