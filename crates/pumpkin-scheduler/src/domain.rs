@@ -31,7 +31,7 @@ domain_id!(ExternalDomainId);
 ///
 /// The caller selects a scheduler and submits a request for its domain. A matching
 /// domain lets the scheduler accept the request. Access to live region state
-/// still requires the current region route and its owner.
+/// still requires the current [`RegionRoute`](crate::RegionRoute) and its owner.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ExecutionDomain {
     /// Server-wide work, such as a change to a shared registry.

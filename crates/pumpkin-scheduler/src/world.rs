@@ -17,6 +17,9 @@ use crate::{
 /// Create one scheduler per world and use [`domain`](Self::domain) when building
 /// a [`TaskRequest`]. Each scheduler polls one task at a time. If a task suspends,
 /// another can change world settings before it resumes.
+///
+/// The queue does not reserve gameplay regions. Use the relevant
+/// [`RegionOwner`](crate::RegionOwner) when a task needs live region state.
 #[derive(Clone)]
 pub struct WorldScheduler {
     inner: GlobalScheduler,
