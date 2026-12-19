@@ -5216,7 +5216,7 @@ impl World {
 
         // The player is now in the server-wide list, so later rule changes reach
         // them. Catch up on any change that happened while they were joining.
-        Server::sync_immediate_respawn(&self.level_info, player, Some(immediate_respawn));
+        Server::sync_immediate_respawn(&player.world().level_info, player, Some(immediate_respawn));
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
@@ -5305,8 +5305,8 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
-        self.announce_player_join(player, server).await;
         player.mark_save_ready();
+        self.announce_player_join(player, server).await;
         true
     }
 

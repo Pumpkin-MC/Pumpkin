@@ -6214,7 +6214,6 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
-                player.set_health(20.0);
                 if matches!(
                     new_world.send_center_chunk(&player).await,
                     crate::world::CenterChunkSend::Failed
