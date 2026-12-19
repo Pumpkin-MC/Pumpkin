@@ -1,3 +1,14 @@
+//! Workers load, generate, and save chunks for the [generation scheduler](super::schedule).
+//!
+//! A disk read can return a complete chunk, a partially generated chunk, or
+//! no chunk at all. The reader captures the level's generator when it handles
+//! the result. If generation still has work to do, the scheduler keeps that
+//! snapshot with the proto chunk so later stages use the same configuration.
+//!
+//! Saving is asynchronous. A player can return to an area while its chunks
+//! are still being written, so readers wait for pending writes at the same
+//! positions before asking the storage backend for the chunks.
+
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::generation_cache::Cache;
 use super::{ChunkPos, IOLock};
@@ -6,6 +17,7 @@ use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
+use crate::coordination::GeneratorSnapshot;
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -15,8 +27,16 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
+/// The result of a disk read or a generation stage.
+///
+/// A read supplies one chunk and its generator. A generation task returns
+/// all the chunks it could modify, including neighbors. A failure identifies
+/// the position and stage so the scheduler can rebuild the pending work.
 pub enum RecvChunk {
-    IO(Chunk),
+    IO {
+        chunk: Chunk,
+        generator: Arc<GeneratorSnapshot>,
+    },
     MissingCustomBiome(Box<str>),
     Generation(Cache),
     NoiseFailed(
@@ -65,8 +85,8 @@ fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfi
     !has_complex_light
 }
 
-fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChunk {
-    ProtoChunk::from_chunk_data(chunk, &level.world_gen.load())
+fn load_proto_chunk(chunk: &crate::chunk::ChunkData, generator: &GeneratorSnapshot) -> ProtoChunk {
+    ProtoChunk::from_chunk_data(chunk, &generator.generator)
 }
 
 /// Rebuilds the stored heightmaps from the blocks. Older builds saved them transposed,
@@ -88,7 +108,11 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
     crate::lighting::SkyLightHeightMigration::discard_persisted(chunk);
 }
 
-fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
+fn process_loaded_chunk(
+    chunk: Arc<crate::chunk::ChunkData>,
+    level: &Level,
+    generator: &GeneratorSnapshot,
+) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
         let needs_relight = needs_relighting(&chunk, level.lighting_config);
@@ -99,7 +123,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
 
             // Heightmaps come back rebuilt from the blocks, so the relight starts from the
             // real column tops.
-            let mut proto = load_proto_chunk(&chunk, level);
+            let mut proto = load_proto_chunk(&chunk, generator);
 
             // Dark, like a freshly generated chunk: the light pass fills the sky above each
             // column top, and anything it does not reach must stay unlit.
@@ -117,7 +141,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
             Chunk::Level(chunk)
         }
     } else {
-        let proto = load_proto_chunk(&chunk, level);
+        let proto = load_proto_chunk(&chunk, generator);
         Chunk::Proto(Box::new(proto))
     }
 }
@@ -130,7 +154,6 @@ pub async fn io_read_work(
 ) {
     debug!("io read thread start");
 
-    // Cleaner loop and async recv
     loop {
         let batch = {
             let mut lock_rx = recv.lock().await;
@@ -140,7 +163,6 @@ pub async fn io_read_work(
             break;
         };
         for pos in &batch {
-            // Lock handling
             loop {
                 let notified = lock.1.notified();
                 if !lock
@@ -172,63 +194,47 @@ pub async fn io_read_work(
                 break;
             };
 
-            match data {
+            let result = match data {
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
-                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
+                    let generator = level.world_gen_snapshot();
+                    let snapshot = generator.clone();
+                    let result =
+                        run_cpu(move || process_loaded_chunk(chunk, &level, &snapshot)).await;
                     let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
+                        Ok(chunk) => RecvChunk::IO { chunk, generator },
                         Err(err) => RecvChunk::GenerationFailure {
                             pos,
                             stage: StagedChunkEnum::Empty,
                             error: err.to_string(),
                         },
                     };
-                    if send.send((pos, received)).is_err() {
-                        break;
-                    }
+                    (pos, received)
                 }
                 LoadedData::Error((
                     pos,
                     ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
-                )) => {
-                    if send
-                        .send((pos, RecvChunk::MissingCustomBiome(name)))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::UnsupportedVersion {
-                                pos,
-                                error: err.to_string(),
-                            },
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+                )) => (pos, RecvChunk::MissingCustomBiome(name)),
+                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => (
+                    pos,
+                    RecvChunk::UnsupportedVersion {
+                        pos,
+                        error: err.to_string(),
+                    },
+                ),
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
+                    let generator = level.world_gen_snapshot();
+                    let chunk = Chunk::Proto(Box::new(ProtoChunk::new(
+                        pos.x,
+                        pos.y,
+                        &generator.generator,
+                    )));
+                    (pos, RecvChunk::IO { chunk, generator })
                 }
+            };
+            if send.send(result).is_err() {
+                break;
             }
         }
         let _ = fetch_task.await;
@@ -296,7 +302,7 @@ pub async fn io_write_work(
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
                         temp.upgrade_to_level_chunk(
-                            level_for_upgrade.world_gen.load().dimension(),
+                            level_for_upgrade.world_gen().dimension(),
                             &level_for_upgrade.lighting_config,
                         );
                         let Chunk::Level(chunk) = temp else { panic!() };
@@ -330,11 +336,17 @@ pub async fn io_write_work(
     }
 }
 
+/// Advances one stage using the center chunk's generator snapshot.
+///
+/// The caller must supply the entire area the stage can write. On success
+/// the result returns that area to the scheduler. A panic during generation
+/// produces [`RecvChunk::GenerationFailure`] so the scheduler can retry.
 pub fn run_generation(
     pos: ChunkPos,
     mut cache: Cache,
     stage: StagedChunkEnum,
     level: &Level,
+    generator: &GeneratorSnapshot,
 ) -> RecvChunk {
     let portal = level.world_portal.load_full();
     let Some(portal_ref) = portal.as_deref() else {
@@ -345,13 +357,16 @@ pub fn run_generation(
             error: "World portal is not initialized".to_string(),
         };
     };
-    // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let generator = level.world_gen.load();
-        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
+        if cache.advance(
+            stage,
+            &generator.generator,
+            portal_ref,
+            &level.lighting_config,
+        ) {
             RecvChunk::Generation(cache)
         } else {
-            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
+            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator.generator))
         }
     }));
 
@@ -465,10 +480,10 @@ mod tests {
         light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
         light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
         drop(light);
-        let center = process_loaded_chunk(Arc::new(chunk), &level);
+        let center = process_loaded_chunk(Arc::new(chunk), &level, &level.world_gen_snapshot());
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
-        let world_gen = level.world_gen.load();
+        let world_gen = level.world_gen();
         let mut cache = Cache::new(-1, -1, 3);
         let mut center = Some(center);
         for x in -1..=1 {
@@ -527,7 +542,9 @@ mod tests {
         chunk.sky_light_height_cache.store(0, Relaxed);
         assert!(SkyLightHeightMigration::fast_load_flag(&chunk));
 
-        let Chunk::Level(loaded) = process_loaded_chunk(Arc::new(chunk), &level) else {
+        let Chunk::Level(loaded) =
+            process_loaded_chunk(Arc::new(chunk), &level, &level.world_gen_snapshot())
+        else {
             panic!("a lit chunk must stay a level chunk");
         };
         let min_y = loaded.section.min_y;

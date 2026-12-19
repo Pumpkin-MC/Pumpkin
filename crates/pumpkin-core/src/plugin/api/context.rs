@@ -333,22 +333,38 @@ impl Context {
     }
 
     /// Removes the worldgen overlays this plugin added to any world.
-    pub(crate) fn unregister_worldgen_overlays(&self) {
+    // ASYNC: Wait for each world to remove the overlays before unloading the plugin.
+    pub(crate) async fn unregister_worldgen_overlays(&self) {
         use pumpkin_world::generation::generator::WorldGenerator;
 
-        let owner = self.metadata.name.as_str();
-        for world in self.server.worlds.load().iter() {
-            world.level.world_gen.rcu(|current| {
-                let WorldGenerator::Hybrid(hybrid) = &**current else {
-                    return Arc::clone(current);
-                };
-                hybrid
-                    .without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
-                    .map_or_else(
-                        || Arc::clone(current),
-                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-                    )
-            });
+        let worlds = self.server.worlds.load_full();
+        for world in worlds.iter() {
+            let owner = self.metadata.name.clone();
+            // Check inside the scheduler so we also see overlays still being installed.
+            let result = world
+                .level
+                .update_world_gen(None, move |current| {
+                    let WorldGenerator::Hybrid(hybrid) = current.as_ref() else {
+                        return Ok((Arc::clone(current), ()));
+                    };
+                    let next = hybrid
+                        .without_overlays(|overlay| {
+                            overlay.owner.as_deref() == Some(owner.as_str())
+                        })
+                        .map_or_else(
+                            || Arc::clone(current),
+                            |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                        );
+                    Ok((next, ()))
+                })
+                .await;
+            if let Err(err) = result {
+                tracing::debug!(
+                    "Failed to remove worldgen overlays for {} from world {}: {err}",
+                    self.metadata.name,
+                    world.get_world_name()
+                );
+            }
         }
     }
 

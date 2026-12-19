@@ -1214,7 +1214,7 @@ impl PluginManager {
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
                     context.unregister_commands();
                     context.unregister_permissions();
-                    context.unregister_worldgen_overlays();
+                    context.unregister_worldgen_overlays().await;
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1232,7 +1232,7 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
-                    context.unregister_worldgen_overlays();
+                    context.unregister_worldgen_overlays().await;
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);

@@ -1572,9 +1572,12 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             server,
         });
 
-        world_ref.level.set_world_gen(Arc::new(
-            pumpkin_world::generation::generator::WorldGenerator::Custom(wasm_gen),
-        ));
+        world_ref
+            .level
+            .set_world_gen(Arc::new(
+                pumpkin_world::generation::generator::WorldGenerator::Custom(wasm_gen),
+            ))
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -1757,6 +1760,18 @@ async fn spawn_entity_with_rotation(
     accessor.add_res(entity).map(Some)
 }
 
+// Keep the calling plugin's context across compilation. A reload can register a new
+// plugin under the same name before the world scheduler applies the change.
+fn worldgen_context(
+    state: &PluginHostState,
+) -> wasmtime::Result<Option<Arc<pumpkin_core::plugin::Context>>> {
+    let server = state.require_server()?;
+    Ok(state
+        .name
+        .as_deref()
+        .and_then(|name| server.plugin_manager.active_plugin_context(name)))
+}
+
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_worldgen_worker(
         accessor: &Accessor<PluginHostState, Self>,
@@ -1767,33 +1782,50 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<(), String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let (world, cache_dir) = accessor.with(|mut host| {
+        let (world, context, cache_dir) = accessor.with(|mut host| {
             let state = host.get();
-            world_from_state(state, &world).map(|world| (world, state.cache_dir.clone()))
+            let context = worldgen_context(state)?;
+            world_from_state(state, &world).map(|world| (world, context, state.cache_dir.clone()))
         })?;
-        run_blocking(accessor, move || {
-            let phases = convert_generator_phases(phases);
-            let (vanilla, worker) = build_worker_base(
+        let Some(context) = context else {
+            return Ok(Err("the plugin is unloading".to_string()));
+        };
+        let dimension = world.dimension.clone();
+        let seed = world.level.seed.0;
+        let snapshot = world.level.world_gen_snapshot();
+        let vanilla = snapshot.generator.vanilla().cloned();
+        let phases = convert_generator_phases(phases);
+        let base = run_blocking(accessor, move || {
+            build_worker_base(
                 &wasm_bytes,
-                world.dimension.clone(),
-                world.level.seed.0,
+                dimension,
+                seed,
                 config,
                 cache_dir.as_deref(),
                 phases,
-                world.level.world_gen().vanilla().cloned(),
-            )?;
-            world.level.world_gen.rcu(|current| {
-                let next = match &**current {
-                    WorldGenerator::Hybrid(hybrid) => {
-                        hybrid.with_base(vanilla.clone(), Some(worker.clone()), phases)
-                    }
-                    _ => HybridChunkGenerator::new(vanilla.clone(), Some(worker.clone()), phases),
-                };
-                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-            });
-            Ok(())
+                vanilla,
+            )
         })
-        .await
+        .await?;
+        let (vanilla, worker) = match base {
+            Ok(base) => base,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok(world
+            .level
+            .update_world_gen(Some(snapshot.revision), move |current| {
+                if context.is_sealed() {
+                    return Err("the plugin is unloading".to_string());
+                }
+                let next = match current.as_ref() {
+                    WorldGenerator::Hybrid(hybrid) => {
+                        hybrid.with_base(vanilla, Some(worker), phases)
+                    }
+                    _ => HybridChunkGenerator::new(vanilla, Some(worker), phases),
+                };
+                Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+            })
+            .await)
     }
 
     async fn add_worldgen_worker(
@@ -1806,76 +1838,47 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<u32, String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let (world, owner, context, cache_dir) = accessor.with(|mut host| {
+        let (world, context, cache_dir) = accessor.with(|mut host| {
             let state = host.get();
-            let server = state.require_server()?.clone();
-            let context = state
-                .name
-                .as_deref()
-                .and_then(|name| server.plugin_manager.active_plugin_context(name));
-            world_from_state(state, &world).map(|world| {
-                (
-                    world,
-                    state.name.as_deref().map(Arc::<str>::from),
-                    context,
-                    state.cache_dir.clone(),
-                )
-            })
+            let context = worldgen_context(state)?;
+            world_from_state(state, &world).map(|world| (world, context, state.cache_dir.clone()))
         })?;
         let Some(context) = context else {
             return Ok(Err("the plugin is unloading".to_string()));
         };
-        run_blocking(accessor, move || {
-            let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
-                Arc::new(
-                    crate::worldgen_worker::SyncWasmWorldgen::new(
-                        &wasm_bytes,
-                        world.dimension.clone(),
-                        world.level.seed.0,
-                        config,
-                        cache_dir.as_deref(),
-                    )
-                    .map_err(|err| err.to_string())?,
-                );
-            let phases = convert_overlay_phases(phases);
-            let mut id = Err("flat worlds can't take worldgen overlays".to_string());
-            world.level.world_gen.rcu(|current| {
-                // Checked per attempt on this plugin instance's context, so an overlay can't land
-                // after the unload's last sweep even if the same plugin name reloads meanwhile.
+        let dimension = world.dimension.clone();
+        let seed = world.level.seed.0;
+        let worker = run_blocking(accessor, move || {
+            crate::worldgen_worker::SyncWasmWorldgen::new(
+                &wasm_bytes,
+                dimension,
+                seed,
+                config,
+                cache_dir.as_deref(),
+            )
+        })
+        .await?;
+        let worker = match worker {
+            Ok(worker) => Arc::new(worker),
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let phases = convert_overlay_phases(phases);
+        let owner = Arc::<str>::from(context.get_metadata().name.as_str());
+        Ok(world
+            .level
+            .update_world_gen(None, move |current| {
+                // Unload seals the context before queuing its final cleanup on this same
+                // scheduler. An overlay added before then will be removed by that cleanup.
                 if context.is_sealed() {
-                    id = Err("the plugin is unloading".to_string());
-                    return Arc::clone(current);
+                    return Err("the plugin is unloading".to_string());
                 }
                 let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
-                    id = Err("flat worlds can't take worldgen overlays".to_string());
-                    return Arc::clone(current);
+                    return Err("flat worlds can't take worldgen overlays".to_string());
                 };
-                let (next, overlay_id) =
-                    hybrid.with_overlay(priority, owner.clone(), worker.clone(), phases);
-                id = Ok(overlay_id);
-                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-            });
-            // The unload sweep can run between the check above and the publish, so take the
-            // overlay back out if the plugin got sealed meanwhile.
-            if let Ok(overlay_id) = id
-                && context.is_sealed()
-            {
-                world.level.world_gen.rcu(|current| match &**current {
-                    WorldGenerator::Hybrid(hybrid) => hybrid
-                        .without_overlays(|overlay| {
-                            overlay.id == overlay_id && Arc::ptr_eq(&overlay.generator, &worker)
-                        })
-                        .map_or_else(
-                            || Arc::clone(current),
-                            |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-                        ),
-                    _ => Arc::clone(current),
-                });
-                return Err("the plugin is unloading".to_string());
-            }
-            id
-        })
-        .await
+                let (next, id) = hybrid.with_overlay(priority, Some(owner), worker, phases);
+                Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), id))
+            })
+            .await)
     }
 
     async fn remove_worldgen_worker(
@@ -1885,37 +1888,33 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<(), String>> {
         use pumpkin_world::generation::generator::WorldGenerator;
 
-        let (world, owner) = accessor.with(|mut host| {
+        let (world, context) = accessor.with(|mut host| {
             let state = host.get();
-            world_from_state(state, &world).map(|world| (world, state.name.clone()))
+            let context = worldgen_context(state)?;
+            world_from_state(state, &world).map(|world| (world, context))
         })?;
-        let Some(owner) = owner else {
-            return Ok(Err(format!(
-                "this plugin has no worldgen overlay {id} on this world"
-            )));
+        let Some(context) = context else {
+            return Ok(Err("the plugin is unloading".to_string()));
         };
-        let mut removed = false;
-        world.level.world_gen.rcu(|current| {
-            // A plugin can only remove its own overlays.
-            let next = match &**current {
-                WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
-                    overlay.id == id && overlay.owner.as_deref() == Some(owner.as_str())
-                }),
-                _ => None,
-            };
-            removed = next.is_some();
-            next.map_or_else(
-                || Arc::clone(current),
-                |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-            )
-        });
-        Ok(if removed {
-            Ok(())
-        } else {
-            Err(format!(
-                "this plugin has no worldgen overlay {id} on this world"
-            ))
-        })
+        Ok(world
+            .level
+            .update_world_gen(None, move |current| {
+                if context.is_sealed() {
+                    return Err("the plugin is unloading".to_string());
+                }
+                let owner = context.get_metadata().name.as_str();
+                let next = match current.as_ref() {
+                    WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
+                        overlay.id == id && overlay.owner.as_deref() == Some(owner)
+                    }),
+                    _ => None,
+                };
+                next.map(|next| (Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+                    .ok_or_else(|| {
+                        format!("this plugin has no worldgen overlay {id} on this world")
+                    })
+            })
+            .await)
     }
 
     async fn set_raining(
