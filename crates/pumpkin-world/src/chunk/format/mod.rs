@@ -638,10 +638,16 @@ impl ChunkData {
             )));
         };
 
+        // Only sections that store block_states define the block layout. Vanilla often
+        // writes a light-only section above the build limit; counting it would make
+        // section.count = expected+1 and force a needless Full→Proto relight demotion.
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
+                    if section_compound.get_compound("block_states").is_none() {
+                        continue;
+                    }
                     let y = section_y(section_compound) as i8;
                     if y > max_y_section {
                         max_y_section = y;
