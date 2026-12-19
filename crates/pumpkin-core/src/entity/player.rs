@@ -7831,8 +7831,8 @@ impl Player {
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
                         let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                        let icon_direction = map_data
+                            .calculate_rotation(self.world().get_world_age(), f64::from(yaw));
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
