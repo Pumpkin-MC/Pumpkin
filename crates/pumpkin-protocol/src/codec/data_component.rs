@@ -2517,11 +2517,12 @@ impl DataComponentCodec<Self> for DyeImpl {
 }
 
 impl DataComponentCodec<Self> for MapDecorationsImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let _nbt = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         Ok(Self)
     }
 }
@@ -2692,14 +2693,16 @@ impl DataComponentCodec<Self> for TrimImpl {
 }
 
 impl DataComponentCodec<Self> for DebugStickStateImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            properties: Vec::new(),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let nbt = seq
+            .get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+            .ok_or_else(|| ReadingError::Message("Missing DebugStickState NBT".into()))?;
+        Self::read_data(&nbt)
+            .ok_or_else(|| ReadingError::Message("Invalid DebugStickState NBT".into()))
     }
 }
 
@@ -2914,14 +2917,15 @@ impl DataComponentCodec<Self> for ProvidesBannerPatternsImpl {
 }
 
 impl DataComponentCodec<Self> for RecipesImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            recipes: Cow::Borrowed(&[]),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let nbt = seq
+            .get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+            .ok_or_else(|| ReadingError::Message("Missing Recipes NBT".into()))?;
+        Self::read_data(&nbt).ok_or_else(|| ReadingError::Message("Invalid Recipes NBT".into()))
     }
 }
 
@@ -3308,27 +3312,29 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
 }
 
 impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            predicate: pumpkin_nbt::compound::NbtCompound::new(),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let nbt = seq
+            .get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+            .ok_or_else(|| ReadingError::Message("Missing Lock NBT".into()))?;
+        Self::read_data(&nbt).ok_or_else(|| ReadingError::Message("Invalid Lock NBT".into()))
     }
 }
 
 impl DataComponentCodec<Self> for ContainerLootImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            loot_table: String::new(),
-            seed: 0,
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let nbt = seq
+            .get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+            .ok_or_else(|| ReadingError::Message("Missing ContainerLoot NBT".into()))?;
+        Self::read_data(&nbt)
+            .ok_or_else(|| ReadingError::Message("Invalid ContainerLoot NBT".into()))
     }
 }
 
@@ -4192,5 +4198,76 @@ mod tests {
         banner_patterns.serialize(&mut banner_bytes).unwrap();
         // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
         assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
+    }
+
+    #[test]
+    fn anonymous_nbt_components_round_trip() {
+        fn roundtrip_nbt<
+            T: DataComponentImpl + DataComponentCodec<T> + PartialEq + std::fmt::Debug,
+        >(
+            val: &T,
+        ) {
+            let mut bytes = Vec::new();
+            val.serialize(&mut bytes).unwrap();
+            let mut slice = bytes.as_slice();
+            let decoded = T::deserialize(&mut slice).unwrap();
+            assert!(slice.is_empty(), "leftover bytes for {val:?}");
+            assert_eq!(&decoded, val);
+        }
+
+        // map_decorations: unit component, empty compound on the wire.
+        roundtrip_nbt(&MapDecorationsImpl);
+
+        // debug_stick_state: compound of string properties. NBT compounds do
+        // not preserve key order, so compare as a set.
+        let debug_stick_state = DebugStickStateImpl {
+            properties: vec![
+                ("block".to_string(), "minecraft:stone".to_string()),
+                ("nbt_path".to_string(), "key".to_string()),
+            ],
+        };
+        {
+            let mut bytes = Vec::new();
+            debug_stick_state.serialize(&mut bytes).unwrap();
+            let mut slice = bytes.as_slice();
+            let decoded = DebugStickStateImpl::deserialize(&mut slice).unwrap();
+            assert!(slice.is_empty());
+            let mut got = decoded.properties;
+            let mut want = debug_stick_state.properties.clone();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want);
+        };
+
+        // recipes: list of recipe ids.
+        let recipes = RecipesImpl {
+            recipes: Cow::Owned(vec![
+                Cow::Owned("minecraft:oak_planks".to_string()),
+                Cow::Owned("minecraft:stone_sword".to_string()),
+            ]),
+        };
+        roundtrip_nbt(&recipes);
+        let recipes_empty = RecipesImpl {
+            recipes: Cow::Owned(vec![]),
+        };
+        roundtrip_nbt(&recipes_empty);
+
+        // lock: predicate compound.
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_string("type", "minecraft:block".to_string());
+        let lock = LockImpl { predicate }; // NbtCompound PartialEq compares content
+        roundtrip_nbt(&lock);
+
+        // container_loot: loot_table id + seed.
+        let container_loot = ContainerLootImpl {
+            loot_table: "minecraft:chests/simple_dungeon".to_string(),
+            seed: -1234567890123,
+        };
+        roundtrip_nbt(&container_loot);
+        let container_loot_default = ContainerLootImpl {
+            loot_table: String::new(),
+            seed: 0,
+        };
+        roundtrip_nbt(&container_loot_default);
     }
 }
