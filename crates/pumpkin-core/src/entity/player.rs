@@ -8,8 +8,9 @@ pub mod statistics;
 pub use client_move::{ClientMove, ClientMoveOutcome};
 use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
 use pumpkin_protocol::bedrock::types::{
-    ActorRuntimeID, ActorUniqueID, BuildPlatform, CommandPermissionLevel, MovePlayerTeleportData,
-    PlayerPermissionLevel, SerializedAbilitiesData, SerializedAbilitiesDataSerializedLayer,
+    ActorRuntimeID, ActorUniqueID, BuildPlatform, Color, CommandPermissionLevel,
+    MovePlayerTeleportData, PlayerPermissionLevel, SerializedAbilitiesData,
+    SerializedAbilitiesDataSerializedLayer,
 };
 
 use core::f32;
@@ -40,13 +41,14 @@ use pumpkin_protocol::bedrock::{
     packets::{
         bidi::{BRespawn, BText},
         client::{
-            CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CPlayerList,
-            CSetActorMotion, CSetTime, CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
+            CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CSetActorMotion, CSetTime,
+            CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
+            player_list::{self, CPlayerList},
         },
     },
     types::{
-        Ability, AnimateAction, AttributeData as BedrockAttribute, MetadataValue, PlayerListEntry,
-        PropertySyncData, RespawnState, Skin, SpawnPositionType, TitleType,
+        Ability, AnimateAction, AttributeData as BedrockAttribute, MetadataValue, PropertySyncData,
+        RespawnState, Skin, SpawnPositionType, TitleType,
     },
 };
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
@@ -1489,35 +1491,44 @@ impl Player {
         Some(player)
     }
 
+    #[must_use]
+    fn bedrock_player_list_entry(&self) -> player_list::Entry {
+        player_list::Entry::Add {
+            uuid: self.gameprofile.id,
+            actor_unique_id: i64::from(self.entity_id()).into(),
+            player_name: self.gameprofile.name.clone(),
+            xbl_xuid: String::new(),
+            playfab_id: String::new(),
+            platform_online_id: String::new(),
+            build_platform: BuildPlatform::Unknown,
+            serialized_skin: (**self.bedrock_skin.load()).clone(),
+            is_teacher: false,
+            is_host: false,
+            is_sub_client: self.client.bedrock().is_some_and(|c| c.is_sub_client()),
+            player_color: Color([0; 4]),
+        }
+    }
+
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_player_list(&self) -> CPlayerList {
         CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
-                uuid: self.gameprofile.id,
-                entity_unique_id: VarLong(i64::from(self.entity_id())),
-                username: self.gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
-                build_platform: BuildPlatform::Unknown,
-                skin: (**self.bedrock_skin.load()).clone(),
-                is_teacher: false,
-                is_host: false,
-                is_sub_client: self.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                player_color: [0; 4],
-            }],
+            entries: vec![self.bedrock_player_list_entry()],
         }
     }
 
     /// Returns a Bedrock player-list update matching this player's tab visibility.
     #[must_use]
     pub fn bedrock_tab_list_update(&self) -> CPlayerList {
-        let mut packet = self.bedrock_player_list();
-        if !self.tab_list_listed.load(Ordering::Relaxed) {
-            packet.action = CPlayerList::ACTION_REMOVE;
+        CPlayerList {
+            entries: vec![if self.tab_list_listed.load(Ordering::Relaxed) {
+                self.bedrock_player_list_entry()
+            } else {
+                player_list::Entry::Remove {
+                    uuid: self.gameprofile.id,
+                }
+            }],
         }
-        packet
     }
 
     /// Bedrock remote-player spawn -> the `PlayerList` entry must precede `AddPlayer`.

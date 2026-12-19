@@ -15,7 +15,7 @@ use pumpkin_protocol::bedrock::{
             CBiomeDefinitionList, CItemRegistry, CJigsawStructureData, CLevelEvent, CVoxelShapes,
         },
     },
-    types::{ItemData, LevelEvent},
+    types::{Color, ItemData, LevelEvent},
 };
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
@@ -125,14 +125,14 @@ use pumpkin_protocol::{
         packets::{
             bidi::{BActorEvent, BText},
             client::{
-                CBlockEvent as CBedrockBlockEvent, CCreativeContent, CLevelSoundEvent, CPlayerList,
+                CBlockEvent as CBedrockBlockEvent, CCreativeContent, CLevelSoundEvent,
                 CRemoveActor, CUpdateAttributes,
+                player_list::{self, CPlayerList},
             },
         },
         types::{
             ActorEventID, AttributeData, CreativeCategory, CreativeGroupInfoPayload,
             CreativeItemEntryPayload, Experiments, GamePublishSetting, LevelSettings,
-            PlayerListEntry, Skin,
         },
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
@@ -4257,19 +4257,19 @@ impl World {
 
         // 1. Broadcast the new Bedrock player to everyone else (Java + Bedrock)
         let bedrock_player_list = CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
+            entries: vec![player_list::Entry::Add {
                 uuid: gameprofile.id,
-                entity_unique_id: VarLong(runtime_id as i64),
-                username: gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
+                actor_unique_id: (runtime_id as i64).into(),
+                player_name: gameprofile.name.clone(),
+                xbl_xuid: String::new(),
+                playfab_id: String::new(),
+                platform_online_id: String::new(),
                 build_platform: BuildPlatform::Unknown,
-                skin: (**player.bedrock_skin.load()).clone(),
+                serialized_skin: (**player.bedrock_skin.load()).clone(),
                 is_teacher: false,
                 is_host: false,
                 is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                player_color: [0, 0, 0, 0],
+                player_color: Color([0, 0, 0, 0]),
             }],
         };
 
@@ -4452,19 +4452,19 @@ impl World {
         // so this must precede entity tracking and the first chunks.
         let gameprofile = &player.gameprofile;
         let bedrock_player_list = CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
+            entries: vec![player_list::Entry::Add {
                 uuid: gameprofile.id,
-                entity_unique_id: VarLong(entity_id as i64),
-                username: gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
+                actor_unique_id: (entity_id as i64).into(),
+                player_name: gameprofile.name.clone(),
+                xbl_xuid: String::new(),
+                playfab_id: String::new(),
+                platform_online_id: String::new(),
                 build_platform: BuildPlatform::Unknown,
-                skin: (**player.bedrock_skin.load()).clone(),
+                serialized_skin: (**player.bedrock_skin.load()).clone(),
                 is_teacher: false,
                 is_host: false,
                 is_sub_client: false,
-                player_color: [0, 0, 0, 0],
+                player_color: Color([0, 0, 0, 0]),
             }],
         };
 
@@ -6126,20 +6126,7 @@ impl World {
             let entity_id = player.entity_id();
 
             let bedrock_remove_player = CPlayerList {
-                action: CPlayerList::ACTION_REMOVE,
-                entries: vec![PlayerListEntry {
-                    uuid,
-                    entity_unique_id: VarLong(entity_id as i64),
-                    username: player.gameprofile.name.clone(),
-                    xuid: String::new(),
-                    platform_chat_id: String::new(),
-                    build_platform: BuildPlatform::Unknown,
-                    skin: Skin::steve(),
-                    is_teacher: false,
-                    is_host: false,
-                    is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                    player_color: [0, 0, 0, 0],
-                }],
+                entries: vec![player_list::Entry::Remove { uuid }],
             };
 
             self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);

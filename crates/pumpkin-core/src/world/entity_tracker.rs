@@ -10,10 +10,10 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::bedrock::packets::client::CSetActorMotion;
 use pumpkin_protocol::bedrock::packets::client::move_actor_delta::CMoveActorDelta;
 use pumpkin_protocol::bedrock::packets::client::player_list::CPlayerList;
 use pumpkin_protocol::bedrock::packets::client::remove_actor::CRemoveActor;
+use pumpkin_protocol::bedrock::packets::client::{CSetActorMotion, player_list};
 use pumpkin_protocol::bedrock::types::move_actor_delta_data::{
     MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
     MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
@@ -783,7 +783,7 @@ impl TrackedEntity {
                         return enqueue(data);
                     };
                     let uuid = target.gameprofile.id;
-                    if Self::player_list_entry(&data, uuid, CPlayerList::ACTION_ADD) {
+                    if Self::player_list_entry(&data, uuid, player_list::Type::Add) {
                         // Only an accepted ADD transfers cleanup to a newer pairing.
                         let mut pending = None;
                         if lock_if_current().is_some()
@@ -797,10 +797,10 @@ impl TrackedEntity {
                                     Some(viewer)
                                 },
                                 |extra| {
-                                    Self::player_list_entry(extra, uuid, CPlayerList::ACTION_ADD)
+                                    Self::player_list_entry(extra, uuid, player_list::Type::Add)
                                 },
                                 |extra| {
-                                    Self::without_list_entry(extra, uuid, CPlayerList::ACTION_ADD)
+                                    Self::without_list_entry(extra, uuid, player_list::Type::Add)
                                         .and_then(filter_stale)
                                 },
                             )
@@ -810,7 +810,7 @@ impl TrackedEntity {
                             owner = Some(Arc::downgrade(&token));
                             pending.insert(uuid, token);
                         }
-                    } else if Self::player_list_entry(&data, uuid, CPlayerList::ACTION_REMOVE) {
+                    } else if Self::player_list_entry(&data, uuid, player_list::Type::Remove) {
                         if let Some(token) = owner.as_ref() {
                             client.enqueue_list_cleanup(data, |protocol, extras| {
                                 self.validate_list_cleanup(
@@ -1098,7 +1098,7 @@ impl TrackedEntity {
                     let Some(filtered) = Self::without_list_entry(
                         std::mem::take(extra),
                         target.gameprofile.id,
-                        CPlayerList::ACTION_REMOVE,
+                        player_list::Type::Remove,
                     ) else {
                         return false;
                     };
@@ -1112,24 +1112,26 @@ impl TrackedEntity {
         (remove, (tracking, visibility, entries))
     }
 
-    fn player_list_entries(mut payload: &[u8]) -> Option<impl Iterator<Item = (u8, Uuid, &[u8])>> {
+    fn player_list_entries(
+        mut payload: &[u8],
+    ) -> Option<impl Iterator<Item = (player_list::Type, Uuid, &[u8])>> {
         if VarUInt::read(&mut payload).ok()?.0 as i32 != CPlayerList::PACKET_ID {
             return None;
         }
         let count = VarUInt::read(&mut payload).ok()?.0;
         Some((0..count).map_while(move |_| {
             let start = payload;
-            let (action, uuid) = CPlayerList::read_entry_key(&mut payload)?;
+            let (action, uuid) = player_list::Entry::read_entry_key(&mut payload)?;
             Some((action, uuid, &start[..start.len() - payload.len()]))
         }))
     }
 
-    fn player_list_entry(payload: &[u8], uuid: Uuid, action: u8) -> bool {
+    fn player_list_entry(payload: &[u8], uuid: Uuid, action: player_list::Type) -> bool {
         Self::player_list_entries(payload)
             .is_some_and(|mut entries| entries.any(|(kind, id, _)| kind == action && id == uuid))
     }
 
-    fn without_list_entry(data: Bytes, uuid: Uuid, action: u8) -> Option<Bytes> {
+    fn without_list_entry(data: Bytes, uuid: Uuid, action: player_list::Type) -> Option<Bytes> {
         if !Self::player_list_entry(&data, uuid, action) {
             return Some(data);
         }
@@ -2096,13 +2098,22 @@ mod tests {
         assert!(TrackedEntity::player_list_entry(
             &add,
             uuid,
-            CPlayerList::ACTION_ADD
+            player_list::Type::Add
         ));
         assert_eq!(
-            TrackedEntity::without_list_entry(add, uuid, CPlayerList::ACTION_ADD),
+            TrackedEntity::without_list_entry(add, uuid, player_list::Type::Add),
             Some(encode(&player.bedrock_player_list())?)
         );
-        batch.action = CPlayerList::ACTION_REMOVE;
+
+        batch.entries = batch
+            .entries
+            .into_iter()
+            .map(|entry| match entry {
+                player_list::Entry::Add { uuid, .. } => player_list::Entry::Remove { uuid },
+                player_list::Entry::Remove { uuid } => player_list::Entry::Remove { uuid },
+            })
+            .collect();
+
         extras.push(encode(&batch)?);
         assert!(!cleanup(true, &mut extras));
         batch.entries.pop();
