@@ -2053,9 +2053,7 @@ impl Server {
             let result: Result<(), crate::world::region::RegionAccessError> = async {
                 world.finish_regional_ticks().await?;
                 world.maintain_regions().await?;
-                world
-                    .flush_tick_updates(false, &pumpkin_world::region::DeferredRegions::default())
-                    .await?;
+                world.flush_tick_blocks().await?;
                 world.process_player_packets(self).await?;
                 let ticking_server = self.clone();
                 world

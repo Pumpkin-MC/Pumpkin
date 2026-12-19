@@ -267,6 +267,7 @@ rand = { version = "0.10.5", default-features = false, features = [
     "std_rng",
     "thread_rng",
 ] }
+ringmap = { version = "0.2", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = [
     "std",
     "encoding",

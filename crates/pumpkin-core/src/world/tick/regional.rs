@@ -463,6 +463,7 @@ impl RegionalTicks {
             let raids = std::mem::take(&mut self.pending_raids);
             let strikes = self.pending_lightning.clone();
             let apply = move |world: &Arc<World>, (raids, pending): (_, Vec<_>)| {
+                let _scope = super::ChunkTickScope::enter(world, rustc_hash::FxHashSet::default());
                 for _ in 0..raids {
                     world.tick_raids();
                 }
@@ -500,6 +501,8 @@ impl RegionalTicks {
         self.pending_raids = world
             .run_simulation(move |world| {
                 world.try_shared_gameplay(count, |world, count| {
+                    let _scope =
+                        super::ChunkTickScope::enter(world, rustc_hash::FxHashSet::default());
                     for _ in 0..count {
                         world.tick_raids();
                     }
@@ -1721,6 +1724,7 @@ impl World {
             };
             self.tick_deferred_weather(active, speed, spawn_passives, strikes)
                 .await?;
+            self.tick_block_events(&deferred).await?;
             let players = self.ticking_players(&deferred);
             self.tick_players(server, &players).await?;
         }
@@ -1750,6 +1754,7 @@ impl World {
         time: RegionTickTime,
     ) -> TickResult {
         self.tick_chunk_groups(ticks, deferred, time).await?;
+        self.tick_block_events(deferred).await?;
         self.encoded_chunk_cache.clear();
         let _ = self
             .tick_player_groups(server, ticks, deferred, time, false)
@@ -2778,19 +2783,32 @@ mod tests {
             .regions()
             .owner(world.regions().region_at(far).unwrap())?;
         let held = owner.begin(owner.route()).await?;
-        world.add_synced_block_event(BlockPos::new(8, 64, 8), 0, 0);
-        world.add_synced_block_event(BlockPos::new(8192, 64, 8), 0, 0);
+        let unloaded = Vector2::new(512, 0);
+        *world.active_chunks.write().unwrap() =
+            Arc::new([near, far, unloaded].into_iter().collect());
+        world.add_synced_block_event(BlockPos::new(8, 64, 8), &pumpkin_data::Block::STONE, 0, 0);
+        world.add_synced_block_event(
+            BlockPos::new(8192, 64, 8),
+            &pumpkin_data::Block::STONE,
+            0,
+            0,
+        );
         tokio::time::timeout(
             Duration::from_secs(5),
-            world.flush_tick_updates(false, &DeferredRegions::default()),
+            world.tick_block_events(&DeferredRegions::default()),
         )
         .await??;
-        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 1);
+        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 2);
         drop(held);
         world.level.maintain_regions_for([near]).await?;
+        world.tick_block_events(&DeferredRegions::default()).await?;
+        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 1);
         world
-            .flush_tick_updates(false, &DeferredRegions::default())
-            .await?;
+            .level
+            .loaded_chunks
+            .insert(unloaded, ChunkData::empty_sync(unloaded.x, unloaded.y));
+        world.level.maintain_regions_for([unloaded]).await?;
+        world.tick_block_events(&DeferredRegions::default()).await?;
         assert!(world.synced_block_event_queue.lock().unwrap().is_empty());
         server.shutdown().await;
         Ok(())

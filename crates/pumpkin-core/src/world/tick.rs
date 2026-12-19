@@ -13,7 +13,9 @@
 //!
 //! Within a region, scheduled block ticks run first, followed by scheduled
 //! fluid ticks and random ticks. One region can start ticking fluids while
-//! another is still ticking blocks. Weather and spawning follow chunk ticks.
+//! another is still ticking blocks. After weather and spawning, each region
+//! sends its block changes and runs pending block events. A repeater can
+//! therefore retract a piston in the same tick that it turns off.
 //!
 //! Players tick before the other entities. Once the entities have moved, the
 //! server updates which players can see them and ticks the block entities in
@@ -396,7 +398,8 @@ impl World {
         };
         ticks.defer_pending_players(&mut deferred);
         if self.has_pending_block_updates() {
-            self.flush_tick_updates(true, &deferred).await?;
+            self.flush_tick_blocks_except(&deferred).await?;
+            self.scan_tick_pois(&deferred).await?;
         }
         let t_packets = std::time::Instant::now();
         let packets = if let Some(time) = independent {
@@ -431,6 +434,7 @@ impl World {
         let t_chunks = std::time::Instant::now();
         self.tick_ready_chunks(&deferred).await?;
         let chunk_elapsed = t_chunks.elapsed();
+        self.tick_block_events(&deferred).await?;
 
         let players = self.ticking_players(&deferred);
         let player_count = players.len();
@@ -503,7 +507,23 @@ impl World {
     pub(crate) async fn flush_tick_blocks(
         self: &Arc<Self>,
     ) -> Result<(), super::region::RegionAccessError> {
-        let changes = self.take_block_updates();
+        self.flush_tick_blocks_except(&DeferredRegions::default())
+            .await
+    }
+
+    async fn flush_tick_blocks_except(
+        self: &Arc<Self>,
+        deferred: &DeferredRegions,
+    ) -> Result<(), super::region::RegionAccessError> {
+        let changes = if deferred.is_empty() {
+            self.take_block_updates()
+        } else {
+            self.unsent_block_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extract_if(|pos, _| !deferred.contains_chunk(pos.chunk_position()))
+                .collect()
+        };
         if changes.is_empty() {
             return Ok(());
         }
@@ -556,54 +576,54 @@ impl World {
         .await?
     }
 
-    // ASYNC: Block events may enqueue new updates. Finish the current batch before player input.
-    pub(crate) async fn flush_tick_updates(
+    // ASYNC: Send the block changes first so clients see the new block before its event.
+    async fn tick_block_events(
         self: &Arc<Self>,
-        scan_pois: bool,
         deferred: &DeferredRegions,
     ) -> Result<(), super::region::RegionAccessError> {
-        self.flush_tick_blocks().await?;
-        let mut events = if deferred.is_empty() {
-            self.take_block_events()
-        } else {
-            let mut queue = self
-                .synced_block_event_queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (ready, waiting) = std::mem::take(&mut *queue)
-                .into_iter()
-                .partition(|event| !deferred.contains_chunk(event.pos.chunk_position()));
-            *queue = waiting;
-            ready
-        };
-        events.retain(|event| self.level.is_chunk_loaded(&event.pos.chunk_position()));
-        let mut pending = self
-            .run_chunk_updates(
-                events,
-                |event| event.pos.chunk_position(),
-                Self::apply_block_events,
-            )
-            .await?;
-        if !pending.is_empty() {
-            let mut queue = self
-                .synced_block_event_queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A callback may already have queued the next event at this position.
-            pending.append(&mut queue);
-            *queue = pending;
+        self.flush_tick_blocks_except(deferred).await?;
+        if self
+            .synced_block_event_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return Ok(());
         }
-        if scan_pois {
+        let active = self.ticking_chunks(deferred);
+        let mut waiting = FxHashSet::default();
+        loop {
+            let events = self.ready_block_events(&active, &waiting);
+            if events.is_empty() {
+                return Ok(());
+            }
+            // Handlers can add events for this tick. A chunk that still needs
+            // a region must wait for the next tick instead of retrying here.
             let pending = self
                 .run_chunk_updates(
-                    self.take_poi_chunks(deferred),
-                    |(pos, _)| *pos,
-                    |world, chunks| world.scan_poi_chunks(chunks),
+                    events,
+                    |event| event.pos.chunk_position(),
+                    Self::apply_block_events,
                 )
                 .await?;
-            for (pos, chunk) in pending {
-                self.pending_poi_scans.push((pos, Arc::downgrade(&chunk)));
-            }
+            waiting.extend(pending);
+        }
+    }
+
+    // ASYNC: Scan newly loaded chunks before a packet can query their points of interest.
+    async fn scan_tick_pois(
+        self: &Arc<Self>,
+        deferred: &DeferredRegions,
+    ) -> Result<(), super::region::RegionAccessError> {
+        let pending = self
+            .run_chunk_updates(
+                self.take_poi_chunks(deferred),
+                |(pos, _)| *pos,
+                |world, chunks| world.scan_poi_chunks(chunks),
+            )
+            .await?;
+        for (pos, chunk) in pending {
+            self.pending_poi_scans.push((pos, Arc::downgrade(&chunk)));
         }
         Ok(())
     }
@@ -718,6 +738,7 @@ impl World {
             _ => {}
         }
         self.run_shared_gameplay(move |world| {
+            let _scope = ChunkTickScope::enter(&world, FxHashSet::default());
             if matches!(update, EnvironmentUpdate::SkipNight) {
                 world.skip_night_if_ready();
             }
@@ -750,6 +771,7 @@ impl World {
                 loaded,
                 |pos| *pos,
                 |world, chunks| {
+                    let _scope = ChunkTickScope::enter(world, FxHashSet::default());
                     for pos in chunks {
                         world.index_test_instance_pois(pos);
                         world.activate_generated_entities(pos);
@@ -778,6 +800,7 @@ impl World {
                 migrations,
                 |(pos, _)| *pos,
                 |world, chunks| {
+                    let _scope = ChunkTickScope::enter(world, FxHashSet::default());
                     for (pos, recover) in chunks {
                         if recover {
                             world.recover_generated_hearts(pos);
@@ -805,7 +828,10 @@ impl World {
             .run_chunk_updates(
                 veins,
                 |chunk| Vector2::new(chunk.x, chunk.z),
-                Self::finish_sculk_veins,
+                |world, chunks| {
+                    let _scope = ChunkTickScope::enter(world, FxHashSet::default());
+                    world.finish_sculk_veins(chunks);
+                },
             )
             .await?;
         for chunk in pending {
@@ -823,6 +849,7 @@ impl World {
     }
 
     fn advance_world(self: &Arc<Self>, changes: super::ActiveChunkChanges) -> EnvironmentUpdate {
+        let _scope = ChunkTickScope::enter(self, FxHashSet::default());
         self.apply_active_chunk_changes(changes);
         if self.advance_environment() && self.should_skip_night() {
             return EnvironmentUpdate::SkipNight;
@@ -918,10 +945,6 @@ impl World {
             .unsent_block_changes
             .try_lock()
             .is_ok_and(|queue| queue.is_empty())
-            || !self
-                .synced_block_event_queue
-                .try_lock()
-                .is_ok_and(|queue| queue.is_empty())
             || !self.poi_chunk_receiver.is_empty()
             || !self.pending_poi_scans.is_empty()
     }
@@ -1808,7 +1831,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_block_updates_and_events_prevent_skipping_the_flush()
+    async fn block_updates_flush_before_events_in_inactive_chunks()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::Block;
         use pumpkin_util::math::position::BlockPos;
@@ -1822,10 +1845,23 @@ mod tests {
         assert!(world.has_pending_block_updates());
         world.tick(&server).await?;
         assert!(!world.has_pending_block_updates());
-        world.add_synced_block_event(pos, 0, 0);
-        assert!(world.has_pending_block_updates());
+        world.add_synced_block_event(pos, &Block::STONE, 0, 0);
+        world.add_synced_block_event(pos, &Block::STONE, 0, 0);
         world.tick(&server).await?;
-        assert!(!world.has_pending_block_updates());
+        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 1);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(0, 0));
+        world.level.maintain_regions_for([chunk]).await?;
+        *world.active_chunks.write().unwrap() = Arc::new(std::iter::once(chunk).collect());
+        server.tick_players_and_network().await?;
+        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 1);
+        world
+            .tick_block_events(&pumpkin_world::region::DeferredRegions::default())
+            .await?;
+        assert!(world.synced_block_event_queue.lock().unwrap().is_empty());
         assert!(world.level.chunk_save_hook.load().is_some());
         server.shutdown().await;
         Ok(())

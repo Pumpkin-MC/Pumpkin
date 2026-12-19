@@ -327,7 +327,8 @@ fn tick_passengers(
     Ok(())
 }
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use ringmap::RingSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 /// Work left after updating the set of chunks in simulation distance.
 ///
@@ -522,7 +523,9 @@ pub struct World {
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
-    synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
+    /// Events run in the order they were queued within a region. Identical
+    /// events coalesce until their handler runs.
+    synced_block_event_queue: std::sync::Mutex<RingSet<BlockEvent, FxBuildHasher>>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
@@ -788,7 +791,7 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
-            synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+            synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
@@ -2165,53 +2168,88 @@ impl World {
         true
     }
 
-    /// Returns whether this callback is running during the chunk tick phase.
+    /// Returns whether this region is processing the level tick, including block events.
     #[must_use]
     pub fn is_handling_tick(&self) -> bool {
         tick::ChunkTickScope::is_active(self)
     }
 
-    pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
-        let mut queue = self
-            .synced_block_event_queue
+    pub fn add_synced_block_event(&self, pos: BlockPos, block: &Block, r#type: u8, data: u8) {
+        self.synced_block_event_queue
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queue.push(BlockEvent { pos, r#type, data });
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(BlockEvent {
+                pos,
+                block: block.id,
+                r#type,
+                data,
+            });
     }
 
+    /// Runs pending events when the caller already has access to the whole world.
     pub fn flush_synced_block_events(self: &Arc<Self>) {
-        self.apply_block_events(self.take_block_events());
+        let active = self.ticking_chunks(&pumpkin_world::region::DeferredRegions::default());
+        let waiting = FxHashSet::default();
+        loop {
+            let events = self.ready_block_events(&active, &waiting);
+            if events.is_empty() {
+                break;
+            }
+            self.apply_block_events(events);
+        }
     }
 
-    fn take_block_events(&self) -> Vec<BlockEvent> {
-        // A callback can enqueue more events for the next tick.
-        let mut queue = self
+    fn ready_block_events(
+        &self,
+        active: &TickingChunks,
+        waiting: &FxHashSet<BlockEvent>,
+    ) -> Vec<BlockEvent> {
+        let mut events: Vec<_> = self
             .synced_block_event_queue
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *queue)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .filter(|event| active.contains(event.pos.chunk_position()) && !waiting.contains(event))
+            .collect();
+        events.retain(|event| self.level.is_chunk_loaded(&event.pos.chunk_position()));
+        events
     }
 
     fn apply_block_events(self: &Arc<Self>, events: Vec<BlockEvent>) {
+        let _scope = tick::ChunkTickScope::enter(self, FxHashSet::default());
         for event in events {
-            let block = self.get_block(&event.pos);
-            if !self.block_registry.on_synced_block_event(
-                block,
-                self,
-                &event.pos,
-                event.r#type,
-                event.data,
-            ) {
+            let chunk_pos = event.pos.chunk_position();
+            // Leave each event in the set until its turn. An earlier handler can
+            // cancel it or queue a duplicate, and can enqueue itself again.
+            if !self.level.is_chunk_loaded(&chunk_pos)
+                || !self
+                    .synced_block_event_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&event)
+            {
                 continue;
             }
-            let chunk_pos = event.pos.chunk_position();
+            let block = self.get_block(&event.pos);
+            if block.id != event.block
+                || !self.block_registry.on_synced_block_event(
+                    block,
+                    self,
+                    &event.pos,
+                    event.r#type,
+                    event.data,
+                )
+            {
+                continue;
+            }
             self.broadcast_to_chunk_editioned(
                 chunk_pos,
                 &CBlockEvent::new(
                     event.pos,
                     event.r#type,
                     event.data,
-                    VarInt(block.id.as_u16() as i32),
+                    VarInt(event.block.as_u16() as i32),
                 ),
                 &CBedrockBlockEvent {
                     block_position: event.pos,
@@ -3112,7 +3150,7 @@ impl World {
                     &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
                 );
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
-                    && let Some(nbt) = block_entity.chunk_data_nbt()
+                    && let Some(nbt) = block_entity.update_packet_nbt()
                 {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                     self.broadcast_to_chunk(
@@ -3184,7 +3222,7 @@ impl World {
 
                 for (block_pos, _) in &updates {
                     if let Some(block_entity) = self.get_block_entity(block_pos)
-                        && let Some(nbt) = block_entity.chunk_data_nbt()
+                        && let Some(nbt) = block_entity.update_packet_nbt()
                     {
                         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                         self.broadcast_to_chunk(
@@ -10172,8 +10210,8 @@ impl World {
             block_entity_nbt.as_ref(),
         );
 
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+        if let Some(nbt) = block_entity.update_packet_nbt() {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_to_chunk(
                 chunk_pos,
                 &CBlockEntityData::new(
@@ -10339,8 +10377,8 @@ impl World {
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
 
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+        if let Some(nbt) = block_entity.update_packet_nbt() {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_to_chunk(
                 chunk_pos,
                 &CBlockEntityData::new(

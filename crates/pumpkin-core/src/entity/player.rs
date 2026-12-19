@@ -8104,10 +8104,8 @@ impl Player {
                     }
 
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    let player_entity_id = self.entity_id();
-                    let needs_pixels =
-                        map_data.dirty || !map_data.synced_players.contains(&player_entity_id);
-                    if !needs_pixels && tick_count % 10 != 0 {
+                    let colors = map_data.take_colors_for(self.entity_id());
+                    if colors.is_none() && tick_count % 10 != 0 {
                         return None;
                     }
 
@@ -8149,24 +8147,7 @@ impl Player {
                             });
                         }
                     }
-                    icons.extend(map_data.decorations.iter().map(|decoration| {
-                        MapIcon {
-                            icon_type: VarInt(decoration.icon_type),
-                            x: decoration.x,
-                            z: decoration.z,
-                            direction: decoration.direction,
-                            display_name: decoration
-                                .display_name
-                                .as_ref()
-                                .map(|name| TextComponent::text(name.clone())),
-                        }
-                    }));
-
-                    let colors = needs_pixels.then(|| {
-                        map_data.synced_players.insert(player_entity_id);
-                        map_data.dirty = false;
-                        map_data.colors.clone()
-                    });
+                    icons.extend(map_data.decoration_icons());
 
                     Some((
                         map_data.scale,
