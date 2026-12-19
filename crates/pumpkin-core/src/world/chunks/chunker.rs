@@ -172,7 +172,7 @@ pub fn update_position(player: &Arc<Player>) {
         sender.enqueue_chunk(*pos);
     }
     level.mark_chunks_as_newly_watched(&loading_chunks);
-    let chunks_to_clean = level.mark_chunks_as_not_watched(unloading_chunks);
+    let chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks);
     player.watched_section.store(new_cylindrical);
     drop(sender);
 

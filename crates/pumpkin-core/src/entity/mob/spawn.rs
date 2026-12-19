@@ -238,6 +238,13 @@ impl MobEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(vehicle);
     }
 
+    pub(crate) fn pending_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        self.pending_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub(crate) fn take_pending_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
         self.pending_vehicle
             .lock()
