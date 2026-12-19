@@ -7508,14 +7508,17 @@ impl World {
 
     #[expect(clippy::needless_pass_by_value)]
     pub fn spawn_entity_non_save(&self, entity: Arc<dyn EntityBase>) {
-        let base_entity = entity.get_entity();
-        self.entity_tracker.add_entity(&entity, self);
-        self.register_entity(&entity);
-        self.record_tick_spawn(base_entity.entity_id);
-        self.add_pending_riders(&entity);
+        self.track_spawned_entity(&entity, None);
     }
 
-    fn register_entity(&self, entity: &Arc<dyn EntityBase>) {
+    fn track_spawned_entity(&self, entity: &Arc<dyn EntityBase>, spawning: Option<&SpawnState>) {
+        self.entity_tracker.add_entity(entity, self);
+        self.register_entity(entity, spawning);
+        self.record_tick_spawn(entity.get_entity().entity_id);
+        self.add_pending_riders(entity);
+    }
+
+    fn register_entity(&self, entity: &Arc<dyn EntityBase>, spawning: Option<&SpawnState>) {
         let base_entity = entity.get_entity();
         let state = self.spawn_state.load_full();
         state.add_entity(self, entity.as_ref());
@@ -7537,6 +7540,14 @@ impl World {
         // A recount may have finished while the tracker was registering this entity.
         if !Arc::ptr_eq(&state, &registered) {
             registered.add_entity(self, entity.as_ref());
+        }
+        // A delayed spawning pass still checks its original local caps and
+        // spawn costs even if the next tick has already counted the world.
+        if let Some(spawning) = spawning
+            && !std::ptr::eq(spawning, state.as_ref())
+            && !std::ptr::eq(spawning, registered.as_ref())
+        {
+            spawning.add_entity(self, entity.as_ref());
         }
     }
 
@@ -7715,7 +7726,7 @@ impl World {
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         self.entity_tracker.add_entity(&entity, self);
-        self.register_entity(&entity);
+        self.register_entity(&entity, None);
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);

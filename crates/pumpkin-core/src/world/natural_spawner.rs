@@ -202,11 +202,11 @@ impl LocalMobCapCalculator {
             if player.gamemode.load() == GameMode::Spectator {
                 continue;
             }
-            let entity = player.get_entity();
+            let pos = player.get_entity().pos.load();
             active.push(ActiveSpawnPlayer {
                 entity_id: player.entity_id(),
-                chunk_pos: entity.chunk_pos.load(),
-                pos: entity.pos.load(),
+                chunk_pos: BlockPos::floored_v(pos).chunk_position(),
+                pos,
             });
         }
         Self {
@@ -981,7 +981,7 @@ pub fn spawn_category_for_position(
                             .get_mob()
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         entity.init_data_tracker();
-                        world.spawn_entity_non_save(entity);
+                        world.track_spawned_entity(&entity, Some(spawn_state));
                         if cluster_size >= entity_type.limit_per_chunk {
                             return;
                         }
