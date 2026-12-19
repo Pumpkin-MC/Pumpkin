@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::world::FinishRespawn;
 use futures::FutureExt;
 use pumpkin_data::game_rules::GameRule;
 use pumpkin_protocol::java::client::play::CGameRuleValues;
@@ -32,6 +33,7 @@ impl Drop for RespawnGuard {
 }
 
 impl JavaClient {
+    #[allow(clippy::too_many_lines)]
     pub fn handle_client_status(&self, player: &Arc<Player>, client_status: &SClientCommand) {
         player.update_last_action_time();
         match client_status.action_id.0 {
@@ -57,6 +59,7 @@ impl JavaClient {
                 }
                 state.in_progress = true;
                 state.incomplete = false;
+                let mut attempt_generation = state.death_generation;
                 drop(state);
                 let player_c = player.clone();
                 let mut guard = RespawnGuard {
@@ -69,16 +72,47 @@ impl JavaClient {
                 let hardcore = server.basic_config.hardcore;
                 let server_c = server.clone();
                 server.spawn_task(async move {
-                    let completed = loop {
-                        let attempt = std::panic::AssertUnwindSafe(player_c.respawn_attempt())
-                            .catch_unwind()
-                            .await;
-                        let (completed, unwound) =
-                            attempt.map_or((false, true), |completed| (completed, false));
+                    let mut refresh_updates = true;
+                    let _completed = loop {
+                        let attempt = std::panic::AssertUnwindSafe(
+                            player_c.respawn_attempt_for_generation(attempt_generation),
+                        )
+                        .catch_unwind()
+                        .await;
+                        let (outcome, unwound) =
+                            attempt.map_or((None, true), |outcome| (outcome, false));
                         let mut state = player_c
                             .respawn_state
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(outcome) = outcome {
+                            if matches!(outcome, FinishRespawn::Superseded) {
+                                refresh_updates = false;
+                                state.in_progress = false;
+                                state.pending = false;
+                                drop(state);
+                                guard.disarm();
+                                break true;
+                            }
+                            let completed = matches!(outcome, FinishRespawn::Complete);
+                            if state.pending {
+                                let pending_same_death =
+                                    state.pending_death == state.death_generation;
+                                let pending_death = state.pending_death;
+                                state.pending = false;
+                                if pending_same_death
+                                    && (!completed || player_c.living_entity.health.load() <= 0.0)
+                                {
+                                    attempt_generation = pending_death;
+                                    drop(state);
+                                    continue;
+                                }
+                            }
+                            state.in_progress = false;
+                            drop(state);
+                            guard.disarm();
+                            break completed;
+                        }
                         if unwound {
                             state.incomplete = true;
                             state.awaiting_center_chunk = None;
@@ -87,6 +121,7 @@ impl JavaClient {
                             let session_open =
                                 !player_c.client.is_closed() && !server_c.stop_token.is_cancelled();
                             if pending_same_death && session_open {
+                                attempt_generation = state.pending_death;
                                 state.pending = false;
                                 drop(state);
                                 continue;
@@ -99,27 +134,27 @@ impl JavaClient {
                         }
                         if state.pending {
                             let pending_same_death = state.pending_death == state.death_generation;
+                            let pending_death = state.pending_death;
                             state.pending = false;
-                            if pending_same_death
-                                && (!completed || player_c.living_entity.health.load() <= 0.0)
-                            {
+                            if pending_same_death && pending_death == state.death_generation {
+                                attempt_generation = pending_death;
                                 drop(state);
                                 continue;
                             }
                         }
                         state.in_progress = false;
+                        state.pending = false;
                         drop(state);
                         guard.disarm();
-                        break completed;
+                        break false;
                     };
                     drop(guard);
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }
-                    if !completed {
-                        return;
+                    if refresh_updates {
+                        player_c.send_respawn_client_updates();
                     }
-                    player_c.send_respawn_client_updates();
                 });
             }
             SClientCommand::REQUEST_STATS => {

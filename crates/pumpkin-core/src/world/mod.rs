@@ -385,6 +385,8 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    /// Bumped when a respawn anchor block state is committed.
+    pub anchor_state_revision: std::sync::atomic::AtomicU64,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -625,6 +627,7 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            anchor_state_revision: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -5581,15 +5584,22 @@ impl World {
     }
 
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
-        let Ok(_lock) = player.respawn_lock.try_lock() else {
-            debug!(
-                "Ignoring nested respawn request for {}",
-                player.gameprofile.name
-            );
+        let Ok(lock) = player.respawn_lock.try_lock() else {
+            if player.in_respawn_callback() {
+                debug!(
+                    "Ignoring nested respawn request for {}",
+                    player.gameprofile.name
+                );
+            } else {
+                player.queue_plugin_respawn();
+            }
             return false;
         };
-        let completed = self.respawn_player_locked(player, alive).await;
+        let generation = player.respawn_death_generation();
+        let completed = self.respawn_player_locked(player, alive, generation).await;
         player.set_respawn_incomplete(!completed);
+        drop(lock);
+        player.service_pending_respawn();
         completed
     }
 
@@ -5598,9 +5608,13 @@ impl World {
         self: &Arc<Self>,
         player: &Arc<Player>,
         alive: bool,
+        expected_death_generation: u64,
     ) -> bool {
+        if player.respawn_death_generation() != expected_death_generation {
+            return false;
+        }
         player.clear_respawn_recovery();
-        let attempt_death_generation = player.respawn_death_generation();
+        let attempt_death_generation = expected_death_generation;
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5692,7 +5706,9 @@ impl World {
             position,
         );
             if let Some(ref s) = server {
+                let callback_guard = player.respawn_callback_guard();
                 spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
+                drop(callback_guard);
             }
             let position = spawn_loc_event.spawn_pos;
 
@@ -5728,7 +5744,9 @@ impl World {
                         pitch,
                         cancelled: false,
                     };
+                    let callback_guard = player.respawn_callback_guard();
                     event = s.plugin_manager.fire(s, event).await;
+                    drop(callback_guard);
 
                     if event.cancelled {
                         (None, position, yaw, pitch)
@@ -5766,17 +5784,14 @@ impl World {
             if player.respawn_death_generation() != attempt_death_generation {
                 return false;
             }
-            if let Some(charge) = anchor_charge {
-                if !player.consume_respawn_anchor_charge(&charge) {
-                    if !skip_anchor {
-                        skip_anchor = true;
-                        continue;
-                    }
-                    return false;
+            if let Some(charge) = anchor_charge
+                && !player.consume_respawn_anchor_charge(&charge)
+            {
+                if !skip_anchor {
+                    skip_anchor = true;
+                    continue;
                 }
-                if !charge.already_consumed {
-                    player.record_respawn_anchor_debit(&charge);
-                }
+                return false;
             }
             if target_world.uuid != self.uuid {
                 debug!(
@@ -5799,8 +5814,10 @@ impl World {
                 target_world.update_sleeping_player_list();
             }
 
+            let attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             // Notify plugins that the player has respawned (non-cancellable).
             if let Some(server) = self.server.upgrade() {
+                let callback_guard = player.respawn_callback_guard();
                 server
                     .plugin_manager
                     .fire(
@@ -5816,8 +5833,11 @@ impl World {
                         ),
                     )
                     .await;
+                drop(callback_guard);
             }
-            if player.respawn_death_generation() != attempt_death_generation {
+            if player.respawn_death_generation() != attempt_death_generation
+                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
+            {
                 return false;
             }
 
@@ -5870,6 +5890,11 @@ impl World {
                     },
                 )
                 .await;
+            if player.respawn_death_generation() != attempt_death_generation
+                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
+            {
+                return false;
+            }
 
             // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
             player.set_client_loaded(false);
@@ -5903,19 +5928,23 @@ impl World {
                     .entity_tracker
                     .repair_respawned_player(player, &target_world);
             }
-            if player.respawn_death_generation() != attempt_death_generation {
+            if player.respawn_death_generation() != attempt_death_generation
+                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
+            {
                 player.clear_respawn_recovery();
                 return false;
             }
-
-            let checkpoint = player.set_respawn_checkpoint(
+            let Some(checkpoint) = player.set_respawn_checkpoint(
+                attempt_death_generation,
                 target_world.clone(),
                 position,
                 yaw,
                 pitch,
-                chunk_epoch,
-                center_chunk_floor,
-            );
+                (chunk_epoch, center_chunk_floor),
+            ) else {
+                player.clear_respawn_recovery();
+                return false;
+            };
             return match target_world
                 .finish_respawn_player_locked(player, &checkpoint)
                 .await
@@ -6695,10 +6724,9 @@ impl World {
         }
         let failure = outcome.failure(center_chunk);
         if failure == crate::net::DeliveryFailure::Unencodable {
-            player.kick(
-                crate::net::DisconnectReason::Kicked,
-                &TextComponent::text("Could not encode the destination chunk."),
-            );
+            java_client.try_kick(&TextComponent::text(
+                "Could not encode the destination chunk.",
+            ));
             return CenterChunkSend::Failed;
         }
         // Keep the centre chunk pending so the batch sender owns the retry.
@@ -7465,11 +7493,25 @@ impl World {
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        self.set_block_state_if_committed(position, block_state_id, flags, condition, || {})
+    }
+
+    /// Like [`Self::set_block_state_if`], invoking `on_commit` after the state write
+    /// succeeds and before neighbor callbacks can unwind.
+    pub fn set_block_state_if_committed(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId) -> bool,
+        on_commit: impl FnOnce(),
+    ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
         let replaced_block_state_id =
             self.write_block_state_if(position, block_state_id, condition)?;
+        on_commit();
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
     }
 
@@ -7538,6 +7580,13 @@ impl World {
                 // Mark chunk dirty if it isn't already
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
+                }
+                if replaced_block_state_id != block_state_id {
+                    let old_block = Block::from_state_id(replaced_block_state_id);
+                    let new_block = Block::from_state_id(block_state_id);
+                    if old_block == &Block::RESPAWN_ANCHOR || new_block == &Block::RESPAWN_ANCHOR {
+                        self.anchor_state_revision.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,
