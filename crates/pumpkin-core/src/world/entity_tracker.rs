@@ -1738,17 +1738,9 @@ impl TrackedEntity {
             self.send_bedrock_if(packet, |_| true);
             return;
         }
-        if !self.has_bedrock_watchers() {
-            return;
+        for viewer in self.bedrock_viewers() {
+            self.send_bedrock_viewer(&viewer, packet, || Some(()));
         }
-        let seen_by = self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let recipients = seen_by
-            .values()
-            .filter_map(|viewer| viewer.player.client.bedrock());
-        World::broadcast_bedrock_grouped(packet, recipients);
     }
 
     fn bedrock_viewers(&self) -> Vec<Arc<TrackingViewer>> {
@@ -2201,6 +2193,71 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_metadata_observer_can_remove_its_pairing_before_enqueue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{entity::vehicle::boat::BoatEntity, net::bedrock::nethernet::test_packets};
+        use pumpkin_protocol::{Packet, serial::PacketRead};
+
+        struct Unpair(Arc<TrackedEntity>, Arc<Player>, AtomicBool);
+        impl EventRwHandler<PacketSentEvent> for Unpair {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CSetActorData::PACKET_ID {
+                        // Fail rather than deadlocking the test if dispatch holds the read lock.
+                        assert!(self.0.seen_by.try_write().is_ok());
+                        self.0.remove_player(&self.1);
+                        self.2.store(true, Relaxed);
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let viewer = crate::world::vehicle_tests::bedrock_rider(&server, &world, "Viewer").await?;
+        let client = viewer.client.bedrock().ok_or("Bedrock")?;
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            viewer.get_entity().pos.load(),
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(boat.get_entity().entity_id)
+            .ok_or("boat tracker")?;
+        tracked.add_pairing(&viewer);
+        assert!(tracked.has_bedrock_watchers());
+        let _ = test_packets(client).await;
+        client.set_player(viewer.clone());
+        let observer = Arc::new(Unpair(
+            tracked.clone(),
+            viewer.clone(),
+            AtomicBool::new(false),
+        ));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        boat.get_entity()
+            .send_bedrock_actor_data(&SyncedActorDataList::new());
+        client.clear_player();
+        assert!(observer.2.load(Relaxed));
+        assert!(!tracked.has_bedrock_watchers());
+        for packet in test_packets(client).await {
+            assert_ne!(
+                VarUInt::read(&mut packet.as_ref())?.0 as i32,
+                CSetActorData::PACKET_ID
+            );
+        }
+        world.level.shutdown().await;
         Ok(())
     }
 

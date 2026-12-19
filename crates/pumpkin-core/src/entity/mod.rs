@@ -7581,21 +7581,18 @@ impl Entity {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "callers pass owned Arc for vehicle and passenger"
+    )]
     pub fn add_passenger_silently(
         &self,
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) {
-        if self.could_accept_passenger() {
-            self.restore_passenger(vehicle, passenger);
+        if !self.could_accept_passenger() {
+            return;
         }
-    }
-
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "callers pass owned Arc for vehicle and passenger"
-    )]
-    fn restore_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
         passenger.on_started_riding();
         let world = self.world.load_full();
         let _riding_links = world
@@ -7672,6 +7669,9 @@ impl Entity {
 
     fn send_bedrock_riding_flags(&self, revision: u64) {
         if self.riding_revision() != revision {
+            // A silent detach can invalidate a pending repair without publishing flags.
+            self.bedrock_riding_flags_dirty
+                .store(true, Ordering::Release);
             return;
         }
         self.publish_riding_flags_with(|flags| {
@@ -8800,6 +8800,29 @@ mod tests {
         position_rider(boat.as_ref(), rider.as_ref());
         assert!(next.has_passenger(rider.entity_id));
         assert_eq!(rider.pos.load().x, next.pos.load().x);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn silent_detach_rearms_an_interrupted_riding_flags_flush()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let rider = Arc::new(Entity::new(world.clone(), pos, &EntityType::PIG));
+        let boat = Arc::new(Entity::new(world.clone(), pos, &EntityType::OAK_BOAT));
+        boat.add_passenger_silently(boat.clone(), rider.clone());
+        let revision = rider.riding_revision();
+        assert!(rider.has_vehicle());
+        // The tracker consumed the retry and sampled the revision just before detach.
+        boat.detach_passenger_if_current(rider.entity_id, Some(revision));
+        assert!(!rider.has_vehicle());
+        assert_ne!(rider.riding_revision(), revision);
+        rider.send_bedrock_riding_flags(revision);
+        assert!(rider.bedrock_riding_flags_dirty.load(Ordering::Acquire));
+        rider.flush_bedrock_riding_flags();
+        assert!(!rider.bedrock_riding_flags_dirty.load(Ordering::Acquire));
         world.level.shutdown().await;
         Ok(())
     }

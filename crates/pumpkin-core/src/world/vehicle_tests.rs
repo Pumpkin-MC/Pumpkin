@@ -123,7 +123,7 @@ async fn vehicle_exit_preserves_an_attachment_recreated_by_a_listener() -> TestR
     Ok(())
 }
 
-async fn bedrock_rider(
+pub(super) async fn bedrock_rider(
     server: &Arc<Server>,
     world: &Arc<World>,
     name: &str,
@@ -2074,39 +2074,74 @@ async fn voluntary_exit_uses_the_last_java_input_and_immediate_bedrock_input() -
 }
 
 #[tokio::test]
-async fn chunk_activation_preserves_legacy_marker_passengers() -> TestResult {
+async fn chunk_activation_keeps_rejected_marker_passengers_as_separate_roots() -> TestResult {
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_world::chunk::ChunkEntityData;
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);
+    let mut chicken = NbtCompound::new();
+    chicken.put_string("id", "minecraft:chicken".into());
     let mut pig = NbtCompound::new();
     pig.put_string("id", "minecraft:pig".into());
+    pig.put_list("Passengers", vec![NbtTag::Compound(chicken)]);
     let mut marker = NbtCompound::new();
     marker.put_string("id", "minecraft:marker".into());
     marker.put_list("Passengers", vec![NbtTag::Compound(pig)]);
-    let entities = world
-        .activate_entity_chunk(&Arc::new(ChunkEntityData {
-            x: 0,
-            z: 0,
-            data: Mutex::new(vec![marker]),
-            live: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
-        }))
-        .ok_or("already active")?;
-    let carrier = entities
-        .iter()
-        .find(|e| e.get_entity().entity_type == &EntityType::MARKER)
-        .ok_or("missing marker")?;
-    let rider = entities
-        .iter()
-        .find(|e| e.get_entity().entity_type == &EntityType::PIG)
-        .ok_or("lost saved pig")?;
-    assert_mounted(carrier.get_entity(), rider.get_entity());
-    assert!(!carrier.get_entity().add_passenger_forced(
-        carrier.clone(),
+    let fresh = crate::entity::r#type::load_entity_from_nbt(&marker, CENTER, &world)
+        .ok_or("fresh marker")?;
+    assert!(!fresh.get_entity().has_passengers());
+    assert!(!fresh.get_entity().add_passenger_forced(
+        fresh.clone(),
         PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG))
     ));
+    let activate = |world: &Arc<World>, records| {
+        world
+            .activate_entity_chunk(&Arc::new(ChunkEntityData {
+                x: 0,
+                z: 0,
+                data: Mutex::new(records),
+                live: AtomicBool::new(false),
+                dirty: AtomicBool::new(false),
+            }))
+            .ok_or("already active")
+    };
+    let check = |entities: &[Arc<dyn EntityBase>]| -> TestResult {
+        assert_eq!(entities.len(), 3);
+        let find = |kind| {
+            entities
+                .iter()
+                .find(|e| e.get_entity().entity_type == kind)
+                .ok_or("lost entity")
+        };
+        let carrier = find(&EntityType::MARKER)?;
+        let pig = find(&EntityType::PIG)?;
+        let chicken = find(&EntityType::CHICKEN)?;
+        assert!(!carrier.get_entity().has_passengers());
+        assert!(!pig.get_entity().has_vehicle());
+        assert_eq!(
+            pig.get_entity().bedrock_flags.load(Ordering::Relaxed)
+                & (1i64 << entity_data_flag::RIDING),
+            0
+        );
+        assert_mounted(pig.get_entity(), chicken.get_entity());
+        Ok(())
+    };
+    let entities = activate(&world, vec![marker])?;
+    check(&entities)?;
+    let pos = Vector2::new(0, 0);
+    world.save_entities_by_chunk(&entities, [pos], true).await;
+    let chunk = world.level.get_entity_chunk(pos).await;
+    let saved = chunk
+        .data
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(saved.len(), 2);
     world.level.shutdown().await;
+    let second = tempfile::tempdir()?;
+    let reopened = test_support::world(&second);
+    check(&activate(&reopened, saved)?)?;
+    reopened.level.shutdown().await;
     Ok(())
 }
 
