@@ -264,12 +264,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.await_tasks().await;
                 }
                 player.remove().await;
-                if let Err(e) = server.player_data_storage.handle_player_leave(&player) {
-                    error!("Failed to save player data on disconnect: {e}");
-                }
-                if let Err(e) = server.advancement_manager.save_player(&player).await {
-                    error!("Failed to save player advancement on disconnect: {e}");
-                }
+                player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
@@ -759,10 +754,7 @@ impl PumpkinServer {
                         client.close().await;
                         client.await_tasks().await;
                         player.remove().await;
-                        if let Err(error) = server.player_data_storage.handle_player_leave(&player)
-                        {
-                            error!("Failed to save player data on disconnect: {error}");
-                        }
+                        player.save_on_disconnect(&server).await;
                         server.remove_player(&player);
                     }
                 }
@@ -787,7 +779,12 @@ fn setup_stdin_console(server: &Arc<Server>) {
             if line.is_empty() || line.as_bytes()[line.len() - 1] != b'\n' {
                 warn!("Console command was not terminated with a newline");
             }
-            if tx.blocking_send(line.trim().to_string()).is_err() {
+            let command = line.trim();
+            // Vanilla ignores empty console input instead of answering with an unknown-command error.
+            if command.is_empty() {
+                continue;
+            }
+            if tx.blocking_send(command.to_string()).is_err() {
                 break;
             }
         }
@@ -831,6 +828,10 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             let readline = rl.readline("$ ");
             match readline {
                 Ok(line) => {
+                    // Vanilla ignores an empty console line instead of answering with an unknown-command error.
+                    if line.trim().is_empty() {
+                        continue;
+                    }
                     let _ = rl.add_history_entry(line.clone());
                     if tx.blocking_send(line).is_err() {
                         break;

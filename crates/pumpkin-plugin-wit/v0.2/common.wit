@@ -16,6 +16,7 @@ interface common {
     }
 
     /// Represents a Minecraft NBT tag tree.
+    /// Trees decoded by the host are bounded to 65,536 visited nodes and a nesting depth of 512.
     record nbt-tree {
         root: u32,
         tags: list<nbt-tag>,

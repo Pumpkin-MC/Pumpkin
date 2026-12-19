@@ -150,6 +150,10 @@ impl BlockEntity for CommandBlockEntity {
         self.dirty.load(Ordering::Relaxed)
     }
 
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
+    }
+
     fn on_nbt_loaded(
         &self,
         world: &std::sync::Arc<crate::world::World>,

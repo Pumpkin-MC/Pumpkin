@@ -19,6 +19,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -210,7 +211,7 @@ impl Mob for ZombieNautilusEntity {
         EquipmentSlot::BODY
     }
 
-    fn get_walk_target_value(&self, _pos: &BlockPos) -> f32 {
+    fn get_walk_target_value_in(&self, _pos: &BlockPos, _level: &dyn SpawnRuleLevel) -> f32 {
         0.0
     }
 
@@ -222,8 +223,8 @@ impl Mob for ZombieNautilusEntity {
         travel_in_water_abstract_nautilus(self, caller);
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn can_be_leashed(&self) -> bool {

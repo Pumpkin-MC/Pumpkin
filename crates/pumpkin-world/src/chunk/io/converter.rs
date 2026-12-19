@@ -8,9 +8,9 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::chunk::{
-    ChunkData, ChunkReadingError, ChunkWritingError,
+    ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkWritingError,
     format::{
-        anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE},
+        anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE, SingleChunkDataSerializer},
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
@@ -100,10 +100,20 @@ fn transcode_payload(
 ) -> Result<Bytes, ChunkReadingError> {
     match dst_format {
         RegionFormat::Pump => {
-            if !payload.starts_with(&PUMP_CHUNK_MAGIC)
-                && let Ok(chunk) = ChunkData::internal_from_bytes(&payload, chunk_pos)
-            {
-                return Ok(chunk.internal_to_pump_bytes());
+            if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
+                match ChunkData::internal_from_bytes(&payload, chunk_pos) {
+                    Ok(chunk) => return Ok(chunk.internal_to_pump_bytes()),
+                    Err(err @ ChunkParsingError::UnsupportedDataVersion(_)) => {
+                        return Err(ChunkReadingError::ParsingError(err));
+                    }
+                    Err(_) => {
+                        if let Err(err) = ChunkEntityData::from_bytes(&payload, chunk_pos)
+                            && err.is_unsupported_data_version()
+                        {
+                            return Err(err);
+                        }
+                    }
+                }
             }
         }
         RegionFormat::Anvil | RegionFormat::Linear => {
@@ -467,7 +477,7 @@ mod tests {
         use rustc_hash::FxHashMap;
         use std::sync::{
             Mutex,
-            atomic::{AtomicBool, AtomicU64},
+            atomic::{AtomicBool, AtomicU32, AtomicU64},
         };
 
         let dir = TempDir::new().unwrap();
@@ -488,6 +498,7 @@ mod tests {
             z: chunk_pos.y,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(FxHashMap::default()),
             light_engine: Mutex::new(ChunkLight::default()),
             light_populated: AtomicBool::new(true),
@@ -496,6 +507,7 @@ mod tests {
             blending_data: None,
             inhabited_time: AtomicU64::new(12345),
             custom_data: Mutex::new(NbtCompound::default()),
+            sky_light_height_cache: AtomicU32::new(0),
             preserved_tags: Mutex::new(NbtCompound::default()),
             structure_spawn_bounds: std::sync::OnceLock::new(),
         };
@@ -573,5 +585,41 @@ mod tests {
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
         let root = pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag;
         assert_eq!(root.get("carving_mask"), Some(&carving_mask));
+    }
+
+    #[test]
+    fn convert_to_pump_rejects_unsupported_chunk_version_and_keeps_source() {
+        use crate::chunk::format::anvil::WORLD_DATA_VERSION;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        root.put_int("xPos", 0);
+        root.put_int("zPos", 0);
+        let old_chunk_bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+
+        let mca_path = region_dir.join(AnvilRegion::file_name(region_coords));
+        let anvil_cfg = AnvilChunkConfig::default();
+        let mut anvil = AnvilRegion::open(&mca_path, region_coords).unwrap();
+        anvil.stage_chunk(
+            0,
+            AnvilRegion::encode_chunk(old_chunk_bytes, &anvil_cfg).unwrap(),
+        );
+        anvil.flush(true).unwrap();
+        drop(anvil);
+
+        let err = convert_folder(&region_dir, &ChunkConfig::Pump, true).unwrap_err();
+        assert!(matches!(
+            err,
+            ChunkConversionError::Read(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+            ))
+        ));
+        assert!(mca_path.exists());
     }
 }

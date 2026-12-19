@@ -1,3 +1,4 @@
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::tag::{self, RegistryKey};
 use pumpkin_data::translation;
@@ -15,6 +16,7 @@ use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 pub static BIOME_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/biome");
 pub static STRUCTURE_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/structure");
 pub static POI_REGISTRY: Identifier = Identifier::vanilla_static("point_of_interest_type");
+pub static MOB_EFFECT_REGISTRY: Identifier = Identifier::vanilla_static("mob_effect");
 
 pub static ERROR_UNKNOWN_RESOURCE: CommandErrorType<2> = CommandErrorType::new(
     translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
@@ -64,6 +66,15 @@ impl ResourceOrTag {
         }
     }
 
+    /// The status effect this names.
+    #[must_use]
+    pub fn mob_effect(&self) -> Option<&'static StatusEffect> {
+        match self {
+            Self::Resource(id) => find_mob_effect(id),
+            Self::Tag(_) => None,
+        }
+    }
+
     fn from_string_reader(reader: &mut StringReader) -> Result<Self, CommandSyntaxError> {
         if reader.peek() == Some('#') {
             reader.skip();
@@ -71,6 +82,14 @@ impl ResourceOrTag {
         } else {
             Ok(Self::Resource(Identifier::from_reader(reader)?))
         }
+    }
+}
+
+fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
+    if id.is_vanilla() {
+        StatusEffect::from_name(id.path())
+    } else {
+        None
     }
 }
 
@@ -95,6 +114,11 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
             .filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
             .filter_and_suggest_iter(biomes)
             .build()
+    } else if *registry == MOB_EFFECT_REGISTRY {
+        let effects = StatusEffect::ALL
+            .iter()
+            .map(|effect| effect.minecraft_name.to_string());
+        builder.filter_and_suggest_iter(effects).build()
     } else if *registry == POI_REGISTRY {
         // There is no generated POI type registry (yet), so offer the types
         // known from tag data plus the ones the server actually creates.
@@ -179,10 +203,14 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
 
         match &value {
             ResourceOrTag::Resource(id) => {
-                if self.0 == BIOME_REGISTRY
-                    && !(id.is_vanilla()
-                        && pumpkin_data::biome::Biome::from_name(id.path()).is_some())
-                {
+                let known = if self.0 == BIOME_REGISTRY {
+                    id.is_vanilla() && pumpkin_data::biome::Biome::from_name(id.path()).is_some()
+                } else if self.0 == MOB_EFFECT_REGISTRY {
+                    find_mob_effect(id).is_some()
+                } else {
+                    true
+                };
+                if !known {
                     return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
                         TextComponent::text(id.to_string()),
                         TextComponent::text(self.0.to_string()),
@@ -190,6 +218,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
                 }
             }
             ResourceOrTag::Tag(id) => {
+                if self.0 == MOB_EFFECT_REGISTRY {
+                    return Err(ERROR_UNKNOWN_TAG.create_without_context(
+                        TextComponent::text(id.to_string()),
+                        TextComponent::text(self.0.to_string()),
+                    ));
+                }
+
                 let registry_key = if self.0 == BIOME_REGISTRY {
                     Some(RegistryKey::WorldgenBiome)
                 } else if self.0 == POI_REGISTRY {

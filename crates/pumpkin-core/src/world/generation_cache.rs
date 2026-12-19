@@ -115,6 +115,14 @@ impl GenerationCache for WorldGenerationCache {
         &mut self.center
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_block_light_level(pos).unwrap_or(0)
+    }
+
     fn get_center_chunk(&self) -> &ProtoChunk {
         &self.center
     }

@@ -8,7 +8,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::net::java::chunk_data::CChunkData;
+use crate::net::java::chunk_data::{CChunkData, section_biomes};
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::vector2::Vector2;
@@ -121,7 +121,9 @@ impl CommandExecutor for FillBiomeExecutor {
 
             if let Some((count, Some(chunk))) = result {
                 changed_count += count;
-                world.broadcast_to_chunk_except(chunk_pos, &[], &CChunkData(&chunk));
+                let biomes = section_biomes(&chunk, &world.level);
+                let packet = CChunkData::new(&chunk, &biomes, world.dimension.has_skylight);
+                world.broadcast_to_chunk_except(chunk_pos, &[], &packet);
             }
         }
 
