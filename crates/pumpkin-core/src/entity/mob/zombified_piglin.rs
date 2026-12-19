@@ -9,6 +9,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
+use rand::RngExt;
 
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::spear_use::SpearUseGoal;
@@ -210,17 +211,13 @@ impl Mob for ZombifiedPiglinEntity {
         _world: &Arc<World>,
         _difficulty: &RegionalDifficulty,
     ) {
-        let weapon = if rand::random_range(0..GOLDEN_SPEAR_ODDS) == 0 {
+        let weapon = if self.get_random().random_range(0..GOLDEN_SPEAR_ODDS) == 0 {
             &Item::GOLDEN_SPEAR
         } else {
             &Item::GOLDEN_SWORD
         };
         self.get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, weapon));
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, weapon));
     }
 
     fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
@@ -252,5 +249,67 @@ impl Mob for ZombifiedPiglinEntity {
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.entity.read_nbt(self, nbt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::mob::spawn::finalize_spawn;
+    use crate::entity::r#type::from_type;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn finalize_spawn_equips_golden_weapon_and_applies_weapon_attributes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let entity = from_type(
+            &EntityType::ZOMBIFIED_PIGLIN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        finalize_spawn(&entity, &world, EntitySpawnReason::Structure, None);
+
+        let mob = entity.get_mob().ok_or("expected Mob")?;
+        let living = &mob.get_mob_entity().living_entity;
+        let held = living.held_item_from_equipment();
+        assert!(
+            held.item.id == Item::GOLDEN_SWORD.id || held.item.id == Item::GOLDEN_SPEAR.id,
+            "expected golden sword or golden spear, got {}",
+            held.item.registry_key
+        );
+
+        let attributes = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let attack_damage = attributes
+            .get(&Attributes::ATTACK_DAMAGE.id)
+            .ok_or("missing ATTACK_DAMAGE")?;
+        assert!(
+            attack_damage
+                .modifiers
+                .iter()
+                .any(|m| m.id == "minecraft:base_attack_damage"),
+            "expected main-hand weapon damage modifier to be applied on spawn"
+        );
+        let attack_speed = attributes
+            .get(&Attributes::ATTACK_SPEED.id)
+            .ok_or("missing ATTACK_SPEED")?;
+        assert!(
+            attack_speed
+                .modifiers
+                .iter()
+                .any(|m| m.id == "minecraft:base_attack_speed"),
+            "expected main-hand weapon speed modifier to be applied on spawn"
+        );
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }
