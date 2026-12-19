@@ -205,22 +205,25 @@ impl CpuExecutor {
         let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
         let simulation_threads = threads.saturating_sub(background_reserve).max(1);
         let background_threads = simulation_threads + background_reserve;
+        // Rayon aborts on a detached panic unless the pool handles it.
+        let log_worker_panic = |payload: Box<dyn std::any::Any + Send>| {
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            tracing::error!("CPU job panicked: {message}");
+        };
         Ok(Arc::new(WorkerPools {
             simulation: rayon::ThreadPoolBuilder::new()
                 .num_threads(simulation_threads)
                 .thread_name(|index| format!("Simulation-{index}"))
+                .panic_handler(log_worker_panic)
                 .build()?,
             background: rayon::ThreadPoolBuilder::new()
                 .num_threads(background_threads)
                 .thread_name(|index| format!("Compute-{index}"))
-                .panic_handler(|payload| {
-                    let message = payload
-                        .downcast_ref::<&str>()
-                        .copied()
-                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                        .unwrap_or("unknown panic");
-                    tracing::error!("CPU job panicked: {message}");
-                })
+                .panic_handler(log_worker_panic)
                 .build()?,
             queues: Mutex::new(WorkQueues::default()),
             background_reserve,
@@ -496,7 +499,24 @@ mod tests {
         for _ in 0..4 {
             generators.pop().unwrap().send(()).unwrap();
         }
-        let generation_waited = generated_result.try_recv().is_err();
+        // A release only wakes the worker. Wait until all four completions
+        // have gone through dispatch before checking the queued generator.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let generation_index = CpuWorkClass::Generation.index();
+        loop {
+            {
+                let queues = pools.queues.lock().unwrap();
+                assert_eq!(queues.jobs[generation_index].len(), 1);
+                if queues.running[generation_index] == 1 {
+                    break;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "generation workers did not finish"
+            );
+            std::thread::yield_now();
+        }
         for release in simulations {
             release.send(()).unwrap();
         }
@@ -505,8 +525,19 @@ mod tests {
             release.send(()).unwrap();
         }
         release_foreground.send(()).unwrap();
-        assert!(generation_waited);
         generated.unwrap();
+    }
+
+    #[test]
+    fn detached_simulation_panic_does_not_stop_the_pool() {
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let (sent, received) = mpsc::channel();
+        simulation.spawn(|| panic!("detached simulation failed"));
+        simulation.spawn(move || sent.send(()).unwrap());
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[tokio::test]
