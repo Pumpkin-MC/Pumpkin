@@ -29,7 +29,18 @@ use crate::{
 };
 use pumpkin_data::entity::EntityPose as InternalEntityPose;
 
-impl Host for PluginHostState {}
+impl Host for PluginHostState {
+    fn from_registry_key(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<Option<entity_types::EntityType>> {
+        Ok(to_wit_entity_type(&key))
+    }
+
+    fn to_registry_key(&mut self, kind: entity_types::EntityType) -> wasmtime::Result<String> {
+        Ok(from_wit_entity_type(kind)?.resource_name.to_owned())
+    }
+}
 impl entity_types::Host for PluginHostState {}
 
 const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
@@ -93,6 +104,7 @@ impl HostEntity for PluginHostState {
         let entity = self.get(&entity)?;
         let original_name = entity.get_entity().entity_type.resource_name;
         to_wit_entity_type(original_name)
+            .ok_or_else(|| wasmtime::Error::msg(format!("Unknown entity type: {original_name}")))
     }
 
     fn get_position(&mut self, entity: Resource<Entity>) -> wasmtime::Result<Position> {
@@ -1062,14 +1074,14 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     }
 }
 
-pub(crate) fn to_wit_entity_type(name: &str) -> wasmtime::Result<entity_types::EntityType> {
+fn to_wit_entity_type(name: &str) -> Option<entity_types::EntityType> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     let index = pumpkin_data::entity::EntityType::ALL
         .binary_search_by_key(&name, |e| e.resource_name)
-        .map_err(|_| wasmtime::Error::msg(format!("Unknown entity type: {name}")))?;
+        .ok()?;
 
     // SAFETY: The WIT enum is generated with variants matching EntityType::ALL in alphabetical order.
-    Ok(unsafe { std::mem::transmute::<u8, entity_types::EntityType>(index as u8) })
+    Some(unsafe { std::mem::transmute::<u8, entity_types::EntityType>(index as u8) })
 }
 
 pub(crate) fn from_wit_entity_type(
