@@ -1,10 +1,12 @@
+use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{bedrock::types::SoundAttachOptions, serial::PacketWrite};
 
 /// Sound playback options for signed audio content.
 #[derive(Clone, Debug, PartialEq, PacketWrite)]
-pub struct AudioContentSound {
+#[packet(86)]
+pub struct CPlaySound {
     pub sound_name: String,
     pub position: BlockPos,
     pub volume: f32,
