@@ -242,6 +242,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
         PacketHandlerResult::ReadyToPlay(profile, config) => {
             let mut java_client =
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
+            java_client.spawn_pending.store(true, Ordering::Release);
             java_client.start_outgoing_packet_task();
 
             if let Some((player, world)) = server.add_player(
@@ -258,7 +259,9 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.await_tasks().await;
                 }
                 player.remove().await;
-                player.save_on_disconnect(&server).await;
+                if player.client.can_save_player_data() {
+                    player.save_on_disconnect(&server).await;
+                }
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);

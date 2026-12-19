@@ -181,6 +181,9 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    pub(crate) spawn_pending: AtomicBool,
+    pub(crate) join_event: AtomicCell<JoinEventState>,
+    pub(crate) world_transfers: TaskTracker,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -235,6 +238,13 @@ pub struct JavaClient {
     writer_in_transform: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinEventState {
+    Pending,
+    Finished,
+    Announced,
+}
+
 impl JavaClient {
     #[must_use]
     pub fn from_pending(
@@ -252,6 +262,9 @@ impl JavaClient {
             address: pending.address,
             connection_state: pending.connection_state,
             close_token: pending.close_token,
+            spawn_pending: AtomicBool::new(false),
+            join_event: AtomicCell::new(JoinEventState::Pending),
+            world_transfers: TaskTracker::new(),
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
             outgoing_packet_queue_send: send,
@@ -357,15 +370,26 @@ impl JavaClient {
     }
 
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
-        self.progress_with_spawn(player, server, std::future::ready(()))
+        self.progress_with_spawn(player, server, std::future::ready(true))
             .await;
+    }
+
+    fn keep_alive_timed_out(&self, timeout: std::time::Duration) -> bool {
+        let pending = self
+            .pending_keep_alives
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.iter().any(|(_, sent)| sent.elapsed() > timeout)
+            || (self.wait_for_keep_alive.load(Ordering::Relaxed)
+                && self.last_keep_alive_time.load().elapsed() > timeout)
+            || self.last_packet_time.load().elapsed() > timeout
     }
 
     pub(crate) async fn progress_with_spawn(
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
-        spawn: impl Future<Output = ()>,
+        spawn: impl Future<Output = bool>,
     ) {
         let Some(mut network_reader) = self
             .network_reader
@@ -388,18 +412,27 @@ impl JavaClient {
                 .await
                 .map(|packet| (packet, reader))
         });
-        tokio::pin!(packets, spawn);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let spawn_timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(packets, spawn, spawn_timeout);
         let mut joining = true;
         let mut buffered = Vec::new();
         let mut buffered_bytes = 0;
 
         loop {
             tokio::select! {
-                () = &mut spawn, if joining => {
-                    if self.is_closed() {
+                biased;
+                () = server.stop_token.cancelled(), if joining => break,
+                () = &mut spawn_timeout, if joining => {
+                    self.try_kick(&pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT));
+                    break;
+                }
+                spawned = &mut spawn, if joining => {
+                    if !spawned || self.is_closed() || server.stop_token.is_cancelled() {
                         return;
                     }
                     joining = false;
+                    self.spawn_pending.store(false, Ordering::Release);
                     self.last_packet_time.store(Instant::now());
                     for packet in std::mem::take(&mut buffered) {
                         player.inbound_packets.push(packet);
@@ -407,17 +440,7 @@ impl JavaClient {
                     keep_alive_interval.reset();
                 }
                 _ = keep_alive_interval.tick(), if !joining => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
+                    if self.keep_alive_timed_out(timeout_duration) {
                         self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
                         break;
                     }
@@ -470,9 +493,27 @@ impl JavaClient {
         }
 
         if joining {
-            // Only spawn knows where it is safe to stop, particularly during plugin teleports.
+            drop(buffered);
             self.close();
-            spawn.await;
+            self.drain_spawn(spawn, deadline).await;
+        }
+    }
+
+    async fn drain_spawn(
+        &self,
+        mut spawn: std::pin::Pin<&mut impl Future<Output = bool>>,
+        deadline: tokio::time::Instant,
+    ) {
+        // Let a running handler finish, without retaining a stalled join indefinitely.
+        let grace = deadline.min(tokio::time::Instant::now() + DISCONNECT_FLUSH_TIMEOUT);
+        if tokio::time::timeout_at(grace, &mut spawn).await.is_err() {
+            // Finish only the part of a transfer that changes world membership.
+            self.world_transfers.close();
+            tokio::select! {
+                biased;
+                () = self.world_transfers.wait() => {}
+                _ = spawn => {}
+            }
         }
     }
 

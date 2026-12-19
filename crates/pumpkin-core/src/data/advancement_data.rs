@@ -60,7 +60,7 @@ impl AdvancementManager {
         let mut to_write = Vec::with_capacity(players.len());
         for player in players
             .iter()
-            .filter(|player| player.client.should_persist_player_data())
+            .filter(|player| player.client.can_save_player_data())
         {
             let guard = player
                 .advancements

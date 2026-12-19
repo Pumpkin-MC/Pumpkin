@@ -3,7 +3,7 @@ use std::{num::NonZero, sync::Arc};
 
 use pumpkin_protocol::{
     bedrock::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
-    java::client::play::CCenterChunk,
+    java::client::play::CCenterChunk, packet::Packet,
 };
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
@@ -65,6 +65,10 @@ pub fn update_position(player: &Arc<Player>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (!entity.is_removed()
+            && player
+                .client
+                .java()
+                .is_none_or(|client| client.world_transfers.is_empty())
             && entity.chunk_pos.load() == new_chunk_center
             && Arc::ptr_eq(&player.world(), &world)
             && get_view_distance(player) == view_distance)
@@ -78,7 +82,16 @@ pub fn update_position(player: &Arc<Player>) {
             u32::from(view_distance.get()) * 16,
         ))
     {
-        client.try_enqueue_packet_data_filtering(data, |_| lock_current_view(), Some);
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| lock_current_view(),
+            |extra| {
+                let stale = crate::net::bedrock::split_raw_packet(&extra).is_some_and(|(id, _)| {
+                    i32::from(id) == CNetworkChunkPublisherUpdate::PACKET_ID
+                });
+                (!stale).then_some(extra)
+            },
+        );
     }
 
     let Some(mut sender) = lock_current_view() else {
