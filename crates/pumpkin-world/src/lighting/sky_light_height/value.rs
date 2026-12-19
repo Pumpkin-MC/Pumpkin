@@ -263,11 +263,12 @@ impl SkyLightHeight {
             for local_z in 0..16usize {
                 for local_x in 0..16usize {
                     let surface = heightmap
-                        .get(
+                        .get_with_height(
                             ChunkHeightmapType::WorldSurface,
                             local_x as i32,
                             local_z as i32,
                             min_y,
+                            (chunk.section.count * 16) as u32,
                         )
                         .min(top_y);
                     let ceiling = Self::column_opaque_ceiling(chunk, local_x, local_z, surface);
@@ -385,7 +386,13 @@ impl SkyLightHeight {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             heightmap
-                .get(ChunkHeightmapType::WorldSurface, local_x, local_z, min_y)
+                .get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    local_x,
+                    local_z,
+                    min_y,
+                    (chunk.section.count * 16) as u32,
+                )
                 .min(top_y)
         };
         Self::column_opaque_ceiling(chunk, local_x as usize, local_z as usize, surface)

@@ -64,7 +64,13 @@ impl WorldGenerationCache {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(heightmap, x & 15, z & 15, min_y)
+                    .get_with_height(
+                        heightmap,
+                        x & 15,
+                        z & 15,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
                     + 1
             })
     }
@@ -97,8 +103,8 @@ impl HeightLimitView for WorldGenerationCache {
         self.world.dimension.height as u16
     }
 
-    fn bottom_y(&self) -> i8 {
-        self.world.dimension.min_y as i8
+    fn bottom_y(&self) -> i32 {
+        self.world.dimension.min_y
     }
 }
 

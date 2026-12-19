@@ -25,7 +25,7 @@ impl HugeFungusFeature {
         &self,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -43,7 +43,7 @@ impl HugeFungusFeature {
             total_height *= 2;
         }
 
-        if !self.planted && pos.0.y + total_height + 1 >= chunk.top_y() as i32 {
+        if !self.planted && pos.0.y + total_height + 1 >= chunk.top_y() {
             return false;
         }
 

@@ -170,7 +170,7 @@ impl SurfaceTerrainBuilder {
             let elevation = 64.0 + scaled_threshold.min(transformed_roof);
             let elevation_y = elevation.floor() as i32;
             if surface_y <= elevation_y {
-                for y in (chunk.bottom_y() as i32..=elevation_y).rev() {
+                for y in (chunk.bottom_y()..=elevation_y).rev() {
                     let pos = Vector3::new(global_x, y, global_z);
                     let block_id = chunk.get_block_state(&pos).to_block_id();
                     if block_id == chunk.default_block.id.to_block_id() {
@@ -182,7 +182,7 @@ impl SurfaceTerrainBuilder {
                     }
                 }
 
-                for y in (chunk.bottom_y() as i32..=elevation_y).rev() {
+                for y in (chunk.bottom_y()..=elevation_y).rev() {
                     let pos = Vector3::new(global_x, y, global_z);
                     let block_state = chunk.get_block_state(&pos).to_state();
                     if !block_state.is_air() {

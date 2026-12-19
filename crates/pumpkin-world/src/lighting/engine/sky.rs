@@ -77,7 +77,13 @@ fn exclusive_column_top(cache: &Cache, x: i32, z: i32) -> i32 {
             c.heightmap
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(ChunkHeightmapType::WorldSurface, x, z, min_y)
+                .get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (c.section.count * 16) as u32,
+                )
                 + 1
         }
     }

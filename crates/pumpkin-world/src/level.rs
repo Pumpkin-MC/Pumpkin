@@ -978,7 +978,7 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                            LoadedData::Error((pos, err)) if err.is_unsupported_chunk_version() => {
                                 tracing::error!(
                                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                                     pos.x,

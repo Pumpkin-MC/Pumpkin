@@ -638,10 +638,20 @@ impl ChunkData {
             )));
         };
 
+        // Light-only sections (no blocks or biomes) must not inflate the block layout.
+        // Vanilla often writes one above the build limit; counting it would make
+        // section.count = expected+1 and force a needless Full→Proto relight demotion.
+        // Sections that still carry biomes / noise_biomes are retained.
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
+                    let has_blocks = section_compound.get_compound("block_states").is_some();
+                    let has_biomes = section_compound.get_compound("biomes").is_some()
+                        || section_compound.get_compound("noise_biomes").is_some();
+                    if !has_blocks && !has_biomes {
+                        continue;
+                    }
                     let y = section_y(section_compound) as i8;
                     if y > max_y_section {
                         max_y_section = y;
@@ -772,19 +782,22 @@ impl ChunkData {
             },
             // A heightmap of the wrong length is dropped rather than stored:
             // every reader indexes it by column and would run off the end.
-            |h_compound| ChunkHeightmaps {
-                world_surface: h_compound
-                    .get_long_array("WORLD_SURFACE")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking: h_compound
-                    .get_long_array("MOTION_BLOCKING")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking_no_leaves: h_compound
-                    .get_long_array("MOTION_BLOCKING_NO_LEAVES")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
+            |h_compound| {
+                let expected = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+                ChunkHeightmaps {
+                    world_surface: h_compound
+                        .get_long_array("WORLD_SURFACE")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking: h_compound
+                        .get_long_array("MOTION_BLOCKING")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking_no_leaves: h_compound
+                        .get_long_array("MOTION_BLOCKING_NO_LEAVES")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                }
             },
         );
         let mut block_ticks = Vec::new();
@@ -857,7 +870,20 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
 
-        Ok(Self {
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+        let needs_recompute = heightmaps
+            .world_surface
+            .as_ref()
+            .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -877,7 +903,16 @@ impl ChunkData {
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+            // The persisted sky-light cut height was derived from the maps just replaced.
+            crate::lighting::SkyLightHeightMigration::discard_persisted(&chunk);
+        }
+        Ok(chunk)
     }
 
     pub fn internal_to_bytes(&self) -> Bytes {
@@ -981,7 +1016,7 @@ impl ChunkData {
         let mut sections_list = Vec::new();
         for i in 0..self.section.count {
             let mut section_comp = NbtCompound::new();
-            let y_val = i as i8 + min_section_y;
+            let y_val = (i as i32 + i32::from(min_section_y)) as i8;
             section_comp.put_byte("Y", y_val);
 
             // block_states
@@ -1165,18 +1200,19 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let expected_longs = ChunkHeightmaps::longs_for_height((self.section.count * 16) as u32);
         let ws = heightmap_lock
             .world_surface
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mb = heightmap_lock
             .motion_blocking
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mbnl = heightmap_lock
             .motion_blocking_no_leaves
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let has_custom = !custom_data.is_empty();
         let has_preserved = !preserved_tags.is_empty();
 
@@ -1187,6 +1223,10 @@ impl ChunkData {
         // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
         if has_preserved {
             flags |= 1 << 5;
+        }
+        let has_custom_hm_len = expected_longs != ChunkHeightmaps::LONGS;
+        if has_custom_hm_len {
+            flags |= 1 << 6;
         }
 
         let status_u8 = match self.status {
@@ -1430,9 +1470,7 @@ impl ChunkData {
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
         if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                "Unsupported pump chunk version {version}"
-            )));
+            return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
         }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
@@ -1499,8 +1537,7 @@ impl ChunkData {
                         "Invalid heightmap long count {long_count}"
                     )));
                 }
-                if long_count == ChunkHeightmaps::LONGS
-                    && matches!(
+                if matches!(
                         kind,
                         PUMP_HEIGHTMAP_WORLD_SURFACE
                             | PUMP_HEIGHTMAP_MOTION_BLOCKING
@@ -1581,6 +1618,26 @@ impl ChunkData {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Section count {section_count} exceeds maximum {MAX_SECTIONS}"
             )));
+        }
+        // Heightmap long counts that are neither the section-derived length nor the
+        // legacy 37-long layout are unusable, but the payload is still positioned past
+        // them and the blocks remain readable. Do not reject the whole chunk (that
+        // routes to regeneration and can overwrite recoverable terrain). Drop the bad
+        // maps; `needs_recompute` below rebuilds from blocks when lengths disagree.
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section_count * 16) as u32);
+        let mut heightmaps = heightmaps;
+        let mut dropped_unusable_heightmap = false;
+        for hm in [
+            &mut heightmaps.world_surface,
+            &mut heightmaps.motion_blocking,
+            &mut heightmaps.motion_blocking_no_leaves,
+        ] {
+            if hm.as_ref().is_some_and(|a| {
+                a.len() != expected_hm_longs && a.len() != ChunkHeightmaps::LONGS
+            }) {
+                *hm = None;
+                dropped_unusable_heightmap = true;
+            }
         }
 
         let mut block_palettes = Vec::with_capacity(section_count);
@@ -1821,7 +1878,32 @@ impl ChunkData {
             NbtCompound::default()
         };
 
-        Ok(Self {
+        // Reject invalid geometry for every payload, not only when heightmaps recompute.
+        let span = i32::try_from(section_count * 16).ok();
+        let geometry_valid = min_y.rem_euclid(16) == 0
+            && min_y.checked_sub(1).is_some()
+            && span.is_some_and(|span| min_y.checked_add(span).is_some());
+        if !geometry_valid {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Invalid chunk geometry: min_y {min_y} with {section_count} sections"
+            )));
+        }
+
+        // Include maps dropped as unusable so a single bad WorldSurface still rebuilds.
+        let needs_recompute = dropped_unusable_heightmap
+            || heightmaps
+                .world_surface
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -1841,7 +1923,16 @@ impl ChunkData {
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+            // The persisted sky-light cut height was derived from the maps just replaced.
+            crate::lighting::SkyLightHeightMigration::discard_persisted(&chunk);
+        }
+        Ok(chunk)
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -2640,7 +2731,8 @@ mod tests {
 
         let mut future_bytes = v4_bytes.to_vec();
         future_bytes[4] = PUMP_CHUNK_VERSION + 1;
-        assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
+        assert!(matches!(
+    ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)),Err(ChunkParsingError::UnsupportedPumpChunkVersion(v)) if v == PUMP_CHUNK_VERSION + 1));
     }
 
     #[test]
@@ -2753,6 +2845,76 @@ mod tests {
         assert_eq!(
             reloaded.root_tag.get_int("DataVersion"),
             Some(WORLD_DATA_VERSION)
+        );
+    }
+
+    #[test]
+    fn legacy_37_long_heightmaps_recompute_on_512_block_chunk_reload() {
+        use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_util::math::vector2::Vector2;
+
+        // 32 sections = 512 blocks high (-64..448), which requires 43 longs (10 bits/entry).
+        let sections: Vec<NbtCompound> = (-4..28)
+            .map(|y| {
+                test_section(
+                    y,
+                    if y == 0 {
+                        "minecraft:stone"
+                    } else {
+                        "minecraft:air"
+                    },
+                    true,
+                )
+            })
+            .collect();
+        let mut nbt = test_chunk(sections);
+
+        // Simulate a legacy 37-long heightmap saved before 10-bit packing was introduced.
+        let mut hm = NbtCompound::new();
+        hm.put(
+            "WORLD_SURFACE",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        hm.put(
+            "MOTION_BLOCKING",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        hm.put(
+            "MOTION_BLOCKING_NO_LEAVES",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        nbt.root_tag.put_compound("Heightmaps", hm);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let expected_longs = ChunkHeightmaps::longs_for_height(512);
+        assert_eq!(expected_longs, 43);
+
+        {
+            let guard = chunk.heightmap.lock().unwrap();
+            assert_eq!(
+                guard.world_surface.as_ref().map(|a| a.len()),
+                Some(expected_longs)
+            );
+            assert_eq!(
+                guard.get_with_height(ChunkHeightmapType::WorldSurface, 0, 0, -64, 512),
+                15
+            );
+        };
+
+        // Verify Pump binary roundtrip preserves the recomputed 43-long heightmaps.
+        let pump_bytes = chunk.internal_to_bytes();
+        let reloaded =
+            ChunkData::internal_from_bytes(&pump_bytes, Vector2::new(0, 0)).expect("pump parses");
+        assert_eq!(
+            reloaded.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                -64,
+                512
+            ),
+            15
         );
     }
 

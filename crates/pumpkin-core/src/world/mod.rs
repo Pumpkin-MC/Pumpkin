@@ -511,7 +511,13 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(height_map, x, z, self.min_y)
+                    .get_with_height(
+                        height_map,
+                        x,
+                        z,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
             })
             .await
     }
@@ -3321,7 +3327,12 @@ impl World {
                 let world = world.clone();
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
+                    let scheduled_fluid = scheduled_tick.value;
                     let fluid = world.get_fluid(&pos);
+                    // Match block ticks: only run when the saved target still occupies the cell.
+                    if fluid.id != scheduled_fluid.id {
+                        continue;
+                    }
                     if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
                         pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
                     }
@@ -4395,11 +4406,12 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(
+                    .get_with_height(
                         ChunkHeightmapType::WorldSurface,
                         position.x,
                         position.y,
                         self.dimension.min_y,
+                        (chunk.section.count * 16) as u32,
                     );
 
                 if height >= self.dimension.min_y {
@@ -4429,7 +4441,13 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(height_map, x, z, self.min_y)
+                    .get_with_height(
+                        height_map,
+                        x,
+                        z,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
             })
             .unwrap_or(self.min_y)
     }
