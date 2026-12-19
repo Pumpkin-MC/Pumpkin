@@ -93,19 +93,9 @@ impl BlockBehaviour for VaultBlock {
             &args.position.to_f64(),
         );
 
-        props.vault_state = VaultState::Ejecting;
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL,
-        );
-
-        args.world.play_sound(
-            Sound::BlockVaultEjectItem,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-
+        // Queue the loot for sequential ejection (one stack per tick cycle) instead of
+        // dropping everything at once. The vault transitions to Unlocking, waits 14 ticks,
+        // then ejects one stack every 20 ticks (vanilla VaultBlock behaviour).
         let custom_loot_table = vault_entity
             .config
             .lock()
@@ -132,11 +122,9 @@ impl BlockBehaviour for VaultBlock {
             })
             .unwrap_or_default();
 
-        for stack in loot_stacks {
-            args.world.drop_stack(args.position, stack);
-        }
+        vault_entity.start_eject(loot_stacks, args.world.get_world_age());
 
-        props.vault_state = VaultState::Active;
+        props.vault_state = VaultState::Unlocking;
         args.world.set_block_state(
             args.position,
             props.to_state_id(args.block),
