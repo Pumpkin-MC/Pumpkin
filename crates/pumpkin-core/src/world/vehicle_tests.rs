@@ -18,6 +18,7 @@ use crate::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::entity::{
             entity_dismount::EntityDismountEvent, entity_mount::EntityMountEvent,
+            entity_teleport::EntityTeleportEvent,
         },
     },
     server::Server,
@@ -817,12 +818,13 @@ async fn cushion_cannot_bypass_the_boarding_cooldown() -> TestResult {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PortalRemount {
+    Allowed,
     Teleport,
     Exit,
     Never,
 }
 
-struct CancelPassengerTeleport {
+struct PassengerTeleportListener {
     vehicle: Arc<dyn EntityBase>,
     rider: Arc<crate::entity::player::Player>,
     remount: PortalRemount,
@@ -830,16 +832,18 @@ struct CancelPassengerTeleport {
     exit: AtomicBool,
 }
 
-impl CancelPassengerTeleport {
+impl PassengerTeleportListener {
     fn replace_attachment(&self) {
         let vehicle = self.vehicle.get_entity();
-        vehicle.remove_passenger_sync(self.rider.entity_id());
+        if self.rider.get_entity().has_vehicle() {
+            vehicle.remove_passenger_sync(self.rider.entity_id());
+        }
         assert!(vehicle.add_passenger_forced(self.vehicle.clone(), self.rider.clone()));
     }
 }
 
 impl EventRwHandler<crate::plugin::api::events::player::player_teleport::PlayerTeleportEvent>
-    for CancelPassengerTeleport
+    for PassengerTeleportListener
 {
     fn handle<'a>(
         &'a self,
@@ -849,16 +853,22 @@ impl EventRwHandler<crate::plugin::api::events::player::player_teleport::PlayerT
         Box::pin(async move {
             if Arc::ptr_eq(&event.player, &self.rider) {
                 self.cancelled.store(true, Ordering::Relaxed);
-                event.cancelled = true;
-                if self.remount == PortalRemount::Teleport {
+                event.cancelled = self.remount != PortalRemount::Allowed;
+                if matches!(
+                    self.remount,
+                    PortalRemount::Teleport | PortalRemount::Allowed
+                ) {
                     self.replace_attachment();
+                    if self.remount == PortalRemount::Allowed {
+                        self.rider.get_entity().set_pos(CENTER);
+                    }
                 }
             }
         })
     }
 }
 
-impl EventRwHandler<EntityDismountEvent> for CancelPassengerTeleport {
+impl EventRwHandler<EntityDismountEvent> for PassengerTeleportListener {
     fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
@@ -876,7 +886,7 @@ impl EventRwHandler<EntityDismountEvent> for CancelPassengerTeleport {
     }
 }
 
-async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResult {
+async fn check_passenger_teleport(remount: PortalRemount) -> TestResult {
     use crate::{
         plugin::api::events::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
         world::portal::TeleportTransition,
@@ -914,7 +924,7 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
     let riding = 1i64 << entity_data_flag::RIDING;
     let mounted = queued_riding_flags(client, rider.entity_id()).await;
     assert!(mounted.last().is_some_and(|flags| flags & riding != 0));
-    let listener = Arc::new(CancelPassengerTeleport {
+    let listener = Arc::new(PassengerTeleportListener {
         vehicle: vehicle.clone(),
         rider: rider.clone(),
         remount,
@@ -947,13 +957,16 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
     assert!(listener.cancelled.load(Ordering::Relaxed));
     assert_eq!(
         listener.exit.load(Ordering::Relaxed),
-        remount != PortalRemount::Teleport
+        matches!(remount, PortalRemount::Exit | PortalRemount::Never)
     );
     if remount == PortalRemount::Never {
         assert!(!carrier.has_passengers());
         assert!(!rider.get_entity().has_vehicle());
     } else {
         assert_mounted(carrier, rider.get_entity());
+    }
+    if remount == PortalRemount::Allowed {
+        assert_eq!(rider.get_entity().pos.load(), CENTER);
     }
     // After a clean tracker tick, the last flags must reflect any callback remount.
     rider.get_entity().synched_data.clear_dirty();
@@ -967,17 +980,17 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_passenger_teleport_preserves_remount_in_teleport_event() -> TestResult {
-    check_cancelled_passenger_teleport(PortalRemount::Teleport).await
+    check_passenger_teleport(PortalRemount::Teleport).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_passenger_teleport_preserves_remount_in_exit_event() -> TestResult {
-    check_cancelled_passenger_teleport(PortalRemount::Exit).await
+    check_passenger_teleport(PortalRemount::Exit).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_passenger_teleport_unlinks_original_ride_despite_exit_veto() -> TestResult {
-    check_cancelled_passenger_teleport(PortalRemount::Never).await
+    check_passenger_teleport(PortalRemount::Never).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2440,5 +2453,393 @@ async fn exit_recomputes_support_after_a_pose_callback() -> TestResult {
     assert!(rider.get_entity().stop_riding());
     assert_eq!(rider.get_entity().pos.load(), CENTER.add_raw(0.0, 0.0, 1.0));
     world.level.shutdown().await;
+    Ok(())
+}
+
+async fn portal_server(folder: &tempfile::TempDir) -> TestResult<Arc<Server>> {
+    use crate::data::VanillaData;
+    use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+
+    let basic = BasicConfiguration {
+        default_level_name: folder.path().to_string_lossy().into_owned(),
+        allow_end: false,
+        ..Default::default()
+    };
+    let mut advanced = AdvancedConfiguration::default();
+    advanced.update_checker.enabled = false;
+    advanced.networking.bedrock.online_mode = false;
+    let server = Server::new(
+        basic,
+        advanced,
+        TelemetryConfig::default(),
+        VanillaData::default(),
+        Vec::new(),
+    )
+    .await?;
+    Ok(server)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult {
+    use crate::entity::player::Player;
+    struct Remount(Arc<Player>, Arc<BoatEntity>, AtomicBool);
+    impl EventRwHandler<GenericGameEvent> for Remount {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == GameEvent::EntityDismount.name()
+                    && !self.2.swap(true, Ordering::Relaxed)
+                {
+                    Entity::start_riding(self.0.clone(), self.1.clone(), true);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = portal_server(&folder).await?;
+    let worlds = server.worlds.load_full();
+    let [world, nether] = &worlds[..] else {
+        return Err("missing nether".into());
+    };
+    activate_origin_chunk(nether);
+    let (player, _peer) = java_rider(&server, world, "Traveller")?;
+    let boat = |level: &Arc<World>| {
+        Arc::new(BoatEntity::new(Entity::new(
+            level.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )))
+    };
+    let first = boat(world);
+    let second = boat(world);
+    assert!(world.spawn_entity(first.clone()));
+    assert!(world.spawn_entity(second.clone()));
+    assert!(Entity::start_riding(player.clone(), first.clone(), true));
+    let listener = Arc::new(Remount(
+        player.clone(),
+        second.clone(),
+        AtomicBool::new(false),
+    ));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    player
+        .teleport_world(nether.clone(), CENTER, None, None)
+        .await;
+    assert!(listener.2.load(Ordering::Relaxed));
+    assert!(Arc::ptr_eq(&player.world(), nether));
+    assert!(!player.get_entity().has_vehicle());
+    assert!(!first.get_entity().has_passengers() && !second.get_entity().has_passengers());
+    let arrival = boat(nether);
+    assert!(nether.spawn_entity(arrival.clone()));
+    assert!(Entity::start_riding(player, arrival, true));
+    for level in worlds.iter() {
+        level.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passenger_teleport_keeps_the_seat_chosen_by_the_event() -> TestResult {
+    check_portal_seat(PortalRider::Passenger).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn portal_entry_on_foot_keeps_the_new_seat() -> TestResult {
+    check_portal_seat(PortalRider::OnFoot).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passenger_remounted_in_source_world_is_not_transferred() -> TestResult {
+    check_portal_seat(PortalRider::ChangingWorld).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passenger_remounted_by_a_sibling_stays_in_the_source_world() -> TestResult {
+    check_portal_seat(PortalRider::Sibling).await
+}
+
+enum PortalRider {
+    Passenger,
+    OnFoot,
+    ChangingWorld,
+    Sibling,
+}
+
+struct SwitchPigOnTeleport {
+    rider: Arc<PigEntity>,
+    boat: Arc<BoatEntity>,
+    seat: Mutex<Option<Vector3<f64>>>,
+    trigger: i32,
+}
+impl EventRwHandler<EntityTeleportEvent> for SwitchPigOnTeleport {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut EntityTeleportEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.trigger {
+                assert!(Entity::start_riding(
+                    self.rider.clone(),
+                    self.boat.clone(),
+                    true
+                ));
+                *self.seat.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(self.rider.get_entity().pos.load());
+            }
+        })
+    }
+}
+
+async fn check_portal_seat(case: PortalRider) -> TestResult {
+    use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    use crate::world::portal::TeleportTransition;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let first: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let second = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(-3.0, 0.0, 0.0),
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(first.clone()));
+    assert!(world.spawn_entity(second.clone()));
+    let sibling = matches!(case, PortalRider::Sibling).then(|| mount_pig(&world, &first));
+    let pig = if matches!(case, PortalRider::OnFoot) {
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        assert!(world.spawn_entity(pig.clone()));
+        pig
+    } else {
+        mount_pig(&world, &first)
+    };
+    let other = tempfile::tempdir()?;
+    let destination = if matches!(case, PortalRider::ChangingWorld | PortalRider::Sibling) {
+        test_support::world_in_dimension(
+            &other,
+            pumpkin_data::dimension::Dimension::THE_END.clone(),
+        )
+    } else {
+        world.clone()
+    };
+    let entrant: Arc<dyn EntityBase> = if matches!(case, PortalRider::OnFoot) {
+        pig.clone()
+    } else {
+        first.clone()
+    };
+    let listener = Arc::new(SwitchPigOnTeleport {
+        rider: pig.clone(),
+        boat: second.clone(),
+        seat: Mutex::new(None),
+        trigger: sibling.as_ref().unwrap_or(&pig).get_entity().entity_id,
+    });
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    Entity::complete_portal_teleport(
+        &world,
+        &entrant,
+        TeleportCause::NetherPortal,
+        TeleportTransition {
+            new_world: destination.clone(),
+            position: CENTER.add_raw(4.0, 0.0, 0.0),
+            yaw: None,
+            pitch: None,
+            relative_rotation: false,
+            missing_respawn_block: false,
+        },
+    );
+    if matches!(case, PortalRider::ChangingWorld | PortalRider::Sibling) {
+        assert!(
+            destination
+                .get_entity_by_uuid(first.get_entity().entity_uuid)
+                .is_some()
+        );
+        assert!(
+            destination
+                .get_entity_by_uuid(pig.get_entity().entity_uuid)
+                .is_none()
+        );
+        assert!(world.get_entity_by_id(pig.get_entity().entity_id).is_some());
+        if let Some(sibling) = sibling {
+            assert!(
+                destination
+                    .get_entity_by_uuid(sibling.get_entity().entity_uuid)
+                    .is_some()
+            );
+        }
+        destination.level.shutdown().await;
+    }
+    assert_mounted(second.get_entity(), pig.get_entity());
+    assert_eq!(
+        *listener.seat.lock().unwrap_or_else(PoisonError::into_inner),
+        Some(pig.get_entity().pos.load())
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> TestResult {
+    use crate::plugin::server::packet::PacketSentEvent;
+    use pumpkin_protocol::{Packet, bedrock::client::CSetActorLink};
+    struct Reverse(Arc<PigEntity>, Arc<BoatEntity>, AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for Reverse {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CSetActorLink::PACKET_ID
+                    && self.2.swap(false, Ordering::Relaxed)
+                {
+                    if self.0.get_entity().has_vehicle() {
+                        self.1
+                            .get_entity()
+                            .remove_passenger_sync(self.0.get_entity().entity_id);
+                    } else {
+                        assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
+                    }
+                }
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let viewer = bedrock_rider(&server, &world, "Viewer").await?;
+    viewer
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            std::num::NonZeroU8::new(4).ok_or("view")?,
+        ));
+    viewer
+        .client
+        .bedrock()
+        .ok_or("bedrock")?
+        .set_player(viewer.clone());
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(world.spawn_entity(pig.clone()));
+    let listener = Arc::new(Reverse(pig.clone(), boat.clone(), AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    let carrier = i64::from(boat.get_entity().entity_id);
+    let id = pig.get_entity().entity_id;
+    assert!(!Entity::start_riding(pig.clone(), boat.clone(), true));
+    assert_eq!(bedrock_links(&viewer).await?, [(carrier, i64::from(id), 0)]);
+    assert!(Entity::start_riding(pig.clone(), boat.clone(), true));
+    assert_eq!(bedrock_links(&viewer).await?, [(carrier, i64::from(id), 1)]);
+    listener.2.store(true, Ordering::Relaxed);
+    boat.get_entity().remove_passenger_sync(id);
+    assert_mounted(boat.get_entity(), pig.get_entity());
+    assert_eq!(bedrock_links(&viewer).await?, [(carrier, i64::from(id), 1)]);
+    // Promoting a second rider during its link callback must replace role 2 with 1.
+    let rear = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(rear.clone()));
+    listener.2.store(true, Ordering::Relaxed);
+    assert!(Entity::start_riding(rear.clone(), boat.clone(), true));
+    assert_eq!(
+        bedrock_links(&viewer).await?,
+        [
+            (carrier, i64::from(id), 0),
+            (carrier, i64::from(rear.get_entity().entity_id), 1),
+        ]
+    );
+    viewer.client.bedrock().ok_or("bedrock")?.clear_player();
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allowed_passenger_teleport_preserves_the_remount_position() -> TestResult {
+    check_passenger_teleport(PortalRemount::Allowed).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_portal_entry_on_foot_keeps_the_new_seat() -> TestResult {
+    check_player_portal_seat(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_dimension_player_portal_keeps_the_new_source_seat() -> TestResult {
+    check_player_portal_seat(true).await
+}
+
+async fn check_player_portal_seat(change_world: bool) -> TestResult {
+    use crate::{
+        plugin::api::events::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
+        world::portal::TeleportTransition,
+    };
+    let folder = tempfile::tempdir()?;
+    let server = portal_server(&folder).await?;
+    let worlds = server.worlds.load_full();
+    let [world, nether] = &worlds[..] else {
+        return Err("missing nether".into());
+    };
+    activate_origin_chunk(nether);
+    let (rider, _peer) = java_rider(&server, world, "Entrant")?;
+    rider.get_entity().set_pos(CENTER);
+    let vehicle: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(vehicle.clone()));
+    let listener = Arc::new(PassengerTeleportListener {
+        vehicle: vehicle.clone(),
+        rider: rider.clone(),
+        remount: PortalRemount::Allowed,
+        cancelled: AtomicBool::new(false),
+        exit: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<PlayerTeleportEvent, _>(listener.clone(), EventPriority::Normal, None);
+    Entity::complete_portal_teleport(
+        world,
+        &(rider.clone() as Arc<dyn EntityBase>),
+        TeleportCause::NetherPortal,
+        TeleportTransition {
+            new_world: if change_world {
+                nether.clone()
+            } else {
+                world.clone()
+            },
+            position: CENTER.add_raw(4.0, 0.0, 0.0),
+            yaw: None,
+            pitch: None,
+            relative_rotation: false,
+            missing_respawn_block: false,
+        },
+    );
+    if change_world {
+        // Stop the persistent socket writer and wait for the already scheduled transfer.
+        let client = rider.client.java().ok_or("java client")?;
+        client.close();
+        client.await_tasks().await;
+    }
+    assert!(listener.cancelled.load(Ordering::Relaxed));
+    assert!(Arc::ptr_eq(&rider.world(), world));
+    assert_mounted(vehicle.get_entity(), rider.get_entity());
+    assert_eq!(rider.get_entity().pos.load(), CENTER);
+    for level in worlds.iter() {
+        level.level.shutdown().await;
+    }
     Ok(())
 }

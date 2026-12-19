@@ -96,6 +96,7 @@ enum BedrockUpdate {
         vehicle: i64,
         rider: i64,
         replacement_role: Option<u8>,
+        keep_unlinks: bool,
     },
 }
 
@@ -118,12 +119,14 @@ impl BedrockUpdate {
                 vehicle,
                 rider,
                 replacement_role,
+                keep_unlinks,
             } => {
                 id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == vehicle)
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == rider)
-                    && u8::read(&mut payload)
-                        .is_ok_and(|kind| kind != 0 && Some(kind) != replacement_role)
+                    && u8::read(&mut payload).is_ok_and(|kind| {
+                        (kind != 0 || !keep_unlinks) && Some(kind) != replacement_role
+                    })
             }
             // MobEquipment ends in the inventory container ID.
             Self::Hand(container) => {
@@ -1145,6 +1148,52 @@ impl TrackedEntity {
         }
     }
 
+    /// Live links also reach chunk watchers without a tracker pairing. Validate
+    /// the role after packet observers and keep the seat list stable through enqueue.
+    pub(crate) fn send_live_link(
+        client: &crate::net::bedrock::BedrockClient,
+        vehicle: &Entity,
+        packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
+    ) {
+        let rider = packet.link.rider_unique_id.0;
+        let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
+            link: packet.link.clone(),
+        };
+        Self::send_rider_role(packet.link.link_type, |role| {
+            packet.link.link_type = role;
+            let data = client.serialize_packet(&packet).ok()?;
+            let state = OnceCell::new();
+            client.try_enqueue_packet_data_filtering(
+                data,
+                |primary| {
+                    let passengers = vehicle
+                        .passengers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                    // An unlink is still needed when the rider moved to another vehicle.
+                    let current = Self::rider_role(ids, rider).unwrap_or(0);
+                    state.get_or_init(|| (passengers, current, primary.is_some()));
+                    (current == role).then_some(())
+                },
+                |extra| {
+                    let (_guard, current, _) = state.get()?;
+                    let update = BedrockUpdate::Link {
+                        vehicle: i64::from(vehicle.entity_id),
+                        rider,
+                        replacement_role: Some(*current),
+                        keep_unlinks: false,
+                    };
+                    (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
+                },
+            );
+            let (_guard, current, accepted) = state.into_inner()?;
+            // Only retry a changed seat, never turn an obsolete mount into an
+            // unlink or vice versa. The nested transition publishes its own link.
+            (role != 0 && current != 0).then_some((current, accepted))
+        });
+    }
+
     fn send_pairing_passengers(&self, viewer: &Arc<TrackingViewer>, vehicle: &Entity) {
         use pumpkin_protocol::bedrock::client::CSetActorLink;
         let rider_side = vehicle.entity_id != self.entity_id;
@@ -1198,6 +1247,7 @@ impl TrackedEntity {
                                 Some(BedrockUpdate::Link {
                                     vehicle: i64::from(vehicle.entity_id),
                                     rider,
+                                    keep_unlinks: true,
                                     replacement_role: observed.and_then(|(current, accepted)| {
                                         (!accepted).then_some(current)
                                     }),
@@ -2313,6 +2363,7 @@ mod tests {
             vehicle: 3,
             rider: 2,
             replacement_role: role(&[2]),
+            keep_unlinks: true,
         };
         let id = pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID as u8;
         assert!(update.overlaps(3, &[id, 6, 4, 2]));

@@ -1662,6 +1662,12 @@ impl Drop for PendingTeleport {
     }
 }
 
+/// Discard a deferred portal move if a newer ride supersedes it before departure.
+pub(crate) struct PortalTransfer {
+    vehicle_id: Option<i32>,
+    revision: u64,
+}
+
 struct RidingGuard<'a>(&'a AtomicBool);
 
 impl Drop for RidingGuard<'_> {
@@ -1803,12 +1809,13 @@ pub fn default_passenger_attachment_point(
 
 /// Moves `passenger` onto its seat on `vehicle`.
 pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
-    commit_rider_position(vehicle, passenger, || true);
+    commit_rider_position(vehicle, passenger, None, || true);
 }
 
 fn commit_rider_position(
     vehicle: &dyn EntityBase,
     passenger: &dyn EntityBase,
+    mounting_player: Option<&Player>,
     still_current: impl Fn() -> bool,
 ) -> Option<Vector3<f64>> {
     let vehicle_entity = vehicle.get_entity();
@@ -1840,6 +1847,13 @@ fn commit_rider_position(
             behavior.position(passenger_entity, position)
         });
     let update = passenger_entity.prepare_position(position, true);
+    // A mounting player's teleport ID must remain current through the seat write.
+    let pending = mounting_player.map(|player| {
+        player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     // Both attachment hooks can reenter riding code. A second boat rider
     // changes the first seat even if its occupant and index stay the same.
     let riders = vehicle_entity
@@ -1859,6 +1873,7 @@ fn commit_rider_position(
     // Seat replacement needs this same list. Release it before any callbacks.
     let old = update.map(|apply| apply());
     drop(riders);
+    drop(pending);
     if let Some(old) = old
         && let Some(behavior) = &passenger_entity.behavior
     {
@@ -2055,6 +2070,7 @@ pub struct Entity {
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Advanced under the vehicle mutex for each new or ended attachment.
+    transferring_riders: AtomicBool,
     riding_revision: std::sync::atomic::AtomicU64,
     dispatching_exit: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
@@ -2437,6 +2453,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            transferring_riders: AtomicBool::new(false),
             riding_revision: std::sync::atomic::AtomicU64::new(0),
             dispatching_exit: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
@@ -4367,15 +4384,14 @@ impl Entity {
         cause: TeleportCause,
         transition: crate::world::portal::TeleportTransition,
     ) {
-        if !entity_arc.can_use_portal()
-            || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
-        {
+        let entity = entity_arc.get_entity();
+        let revision = entity.riding_revision();
+        if !entity_arc.can_use_portal() || !Arc::ptr_eq(&entity.world.load(), source_world) {
             return;
         }
         let dest_world = transition.new_world;
 
         // after the lookup, so passengers don't get the movement during it
-        let entity = entity_arc.get_entity();
         let old_yaw = entity.yaw.load();
         let old_pitch = entity.pitch.load();
         let old_pos = entity.pos.load();
@@ -4399,20 +4415,21 @@ impl Entity {
         if let Some(player) = entity_arc.get_player()
             && !Arc::ptr_eq(source_world, &dest_world)
         {
-            if let Some(player_arc) = source_world.get_player_by_uuid(player.gameprofile.id) {
-                let destination = crate::world::portal::TeleportTransition {
-                    new_world: dest_world,
-                    yaw,
-                    pitch,
-                    relative_rotation: false,
-                    ..transition
-                };
-                player.spawn_task(async move {
-                    player_arc
-                        .teleport_world_with_vehicle(destination, cause, None)
-                        .await;
-                });
-            }
+            let destination = crate::world::portal::TeleportTransition {
+                new_world: dest_world,
+                yaw,
+                pitch,
+                relative_rotation: false,
+                ..transition
+            };
+            player.schedule_portal_transfer(
+                destination,
+                cause,
+                PortalTransfer {
+                    vehicle_id: None,
+                    revision,
+                },
+            );
             return;
         }
 
@@ -4454,13 +4471,7 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) {
-        let passengers = entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|rider| (rider.clone(), rider.get_entity().riding_revision()))
-            .collect::<Vec<_>>();
+        let passengers = entity.passengers_with_revisions();
         for (passenger, revision) in passengers {
             let passenger_entity = passenger.get_entity();
             if passenger_entity.riding_revision() != revision {
@@ -4482,7 +4493,7 @@ impl Entity {
                 }
                 continue;
             };
-            if passenger.get_player().is_none() {
+            if passenger_entity.riding_revision() == revision && passenger.get_player().is_none() {
                 Self::teleport_passengers_with_vehicle(
                     passenger_entity,
                     passenger_old_position,
@@ -5647,11 +5658,14 @@ impl Entity {
         if let Some(server) = self.world.load().server.upgrade()
             && server.plugin_manager.has_handlers::<EntityTeleportEvent>()
         {
+            // A cross-world passenger is already detached when its event runs.
+            // A listener can put it on a new vehicle in the source world.
+            let revision = self.riding_revision();
             let event = server.plugin_manager.fire_blocking(
                 &server,
                 EntityTeleportEvent::new(self.entity_id, self.pos.load(), position),
             );
-            if event.cancelled {
+            if event.cancelled || self.riding_revision() != revision {
                 return None;
             }
             if !event.to_position.is_finite() {
@@ -5690,7 +5704,7 @@ impl Entity {
         let current_world = self.world.load_full();
         if !Arc::ptr_eq(&current_world, world) {
             return self
-                .transfer_to_world(&current_world, world, position, yaw, pitch, cause, false)
+                .transfer_to_world(&current_world, world, position, yaw, pitch, cause, None)
                 .map(Teleported::ToWorld);
         }
 
@@ -5760,7 +5774,7 @@ impl Entity {
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-        as_passenger: bool,
+        detached_revision: Option<u64>,
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
             || self.entity_type == &EntityType::PLAYER
@@ -5775,7 +5789,9 @@ impl Entity {
 
         // Dismount before claiming removal so dismount event handlers still see the entity in
         // `source_world`. If a plugin cancels the dismount, abort the cross-world transfer.
-        if !as_passenger && let Some(vehicle) = self.get_vehicle() {
+        if detached_revision.is_none()
+            && let Some(vehicle) = self.get_vehicle()
+        {
             vehicle
                 .get_entity()
                 .remove_passenger_before_teleport(self.entity_id);
@@ -5784,6 +5800,15 @@ impl Entity {
             }
         }
 
+        let commit = source_world
+            .riding_link_commits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if detached_revision.is_some_and(|expected| self.riding_revision() != expected)
+            || self.has_vehicle()
+        {
+            return None;
+        }
         if self
             .removal_reason
             .compare_exchange(None, Some(RemovalReason::ChangedDimension))
@@ -5792,6 +5817,7 @@ impl Entity {
             return None;
         }
         self.removed.store(true, Ordering::Release);
+        drop(commit);
 
         // Vanilla `calculatePassengerTransition`: each passenger keeps its offset and
         // its rotation relative to the vehicle.
@@ -5799,14 +5825,18 @@ impl Entity {
         let yaw_delta = yaw.map(|y| y - self.yaw.load());
         let pitch_delta = pitch.map(|p| p - self.pitch.load());
 
-        let old_passengers = self
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in &old_passengers {
-            self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
-        }
+        // A detach or teleport callback for one passenger can change another's seat.
+        // Only our own detach may advance the original revision.
+        let mut old_passengers = self.passengers_with_revisions();
+        old_passengers.retain_mut(|(passenger, revision)| {
+            let Some(detached) =
+                self.detach_passenger_if_current(passenger.get_entity().entity_id, Some(*revision))
+            else {
+                return false;
+            };
+            *revision = detached;
+            true
+        });
 
         // Snapshot entity state into NBT before tearing down source-world links.
         let mut nbt = NbtCompound::new();
@@ -5879,20 +5909,27 @@ impl Entity {
         // so they can re-mount once `Player::teleport_world` finishes.
         let mut new_passengers = Vec::with_capacity(old_passengers.len());
         let mut player_passengers = Vec::new();
-        for passenger in old_passengers {
+        for (passenger, revision) in old_passengers {
             let passenger_entity = passenger.get_entity();
+            if passenger_entity.riding_revision() != revision
+                || passenger_entity.is_removed()
+                || passenger_entity.has_vehicle()
+            {
+                continue;
+            }
             let passenger_position = position + (passenger_entity.pos.load() - old_position);
             let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
             let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
             if passenger.get_player().is_some() {
-                player_passengers.push((
-                    passenger,
+                let transition = crate::world::portal::TeleportTransition::absolute(
+                    dest_world.clone(),
                     passenger_position,
                     passenger_yaw,
                     passenger_pitch,
-                ));
+                );
+                player_passengers.push((passenger, transition, revision));
             } else if let Some(passenger_position) =
-                // A passenger a plugin keeps back stays in `source_world`, unlinked.
+                // A plugin may keep a detached passenger in the source world or remount it.
                 passenger_entity.fire_teleport_event(passenger_position)
                 && let Some(new_passenger) = passenger_entity.transfer_to_world(
                     source_world,
@@ -5901,27 +5938,31 @@ impl Entity {
                     passenger_yaw,
                     passenger_pitch,
                     cause,
-                    true,
+                    Some(revision),
                 )
             {
                 new_passengers.push(new_passenger);
             }
         }
 
+        let transfer_players = |vehicle_id| {
+            for (passenger, transition, revision) in player_passengers {
+                if let Some(player) = passenger.get_player() {
+                    player.schedule_portal_transfer(
+                        transition,
+                        cause,
+                        PortalTransfer {
+                            vehicle_id,
+                            revision,
+                        },
+                    );
+                }
+            }
+        };
         let Some(new_entity) =
             crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
         else {
-            // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
-            for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
-            {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
+            transfer_players(None);
             return None;
         };
         let new_base = new_entity.get_entity();
@@ -5935,26 +5976,7 @@ impl Entity {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
         let added = dest_world.add_entity_silent(new_entity.clone());
-        for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
-            if added && let Some(player) = passenger.get_player() {
-                player.teleport_world_and_mount(
-                    dest_world.clone(),
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    new_base.entity_id,
-                );
-            } else {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
-        }
+        transfer_players(added.then_some(new_base.entity_id));
         added.then_some(new_entity)
     }
 
@@ -6882,6 +6904,15 @@ impl Entity {
         world.spawn_entity(Arc::new(item_entity))
     }
 
+    fn passengers_with_revisions(&self) -> Vec<(Arc<dyn EntityBase>, u64)> {
+        self.passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|rider| (rider.clone(), rider.get_entity().riding_revision()))
+            .collect()
+    }
+
     fn passenger_snapshot(&self) -> Vec<Arc<dyn EntityBase>> {
         self.passengers
             .lock()
@@ -7462,7 +7493,9 @@ impl Entity {
         };
         let owns_position = || still_boarded() && owns_teleport() && rider.pos.load() == position;
         let seat = owns_position()
-            .then(|| commit_rider_position(vehicle, passenger, owns_position))
+            .then(|| {
+                commit_rider_position(vehicle, passenger, passenger.get_player(), owns_position)
+            })
             .flatten();
         if !still_boarded() {
             return false;
@@ -7498,12 +7531,7 @@ impl Entity {
         };
         let be_link =
             self.bedrock_passenger_link(rider.entity_id, if index == 0 { 1 } else { 2 }, true);
-        let chunk_pos = self.chunk_pos.load();
-        world.broadcast_to_chunk_editioned(
-            chunk_pos,
-            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
-            &be_link,
-        );
+        self.broadcast_riding_link(world, None, &passenger_ids, &be_link);
         still_boarded()
     }
 
@@ -7513,7 +7541,9 @@ impl Entity {
     }
 
     fn can_link_rider(&self, world: &Arc<World>, vehicle: &dyn EntityBase, rider: &Self) -> bool {
-        if !std::ptr::eq(vehicle.get_entity(), self)
+        if self.transferring_riders.load(Ordering::Acquire)
+            || rider.transferring_riders.load(Ordering::Acquire)
+            || !std::ptr::eq(vehicle.get_entity(), self)
             || std::ptr::eq(self, rider)
             || !Arc::ptr_eq(world, &self.world.load())
             || !Arc::ptr_eq(world, &rider.world.load())
@@ -7699,7 +7729,11 @@ impl Entity {
         self.detach_passenger_if_current(passenger_id, None);
     }
 
-    fn detach_passenger_if_current(&self, passenger_id: i32, expected_revision: Option<u64>) {
+    fn detach_passenger_if_current(
+        &self,
+        passenger_id: i32,
+        expected_revision: Option<u64>,
+    ) -> Option<u64> {
         let world = self.world.load_full();
         let commit = world
             .riding_link_commits
@@ -7715,7 +7749,7 @@ impl Entity {
                 rider.entity_id == passenger_id && rider.riding_revision() == revision
             })
         {
-            return;
+            return None;
         }
 
         let detached = passengers
@@ -7736,25 +7770,30 @@ impl Entity {
                 rider
                     .bedrock_flags
                     .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
-                rider.riding_revision.fetch_add(1, Ordering::Release);
+                let revision = rider
+                    .riding_revision
+                    .fetch_add(1, Ordering::Release)
+                    .wrapping_add(1);
                 // The unlink alone does not clear RIDING in Bedrock actor metadata.
                 rider
                     .bedrock_riding_flags_dirty
                     .store(true, Ordering::Release);
                 drop(vehicle);
-                Some((passenger, carrier))
+                Some((passenger, carrier, revision))
             });
 
         let empty = passengers.is_empty();
         drop(passengers);
         drop(commit);
 
-        if let Some((passenger, carrier)) = detached {
+        let revision = detached.map(|(passenger, carrier, revision)| {
             passenger.on_stopped_riding();
             carrier.on_passenger_removed(passenger.as_ref(), empty);
-        }
+            revision
+        });
 
         self.send_passenger_exit(&world, None, passenger_id);
+        revision
     }
 
     fn bedrock_passenger_link(
@@ -7788,19 +7827,35 @@ impl Entity {
         if passenger_ids.contains(&VarInt(passenger_id)) {
             return;
         }
-        let chunk_pos = self.chunk_pos.load();
-        let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
-        let be_unlink = self.bedrock_passenger_link(passenger_id, 0, false);
-        if let Some(player) = player {
-            player.try_enqueue_packet_editioned(&passengers_packet, &be_unlink);
-            world.broadcast_to_chunk_except_editioned(
-                chunk_pos,
-                &[player.get_entity().entity_uuid],
-                &passengers_packet,
-                &be_unlink,
-            );
-        } else {
-            world.broadcast_to_chunk_editioned(chunk_pos, &passengers_packet, &be_unlink);
+        let unlink = self.bedrock_passenger_link(passenger_id, 0, false);
+        self.broadcast_riding_link(world, player, &passenger_ids, &unlink);
+    }
+
+    fn broadcast_riding_link(
+        &self,
+        world: &World,
+        direct: Option<&Player>,
+        ids: &[VarInt],
+        link: &CSetActorLink,
+    ) {
+        let packet = CSetPassengers::new(VarInt(self.entity_id), ids);
+        let chunk = self.chunk_pos.load();
+        let players = world.players.load_full();
+        let watchers = players.iter().filter(|player| {
+            direct.is_none_or(|rider| rider.gameprofile.id != player.gameprofile.id)
+                && player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk.x, chunk.y)
+        });
+        if let Some(java) = direct.and_then(|player| player.client.java()) {
+            java.try_send_packet(&packet);
+        }
+        World::broadcast_java_players(&packet, watchers.clone());
+        for player in direct.into_iter().chain(watchers.map(Arc::as_ref)) {
+            if let Some(client) = player.client.bedrock() {
+                crate::world::entity_tracker::TrackedEntity::send_live_link(client, self, link);
+            }
         }
     }
 
@@ -9145,6 +9200,27 @@ mod tests {
             &EntityType::OAK_BOAT,
         )));
         assert!(world.spawn_entity(boat.clone()));
+        // Try to start a teleport at the last ownership check before the seat write.
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), player.clone());
+        let target = pos.add_raw(8.0, 0.0, 0.0);
+        let seat = commit_rider_position(boat.as_ref(), player.as_ref(), Some(&player), || {
+            if let Ok(mut pending) = player.awaiting_teleport.try_lock() {
+                *pending = Some((player.next_teleport_id().into(), target));
+                rider.set_pos(target);
+            }
+            true
+        });
+        assert!(seat.is_some());
+        assert_ne!(
+            player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .map(|(_, pos)| pos),
+            Some(target)
+        );
+        boat.get_entity().remove_passenger_sync(rider.entity_id);
         let mut results = Vec::new();
         for boarding in [true, false] {
             let before = rider.pos.load();
@@ -9163,7 +9239,7 @@ mod tests {
                     }
                 });
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while rider.has_vehicle() != boarding || (boarding && rider.pos.load() == before) {
+                while rider.has_vehicle() != boarding {
                     assert!(
                         std::time::Instant::now() < deadline,
                         "ride did not reach reservation"
@@ -9171,11 +9247,13 @@ mod tests {
                     std::thread::yield_now();
                 }
                 let id = player.next_teleport_id();
+                rider.set_pos(target);
                 *pending = Some((id.into(), target));
                 id
             });
             results.push(
-                player.teleport_id_count.load(Ordering::Acquire) == latest
+                rider.pos.load() == target
+                    && player.teleport_id_count.load(Ordering::Acquire) == latest
                     && *player
                         .awaiting_teleport
                         .lock()
