@@ -235,6 +235,53 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
+/// Vanilla `ClientboundUpdateAttributesPacket.create`: every client-syncable
+/// attribute instance of a living entity, sorted by attribute id.
+///
+/// Used when a new client starts tracking the entity so it receives the same
+/// attributes as already-tracking viewers.
+#[must_use]
+pub fn pairing_attribute_properties(
+    living: &LivingEntity,
+) -> Vec<pumpkin_protocol::java::client::play::Property> {
+    use pumpkin_protocol::codec::var_int::VarInt;
+    use pumpkin_protocol::java::client::play::{
+        AttributeModifier as JeAttrMod, Property as JeProperty,
+    };
+
+    let attributes = living
+        .attributes
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut properties: Vec<JeProperty> = attributes
+        .iter()
+        .filter_map(|(id, instance)| {
+            let attribute = attributes_by_id(*id)?;
+            if !attribute.client_syncable {
+                return None;
+            }
+            let modifiers = instance
+                .modifiers
+                .iter()
+                .map(|modifier| {
+                    JeAttrMod::new(
+                        modifier.id.clone(),
+                        modifier.amount,
+                        modifier.operation as i8,
+                    )
+                })
+                .collect();
+            Some(JeProperty::new(
+                VarInt(i32::from(*id)),
+                instance.base_value,
+                modifiers,
+            ))
+        })
+        .collect();
+    properties.sort_unstable_by_key(|property| property.id.0);
+    properties
+}
+
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,

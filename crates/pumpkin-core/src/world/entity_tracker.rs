@@ -28,8 +28,8 @@ use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::{var_uint::VarUInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::{
     CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CProjectilePower,
-    CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
+    CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateAttributes,
+    CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
 };
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
@@ -1075,6 +1075,19 @@ impl TrackedEntity {
                     let Some(_viewer) = lock_if_current() else {
                         return;
                     };
+                    // Vanilla `ServerEntity.sendPairingData` sends the attributes before
+                    // the equipment, so a freshly paired client starts with the same
+                    // attribute values as existing viewers.
+                    let properties =
+                        crate::entity::attributes::pairing_attribute_properties(living);
+                    if !properties.is_empty()
+                        && let Ok(data) = client.serialize_packet(&CUpdateAttributes::new(
+                            self.entity_id.into(),
+                            properties,
+                        ))
+                    {
+                        self.enqueue_java_pairing(client, viewer, data, None);
+                    }
                     if let Ok(gear) = living.entity_equipment.try_lock() {
                         let equipment: Vec<_> = gear
                             .equipment
@@ -2190,7 +2203,9 @@ mod tests {
     };
     use pumpkin_protocol::ServerPacket;
     use pumpkin_protocol::java::{
-        client::play::{CBundleDelimiter, CEntityStatus, CKeepAlive, CSpawnEntity},
+        client::play::{
+            CBundleDelimiter, CEntityStatus, CKeepAlive, CSpawnEntity, CUpdateAttributes,
+        },
         packet_decoder::TCPNetworkDecoder,
     };
     use std::time::Duration;
@@ -2207,6 +2222,71 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pairing_sends_client_syncable_attributes() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = java_sound_recipient(&server, &world, "AttrsViewer")?;
+        let mob = crate::entity::r#type::from_type(
+            &EntityType::ZOMBIE,
+            viewer.get_entity().pos.load(),
+            &world,
+            Uuid::new_v4(),
+        );
+        let living = mob.get_living_entity().ok_or("Expected a living entity")?;
+        let entity = mob.get_entity();
+        assert!(world.add_entity_silent(mob.clone()));
+        // Set after spawning so this is the last write before pairing.
+        living.set_attribute_base(&pumpkin_data::attributes::Attributes::MAX_HEALTH, 42.0);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Expected a tracker for the mob")?;
+
+        tracked.add_pairing(&viewer);
+
+        // Read the peer stream until the attribute packet for the mob arrives.
+        let version = CURRENT_MC_VERSION;
+        let attributes_packet = CUpdateAttributes::to_id(version);
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let mut observed = false;
+        for _ in 0..32 {
+            let packet = match tokio::time::timeout(
+                Duration::from_secs(5),
+                decoder.get_raw_packet(),
+            )
+            .await
+            {
+                Ok(Ok(packet)) => packet,
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => break,
+            };
+            if packet.id != attributes_packet {
+                continue;
+            }
+            let mut payload = packet.payload.as_ref();
+            let update = CUpdateAttributes::read(&mut payload, &version)?;
+            assert_eq!(update.entity_id.0, entity.entity_id);
+            let property = update
+                .properties
+                .iter()
+                .find(|property| {
+                    property.id.0 == i32::from(pumpkin_data::attributes::Attributes::MAX_HEALTH.id)
+                })
+                .ok_or("Expected a max_health property in the pairing packet")?;
+            assert!((property.value - 42.0).abs() < f64::EPSILON);
+            observed = true;
+            break;
+        }
+        assert!(
+            observed,
+            "Expected an update-attributes packet during pairing"
+        );
+        server.shutdown().await;
         Ok(())
     }
 
