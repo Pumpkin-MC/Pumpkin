@@ -410,7 +410,18 @@ mod tests {
                 ),
                 None,
             );
-            arrow.punch_level.store(1, Relaxed);
+            let mut bow =
+                pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::BOW);
+            bow.set_data_component(pumpkin_data::data_component_impl::EnchantmentsImpl {
+                enchantment: std::borrow::Cow::Owned(vec![(
+                    &pumpkin_data::enchantment::Enchantment::PUNCH,
+                    1,
+                )]),
+            });
+            *arrow
+                .weapon
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bow);
             arrow
                 .get_entity()
                 .velocity

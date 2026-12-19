@@ -28,7 +28,7 @@
 
 use std::{fmt, marker::PhantomData, sync::Arc};
 
-pub use crate::host::event::{Event, EventPriority, EventType};
+pub use crate::host::event::{Event, EventPriority, EventType, TeleportCause, TeleportDetails};
 use crate::{
     Context, Server,
     registry::{LocalBoxFuture, Registry},
@@ -82,6 +82,26 @@ pub trait EventKind: Sized {
 pub struct EventRef<'a, E> {
     event: &'a Event,
     _kind: PhantomData<fn() -> E>,
+}
+
+impl EventRef<'_, PlayerTeleportEvent> {
+    /// Reads the requested rotation and cause of this teleport.
+    ///
+    /// # Errors
+    /// Returns [`EventAccessError`] if the host rejects the read.
+    pub fn teleport_details(&self) -> Result<TeleportDetails, EventAccessError> {
+        self.event.teleport_details().map_err(|()| EventAccessError)
+    }
+
+    /// Updates the rotation and cause without replacing the destination.
+    ///
+    /// # Errors
+    /// Returns [`EventAccessError`] for a read-only notification.
+    pub fn set_teleport_details(&self, details: TeleportDetails) -> Result<(), EventAccessError> {
+        self.event
+            .set_teleport_details(details)
+            .map_err(|()| EventAccessError)
+    }
 }
 
 impl<'a, E: EventKind> EventRef<'a, E> {

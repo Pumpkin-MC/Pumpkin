@@ -24,21 +24,32 @@ pub fn create_with_distances(speed_modifier: f32, max_xz_dist: i32, max_y_dist: 
         move |tick| {
             let body_pos = tick.mob.get_entity().block_pos.load();
             let land_pos = if tick.world.is_village(&body_pos) {
-                land_random_pos::get_pos(tick.mob, max_xz_dist, max_y_dist)
+                land_random_pos::get_pos_with_brain(
+                    tick.mob,
+                    max_xz_dist,
+                    max_y_dist,
+                    Some(&*tick.state),
+                )
             } else {
                 let section_pos = SectionPos::of(&body_pos);
                 let optimal_section_pos =
                     find_section_closest_to_village(tick.world, section_pos, 2);
                 if optimal_section_pos == section_pos {
-                    land_random_pos::get_pos(tick.mob, max_xz_dist, max_y_dist)
+                    land_random_pos::get_pos_with_brain(
+                        tick.mob,
+                        max_xz_dist,
+                        max_y_dist,
+                        Some(&*tick.state),
+                    )
                 } else {
                     let center = section_center(optimal_section_pos);
-                    default_random_pos::get_pos_towards(
+                    default_random_pos::get_pos_towards_with_brain(
                         tick.mob,
                         max_xz_dist,
                         max_y_dist,
                         center.to_f64(),
                         FRAC_PI_2,
+                        Some(&*tick.state),
                     )
                 }
             };

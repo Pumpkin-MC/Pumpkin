@@ -1,18 +1,12 @@
 use heck::ToKebabCase;
-use semver::Version;
 use std::{collections::BTreeMap, fs};
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let events: BTreeMap<String, u8> =
         serde_json::from_str(&fs::read_to_string("../../assets/entity_statuses.json").unwrap())
             .expect("Failed to parse entity_statuses.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("entity-statuses");
 
     let mut status_enum = Enum::empty();
@@ -24,7 +18,5 @@ pub fn build() -> String {
         "entity-status",
         TypeDefKind::Enum(status_enum),
     ));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

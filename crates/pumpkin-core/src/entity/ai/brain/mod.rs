@@ -88,6 +88,38 @@ impl BrainTick<'_> {
         );
     }
 
+    pub(crate) fn defer_drop_attack_target(
+        &mut self,
+        reason: crate::plugin::api::events::entity::entity_target::TargetReason,
+        backoff: &mut VetoBackoff<(i32, u64)>,
+        retry_ticks: i32,
+        on_dropped: impl FnOnce(&mut BrainState) + Send + 'static,
+    ) -> bool {
+        let Some(target) = self.state.get(memory::types::ATTACK_TARGET) else {
+            backoff.reset();
+            on_dropped(self.state);
+            return true;
+        };
+        let key = (
+            target.get_entity().entity_id,
+            self.state.attack_target_revision(),
+        );
+        if !backoff.try_attempt(key, self.time, retry_ticks) {
+            return false;
+        }
+        self.defer_target_change(None, reason, move |tick, approved| {
+            if tick.state.keeps_attack_target(approved.as_ref()) {
+                return;
+            }
+            let dropped = approved.is_none();
+            crate::entity::mob::MobEntity::store_brain_target(tick.state, approved);
+            if dropped {
+                on_dropped(tick.state);
+            }
+        });
+        true
+    }
+
     /// Applies the update after the action and before the next Brain callback.
     /// Effects queued by the update also run before that callback.
     pub(crate) fn defer_with_update<T: Send + 'static>(
@@ -99,6 +131,32 @@ impl BrainTick<'_> {
             let result = action(mob);
             Some(Box::new(move |state| update(state, result)))
         }));
+    }
+}
+
+pub(crate) struct VetoBackoff<K>(Option<(K, i64)>);
+
+impl<K> Default for VetoBackoff<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq> VetoBackoff<K> {
+    pub(crate) fn try_attempt(&mut self, key: K, now: i64, retry_ticks: i32) -> bool {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(previous, retry_at)| *previous == key && now < *retry_at)
+        {
+            return false;
+        }
+        self.0 = Some((key, now.saturating_add(i64::from(retry_ticks))));
+        true
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -205,6 +263,22 @@ impl DerefMut for Brain {
 }
 
 impl BrainState {
+    pub(crate) fn keeps_attack_target(
+        &mut self,
+        approved: Option<&Arc<dyn crate::entity::EntityBase>>,
+    ) -> bool {
+        let kept = approved.is_some_and(|next| {
+            self.get(memory::types::ATTACK_TARGET)
+                .is_some_and(|current| {
+                    current.get_entity().entity_id == next.get_entity().entity_id
+                })
+        });
+        if kept {
+            self.attack_target_is_plugin_override = true;
+        }
+        kept
+    }
+
     pub(crate) const fn attack_target_revision(&self) -> u64 {
         self.memories.attack_target_revision
     }

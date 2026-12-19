@@ -3,15 +3,11 @@ use crate::wit::utils::{
     is_valid_helper_struct, process_helper_enum, process_helper_struct, translate_enum_to_wit,
 };
 use heck::ToKebabCase;
-use semver::Version;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use syn::{Fields, Item};
-use wit_encoder::{
-    Interface, Package, PackageName, Record, Type as WitType, TypeDef, TypeDefKind, Variant,
-    VariantCase,
-};
+use wit_encoder::{Interface, Record, Type as WitType, TypeDef, TypeDefKind, Variant, VariantCase};
 
 #[derive(Clone, Copy, Debug)]
 enum Direction {
@@ -20,11 +16,6 @@ enum Direction {
 }
 
 pub fn build() -> String {
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("java-packets");
 
     interface.use_type("common", "inexpressible-host-type", None);
@@ -144,8 +135,7 @@ pub fn build() -> String {
         TypeDefKind::Variant(clientbound_variant),
     ));
 
-    package.interface(interface);
-    package.to_string()
+    super::render_interface(interface)
 }
 
 #[inline]
@@ -177,6 +167,24 @@ fn process_struct(
     }
 
     let fields_list = match s.fields {
+        // WIT 0.2 exposes a single speed and no randomization mode.
+        Fields::Named(fields) if s.ident == "CParticle" => {
+            let fields = fields
+                .named
+                .into_iter()
+                .filter_map(|mut field| {
+                    let name = field.ident.as_ref()?;
+                    if name == "randomization" {
+                        return None;
+                    }
+                    if name == "max_speed" {
+                        field.ty = syn::parse_quote!(f32);
+                    }
+                    Some(field)
+                })
+                .collect();
+            collect_fields(&fields, defined_types)
+        }
         Fields::Named(fields) => collect_fields(&fields.named, defined_types),
         _ => Vec::new(),
     };

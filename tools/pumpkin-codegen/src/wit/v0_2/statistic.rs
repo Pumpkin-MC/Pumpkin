@@ -1,8 +1,7 @@
 use indexmap::IndexMap;
-use semver::Version;
 use serde::Deserialize;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
 struct CustomStatisticEntry {
@@ -22,11 +21,6 @@ pub fn build() -> String {
     let stats_data: IndexMap<String, StatisticData> =
         serde_json::from_str(&stats_json).expect("Failed to parse stats.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("statistics");
 
     // Category enum
@@ -68,6 +62,5 @@ pub fn build() -> String {
         ));
     }
 
-    package.interface(interface);
-    package.to_string()
+    super::render_interface(interface)
 }

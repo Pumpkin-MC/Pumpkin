@@ -66,12 +66,13 @@ impl Behavior for SpearRetreat {
         } else {
             0.0
         };
-        let Some(away_pos) = land_random_pos::get_pos_away_between(
+        let Some(away_pos) = land_random_pos::get_pos_away_between_with_brain(
             tick.mob,
             (f64::from(MIN_COOLDOWN_DISTANCE) + mount_distance - distance).max(0.0),
             (f64::from(MAX_COOLDOWN_DISTANCE) + mount_distance - distance).max(1.0),
             7,
             target_pos,
+            Some(&*tick.state),
         ) else {
             return false;
         };

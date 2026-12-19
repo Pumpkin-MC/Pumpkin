@@ -548,7 +548,7 @@ impl CrossbowItem {
                 .set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
             Arc::new(rocket)
         } else {
-            let mut arrow = ProjectileWeaponItem::create_projectile(
+            let arrow = ProjectileWeaponItem::create_projectile(
                 world.clone(),
                 shooter,
                 weapon,
@@ -557,8 +557,10 @@ impl CrossbowItem {
                 false,
             );
             // Mob-shot arrows are non-collectible by survival players (vanilla `Pickup.DISALLOWED`).
-            if arrow.pickup == crate::entity::projectile::arrow::ArrowPickup::Allowed {
-                arrow.pickup = crate::entity::projectile::arrow::ArrowPickup::Disallowed;
+            if arrow.pickup.load() == crate::entity::projectile::arrow::ArrowPickup::Allowed {
+                arrow
+                    .pickup
+                    .store(crate::entity::projectile::arrow::ArrowPickup::Disallowed);
             }
             let dy = target_y - arrow.entity.pos.load().y + horizontal_distance * 0.2;
             let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
@@ -774,7 +776,7 @@ mod tests {
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .ok_or("Expected ArrowEntity")?;
             assert_eq!(
-                arrow.pickup,
+                arrow.pickup.load(),
                 crate::entity::projectile::arrow::ArrowPickup::Disallowed
             );
         }

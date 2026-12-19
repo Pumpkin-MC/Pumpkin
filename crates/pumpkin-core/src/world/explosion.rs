@@ -1031,9 +1031,7 @@ impl<'a> Explosion<'a> {
         world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::Explode.name(),
             self.pos,
-            &crate::world::game_event::GameEventContext {
-                source_entity: self.source,
-            },
+            &crate::world::game_event::GameEventContext::new(self.source, None),
         );
         self.damage_entities(world, &chunks);
         drop(chunks);
