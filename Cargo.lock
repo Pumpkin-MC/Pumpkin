@@ -3510,6 +3510,7 @@ dependencies = [
  "slotmap",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
