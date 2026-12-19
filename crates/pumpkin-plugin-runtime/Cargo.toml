@@ -10,7 +10,7 @@ futures.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing.workspace = true
-wasmtime.workspace = true
+wasmtime = { workspace = true, features = ["task-group-hook"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
