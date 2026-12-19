@@ -524,7 +524,7 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(world, block, pos, roll_loot(world, block, params), None)
 }
 
 /// Evaluate predicates against the live block without firing drop callbacks.
@@ -555,16 +555,25 @@ pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
-    items: Vec<ItemStack>,
+    mut items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
 
+    if let Some(block_entity) = world.get_block_entity(pos) {
+        for stack in &mut items {
+            if Block::from_item_id(stack.item.id) == Some(block) {
+                block_entity.collect_item_components(stack);
+            }
+        }
+    }
+
     let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
         block_pos: *pos,
         world: world.clone(),
-        player: None,
+        player: player.cloned(),
         items,
         cancelled: false,
     };
@@ -575,16 +584,7 @@ pub(crate) fn finish_loot(
         return Vec::new();
     }
 
-    let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
-        for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
-            }
-        }
-    }
-    items
+    event.items
 }
 
 pub fn drop_loot(
@@ -595,7 +595,7 @@ pub fn drop_loot(
     params: &LootContextParameters,
 ) {
     let items = roll_loot(world, block, params);
-    drop_rolled_loot(world, block, pos, experience, params, items);
+    drop_rolled_loot(world, block, pos, experience, params, items, None);
 }
 
 pub(crate) fn drop_rolled_loot(
@@ -605,8 +605,9 @@ pub(crate) fn drop_rolled_loot(
     experience: bool,
     params: &LootContextParameters,
     items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) {
-    for stack in finish_loot(world, block, pos, items) {
+    for stack in finish_loot(world, block, pos, items, player) {
         world.drop_stack(pos, stack);
     }
 

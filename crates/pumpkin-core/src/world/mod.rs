@@ -7720,7 +7720,7 @@ impl World {
         };
 
         let pending = (removed.is_none() && committed.is_none()).then_some(broken_block_state.id);
-        if drops && !self.drop_break_loot(position, broken_block, &params, rolled, pending) {
+        if drops && !self.drop_break_loot(position, broken_block, &params, rolled, pending, cause) {
             return None;
         }
 
@@ -7767,9 +7767,10 @@ impl World {
         params: &loot::LootContextParameters,
         rolled: Option<Vec<ItemStack>>,
         pending: Option<BlockStateId>,
+        player: Option<&Arc<Player>>,
     ) -> bool {
         let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items, player);
         pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
 
@@ -8008,7 +8009,15 @@ impl World {
         };
 
         if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                items,
+                None,
+            );
         }
 
         let (broken_state_id, new_state_id) =
