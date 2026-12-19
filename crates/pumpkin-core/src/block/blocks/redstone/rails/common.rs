@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    Block, BlockDirection, BlockStateId,
+    Block, BlockStateId,
     block_properties::{HorizontalFacing, RailShape, RailShapeStraight},
 };
 use pumpkin_util::math::position::BlockPos;
@@ -36,8 +36,7 @@ pub(super) fn rail_placement_is_valid(world: &World, block: &Block, pos: &BlockP
 }
 
 pub(super) fn can_place_rail_at(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-    let state = world.get_block_state(&pos.down());
-    state.is_side_solid(BlockDirection::Up)
+    crate::block::can_support_rigid_block(world, &pos.down())
 }
 
 pub(super) fn compute_placed_rail_shape(
