@@ -286,13 +286,13 @@ mod tests {
         world
             .update_weather_with(
                 |weather| ((), weather.set_weather_parameters(0, 100, true, false)),
-                |_| {
+                |packet| {
                     let raining = world
                         .weather
                         .try_lock()
                         .expect("weather lock held while sending a packet")
                         .raining;
-                    states.push(raining);
+                    states.push((raining, packet.event));
                     if raining {
                         world
                             .update_weather_with(
@@ -304,7 +304,13 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(states, [true, false]);
+        assert_eq!(
+            states,
+            [
+                (true, super::GameEvent::BeginRaining as u8),
+                (false, super::GameEvent::EndRaining as u8),
+            ]
+        );
         world.level.shutdown().await;
     }
 
