@@ -3074,6 +3074,10 @@ impl Entity {
             self.vertical_collision.store(false, Ordering::SeqCst);
         }
         if movement.length_squared() == 0.0 {
+            // Vanilla `Entity.move` settles the flags of a server-simulated entity even when it stays put.
+            self.on_ground.store(false, Ordering::SeqCst);
+            self.supporting_block_pos.store(None);
+            self.horizontal_collision.store(false, Ordering::SeqCst);
             return movement;
         }
         let collision = self.collide_with_entities(movement, caller, entity_colliders);
