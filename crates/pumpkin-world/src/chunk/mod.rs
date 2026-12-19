@@ -296,6 +296,11 @@ impl TryFrom<usize> for ChunkHeightmapType {
 }
 
 impl ChunkHeightmapType {
+    pub const ALL: [Self; 3] = [
+        Self::WorldSurface,
+        Self::MotionBlocking,
+        Self::MotionBlockingNoLeaves,
+    ];
     #[must_use]
     pub fn is_opaque(&self, block_state: &BlockState) -> bool {
         let block = block_state.id.to_block_id();
@@ -972,35 +977,29 @@ impl ChunkData {
             .heightmap
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         let min_y = self.section.min_y;
+        let dimension_height = (self.section.count * 16) as u32;
         let x = relative_x as i32;
         let y = relative_y as i32 + min_y;
         let z = relative_z as i32;
 
-        for &hm_type in &[
-            ChunkHeightmapType::WorldSurface,
-            ChunkHeightmapType::MotionBlocking,
-            ChunkHeightmapType::MotionBlockingNoLeaves,
-        ] {
-            heightmap.update(
-                hm_type,
-                x,
-                y,
-                z,
-                block_state,
-                min_y,
-                (self.section.count * 16) as u32,
-                |y_at| {
-                    let id = self
-                        .section
-                        .get_block_absolute_y(relative_x, y_at, relative_z)
-                        .unwrap_or(BlockStateId::AIR);
-                    BlockState::from_id(id)
-                },
-            );
-        }
+        heightmap.update_all(
+            x,
+            y,
+            z,
+            block_state,
+            min_y,
+            dimension_height,
+            |y_at| {
+                let id = self
+                    .section
+                    .get_block_absolute_y(relative_x, y_at, relative_z)
+                    .unwrap_or(BlockStateId::AIR);
+                BlockState::from_id(id)
+            },
+        );
     }
-
     /// Gets the given block in the chunk
     #[inline]
     #[must_use]
