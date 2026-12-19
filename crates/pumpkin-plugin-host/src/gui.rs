@@ -37,7 +37,7 @@ impl Gui {
 
     /// Returns the underlying inventory handle for this GUI.
     pub async fn get_inventory(&self) -> Inventory {
-        Inventory::Generic(self.0.lock().await.inventory.clone())
+        Inventory::Plugin(self.0.lock().await.inventory.clone())
     }
 
     pub async fn set_item(&self, slot: u32, item: ItemStack) {

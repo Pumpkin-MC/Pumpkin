@@ -1,7 +1,7 @@
 use crate::{
     HostResult,
     common::{BlockPos, Position},
-    world::BiomeIndex,
+    world::{BiomeIndex, WorldHandle},
     world_blocks::{Block, BlockState, to_block_state},
 };
 use pumpkin_core::{entity::EntityBase, world::World as CoreWorld};
@@ -183,40 +183,9 @@ impl ChunkHandle {
     }
 
     /// Sets whether this chunk is marked as force-loaded.
-    pub fn set_force_loaded(&self, forced: bool) -> HostResult<()> {
-        let chunk_data = self.loaded_data()?;
-        let pos = Vector2::new(chunk_data.x, chunk_data.z);
-        let changed = {
-            let mut forced_chunks = self
-                .0
-                .0
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
-            }
-        };
-        if changed {
-            let mut loading = self
-                .0
-                .0
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            self.0.0.update_active_chunks();
-        }
-        Ok(())
+    pub fn set_force_loaded(&self, forced: bool) -> HostResult<(), String> {
+        let chunk = self.loaded_data()?;
+        WorldHandle::ref_cast(&self.0.0).set_chunk_force_loaded(chunk.x, chunk.z, forced)
     }
 
     /// Returns all entities (including players) currently inside this chunk.
@@ -376,6 +345,9 @@ impl ChunkHandle {
     /// Gets the block entity at the specified position relative to the chunk, if any.
     /// X and Z must be in the range [0, 15].
     pub fn get_block_entity(&self, pos: BlockPos) -> HostResult<Option<BlockEntityType>> {
+        if !(0..16).contains(&pos.x) || !(0..16).contains(&pos.z) {
+            return Err("Chunk-relative X and Z must be between 0 and 15");
+        }
         let chunk_data = self.loaded_data()?;
         let absolute_pos =
             InternalBlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
@@ -477,6 +449,22 @@ impl<'a> From<&'a WorldBorder> for &'a WorldBorderHandle {
     }
 }
 
+impl WorldBorderHandle {
+    fn update_border(
+        &self,
+        change: impl FnOnce(&mut pumpkin_core::world::border::Worldborder),
+    ) -> HostResult<(), String> {
+        self.0.level.coordinate_world_sync(|| {
+            let mut border = self
+                .0
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            change(&mut border);
+        })
+    }
+}
+
 /// Represents the boundaries of a world.
 #[api(resource, name = "world-border", mapped)]
 impl WorldBorderHandle {
@@ -512,12 +500,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the center coordinates of the border.
-    pub fn set_center(&self, x: f64, z: f64) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_center(&self.0, x, z);
+    pub fn set_center(&self, x: f64, z: f64) -> HostResult<(), String> {
+        self.update_border(|border| border.set_center(&self.0, x, z))
     }
 
     /// Gets the current diameter of the border.
@@ -537,23 +521,19 @@ impl WorldBorderHandle {
     }
 
     /// Sets the diameter of the border, optionally with a speed (in ticks) for lerping.
-    pub fn set_diameter(&self, diameter: f64, speed: Option<u64>) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_diameter(&self.0, diameter, speed.map(|s| s as i64));
+    pub fn set_diameter(&self, diameter: f64, speed: Option<u64>) -> HostResult<(), String> {
+        self.update_border(|border| border.set_diameter(&self.0, diameter, speed.map(|s| s as i64)))
     }
 
     /// Sets the size of the border instantly.
-    pub fn set_size(&self, size: f64) {
-        self.set_diameter(size, None);
+    pub fn set_size(&self, size: f64) -> HostResult<(), String> {
+        self.set_diameter(size, None)
     }
 
     /// Sets the size of the border with a transition duration in seconds.
-    pub fn set_size_transition(&self, new_size: f64, time_seconds: u64) {
+    pub fn set_size_transition(&self, new_size: f64, time_seconds: u64) -> HostResult<(), String> {
         let speed_ticks = time_seconds.saturating_mul(20);
-        self.set_diameter(new_size, Some(speed_ticks));
+        self.set_diameter(new_size, Some(speed_ticks))
     }
 
     /// Gets the target diameter when lerping/transitioning.
@@ -587,12 +567,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the warning distance (in blocks).
-    pub fn set_warning_distance(&self, distance: i32) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_warning_distance(&self.0, distance);
+    pub fn set_warning_distance(&self, distance: i32) -> HostResult<(), String> {
+        self.update_border(|border| border.set_warning_distance(&self.0, distance))
     }
 
     /// Gets the time before a player hitting the border is warned (in seconds).
@@ -606,12 +582,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the warning delay (in seconds).
-    pub fn set_warning_delay(&self, delay: i32) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_warning_delay(&self.0, delay);
+    pub fn set_warning_delay(&self, delay: i32) -> HostResult<(), String> {
+        self.update_border(|border| border.set_warning_delay(&self.0, delay))
     }
 
     /// Gets the warning time (alias for get-warning-delay).
@@ -621,8 +593,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the warning time (alias for set-warning-delay).
-    pub fn set_warning_time(&self, time: i32) {
-        self.set_warning_delay(time);
+    pub fn set_warning_time(&self, time: i32) -> HostResult<(), String> {
+        self.set_warning_delay(time)
     }
 
     /// Gets the safe damage buffer distance outside the border (in blocks).
@@ -638,12 +610,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the safe damage buffer distance outside the border (in blocks).
-    pub fn set_damage_buffer(&self, buffer: f64) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_damage_buffer(buffer as f32);
+    pub fn set_damage_buffer(&self, buffer: f64) -> HostResult<(), String> {
+        self.update_border(|border| border.set_damage_buffer(buffer as f32))
     }
 
     /// Gets the damage amount inflicted per block per second when outside the buffer.
@@ -659,12 +627,8 @@ impl WorldBorderHandle {
     }
 
     /// Sets the damage amount inflicted per block per second when outside the buffer.
-    pub fn set_damage_amount(&self, damage: f64) {
-        self.0
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_damage_per_block(damage as f32);
+    pub fn set_damage_amount(&self, damage: f64) -> HostResult<(), String> {
+        self.update_border(|border| border.set_damage_per_block(damage as f32))
     }
 
     /// Returns whether the specified coordinates are within the border.

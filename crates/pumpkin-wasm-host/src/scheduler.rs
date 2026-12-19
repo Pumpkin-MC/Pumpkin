@@ -2,10 +2,11 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
+use crate::ownership::ResourceOwner;
 use crate::plugin::WasmPlugin;
 use crate::runtime::guest_exports;
 use pumpkin_core::server::Server;
-use pumpkin_plugin_host::scheduler::TaskOwner;
+use pumpkin_plugin_host::scheduler::{TaskFuture, TaskOwner, TaskTarget};
 
 pub type TaskId = u32;
 
@@ -220,34 +221,64 @@ pub fn tick(scheduler: &TaskScheduler, server: &Arc<Server>) {
     }
 }
 
+async fn call_task(
+    server: Arc<Server>,
+    plugin: Arc<WasmPlugin>,
+    handler_id: u32,
+) -> wasmtime::Result<()> {
+    let plugin_instance = plugin.plugin_instance.clone();
+    plugin
+        .store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                let server_resource = guest.with(|mut store| store.data_mut().add(server))?;
+                // The guest owns this resource and may drop it before reusing its slot.
+                instance
+                    .call_handle_task(&mut guest, handler_id, server_resource)
+                    .await
+            })
+        })
+        .await
+}
+
 fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
+    let server = server.clone();
     let plugin = task.plugin.clone();
     let handler_id = task.handler_id;
-    let server_clone = server.clone();
-
-    server.spawn_task(async move {
-        let plugin_instance = plugin.plugin_instance.clone();
-        if let Err(error) = plugin
-            .store
-            .call_guest(move |mut guest| {
-                Box::pin(async move {
-                    let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                    let server_resource =
-                        guest.with(|mut store| store.data_mut().add(server_clone))?;
-                    // The guest owns this resource and may drop it before reusing its slot.
-                    instance
-                        .call_handle_task(&mut guest, handler_id, server_resource)
-                        .await
-                })
-            })
-            .await
-        {
+    server.clone().spawn_task(async move {
+        if let Err(error) = call_task(server, plugin, handler_id).await {
             tracing::error!(handler_id, %error, "Wasm scheduled task failed");
         }
     });
 }
 
+impl From<TaskTarget<'_>> for ResourceOwner {
+    fn from(target: TaskTarget<'_>) -> Self {
+        match target {
+            TaskTarget::Region(world, pos) => Self::block(world, pos.into()),
+            TaskTarget::Area(world, min, max) => Self::area(world, min.into(), max.into()),
+            TaskTarget::Entity(entity) => Self::entity(entity),
+        }
+    }
+}
+
 impl TaskOwner for WasmPlugin {
+    fn run_owned_task(
+        self: Arc<Self>,
+        server: Arc<Server>,
+        target: TaskTarget<'_>,
+        handler_id: u32,
+    ) -> TaskFuture {
+        let owner = ResourceOwner::from(target);
+        Box::pin(async move {
+            owner
+                .run(Box::pin(call_task(server, self, handler_id)))
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
     fn schedule_delayed_task(
         self: Arc<Self>,
         handler_id: u32,

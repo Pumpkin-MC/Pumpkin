@@ -65,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 26;
+pub const PLUGIN_API_VERSION: u32 = 27;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -563,6 +563,7 @@ pub struct PluginManager {
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
     next_plugin_token: AtomicU64,
     loaders: RwLock<Vec<RegisteredLoader>>,
+    requires_region_ownership: bool,
     pub handlers: Arc<ArcSwap<HandlerMap>>,
     pub java_versions: Arc<JavaVersions>,
     pub bedrock_versions: Arc<BedrockVersions>,
@@ -637,13 +638,26 @@ impl PluginManager {
     /// Create a new plugin manager with the given extra loaders and the native fallback loader
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
-        // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
-        // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
+        Self::with_loaders(extra_loaders, false)
+    }
+
+    /// Creates a manager that accepts only loaders using owner-routed plugin APIs.
+    #[must_use]
+    pub fn new_for_regions(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
+        Self::with_loaders(extra_loaders, true)
+    }
+
+    fn with_loaders(
+        extra_loaders: Vec<Arc<dyn PluginLoader>>,
+        requires_region_ownership: bool,
+    ) -> Self {
         let loaders = extra_loaders
             .into_iter()
-            .chain(std::iter::once(
-                Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>
-            ))
+            .chain(
+                (!requires_region_ownership)
+                    .then(|| Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>),
+            )
+            .filter(|loader| !requires_region_ownership || loader.supports_region_ownership())
             .map(|loader| RegisteredLoader {
                 owner: None,
                 loader,
@@ -653,6 +667,7 @@ impl PluginManager {
             plugins: SyncRwLock::new(Vec::new()),
             next_plugin_token: AtomicU64::new(0),
             loaders: RwLock::new(loaders),
+            requires_region_ownership,
             handlers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             java_versions: Arc::new(JavaVersions::new()),
             bedrock_versions: Arc::new(BedrockVersions::new()),
@@ -684,6 +699,10 @@ impl PluginManager {
         owner: Option<&Context>,
         loader: Arc<dyn PluginLoader>,
     ) -> LoaderRetry {
+        if self.requires_region_ownership && !loader.supports_region_ownership() {
+            warn!("Plugin loader does not support region ownership");
+            return LoaderRetry::Refused;
+        }
         // Checked under the sweep's lock: no add can land after it
         let mut loaders = self.loaders.write().await;
         if owner.is_some_and(Context::is_closed) {

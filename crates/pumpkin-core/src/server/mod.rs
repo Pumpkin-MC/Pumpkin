@@ -447,13 +447,18 @@ impl Server {
             Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
         let tracked_criteria = scoreboard.track_criteria();
 
+        let plugin_manager = if advanced_config.world.region_tick_scheduler {
+            PluginManager::new_for_regions(plugin_loaders)
+        } else {
+            PluginManager::new(plugin_loaders)
+        };
         let server = Self {
             basic_config,
             advanced_config,
             telemetry_config,
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
-            plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
+            plugin_manager: Arc::new(plugin_manager),
             permission_manager,
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
