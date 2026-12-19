@@ -253,14 +253,23 @@ impl Worldborder {
     #[must_use]
     pub fn clamp_block(&self, x: i32, z: i32) -> (i32, i32) {
         let half = self.new_diameter / 2.0;
-        // A border narrower than one block spans no block boundary, leaving `max`
-        // below `min`. `Ord::clamp` panics on an inverted range, so collapse the
-        // range onto the single block that holds the centre instead.
-        let min_x = (self.center_x - half).floor() as i32;
-        let max_x = ((self.center_x + half).floor() as i32 - 1).max(min_x);
-        let min_z = (self.center_z - half).floor() as i32;
-        let max_z = ((self.center_z + half).floor() as i32 - 1).max(min_z);
+        let (min_x, max_x) = Self::block_range(self.center_x, half);
+        let (min_z, max_z) = Self::block_range(self.center_z, half);
         (x.clamp(min_x, max_x), z.clamp(min_z, max_z))
+    }
+
+    /// The blocks inside the border along one axis. A range that collapses to
+    /// one block or inverts, as for a border narrower than a block or off the block
+    /// grid, is the block holding the centre. `Ord::clamp` panics on an inverted range.
+    fn block_range(center: f64, half: f64) -> (i32, i32) {
+        let min = (center - half).floor() as i32;
+        let max = (center + half).floor() as i32 - 1;
+        if max <= min {
+            let center_block = center.floor() as i32;
+            (center_block, center_block)
+        } else {
+            (min, max)
+        }
     }
 
     /// Clamps a position into the border on the horizontal axes.
@@ -319,6 +328,17 @@ mod tests {
         let border = Worldborder::new(0.5, 0.5, 0.5, 0, 5, 300);
 
         assert_eq!(border.clamp_block(100, -100), (0, 0));
+    }
+
+    /// Both edges fall in blocks next to the centre block, so the raw range collapses
+    /// onto a block that does not hold the centre.
+    #[test]
+    fn clamp_block_selects_the_center_block_of_a_collapsed_range() {
+        let narrow = Worldborder::new(0.1, 0.1, 0.5, 0, 5, 300);
+        assert_eq!(narrow.clamp_block(100, -100), (0, 0));
+
+        let wider = Worldborder::new(0.1, 0.1, 1.2, 0, 5, 300);
+        assert_eq!(wider.clamp_block(100, -100), (0, 0));
     }
 
     #[test]
