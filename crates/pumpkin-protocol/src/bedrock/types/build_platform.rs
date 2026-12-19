@@ -1,7 +1,9 @@
+use pumpkin_macros::PacketRead;
+
 use crate::serial::PacketWrite;
 
 /// Operating system or client platform identifier reported by the client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite, PacketRead)]
 #[repr(i32)]
 pub enum BuildPlatform {
     Unknown = -1,

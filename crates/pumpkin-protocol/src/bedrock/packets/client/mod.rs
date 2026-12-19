@@ -111,7 +111,7 @@ pub use play_audio_content::*;
 pub use play_sound::*;
 pub use play_status::*;
 pub use player_hotbar::*;
-pub use player_list::*;
+pub use player_list::CPlayerList;
 pub use remove_actor::*;
 pub use remove_objective::*;
 pub use resource_pack_chunk_data::*;
