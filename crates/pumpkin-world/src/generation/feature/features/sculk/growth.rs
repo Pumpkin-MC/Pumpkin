@@ -23,16 +23,15 @@ pub struct GrowthRules;
 
 impl GrowthRules {
     /// Checks whether a growth can be placed above `pos`: the block above
-    /// must be air or water and nearby growths must be few.
+    /// must be air or source water and nearby growths must be few.
     pub fn can_place_growth(level: &dyn SculkLevel, pos: BlockPos) -> bool {
         let above = pos.up();
         let Some(above_state) = level.sculk_get(above) else {
             return false;
         };
         let above_id = above_state.to_block_id();
-        // The block above must be air, or a water block holding water.
         if !(above_state.to_state().is_air()
-            || (above_id == BlockId::WATER && level.sculk_is_water(above)))
+            || (above_id == BlockId::WATER && level.sculk_is_water_source(above)))
         {
             return false;
         }
@@ -115,11 +114,15 @@ mod tests {
     }
 
     #[test]
-    fn can_place_growth_accepts_water_above() {
+    fn can_place_growth_requires_source_water_above() {
         let mut level = MockSculkLevel::new();
         let pos = BlockPos::new(0, 60, 0);
         level.set_id(pos.up(), Block::WATER.default_state.id);
         assert!(GrowthRules::can_place_growth(&level, pos));
+        let flowing = pumpkin_data::block_properties::WaterLikeProperties { level: 1 };
+        level.set_id(pos.up(), flowing.to_state_id(&Block::WATER));
+        assert!(level.sculk_is_water(pos.up()));
+        assert!(!GrowthRules::can_place_growth(&level, pos));
     }
 
     #[test]

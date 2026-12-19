@@ -1,16 +1,56 @@
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::{BlockState, game_event::GameEvent};
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
     vector3::Vector3,
 };
+use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::generation::section_coords::section_to_block;
+use std::sync::{Arc, Weak, atomic::Ordering};
 
+pub use super::vibration::is_occluded as is_vibration_occluded;
 use super::{World, entity_islands};
 use crate::entity::EntityBase;
 
 pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,
+    pub affected_state: Option<&'a BlockState>,
+    pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
+}
+
+impl<'a> GameEventContext<'a> {
+    #[must_use]
+    pub fn new(
+        source_entity: Option<&'a dyn EntityBase>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        // A synchronous game-event callback can remove the source before listeners run.
+        let captured_source = source_entity.and_then(|source| {
+            let entity = source.get_entity();
+            entity
+                .world
+                .load()
+                .get_entity_by_uuid(entity.entity_uuid)
+                .filter(|found| std::ptr::eq(found.get_entity(), entity))
+        });
+        Self {
+            source_entity,
+            affected_state,
+            captured_source,
+        }
+    }
+
+    pub(crate) fn from_source(
+        source: Option<&'a Arc<dyn EntityBase>>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        Self {
+            source_entity: source.map(AsRef::as_ref),
+            affected_state,
+            captured_source: source.cloned(),
+        }
+    }
 }
 
 pub trait GameEventListener {
@@ -25,6 +65,19 @@ pub trait GameEventListener {
         context: &GameEventContext<'_>,
         source_position: Vector3<f64>,
     ) -> bool;
+}
+
+/// Vanilla `VibrationSystem.getRedstoneStrengthForDistance`.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to [1, 15]"
+)]
+pub fn redstone_strength_for_distance(distance: f32, listener_radius: i32) -> u8 {
+    let power_scale = 15.0 / f64::from(listener_radius);
+    let strength = 15 - (power_scale * f64::from(distance)).floor() as i32;
+    strength.clamp(1, 15) as u8
 }
 
 fn notified_sections(center: BlockPos, radius: i32) -> (Vector3<i32>, Vector3<i32>) {
@@ -54,6 +107,33 @@ pub fn notified_area(position: Vector3<f64>, radius: i32) -> BoundingBox {
 }
 
 impl World {
+    // Saved entries remain in the chunk after promotion. Cache only the latest snapshots
+    // in a small neighbourhood per thread. A collision simply repeats the lazy lookup.
+    fn prepare_event_listeners(&self, pos: Vector2<i32>) -> bool {
+        thread_local! {
+            static PROMOTED: std::cell::RefCell<[(Weak<ChunkData>, u64); 16]> =
+                const { std::cell::RefCell::new([const { (Weak::new(), 0) }; 16]) };
+        }
+        let slot = ((pos.x & 3) + 4 * (pos.y & 3)) as usize;
+        let Some(snapshot) = self.level.read_chunk_sync(&pos, |chunk| {
+            let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
+            let seen = PROMOTED.with_borrow(|entries| {
+                let (previous, version) = &entries[slot];
+                *version == revision && std::ptr::eq(previous.as_ptr(), Arc::as_ptr(chunk))
+            });
+            (!seen).then(|| (Arc::downgrade(chunk), revision))
+        }) else {
+            return false;
+        };
+        if let Some(snapshot) = snapshot {
+            // Callbacks can write new NBT or unload the chunk. Only remember the revision
+            // we actually inspected, and release all guards before promotion.
+            self.migrate_pending_block_entities(pos);
+            PROMOTED.with_borrow_mut(|entries| entries[slot] = snapshot);
+        }
+        true
+    }
+
     pub(super) fn post_game_event(
         &self,
         event: GameEvent,
@@ -64,6 +144,37 @@ impl World {
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
         let area = notified_area(position, radius);
+        for x in section_min.x..=section_max.x {
+            for z in section_min.z..=section_max.z {
+                let chunk = Vector2::new(x, z);
+                if !self.prepare_event_listeners(chunk) {
+                    continue;
+                }
+                let listeners: Vec<_> =
+                    self.block_entities
+                        .get(&chunk)
+                        .map_or_else(Vec::new, |entities| {
+                            entities
+                                .values()
+                                .filter(|entity| entity.game_event_listener().is_some())
+                                .cloned()
+                                .collect()
+                        });
+                for entity in listeners {
+                    let Some(listener) = entity.game_event_listener() else {
+                        continue;
+                    };
+                    let block = BlockPos::floored_v(listener.listener_position());
+                    let section = chunk_section_from_pos(&block);
+                    if section.y >= section_min.y
+                        && section.y <= section_max.y
+                        && block.squared_distance(&center) <= listener.listener_radius().pow(2)
+                    {
+                        listener.handle_game_event(self, event, context, position);
+                    }
+                }
+            }
+        }
         for entity in self.entity_index.listeners(self.entities.load_full(), area) {
             let Some(mob) = entity.get_mob() else {
                 continue;

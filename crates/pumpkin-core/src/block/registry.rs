@@ -126,7 +126,6 @@ use crate::block::blocks::redstone::lightning_rod::LightningRodBlock;
 use crate::block::blocks::redstone::observer::ObserverBlock;
 use crate::block::blocks::redstone::pressure_plate::plate::PressurePlateBlock;
 use crate::block::blocks::redstone::pressure_plate::weighted::WeightedPressurePlateBlock;
-use crate::block::blocks::redstone::rails::activator_rail::ActivatorRailBlock;
 use crate::block::blocks::redstone::rails::detector_rail::DetectorRailBlock;
 use crate::block::blocks::redstone::rails::powered_rail::PoweredRailBlock;
 use crate::block::blocks::redstone::rails::rail::RailBlock;
@@ -476,7 +475,6 @@ pub fn default_registry() -> Arc<BlockRegistry> {
 
     // Rails
     manager.register(RailBlock);
-    manager.register(ActivatorRailBlock);
     manager.register(DetectorRailBlock);
     manager.register(PoweredRailBlock);
 
@@ -641,6 +639,19 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+        self.placement_target_with_state(world, player, placed_block, use_item_on, location, face)
+            .map(|(pos, face, replacing, _)| (pos, face, replacing))
+    }
+
+    fn placement_target_with_state(
+        &self,
+        world: &World,
+        player: &Player,
+        placed_block: &Block,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
         let clicked_block_pos = BlockPos(location.0);
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
@@ -668,7 +679,12 @@ impl BlockRegistry {
         };
 
         if let Some(replacing) = replace_clicked_block {
-            return Some((clicked_block_pos, face.opposite(), replacing));
+            return Some((
+                clicked_block_pos,
+                face.opposite(),
+                replacing,
+                clicked_block_state.id,
+            ));
         }
 
         let block_pos = BlockPos(location.0 + face.to_offset());
@@ -697,7 +713,14 @@ impl BlockRegistry {
             })
         };
 
-        replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
+        replace_previous_block.map(|replacing| {
+            (
+                block_pos,
+                face.opposite(),
+                replacing,
+                previous_block_state.id,
+            )
+        })
     }
 
     #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -750,8 +773,8 @@ impl BlockRegistry {
             return Err(BlockPlacingError::BlockOutOfWorld);
         }
 
-        let Some((final_block_pos, final_face, replacing)) =
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
+        let Some((final_block_pos, final_face, replacing, expected)) = self
+            .placement_target_with_state(&world, player, placed_block, use_item_on, location, face)
         else {
             return Ok(None);
         };
@@ -859,9 +882,18 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        // TODO: a listener that changed the target block above gets overwritten here
-        let _replaced_id =
-            world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
+        // A placement callback may have replaced the validated target, even with the same block.
+        if world
+            .set_block_state_if(
+                &final_block_pos,
+                new_state,
+                BlockFlags::NOTIFY_ALL,
+                |current| current == expected && current != new_state,
+            )
+            .is_none()
+        {
+            return Ok(None);
+        }
 
         world.play_bedrock_level_sound(
             "place",
@@ -915,6 +947,14 @@ impl BlockRegistry {
             },
         );
 
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockPlace.name(),
+            final_block_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player.as_ref()),
+                Some(world.get_block_state(&final_block_pos)),
+            ),
+        );
         Ok(Some((final_block_pos, new_state)))
     }
     #[allow(clippy::expect_used)]

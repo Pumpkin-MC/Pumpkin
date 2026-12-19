@@ -287,7 +287,12 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(map_id) = data.get_int("map_id") {
         level_data.map_id = map_id;
     }
-    if let Some(day_time) = data.get_long("DayTime") {
+    if let Some(day_time) = data
+        .get_compound("world_clocks")
+        .and_then(|c| c.get_compound("minecraft:overworld"))
+        .and_then(|c| c.get_long("total_ticks"))
+        .or_else(|| data.get_long("DayTime"))
+    {
         level_data.day_time = day_time;
     }
     if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
@@ -336,8 +341,15 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_long("LastPlayed", info.last_played);
     data.put_string("LevelName", info.level_name.clone());
 
+    put_spawn(info, data);
+    data.put_compound("Version", world_version_to_nbt(&info.world_version));
+    data.put_int("version", info.level_version);
+    put_world_gen_settings_seed(data, info.world_gen_settings.seed);
+}
+
+fn put_spawn(info: &LevelData, data: &mut NbtCompound) {
     // 26.2 spawn
-    let mut spawn_comp = NbtCompound::new();
+    let mut spawn_comp = data.get_compound("spawn").cloned().unwrap_or_default();
     spawn_comp.put_string("dimension", info.spawn_dimension.clone());
     spawn_comp.put(
         "pos",
@@ -352,10 +364,6 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_int("SpawnZ", info.spawn_z);
     data.put_float("SpawnAngle", info.spawn_yaw);
     data.put_float("SpawnPitch", info.spawn_pitch);
-    data.put_compound("Version", world_version_to_nbt(&info.world_version));
-    data.put_int("version", info.level_version);
-    data.put_int("map_id", info.map_id);
-    put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
 fn stamp_current_version(level_data: &mut LevelData) {
@@ -391,21 +399,32 @@ impl WorldInfoReader for AnvilLevelInfo {
             }
             Err(error) => return Err(error.into()),
         };
-        let root = read_gzip_compound_tag(file)
+        let mut root = read_gzip_compound_tag(file)
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
-        let Some(data) = root.get_compound(LEVEL_DATA_TAG) else {
+        let Some(NbtTag::Compound(mut data)) = root.child_tags.remove(LEVEL_DATA_TAG) else {
             error!("The level.dat file has no {LEVEL_DATA_TAG} compound and is therefore corrupt");
             return Err(WorldInfoError::DeserializationError("Missing Data".into()));
         };
 
-        check_data_version(data)?;
-        check_level_version(data)?;
+        check_data_version(&data)?;
+        check_level_version(&data)?;
 
-        let Some(seed) = stored_world_seed(level_folder, data) else {
+        if let Some(data_version) = data.get_int("DataVersion")
+            && data_version < MAXIMUM_SUPPORTED_WORLD_DATA_VERSION
+        {
+            pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::Level,
+                &mut data,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            );
+        }
+
+        let Some(seed) = stored_world_seed(level_folder, &data) else {
             return Err(WorldInfoError::MissingWorldSeed);
         };
 
-        let mut level_data = level_data_from_nbt(data, seed);
+        let mut level_data = level_data_from_nbt(&data, seed);
 
         if let Some(wgs) = read_world_gen_settings(level_folder) {
             level_data.world_gen_settings = wgs;
@@ -442,6 +461,95 @@ impl WorldInfoReader for AnvilLevelInfo {
     }
 }
 
+fn update_level_dat(
+    level_folder: &Path,
+    update: impl FnOnce(&mut NbtCompound),
+) -> Result<(), WorldInfoError> {
+    let path = level_folder.join(LEVEL_DAT_FILE_NAME);
+
+    let path_old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
+
+    let mut root = existing_level_dat_root(&path)?;
+    let mut data_comp = root
+        .get_compound(LEVEL_DATA_TAG)
+        .cloned()
+        .unwrap_or_default();
+    update(&mut data_comp);
+    if root.get_compound(LEVEL_DATA_TAG) == Some(&data_comp) {
+        return Ok(());
+    }
+    root.put_compound(LEVEL_DATA_TAG, data_comp);
+
+    replace_compound(&path, root, Some(&path_old))
+}
+
+fn replace_compound(
+    path: &Path,
+    root: NbtCompound,
+    backup: Option<&Path>,
+) -> Result<(), WorldInfoError> {
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let file = File::create_new(&temp)?;
+    let result = (|| {
+        write_gzip_compound_tag(root, file)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        if let Some(backup) = backup
+            && path.try_exists()?
+        {
+            fs::copy(path, backup)?;
+        }
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+impl AnvilLevelInfo {
+    /// Update the seed without rebuilding an imported generator from its modeled fields.
+    pub fn write_seed(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+        let seed = info.world_gen_settings.seed;
+        if let Some(path) = find_overworld_data_file(level_folder, "world_gen_settings.dat") {
+            let mut root = existing_level_dat_root(&path)?;
+            let mut payload = &mut root;
+            while payload.get_long("seed").is_none() {
+                let key = if payload.get_compound("data").is_some() {
+                    "data"
+                } else {
+                    "Data"
+                };
+                let Some(NbtTag::Compound(next)) = payload.child_tags.get_mut(key) else {
+                    return Err(WorldInfoError::MissingWorldSeed);
+                };
+                payload = next;
+            }
+            payload.put_long("seed", seed);
+            replace_compound(&path, root, None)?;
+        }
+        update_level_dat(level_folder, |data| {
+            if data.is_empty() {
+                level_data_to_nbt(info, data);
+            } else {
+                put_world_gen_settings_seed(data, seed);
+            }
+        })
+    }
+
+    /// Persist mutable secondary world data without replacing imported generator settings or clocks.
+    pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+        update_level_dat(level_folder, |data| {
+            if data.is_empty() {
+                level_data_to_nbt(info, data);
+            } else {
+                put_spawn(info, data);
+            }
+        })?;
+        write_game_rules(level_folder, info, info.data_version)
+    }
+}
+
 impl WorldInfoWriter for AnvilLevelInfo {
     fn write_world_info(
         &self,
@@ -457,25 +565,7 @@ impl WorldInfoWriter for AnvilLevelInfo {
         stamp_current_version(&mut level_data);
 
         // ── Write level.dat ───────────────────────────────────────────────────
-        let path = level_folder.join(LEVEL_DAT_FILE_NAME);
-        let path_new = level_folder.join("level.dat_new");
-        let path_old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
-
-        let mut root = existing_level_dat_root(&path)?;
-        let mut data_comp = root
-            .get_compound(LEVEL_DATA_TAG)
-            .cloned()
-            .unwrap_or_default();
-        level_data_to_nbt(&level_data, &mut data_comp);
-        root.put_compound(LEVEL_DATA_TAG, data_comp);
-
-        write_gzip_compound_tag(root, File::create(&path_new)?)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-
-        if path.exists() {
-            fs::copy(&path, &path_old)?;
-        }
-        fs::rename(&path_new, &path)?;
+        update_level_dat(level_folder, |data| level_data_to_nbt(&level_data, data))?;
 
         let data_version = level_data.data_version;
 
@@ -854,7 +944,7 @@ mod test {
         assert_eq!(data.border_size, 1024.0);
         assert_eq!(data.border_safe_zone, 5.0);
         assert_eq!(data.day_time, 5000);
-        assert_eq!(data.data_version, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        assert_eq!(data.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.level_version, MINIMUM_SUPPORTED_LEVEL_VERSION);
         assert_eq!(data.world_version.name, "1.21.9");
         assert_eq!(data.world_version.id, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
@@ -1002,7 +1092,6 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
-        original.map_id = 3;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1031,7 +1120,6 @@ mod test {
         assert_eq!(data.get_float("SpawnAngle"), Some(45.0));
         assert_eq!(data.get_double("BorderSize"), Some(2048.0));
         assert_eq!(data.get_double("BorderCenterX"), Some(8.0));
-        assert_eq!(data.get_int("map_id"), Some(3));
         assert!(data.get_long("LastPlayed").is_some_and(|played| played > 0));
 
         let version = data.get_compound("Version").unwrap();
