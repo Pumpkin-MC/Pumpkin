@@ -788,9 +788,6 @@ impl LivingEntity {
 
         let mut armor_changed = false;
         for (slot, stack) in equipment {
-            if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
-            }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
                     pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
@@ -860,64 +857,6 @@ impl LivingEntity {
             legs: slot_desc(&EquipmentSlot::LEGS),
             feet: slot_desc(&EquipmentSlot::FEET),
             body: slot_desc(&EquipmentSlot::BODY),
-        }
-    }
-
-    /// Applies the held item's attack attribute modifiers to this entity's
-    /// attribute map and sends the changed attributes to clients. Without this
-    /// the client never sees the reduced attack speed and does not show the
-    /// crosshair attack indicator.
-    fn update_weapon_attributes(&self, stack: &ItemStack) {
-        let component = stack.get_data_component::<AttributeModifiersImpl>();
-
-        // Single pass over the item's modifiers, split by attribute.
-        let mut speed_modifiers: Vec<Modifier> = Vec::new();
-        let mut damage_modifiers: Vec<Modifier> = Vec::new();
-        for modifier in component
-            .into_iter()
-            .flat_map(|c| c.attribute_modifiers.iter())
-        {
-            let target = if modifier.r#type == &Attributes::ATTACK_SPEED {
-                &mut speed_modifiers
-            } else if modifier.r#type == &Attributes::ATTACK_DAMAGE {
-                &mut damage_modifiers
-            } else {
-                continue;
-            };
-            target.push(Modifier {
-                id: modifier.id.to_string(),
-                amount: modifier.amount,
-                operation: match modifier.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                },
-            });
-        }
-
-        let mut changed: Vec<Attributes> = Vec::new();
-        {
-            let mut attributes = self
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (attribute, modifiers) in [
-                (Attributes::ATTACK_SPEED, speed_modifiers),
-                (Attributes::ATTACK_DAMAGE, damage_modifiers),
-            ] {
-                let instance = attributes
-                    .entry(attribute.id)
-                    .or_insert_with(|| AttributeInstance::new(attribute.default_value));
-                if instance.modifiers == modifiers {
-                    continue;
-                }
-                instance.modifiers = modifiers;
-                instance.mark_dirty();
-                changed.push(attribute);
-            }
-        }
-        if !changed.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, changed);
         }
     }
 
@@ -5303,7 +5242,9 @@ impl EntityBase for LivingEntity {
                     // Check main hand (hotbar selected)
                     let held = player.inventory.held_item();
                     if held.are_items_and_components_equal(item) {
-                        player.inventory.set_held_item(finish_using(held));
+                        let stack = finish_using(held);
+                        player.inventory.set_held_item(stack.clone());
+                        player.sync_hand_slot(player.inventory.get_selected_slot() as usize, stack);
                         handled = true;
                     }
 
@@ -5311,9 +5252,11 @@ impl EntityBase for LivingEntity {
                         // Check off-hand
                         let off_hand = player.inventory.off_hand_item();
                         if off_hand.are_items_and_components_equal(item) {
+                            let stack = finish_using(off_hand);
                             player
                                 .inventory
-                                .set_stack_in_hand(Hand::Left, finish_using(off_hand));
+                                .set_stack_in_hand(Hand::Left, stack.clone());
+                            player.sync_hand_slot(PlayerInventory::OFF_HAND_SLOT, stack);
                             handled = true;
                         }
                     }
@@ -5326,9 +5269,15 @@ impl EntityBase for LivingEntity {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let hand_to_modify = active_hand.unwrap_or(Hand::Right);
                         let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
+                        let stack = finish_using(item_stack);
                         player
                             .inventory
-                            .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
+                            .set_stack_in_hand(hand_to_modify, stack.clone());
+                        let slot_index = match hand_to_modify {
+                            Hand::Right => player.inventory.get_selected_slot() as usize,
+                            Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+                        };
+                        player.sync_hand_slot(slot_index, stack);
                     }
 
                     if let Some(cooldown) = item.get_use_cooldown() {
@@ -6148,6 +6097,60 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn equipment_change_preserves_effect_attribute_modifiers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::EntityBase;
+        use crate::entity::ai::test_support::world;
+        use crate::entity::passive::cow::CowEntity;
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let living = cow.get_living_entity().ok_or("missing living entity")?;
+        living.update_attribute(&Attributes::ATTACK_DAMAGE, |instance| {
+            instance.add_or_replace_modifier(Modifier {
+                id: "test:strength".to_string(),
+                amount: 3.0,
+                operation: ModifierOperation::Add,
+            });
+        });
+
+        living.send_equipment_changes(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        )]);
+
+        let (keeps_effect, keeps_item) = {
+            let attributes = living
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let attack_damage = attributes
+                .get(&Attributes::ATTACK_DAMAGE.id)
+                .ok_or("missing attack damage attribute")?;
+            (
+                attack_damage
+                    .modifiers
+                    .iter()
+                    .any(|modifier| modifier.id == "test:strength"),
+                attack_damage
+                    .modifiers
+                    .iter()
+                    .any(|modifier| modifier.id == "minecraft:base_attack_damage"),
+            )
+        };
+        assert!(keeps_effect);
+        assert!(keeps_item);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn remote_blowback_reward_runs_on_the_players_tick()
