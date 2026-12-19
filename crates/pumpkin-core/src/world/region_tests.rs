@@ -395,3 +395,37 @@ async fn a_recount_during_registration_counts_the_entity_before_publication()
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn patrols_and_phantoms_can_be_enabled_during_precipitation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{Difficulty, Precipitation, TickingChunks};
+    use pumpkin_data::dimension::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let set_rules = |enabled| {
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.difficulty = Difficulty::Normal;
+            info.game_rules.spawn_mobs = true;
+            info.game_rules.spawn_monsters = true;
+            info.game_rules.spawn_patrols = enabled;
+            info.game_rules.spawn_phantoms = enabled;
+            info
+        });
+    };
+    set_rules(false);
+    world.cat_spawner.tick(&world);
+    assert!(world.patrol_spawner.is_due());
+    assert!(world.phantom_spawner.is_due());
+    let plan = world.plan_weather_and_spawning(TickingChunks::default(), 0, true);
+    assert!(matches!(plan.precipitation, Precipitation::Shared));
+    set_rules(true);
+    world.apply_weather_and_spawning(plan);
+    assert!(!world.patrol_spawner.is_due());
+    assert!(!world.phantom_spawner.is_due());
+    server.shutdown().await;
+    Ok(())
+}
