@@ -5303,6 +5303,7 @@ impl World {
             }
         }
         self.announce_player_join(player, server).await;
+        player.mark_save_ready();
         true
     }
 

@@ -865,6 +865,8 @@ pub struct Player {
     pub respawn_lock: tokio::sync::Mutex<()>,
     /// Serializes world publication with immediate-respawn rule event enqueueing.
     pub world_rule_lock: Mutex<()>,
+    /// Whether this player's data may be saved after successful setup.
+    save_ready: AtomicBool,
     respawn_attempt_counter: AtomicU64,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
@@ -1219,6 +1221,7 @@ impl Player {
             respawn_anchor_debit: Mutex::new(None),
             respawn_lock: tokio::sync::Mutex::new(()),
             world_rule_lock: Mutex::new(()),
+            save_ready: AtomicBool::new(false),
             respawn_attempt_counter: AtomicU64::new(0),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
@@ -7154,6 +7157,16 @@ impl Player {
 
     pub fn get_ip(&self) -> String {
         self.client.address().to_string()
+    }
+
+    pub fn mark_save_ready(&self) {
+        self.save_ready.store(true, Ordering::Release);
+    }
+
+    pub fn should_persist_player_data(&self) -> bool {
+        self.client.should_persist_player_data()
+            && (!matches!(self.client.as_ref(), ClientPlatform::Java(_))
+                || self.save_ready.load(Ordering::Acquire))
     }
 
     pub fn set_respawn_checkpoint(

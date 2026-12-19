@@ -99,6 +99,7 @@ pub(crate) mod test_support {
             .ok_or("Expected Java client")?
             .set_player(player.clone());
         world.add_player(&player)?;
+        player.mark_save_ready();
 
         Ok((player, peer))
     }
