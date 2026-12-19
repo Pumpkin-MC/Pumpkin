@@ -799,17 +799,18 @@ impl GenerationSchedule {
             self.last_high_priority = high_priority;
             self.queue_dirty = true;
         }
-        let Some(new_level) = new_data.0 else {
-            // Priority-only updates skip the level-change worklist, but refused holders
-            // may still have new single-chunk listeners from a second fetch.
-            for (pos, holder) in &self.chunk_map {
-                if holder.refused {
-                    self.listener.fail_single_chunk_listeners(
-                        *pos,
-                        "Chunk has an unsupported DataVersion",
-                    );
-                }
+        // Refused holders may have new single-chunk listeners from a second fetch.
+        // Run on every update (priority-only and combined level+priority), not only the
+        // priority-only branch — set_both sends both and would otherwise skip this.
+        for (pos, holder) in &self.chunk_map {
+            if holder.refused {
+                self.listener.fail_single_chunk_listeners(
+                    *pos,
+                    "Chunk has an unsupported DataVersion",
+                );
             }
+        }
+        let Some(new_level) = new_data.0 else {
             return false;
         };
         for (pos, level) in new_level.1 {
