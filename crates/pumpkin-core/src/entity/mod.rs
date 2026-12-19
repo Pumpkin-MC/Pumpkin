@@ -7737,6 +7737,10 @@ impl Entity {
                     .bedrock_flags
                     .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
                 rider.riding_revision.fetch_add(1, Ordering::Release);
+                // The unlink alone does not clear RIDING in Bedrock actor metadata.
+                rider
+                    .bedrock_riding_flags_dirty
+                    .store(true, Ordering::Release);
                 drop(vehicle);
                 Some((passenger, carrier))
             });
@@ -8819,6 +8823,12 @@ mod tests {
         boat.detach_passenger_if_current(rider.entity_id, Some(revision));
         assert!(!rider.has_vehicle());
         assert_ne!(rider.riding_revision(), revision);
+        // Consume the detach update so it cannot mask a missing retry on revision mismatch.
+        assert!(
+            rider
+                .bedrock_riding_flags_dirty
+                .swap(false, Ordering::AcqRel)
+        );
         rider.send_bedrock_riding_flags(revision);
         assert!(rider.bedrock_riding_flags_dirty.load(Ordering::Acquire));
         rider.flush_bedrock_riding_flags();

@@ -886,6 +886,22 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
     let (server, world) = vehicle_world(&folder).await?;
     let (rider, _peer) = java_rider(&server, &world, "PortalRider")?;
     rider.get_entity().set_pos(CENTER);
+    let viewer = bedrock_rider(&server, &world, "Viewer").await?;
+    viewer
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            std::num::NonZeroU8::new(4).ok_or("view")?,
+        ));
+    let client = viewer.client.bedrock().ok_or("Bedrock")?;
+    world
+        .entity_tracker
+        .add_entity(&(rider.clone() as Arc<dyn EntityBase>), &world);
+    world
+        .entity_tracker
+        .get_tracked_entity(rider.entity_id())
+        .ok_or("rider tracker")?
+        .add_pairing(&viewer);
     let vehicle: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         CENTER,
@@ -895,6 +911,9 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
     let carrier = vehicle.get_entity();
     assert!(carrier.add_passenger(vehicle.clone(), rider.clone()));
     assert_mounted(carrier, rider.get_entity());
+    let riding = 1i64 << entity_data_flag::RIDING;
+    let mounted = queued_riding_flags(client, rider.entity_id()).await;
+    assert!(mounted.last().is_some_and(|flags| flags & riding != 0));
     let listener = Arc::new(CancelPassengerTeleport {
         vehicle: vehicle.clone(),
         rider: rider.clone(),
@@ -936,6 +955,12 @@ async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResul
     } else {
         assert_mounted(carrier, rider.get_entity());
     }
+    // After a clean tracker tick, the last flags must reflect any callback remount.
+    rider.get_entity().synched_data.clear_dirty();
+    world.entity_tracker.update_all(&world);
+    let flags = queued_riding_flags(client, rider.entity_id()).await;
+    let latest = *flags.last().ok_or("missing Bedrock riding flags")?;
+    assert_eq!(latest & riding != 0, remount != PortalRemount::Never);
     world.level.shutdown().await;
     Ok(())
 }
