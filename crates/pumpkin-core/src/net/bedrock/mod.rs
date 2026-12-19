@@ -84,7 +84,8 @@ use crate::{
     plugin::{
         api::events::world::chunk_send::ChunkSend,
         server::packet::{
-            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent, PacketSentEvent,
+            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent,
+            PacketSentEvent, packets_to_handle,
         },
     },
     server::Server,
@@ -1539,7 +1540,9 @@ impl BedrockClient {
     }
 
     async fn run_sub_client_session(self: Arc<Self>, server: Arc<Server>, packet: RawPacket) {
-        let Some(packet) = self.translate_incoming_login(&server, packet).await else {
+        // Play starts after a single packet, so only the first one counts
+        let (packet, extras) = self.translate_incoming_login(&server, packet).await;
+        let Some(packet) = packets_to_handle(packet, extras).next() else {
             self.close().await;
             self.await_tasks().await;
             return;
@@ -1663,13 +1666,13 @@ impl BedrockClient {
         &self,
         server: &Arc<Server>,
         packet: RawPacket,
-    ) -> Option<RawPacket> {
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
         if self.is_current_protocol()
             || !server
                 .plugin_manager
                 .has_handlers::<BedrockConnectionPacketReceivedEvent>()
         {
-            return Some(packet);
+            return (Some(packet), Vec::new());
         }
         let mut event = BedrockConnectionPacketReceivedEvent::new(
             self.id,
@@ -1679,10 +1682,11 @@ impl BedrockClient {
             packet.payload,
         );
         event = server.plugin_manager.fire(server, event).await;
-        (!event.cancelled).then_some(RawPacket {
+        let packet = (!event.cancelled).then_some(RawPacket {
             id: event.packet_id,
             payload: event.payload,
-        })
+        });
+        (packet, event.extra_packets)
     }
 
     pub async fn handle_login_sequence(
@@ -1720,34 +1724,34 @@ impl BedrockClient {
                 }
             }
 
-            let Some(packet) = self.translate_incoming_login(server, packet).await else {
-                continue;
-            };
-            let payload = &mut Cursor::new(&packet.payload);
-            match packet.id {
-                SLogin::PACKET_ID => {
-                    let packet = match SLogin::read(payload) {
-                        Ok(p) => p,
-                        Err(err) => {
-                            error!("Failed to read SLogin: {err}");
-                            self.kick(DisconnectReason::BadPacket, err.to_string())
-                                .await;
-                            return PacketHandlerResult::Stop;
-                        }
-                    };
-                    match self.handle_login(packet, server).await {
-                        Ok(result) => return result,
-                        Err(err) => {
-                            self.kick(DisconnectReason::Unknown, err.to_string()).await;
-                            return PacketHandlerResult::Stop;
+            let (packet, extras) = self.translate_incoming_login(server, packet).await;
+            for packet in packets_to_handle(packet, extras) {
+                let payload = &mut Cursor::new(&packet.payload);
+                match packet.id {
+                    SLogin::PACKET_ID => {
+                        let packet = match SLogin::read(payload) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                error!("Failed to read SLogin: {err}");
+                                self.kick(DisconnectReason::BadPacket, err.to_string())
+                                    .await;
+                                return PacketHandlerResult::Stop;
+                            }
+                        };
+                        match self.handle_login(packet, server).await {
+                            Ok(result) => return result,
+                            Err(err) => {
+                                self.kick(DisconnectReason::Unknown, err.to_string()).await;
+                                return PacketHandlerResult::Stop;
+                            }
                         }
                     }
-                }
-                _ => {
-                    debug!(
-                        "Received unexpected game packet {} during login sequence",
-                        packet.id
-                    );
+                    _ => {
+                        debug!(
+                            "Received unexpected game packet {} during login sequence",
+                            packet.id
+                        );
+                    }
                 }
             }
         }

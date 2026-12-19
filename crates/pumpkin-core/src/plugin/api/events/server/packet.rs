@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_protocol::ConnectionState;
+use pumpkin_protocol::{ConnectionState, RawPacket};
 use pumpkin_util::version::{BedrockMinecraftVersion, JavaMinecraftVersion};
 use std::sync::Arc;
 
@@ -12,6 +12,9 @@ pub struct PacketReceivedEvent {
     pub player: Arc<Player>,
     pub packet_id: i32,
     pub payload: Bytes,
+    /// Handled right after this packet as if the client had sent them, even when it is cancelled.
+    /// In the current format, as no event fires for them.
+    pub extra_packets: Vec<(i32, Bytes)>,
 }
 
 impl PacketReceivedEvent {
@@ -20,6 +23,7 @@ impl PacketReceivedEvent {
             player,
             packet_id,
             payload,
+            extra_packets: Vec::new(),
             cancelled: false,
         }
     }
@@ -68,6 +72,10 @@ pub struct JavaConnectionPacketReceivedEvent {
     pub state: ConnectionState,
     pub packet_id: i32,
     pub payload: Bytes,
+    /// Handled right after this packet as if the client had sent them, even when it is cancelled.
+    /// In the current format, as no event fires for them.
+    /// Dropped once a packet ends the login.
+    pub extra_packets: Vec<(i32, Bytes)>,
 }
 
 impl JavaConnectionPacketReceivedEvent {
@@ -84,6 +92,7 @@ impl JavaConnectionPacketReceivedEvent {
             state,
             packet_id,
             payload,
+            extra_packets: Vec::new(),
             cancelled: false,
         }
     }
@@ -131,6 +140,10 @@ pub struct BedrockConnectionPacketReceivedEvent {
     pub version: BedrockMinecraftVersion,
     pub packet_id: i32,
     pub payload: Bytes,
+    /// Handled right after this packet as if the client had sent them, even when it is cancelled.
+    /// In the current format, as no event fires for them.
+    /// Dropped once a packet ends the login.
+    pub extra_packets: Vec<(i32, Bytes)>,
 }
 
 impl BedrockConnectionPacketReceivedEvent {
@@ -147,6 +160,7 @@ impl BedrockConnectionPacketReceivedEvent {
             version,
             packet_id,
             payload,
+            extra_packets: Vec::new(),
             cancelled: false,
         }
     }
@@ -182,4 +196,16 @@ impl BedrockConnectionPacketSentEvent {
             cancelled: false,
         }
     }
+}
+
+/// What is left to handle of a received packet after its event: the packet itself unless it was
+/// cancelled, then the extra ones.
+pub(crate) fn packets_to_handle(
+    packet: Option<RawPacket>,
+    extra_packets: Vec<(i32, Bytes)>,
+) -> impl Iterator<Item = RawPacket> + Send {
+    let extra_packets = extra_packets
+        .into_iter()
+        .map(|(id, payload)| RawPacket { id, payload });
+    packet.into_iter().chain(extra_packets)
 }
