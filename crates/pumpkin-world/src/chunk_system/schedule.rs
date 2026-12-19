@@ -827,7 +827,10 @@ impl GenerationSchedule {
                             holder.dependency_stage = StagedChunkEnum::None;
                         }
                     }
-                    if holder.dependency_stage != StagedChunkEnum::None {
+                    // Match ordinary unload: keep the holder while an IO occupancy is still
+                    // outstanding so receive_chunk does not panic on a missing holder.
+                    if holder.dependency_stage != StagedChunkEnum::None || !holder.occupied.is_null()
+                    {
                         self.chunk_map.insert(pos, holder);
                     }
                 } else {
@@ -1423,7 +1426,14 @@ impl GenerationSchedule {
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
         match data {
             RecvChunk::IO(chunk) => {
-                let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
+                let Some(mut holder) = self.chunk_map.remove(&pos) else {
+                    warn!(
+                        "receive_chunk(IO): no holder for {:?}; dropping late result",
+                        pos
+                    );
+                    self.running_task_count = self.running_task_count.saturating_sub(1);
+                    return;
+                };
                 if holder.chunk.is_some() {
                     warn!(
                         "receive_chunk(IO): holder already has chunk at {:?}; replacing",

@@ -93,7 +93,10 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
     crate::lighting::SkyLightHeightMigration::discard_persisted(chunk);
 }
 
-fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
+fn process_loaded_chunk(
+    chunk: Arc<crate::chunk::ChunkData>,
+    level: &Level,
+) -> Result<Chunk, String> {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
         let generator = level.world_gen.load();
@@ -102,6 +105,22 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
         let layout_changed =
             chunk.section.min_y != dimension.min_y || chunk.section.count != expected_sections;
         let needs_relight = needs_relighting(&chunk, level.lighting_config);
+
+        if layout_changed {
+            // Only copy the overlap into the active span. If the saved chunk extends
+            // outside that span, rebuilding would drop blocks and a later save would
+            // permanently discard them. Refuse instead of authorizing a silent lossy rewrite.
+            let saved_bottom = chunk.section.min_y;
+            let saved_height = i32::try_from(chunk.section.count.saturating_mul(16)).unwrap_or(i32::MAX);
+            let saved_top = saved_bottom.saturating_add(saved_height);
+            let active_bottom = dimension.min_y;
+            let active_top = active_bottom.saturating_add(i32::from(dimension.height));
+            if saved_bottom < active_bottom || saved_top > active_top {
+                return Err(format!(
+                    "Chunk {pos:?} vertical layout (y {saved_bottom}..{saved_top}) extends outside                      active dimension (y {active_bottom}..{active_top}); refusing lossy rebuild"
+                ));
+            }
+        }
 
         if needs_relight || layout_changed {
             if layout_changed {
@@ -148,14 +167,14 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
                 .map(|_| LightContainer::new_empty(0))
                 .collect();
             proto.stage = StagedChunkEnum::Features;
-            Chunk::Proto(Box::new(proto))
+            Ok(Chunk::Proto(Box::new(proto)))
         } else {
             refresh_heightmaps(&chunk);
-            Chunk::Level(chunk)
+            Ok(Chunk::Level(chunk))
         }
     } else {
         let proto = load_proto_chunk(&chunk, level);
-        Chunk::Proto(Box::new(proto))
+        Ok(Chunk::Proto(Box::new(proto)))
     }
 }
 
@@ -215,7 +234,11 @@ pub async fn io_read_work(
                     let level = level.clone();
                     let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
                     let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
+                        Ok(Ok(processed)) => RecvChunk::IO(processed),
+                        Ok(Err(err)) => RecvChunk::UnsupportedVersion {
+                            pos,
+                            error: err,
+                        },
                         Err(err) => RecvChunk::GenerationFailure {
                             pos,
                             stage: StagedChunkEnum::Empty,
@@ -502,7 +525,7 @@ mod tests {
         light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
         light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
         drop(light);
-        let center = process_loaded_chunk(Arc::new(chunk), &level);
+        let center = process_loaded_chunk(Arc::new(chunk), &level).expect("load");
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
         let world_gen = level.world_gen.load();
@@ -564,7 +587,8 @@ mod tests {
         chunk.sky_light_height_cache.store(0, Relaxed);
         assert!(SkyLightHeightMigration::fast_load_flag(&chunk));
 
-        let Chunk::Level(loaded) = process_loaded_chunk(Arc::new(chunk), &level) else {
+        let Chunk::Level(loaded) = process_loaded_chunk(Arc::new(chunk), &level).expect("load")
+        else {
             panic!("a lit chunk must stay a level chunk");
         };
         let min_y = loaded.section.min_y;
