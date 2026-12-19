@@ -195,8 +195,13 @@ impl EnchantingTableScreenHandler {
 
         let mut available = Vec::new();
         for enchant in Enchantment::all() {
+            // Vanilla: `EnchantmentTags.IN_ENCHANTING_TABLE` gates which enchantments
+            // are offered, and the per-enchantment filter is
+            // `isPrimaryItem(stack) || stack.is(Items.BOOK)` — see
+            // `EnchantmentMenu#getAvailableEnchantmentResults`. Books are enchantable
+            // directly, so they pass the filter without being a primary item.
             if enchant.has_tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE)
-                && enchant.can_enchant(item.item)
+                && (enchant.is_primary_item(item.item) || item.item == &Item::BOOK)
             {
                 for l in (1..=enchant.max_level).rev() {
                     if enchant_level >= enchant.min_cost.calculate(l)
@@ -259,6 +264,13 @@ impl EnchantingTableScreenHandler {
                 }
                 current_level /= 2;
             }
+        }
+
+        // Vanilla: `EnchantmentMenu#getEnchantmentList` removes one random option
+        // when enchanting a book, so books offer a single enchantment.
+        if item.item == &Item::BOOK && result.len() > 1 {
+            let index = random.next_bounded_i32(result.len() as i32) as usize;
+            result.remove(index);
         }
 
         result
@@ -467,5 +479,17 @@ mod tests {
     fn lapis_slot_only_accepts_lapis_lazuli() {
         assert!(is_lapis(&ItemStack::new(1, &Item::LAPIS_LAZULI)));
         assert!(!is_lapis(&ItemStack::new(1, &Item::DIRT)));
+    }
+
+    #[test]
+    fn book_generates_enchantment_options() {
+        // A plain book is enchantable (vanilla `Items.BOOK` passes the
+        // `isPrimaryItem || isBook` filter), so the table must offer options.
+        let mut random = LegacyRand::from_seed(42);
+        let book = ItemStack::new(1, &Item::BOOK);
+        let options = EnchantingTableScreenHandler::get_enchantment_list(&mut random, &book, 1);
+        assert!(!options.is_empty(), "book should offer enchantment options");
+        // Vanilla removes all but one option when enchanting a book.
+        assert_eq!(options.len(), 1, "book should offer exactly one option");
     }
 }
