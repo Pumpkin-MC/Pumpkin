@@ -718,8 +718,13 @@ impl Server {
         self.0.get_world_by_name(name).is_some()
     }
 
+    /// Dispatches a command as `sender`. The server ignores this request when
+    /// regional ticking is enabled because a command can modify unrelated regions.
     #[api(blocking)]
     pub fn execute_command(&self, command: &str, sender: CommandSender) {
+        if !crate::command::can_dispatch_command(&self.0) {
+            return;
+        }
         let native_sender = match sender {
             CommandSender::Console => CoreCommandSender::Console,
             CommandSender::Player(player) => CoreCommandSender::Player(player),

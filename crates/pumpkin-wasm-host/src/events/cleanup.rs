@@ -16,7 +16,7 @@ pub trait CleanupEvent {
 impl<T: FromResource> CleanupEvent for Resource<T> {
     fn cleanup_event(&self, state: &mut PluginHostState) {
         // A stale index may have been reused for a different resource type.
-        if self.owned() && state.get(self).is_ok() {
+        if self.owned() && state.get_unchecked(self).is_ok() {
             state.discard_to_be_removed(self);
         }
     }
