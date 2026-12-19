@@ -1,10 +1,12 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 
 use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
 
 /// Sent by the server to update the active selected hotbar slot of the player.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-hotbar-packet/
 #[derive(PacketWrite)]
 #[packet(48)]
 pub struct CPlayerHotbar {
