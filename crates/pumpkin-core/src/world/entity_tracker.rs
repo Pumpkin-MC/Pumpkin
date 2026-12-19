@@ -1154,10 +1154,11 @@ impl TrackedEntity {
     pub(crate) fn send_live_link(
         client: &crate::net::bedrock::BedrockClient,
         viewer: i32,
-        vehicle: &Entity,
+        carrier: &dyn EntityBase,
         packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
         eligible: impl Fn() -> bool,
     ) {
+        let vehicle = carrier.get_entity();
         let rider = packet.link.rider_unique_id.0;
         let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: packet.link.clone(),
@@ -1184,11 +1185,14 @@ impl TrackedEntity {
                     (current == role).then_some(())
                 },
                 |extra| {
-                    let current = state.get().map(|(_, current, _)| *current);
+                    let Some((_guard, current, _)) = state.get() else {
+                        // The viewer is no longer eligible for updates to any seat on this vehicle.
+                        return (!Self::references_bedrock_actor(carrier, &extra)).then_some(extra);
+                    };
                     let update = BedrockUpdate::Link {
                         vehicle: i64::from(vehicle.entity_id),
                         rider,
-                        replacement_role: current,
+                        replacement_role: Some(*current),
                         keep_unlinks: false,
                     };
                     (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
@@ -1625,36 +1629,41 @@ impl TrackedEntity {
             && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
     }
 
-    fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
+    fn is_bedrock_pairing_actor(&self, payload: &[u8]) -> bool {
+        Self::references_bedrock_actor(self.entity.as_ref(), payload)
+    }
+
+    fn references_bedrock_actor(actor: &dyn EntityBase, mut payload: &[u8]) -> bool {
         use pumpkin_protocol::bedrock::client::{
             CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
             mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
         };
+        let entity = actor.get_entity();
         let Ok(id) = VarUInt::read(&mut payload) else {
             return false;
         };
         let id = id.0 as i32;
         if id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID {
-            let actor = i64::from(self.entity_id);
+            let actor = i64::from(entity.entity_id);
             return (0..2).any(|_| VarLong::read(&mut payload).is_ok_and(|id| id.0 == actor));
         }
         if id == CRemoveActor::PACKET_ID {
-            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
+            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(entity.entity_id));
         }
         if id == CAddPlayer::PACKET_ID {
-            return self.entity.get_player().is_some_and(|player| {
+            return actor.get_player().is_some_and(|player| {
                 Uuid::read(&mut payload).is_ok_and(|uuid| uuid == player.gameprofile.id)
             });
         }
         if id == CAddActor::PACKET_ID || id == CAddItemActor::PACKET_ID {
-            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
+            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(entity.entity_id));
         }
         if id == CVibrationSignal::PACKET_ID {
-            return CVibrationSignal::actor_target(payload) == Some(i64::from(self.entity_id));
+            return CVibrationSignal::actor_target(payload) == Some(i64::from(entity.entity_id));
         }
         if id == pumpkin_protocol::bedrock::server::actor_event::SActorEvent::PACKET_ID {
-            return self.entity.get_entity().entity_type == &EntityType::WARDEN
-                && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64);
+            return entity.entity_type == &EntityType::WARDEN
+                && VarULong::read(&mut payload).is_ok_and(|id| id.0 == entity.entity_id as u64);
         }
         [
             CMoveActorDelta::PACKET_ID,
@@ -1665,7 +1674,7 @@ impl TrackedEntity {
             CMobArmorEquipment::PACKET_ID,
         ]
         .contains(&id)
-            && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
+            && VarULong::read(&mut payload).is_ok_and(|id| id.0 == entity.entity_id as u64)
     }
 
     fn lock_pairing_transitions(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -2244,7 +2253,7 @@ impl EntityTracker {
             drop(passengers);
             let packet =
                 vehicle.bedrock_passenger_link(link.rider, if seat == 0 { 1 } else { 2 }, false);
-            TrackedEntity::send_live_link(client, link.viewer, vehicle, &packet, eligible);
+            TrackedEntity::send_live_link(client, link.viewer, carrier.as_ref(), &packet, eligible);
         }
     }
 

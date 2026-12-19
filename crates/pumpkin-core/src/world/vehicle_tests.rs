@@ -46,6 +46,24 @@ async fn vehicle_world(
     Ok((server, world))
 }
 
+async fn shutdown_vehicle_world(world: &World) {
+    for player in world.players.load_full().iter() {
+        player.client.clear_player();
+        world.remove_player(player, false).await;
+    }
+    // Unlink silently so teardown cannot trigger a test's dismount listener.
+    for entity in world.entities.load_full().iter() {
+        let carrier = entity.get_entity();
+        while let Some(rider) = carrier.get_first_passenger() {
+            carrier.remove_passenger_sync(rider.get_entity().entity_id);
+        }
+        world.remove_entity(entity.as_ref());
+    }
+    world.level.shutdown().await;
+    // Match Server::unload_world and release the level's reference back to the world.
+    world.level.world_portal.store(Arc::new(None));
+}
+
 fn mount_pig(world: &Arc<World>, vehicle: &Arc<dyn EntityBase>) -> Arc<PigEntity> {
     let rider = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
     world.spawn_entity(rider.clone());
@@ -2699,14 +2717,14 @@ async fn check_portal_seat(case: PortalRider) -> TestResult {
                     .is_some()
             );
         }
-        destination.level.shutdown().await;
+        shutdown_vehicle_world(&destination).await;
     }
     assert_mounted(second.get_entity(), pig.get_entity());
     assert_eq!(
         *listener.seat.lock().unwrap_or_else(PoisonError::into_inner),
         Some(pig.get_entity().pos.load())
     );
-    world.level.shutdown().await;
+    shutdown_vehicle_world(&world).await;
     Ok(())
 }
 
@@ -2903,7 +2921,7 @@ async fn check_player_teleport_seat(
         assert_eq!(rider.get_entity().pos.load(), CENTER);
     }
     for level in worlds.iter() {
-        level.level.shutdown().await;
+        shutdown_vehicle_world(level).await;
     }
     Ok(())
 }
@@ -3017,7 +3035,7 @@ async fn check_nested_portal(exit_veto: Option<bool>) -> TestResult {
     assert_mounted(second.get_entity(), parent.get_entity());
     assert_mounted(parent.get_entity(), &child);
     assert_eq!(child.pos.load(), before);
-    world.level.shutdown().await;
+    shutdown_vehicle_world(&world).await;
     Ok(())
 }
 
@@ -3055,7 +3073,7 @@ async fn command_teleport_survives_an_approved_dismount() -> TestResult {
     assert!(!pig.get_entity().has_vehicle());
     assert_eq!(result, Some(target));
     assert_eq!(pig.get_entity().pos.load(), target);
-    world.level.shutdown().await;
+    shutdown_vehicle_world(&world).await;
     Ok(())
 }
 
@@ -3093,6 +3111,26 @@ async fn link_watcher(
             std::num::NonZeroU8::new(4).ok_or("view")?,
         ));
     Ok(viewer)
+}
+
+fn leave_range_with_extra_links(
+    event: &mut crate::plugin::server::packet::PacketSentEvent,
+    boat: &Entity,
+) {
+    use pumpkin_protocol::{codec::var_long::VarLong, serial::PacketWrite};
+
+    let mut watched = event.player.watched_section.load();
+    watched.center = Vector2::new(100, 100);
+    event.player.watched_section.store(watched);
+
+    // One extra belongs to the front rider. The other belongs to an unrelated vehicle.
+    let mut packet = boat.bedrock_passenger_link(event.player.entity_id(), 1, false);
+    for vehicle in [i64::from(boat.entity_id), -42] {
+        packet.link.ridden_unique_id = VarLong(vehicle);
+        let mut payload = Vec::new();
+        packet.write(&mut payload).unwrap();
+        event.extra_packets.push((event.packet_id, payload.into()));
+    }
 }
 
 async fn check_link_retry(action: LinkRetry) -> TestResult {
@@ -3136,9 +3174,7 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
                         ));
                     }
                     2 if self.action == LinkRetry::LeaveRange => {
-                        let mut watched = self.player.watched_section.load();
-                        watched.center = Vector2::new(100, 100);
-                        self.player.watched_section.store(watched);
+                        leave_range_with_extra_links(event, self.boat.get_entity());
                     }
                     _ => {}
                 }
@@ -3176,11 +3212,11 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     let rear_link = |link: &(i64, i64, u8)| link.1 == id;
     assert!(!bedrock_links(&viewer).await?.iter().any(rear_link));
     world.entity_tracker.update_all(&world);
-    let links = bedrock_links(&viewer)
-        .await?
-        .into_iter()
-        .filter(rear_link)
-        .collect::<Vec<_>>();
+    let links = bedrock_links(&viewer).await?;
+    if action == LinkRetry::LeaveRange {
+        assert_eq!(links, [(-42, i64::from(viewer.entity_id()), 1)]);
+    }
+    let links = links.into_iter().filter(rear_link).collect::<Vec<_>>();
     let expected_attempts = if action == LinkRetry::Cancel { 2 } else { 3 };
     assert_eq!(listener.attempts.load(Ordering::Relaxed), expected_attempts);
     if action == LinkRetry::Repair {
@@ -3190,7 +3226,6 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     }
     world.entity_tracker.update_all(&world);
     assert!(!bedrock_links(&viewer).await?.iter().any(rear_link));
-    client.clear_player();
-    world.level.shutdown().await;
+    shutdown_vehicle_world(&world).await;
     Ok(())
 }
