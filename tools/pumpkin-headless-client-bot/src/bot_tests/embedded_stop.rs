@@ -170,6 +170,57 @@ async fn interrupt_first_join(server: &Arc<Server>) -> Result<uuid::Uuid, String
     Ok(id)
 }
 
+async fn disconnect_from_join_hook(server: &Arc<Server>) -> Result<(), String> {
+    server.plugin_manager.register_blocking(
+        Arc::new(RewardAndDisconnect::default()),
+        EventPriority::Normal,
+        None,
+    );
+    let (client, mut connection) = connect(server, 2);
+    let (read, write) = tokio::io::split(client);
+    let join = HeadlessBot::join(Box::new(read), Box::new(write), 0, "EmbeddedBot");
+    tokio::pin!(join);
+    tokio::select! {
+        result = &mut connection => result.map_err(|err| err.to_string())?,
+        result = &mut join => {
+            // Keep draining spawn packets until the hook closes the connection.
+            if let Ok(mut bot) = result {
+                let drain = async { while bot.next_packet().await.is_ok() {} };
+                tokio::pin!(drain);
+                tokio::select! {
+                    result = &mut connection => result.map_err(|err| err.to_string())?,
+                    () = &mut drain => connection.await.map_err(|err| err.to_string())?,
+                }
+            } else {
+                connection.await.map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn wait_until_loaded(
+    bot: &mut HeadlessBot,
+    player: &pumpkin_core::entity::player::Player,
+) -> Result<(), String> {
+    // Keep draining spawn packets while the server processes SPlayerLoaded.
+    let loaded = async {
+        while !player
+            .client_loaded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::pin!(loaded);
+    loop {
+        tokio::select! {
+            () = &mut loaded => return Ok(()),
+            packet = bot.next_packet() => { packet?; }
+        }
+    }
+}
+
 pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(), String> {
     let test_start = Instant::now();
     let temp_dir = tempfile::tempdir()
@@ -197,7 +248,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
     let server = pumpkin_server.server.clone();
     harness::prepare_spawn_chunk(&server).await;
 
-    let session = async {
+    let session = Box::pin(async {
         let id = interrupt_first_join(&server).await?;
         let players = server.basic_config.get_world_path().join("players");
         let path = players.join("data").join(format!("{id}.dat"));
@@ -205,31 +256,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         if path.exists() || advancements.exists() {
             return Err("Interrupted join saved player data or advancements".to_string());
         }
-        server.plugin_manager.register_blocking(
-            Arc::new(RewardAndDisconnect::default()),
-            EventPriority::Normal,
-            None,
-        );
-        let (client, mut connection) = connect(&server, 2);
-        let (read, write) = tokio::io::split(client);
-        let join = HeadlessBot::join(Box::new(read), Box::new(write), 0, "EmbeddedBot");
-        tokio::pin!(join);
-        tokio::select! {
-            result = &mut connection => result.map_err(|err| err.to_string())?,
-            result = &mut join => {
-                // Keep draining spawn packets until the hook closes the connection.
-                if let Ok(mut bot) = result {
-                    let drain = async { while bot.next_packet().await.is_ok() {} };
-                    tokio::pin!(drain);
-                    tokio::select! {
-                        result = &mut connection => result.map_err(|err| err.to_string())?,
-                        () = &mut drain => connection.await.map_err(|err| err.to_string())?,
-                    }
-                } else {
-                    connection.await.map_err(|err| err.to_string())?;
-                }
-            }
-        }
+        Box::pin(disconnect_from_join_hook(&server)).await?;
         if !path.exists() || !advancements.exists() {
             return Err("Disconnect from a completed join hook did not save player data".into());
         }
@@ -249,22 +276,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         if player.get_experience_level() != JOIN_HOOK_XP_LEVEL {
             return Err("The next login did not restore the join hook reward".into());
         }
-        // Keep draining spawn packets while the server processes SPlayerLoaded.
-        let loaded = async {
-            while !player
-                .client_loaded
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                tokio::task::yield_now().await;
-            }
-        };
-        tokio::pin!(loaded);
-        loop {
-            tokio::select! {
-                () = &mut loaded => break,
-                packet = bot.next_packet() => { packet?; }
-            }
-        }
+        wait_until_loaded(&mut bot, &player).await?;
         // Require fresh files from shutdown, not the earlier disconnect.
         for saved in [&path, &advancements] {
             tokio::fs::remove_file(saved).await.map_err(|err| {
@@ -272,7 +284,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
             })?;
         }
         Ok((bot, path, advancements, connection))
-    };
+    });
     let ((), joined) = timeout(STOP_TIMEOUT * 2, async {
         tokio::join!(pumpkin_server.start(), async {
             let result = timeout(STOP_TIMEOUT, session).await;
