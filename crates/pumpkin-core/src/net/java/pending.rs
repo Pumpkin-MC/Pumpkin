@@ -228,12 +228,34 @@ impl PendingConnection {
         self.server.upgrade()
     }
 
-    /// Encoded as 26.3. `JavaConnectionPacketSentEvent` can rewrite it.
+    /// Clients before 26.4 log in with RSA and a verify token instead of the key exchange.
+    pub(super) fn uses_rsa_login(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_26_4
+    }
+
+    /// The layout of the encryption request and response. The current packets have no field for
+    /// the RSA verify token, so an RSA login uses 26.3's.
+    pub(super) fn encryption_layout(&self) -> JavaMinecraftVersion {
+        if self.uses_rsa_login() {
+            JavaMinecraftVersion::V_26_3
+        } else {
+            CURRENT_MC_VERSION
+        }
+    }
+
+    /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+    }
+
+    /// [`Self::send_packet_now`] with the packet encoded as `layout`.
+    pub(super) async fn send_packet_now_as<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+    ) {
         let mut packet_buf = Vec::new();
-        if let Err(err) =
-            JavaClient::write_packet_for_version(packet, CURRENT_MC_VERSION, &mut packet_buf)
-        {
+        if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
             return;
         }
@@ -550,7 +572,7 @@ impl PendingConnection {
                         server,
                         pumpkin_protocol::java::server::login::SEncryptionResponse::read(
                             &mut payload,
-                            &version,
+                            &self.encryption_layout(),
                         )?,
                     )
                     .await)
