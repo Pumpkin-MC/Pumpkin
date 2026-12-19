@@ -1937,8 +1937,11 @@ pub struct Entity {
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
-    /// The vehicle that entity is in
-    pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// The vehicle that entity is in. Write it through `set_vehicle`, which keeps `riding` in step.
+    vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
+    /// a vehicle never loads the cache line of the mutex.
+    riding: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
@@ -2317,6 +2320,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            riding: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
@@ -6742,15 +6746,33 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
-    pub fn has_vehicle(&self) -> bool {
-        self.vehicle
+    /// Replaces the vehicle and returns the previous one.
+    pub(crate) fn set_vehicle(
+        &self,
+        vehicle: Option<Weak<dyn EntityBase>>,
+    ) -> Option<Weak<dyn EntityBase>> {
+        let mut current = self
+            .vehicle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|v| v.strong_count() > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.riding.store(vehicle.is_some(), Ordering::Release);
+        std::mem::replace(&mut *current, vehicle)
+    }
+
+    pub fn has_vehicle(&self) -> bool {
+        self.riding.load(Ordering::Acquire)
+            && self
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|v| v.strong_count() > 0)
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.riding.load(Ordering::Acquire) {
+            return None;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6919,10 +6941,7 @@ impl Entity {
         }
 
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -7043,10 +7062,7 @@ impl Entity {
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
         let mut passengers = self
             .passengers
             .lock()
@@ -7093,11 +7109,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                passenger.get_entity().set_vehicle(None);
                 passenger
             });
         let is_last_passenger = passengers.is_empty();
@@ -7175,12 +7187,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    let vehicle = passenger
-                        .get_entity()
-                        .vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
+                    let vehicle = passenger.get_entity().set_vehicle(None);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
