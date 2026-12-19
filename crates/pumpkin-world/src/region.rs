@@ -496,22 +496,28 @@ impl RegionDirectory {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         directory.split_clock();
+        let snapshot = snapshot.filter(|snapshot| {
+            directory
+                .cached_tick_routes
+                .get()
+                .is_none_or(|cached| !std::ptr::eq(cached.as_ref(), *snapshot))
+        });
         for route in routes {
             if let Some(region) = directory.regions.get_mut(&route.id)
                 && region.scheduler.route() == *route
             {
                 region.clock.delayed = true;
-                if !deferred.contains(*route) {
+                if snapshot.is_none() && !deferred.contains(*route) {
                     remaining.insert(region);
                     deferred.insert(region);
                 }
             }
         }
-        if let Some(snapshot) = snapshot
-            && remaining.routes.len() < routes.len()
-        {
+        // Growing a region does not change its route. Only the cells in the
+        // original plan missed this turn, even if the owner has stayed the same.
+        if let Some(snapshot) = snapshot {
             for (&cell, route) in &snapshot.0 {
-                if routes.contains(route) && !remaining.routes.contains(route) {
+                if routes.contains(route) && !deferred.cells.contains(&cell) {
                     remaining.cells.insert(cell);
                     deferred.cells.insert(cell);
                     if let Some(current) = directory.route_at(cell) {

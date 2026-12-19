@@ -94,6 +94,28 @@ fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
 }
 
 #[test]
+fn a_late_turn_does_not_pick_up_cells_added_to_the_same_region() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.maintain();
+    let original = world.route(0, 0);
+    let snapshot = world.directory.tick_route_snapshot();
+    world.load(32, 0);
+    world.maintain();
+    assert_eq!(original, world.route(32, 0));
+
+    let mut deferred = DeferredRegions::default();
+    let late = world.directory.defer_regions_from_snapshot(
+        &mut deferred,
+        &std::iter::once(original).collect(),
+        Some(&snapshot),
+    );
+    assert!(!late.contains_chunk(Vector2::new(0, 0)));
+    assert!(late.contains_chunk(Vector2::new(32, 0)));
+    assert!(!deferred.contains_chunk(Vector2::new(32, 0)));
+}
+
+#[test]
 fn local_reach_requires_the_published_owner_and_no_pending_transfer() {
     let mut world = WorldRegions::default();
     world.load(-1, -1);

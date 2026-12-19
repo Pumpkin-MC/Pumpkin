@@ -1154,33 +1154,50 @@ impl WorldHandle {
         T: Send + 'static,
         F: FnOnce(&RegionWorld) -> Result<T, RegionAccessError> + Send + 'static,
     {
-        let chunk = position.chunk_and_chunk_relative_position().0;
-        let scheduler =
-            self.world
-                .regions()
-                .scheduler_at(chunk)
-                .ok_or(RegionAccessError::Unavailable {
-                    x: chunk.x,
-                    z: chunk.y,
-                })?;
-        let world = self.world.clone();
-        scheduler
-            .run_sync(0, move |context| {
-                let operation = || {
-                    work(&RegionWorld {
-                        world,
-                        context: context.clone(),
-                    })
-                };
-                if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
-                    handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-                }) {
-                    tokio::task::block_in_place(operation)
-                } else {
-                    operation()
-                }
-            })
-            .await?
+        let chunk = position.chunk_position();
+        let mut pending = Some(work);
+        loop {
+            let scheduler =
+                self.world
+                    .regions()
+                    .scheduler_at(chunk)
+                    .ok_or(RegionAccessError::Unavailable {
+                        x: chunk.x,
+                        z: chunk.y,
+                    })?;
+            let result = scheduler
+                .run_sync(0, |context| {
+                    // A region can lose a cell without retiring its scheduler.
+                    if self.world.regions().region_at(chunk) != Some(context.route()) {
+                        return None;
+                    }
+                    let work = pending.take()?;
+                    let operation = || {
+                        work(&RegionWorld {
+                            world: self.world.clone(),
+                            context: context.clone(),
+                        })
+                    };
+                    Some(
+                        if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+                            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                        }) {
+                            tokio::task::block_in_place(operation)
+                        } else {
+                            operation()
+                        },
+                    )
+                })
+                .await;
+            let retired =
+                || pending.is_some() && !self.world.regions().is_current(scheduler.route());
+            match result {
+                Ok(Some(result)) => return result,
+                Ok(None) => {}
+                Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. }) if retired() => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
