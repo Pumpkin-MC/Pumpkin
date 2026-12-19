@@ -75,7 +75,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<BTreeMap<Identifier, Progress>, Adv
         serde_json::from_slice(bytes).map_err(AdvancementDataError::Json)?;
     if json.get("DataVersion").is_some() {
         let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-        if file.data_version != WORLD_VERSION {
+        // Vanilla tolerates older DataVersions (it migrates on save); only
+        // files written by a *newer* version may contain unknown structure.
+        if file.data_version > WORLD_VERSION {
             return Err(AdvancementDataError::Version(file.data_version));
         }
         return Ok(file.progress);

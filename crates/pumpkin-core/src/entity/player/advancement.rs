@@ -980,6 +980,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn older_data_version_loads_and_migrates_on_save() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        std::fs::write(&pa.path, br#"{
+          "minecraft:story/root": {"criteria": {"crafting_table": "2026-12-16 02:05:20 +0100"}, "done": true},
+          "DataVersion": 5136
+        }"#).unwrap();
+        pa.load().unwrap();
+        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
+        pa.save().await.unwrap();
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        assert_eq!(
+            json["DataVersion"],
+            pumpkin_data::game_version::WORLD_VERSION
+        );
+        assert_eq!(json["minecraft:story/root"]["done"], true);
+    }
+
+    #[tokio::test]
+    async fn future_data_version_is_rejected_and_file_preserved() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let future = br#"{
+          "minecraft:story/root": {"criteria": {"crafting_table": "2026-12-16 02:05:20 +0100"}, "done": true},
+          "DataVersion": 999999
+        }"#;
+        std::fs::write(&pa.path, future).unwrap();
+        assert!(matches!(
+            pa.load(),
+            Err(AdvancementDataError::Version(999999))
+        ));
+        pa.save().await.unwrap();
+        assert_eq!(std::fs::read(&pa.path).unwrap(), future);
+    }
+
+    #[tokio::test]
     async fn save_disabled() {
         let temp_dir = tempdir().unwrap();
         let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false));
