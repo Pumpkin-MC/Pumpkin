@@ -747,6 +747,20 @@ impl BiomePalette {
         }
     }
 
+    /// Takes the first block of each 4x4x4 cell, like vanilla does for a neighbour that has no
+    /// noise biomes of its own.
+    #[must_use]
+    pub fn from_block_biomes(block_biomes: &SectionBiomePalette) -> Self {
+        match block_biomes {
+            SectionBiomePalette::Homogeneous(id) => Self::Homogeneous(*id),
+            SectionBiomePalette::Heterogeneous(_) => {
+                Self::from_fn(|x, y, z| block_biomes.get(x << 2, y << 2, z << 2))
+            }
+        }
+    }
+}
+
+impl<const DIM: usize> PalettedContainer<u8, DIM> {
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
@@ -1634,6 +1648,58 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
+    /// Whether the saved biomes hold one entry per block, like vanilla 26.4, and not one per
+    /// 4x4x4 cell. A section with a single biome has no data, so it's never counted as per block.
+    #[must_use]
+    pub fn is_stored_per_block(nbt: &ChunkSectionBiomes) -> bool {
+        if nbt.palette.len() >= 2
+            && let Some(data) = &nbt.data
+        {
+            let bits = encompassing_bits(nbt.palette.len());
+            let entries_per_long = 64 / bits;
+            let longs = Self::VOLUME.div_ceil(usize::from(entries_per_long));
+
+            data.len() == longs
+        } else {
+            false
+        }
+    }
+
+    /// Gives all 64 blocks of one 4x4x4 cell the same biome. The coordinates count cells, like
+    /// those of a `BiomePalette`.
+    pub fn fill_cell(&mut self, cell_x: usize, cell_y: usize, cell_z: usize, biome: u8) {
+        let cell = Self::SIZE / BiomePalette::SIZE;
+        for y in 0..cell {
+            for z in 0..cell {
+                for x in 0..cell {
+                    self.set(
+                        cell_x * cell + x,
+                        cell_y * cell + y,
+                        cell_z * cell + z,
+                        biome,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Catches up with noise biomes that changed while these blocks were not looked at. `saved`
+    /// is the noise palette these blocks were stored with and `current` is the one the chunk
+    /// holds now. A build that doesn't know per-block biomes only changes the noise palette, so
+    /// a cell that differs between the two gives its new biome to all of its blocks.
+    pub fn follow_noise_biomes(&mut self, saved: &BiomePalette, current: &BiomePalette) {
+        for y in 0..BiomePalette::SIZE {
+            for z in 0..BiomePalette::SIZE {
+                for x in 0..BiomePalette::SIZE {
+                    let biome = current.get(x, y, z);
+                    if saved.get(x, y, z) != biome {
+                        self.fill_cell(x, y, z, biome);
+                    }
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u8> {
         match self {
@@ -1839,5 +1905,29 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn block_biomes_follow_only_the_noise_cells_that_changed() {
+        // Two single blocks of biome 7 in a section of biome 1, in the cells (1, 0, 0) and
+        // (2, 0, 0).
+        let mut blocks = SectionBiomePalette::Homogeneous(1);
+        blocks.set(5, 0, 0, 7);
+        blocks.set(9, 0, 0, 7);
+        let saved = BiomePalette::Homogeneous(1);
+        let mut current = saved.clone();
+        current.set(1, 0, 0, 3);
+
+        blocks.follow_noise_biomes(&saved, &current);
+
+        // The whole changed cell, from its first block to its last.
+        assert_eq!(blocks.get(4, 0, 0), 3);
+        assert_eq!(blocks.get(5, 0, 0), 3);
+        assert_eq!(blocks.get(7, 3, 3), 3);
+        // Its neighbours keep what they had, block by block.
+        assert_eq!(blocks.get(3, 0, 0), 1);
+        assert_eq!(blocks.get(8, 0, 0), 1);
+        assert_eq!(blocks.get(9, 0, 0), 7);
+        assert_eq!(blocks.get(4, 4, 0), 1);
     }
 }
