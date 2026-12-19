@@ -28,6 +28,7 @@ use std::{
     sync::Arc,
 };
 
+use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockStateId;
 use pumpkin_scheduler::{
     CpuExecutor, CpuWorkClass, RegionContext, RegionDomainId, RegionOwner, RegionRoute,
@@ -185,7 +186,7 @@ fn transfer_owners(
 /// Only a batch whose callback never started can be retried in full.
 enum RegionGroupResult<T, R> {
     Finished(R),
-    Retired(Vec<T>),
+    Retired(T),
 }
 
 impl World {
@@ -490,54 +491,61 @@ impl World {
         Ok(pending)
     }
 
+    /// Returns `None` if the player's region retired before the step could start.
+    pub(super) fn try_player_step<R>(
+        &self,
+        context: &RegionContext,
+        route: RegionRoute,
+        work: impl FnOnce() -> R,
+    ) -> Result<Option<R>, SchedulerError> {
+        match context.with_region(route, work) {
+            Err(SchedulerError::Stopped)
+                if !self.regions().is_closed() && !self.regions().is_current(route) =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+
     // ASYNC: A region may split or merge before the group gets its turn.
     async fn run_tick_group<T, F, R>(
         self: &Arc<Self>,
         routes: Vec<RegionRoute>,
-        turns: Vec<T>,
+        turns: T,
         executor: &CpuExecutor,
         work: Arc<F>,
     ) -> Result<RegionGroupResult<T, R>, SchedulerError>
     where
         T: Send + 'static,
         R: Send + 'static,
-        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<R, SchedulerError>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&Arc<Self>, &RegionContext, T) -> Result<R, SchedulerError> + Send + Sync + 'static,
     {
         let owners = routes
             .iter()
             .map(|&route| self.regions().owner(route))
             .collect::<Result<Vec<_>, _>>();
-        let mut pending = Some(turns);
-        let world = self.clone();
+        // A merge can stop an owner while the worker is running. Keep the
+        // worker's result and only retry turns the worker never took.
+        let pending = Arc::new(AtomicCell::new(Some(turns)));
         let result = match owners {
             Err(error) => Err(error),
             Ok(owners) => {
-                RegionOwner::run_group(owners, |context| {
-                    let pending = &mut pending;
-                    async move {
-                        let retained = context.retain()?;
-                        let turns = pending
-                            .take()
-                            .ok_or(SchedulerError::InactiveRegionContext)?;
-                        executor
-                            .run(move || {
-                                let _retained = retained;
-                                context.execute(|| work(&world, &context, turns))
-                            })
-                            .await?
-                    }
+                let world = self.clone();
+                let pending = pending.clone();
+                RegionOwner::run_group_on(owners, executor, move |context| {
+                    let turns = pending
+                        .take()
+                        .ok_or(SchedulerError::InactiveRegionContext)?;
+                    work(&world, &context, turns)
                 })
                 .await
             }
         };
-        // Only retry a retired group if none of its callbacks started.
         if matches!(
             result,
             Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
-        ) && let Some(turns) = pending
+        ) && let Some(turns) = pending.take()
             && !self.regions().is_closed()
             && routes
                 .iter()
@@ -643,7 +651,26 @@ impl World {
         F: FnOnce(Arc<Self>, Arc<Player>) -> T + Send + 'static,
     {
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let mut work = Some(work);
+        let mut work = work;
+        let selected = player.clone();
+        let checking = chunks.clone();
+        let run = Arc::new(
+            move |world: &Arc<Self>, context: &RegionContext, callback: F| {
+                if world.regions().is_closed()
+                    || !Arc::ptr_eq(&selected.world(), world)
+                    || selected.client.closed()
+                {
+                    return Ok(Ok(None));
+                }
+                let required = world.player_chunk_routes(&selected, &checking);
+                if required
+                    .is_none_or(|routes| routes.iter().any(|&route| !context.contains_route(route)))
+                {
+                    return Ok(Err(callback));
+                }
+                Ok(Ok(Some(callback(world.clone(), selected.clone()))))
+            },
+        );
         loop {
             if self.regions().is_closed()
                 || !Arc::ptr_eq(&player.world(), self)
@@ -667,66 +694,16 @@ impl World {
                 };
                 routes
             };
-            let retired = |error: &SchedulerError| {
-                matches!(
-                    error,
-                    SchedulerError::Stopped | SchedulerError::StaleRegion { .. }
-                ) && routes
-                    .iter()
-                    .any(|&route| !self.regions().is_current(route))
-            };
-            let owners = match routes
-                .iter()
-                .map(|&route| self.regions().owner(route))
-                .collect::<Result<Vec<_>, _>>()
+            match self
+                .run_tick_group(routes, work, &executor, run.clone())
+                .await?
             {
-                Ok(owners) => owners,
-                Err(error) if retired(&error) => {
-                    self.maintain_regions().await?;
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let result = RegionOwner::run_group(owners, |context| {
-                let retained = context.retain();
-                let work = &mut work;
-                let world = self.clone();
-                let selected = player.clone();
-                let checking = chunks.clone();
-                let executor = executor.clone();
-                async move {
-                    let retained = retained?;
-                    let callback = work.take().ok_or(SchedulerError::InactiveRegionContext)?;
-                    executor
-                        .run(move || {
-                            let _retained = retained;
-                            context.execute(|| {
-                                if world.regions().is_closed()
-                                    || !Arc::ptr_eq(&selected.world(), &world)
-                                    || selected.client.closed()
-                                {
-                                    return Ok(Ok(None));
-                                }
-                                let required = world.player_chunk_routes(&selected, &checking);
-                                if required.is_none_or(|routes| {
-                                    routes.iter().any(|&route| !context.contains_route(route))
-                                }) {
-                                    return Ok(Err(callback));
-                                }
-                                Ok(Ok(Some(callback(world, selected))))
-                            })
-                        })
-                        .await?
-                }
-            })
-            .await;
-            match result {
-                Ok(Ok(result)) => return Ok(result),
-                Ok(Err(callback)) => work = Some(callback),
-                Err(error) if work.is_some() && retired(&error) => {
+                RegionGroupResult::Finished(Ok(result)) => return Ok(result),
+                RegionGroupResult::Finished(Err(callback)) => work = callback,
+                RegionGroupResult::Retired(callback) => {
+                    work = callback;
                     self.maintain_regions().await?;
                 }
-                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -763,6 +740,43 @@ impl World {
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let world = self.clone();
         Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(guarded(world))).await?)
+    }
+
+    /// Runs shared work only if the map and all its regions can be acquired now.
+    /// A busy region leaves the input with the caller for a later tick.
+    pub(super) fn try_shared_gameplay<T>(
+        self: &Arc<Self>,
+        input: T,
+        work: impl FnOnce(&Arc<Self>, T),
+    ) -> Result<Option<T>, SchedulerError> {
+        use futures::FutureExt;
+
+        let Some(_map) = self
+            .regions()
+            .lock_region_map()
+            .now_or_never()
+            .transpose()?
+        else {
+            return Ok(Some(input));
+        };
+        let owners = self.regions().owners();
+        if owners.is_empty() {
+            work(self, input);
+            return Ok(None);
+        }
+        let mut pending = Some(input);
+        let batch = &mut pending;
+        // The callback never suspends. A pending poll means we're still
+        // acquiring regions and no part of the batch has run.
+        RegionOwner::run_group(owners, |context| async move {
+            let _invocation = context.retain()?;
+            let input = batch.take().ok_or(SchedulerError::InactiveRegionContext)?;
+            context.execute(|| work(self, input));
+            Ok(())
+        })
+        .now_or_never()
+        .transpose()?;
+        Ok(pending)
     }
 
     /// Runs CPU work on the simulation pool without acquiring any region locks.

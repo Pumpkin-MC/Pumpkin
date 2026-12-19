@@ -28,9 +28,10 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
-    /// Enables regional scheduling in gameplay tests.
-    #[serde(skip)]
-    #[toml(skip)]
+    /// Tick separate regions in parallel. If a region falls behind, other regions
+    /// can start their next tick unless they need to interact with it.
+    #[serde(default, alias = "region_tick_preparation")]
+    #[toml(default = Self::default().region_tick_scheduler, alias = "region_tick_preparation")]
     pub region_tick_scheduler: bool,
     // TODO: More options
 }

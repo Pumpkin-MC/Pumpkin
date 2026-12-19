@@ -77,7 +77,7 @@ impl PlayerTurn {
 
     /// Includes interactions that can outlast the packet that started them.
     /// A player can still be mining a block after moving to another chunk.
-    fn regions(&self, world: &World) -> Vec<RegionRoute> {
+    fn regions(&self, world: &World, published: Option<RegionRoute>) -> Vec<RegionRoute> {
         let player = &self.player;
         let entity = player.get_entity();
         let directory = world.regions();
@@ -89,7 +89,7 @@ impl PlayerTurn {
                 routes.push(route);
             }
         };
-        add(directory.published_region_for_member(entity.region_member()));
+        add(published);
         add(directory.region_at(entity.chunk_pos.load()));
         for id in super::entity_islands::links_of(player.as_ref())
             .into_iter()
@@ -200,7 +200,6 @@ impl PlayerTurn {
     }
 }
 
-#[cfg(test)]
 impl Player {
     pub(super) fn needs_packet_processing(&self) -> bool {
         if !self.inbound_packets.is_empty() {
@@ -221,6 +220,35 @@ impl Player {
 }
 
 impl World {
+    pub(super) fn player_turn_routes(&self, player: &Arc<Player>) -> Vec<RegionRoute> {
+        let published = self
+            .regions()
+            .published_region_for_member(player.get_entity().region_member());
+        PlayerTurn::new(0, player.clone()).regions(self, published)
+    }
+
+    /// Recheck a lone player's mining target, vehicle and other links after
+    /// acquiring the region. A packet may have changed any of them.
+    pub(super) fn try_tick_player(
+        self: &Arc<Self>,
+        server: &Server,
+        player: &Arc<Player>,
+        route: RegionRoute,
+    ) -> bool {
+        let turn = PlayerTurn::new(0, player.clone());
+        if !turn.active(self, false)
+            || turn.current_route(self) != Some(route)
+            || turn
+                .regions(self, Some(route))
+                .iter()
+                .any(|&other| other != route)
+        {
+            return false;
+        }
+        player.tick(server);
+        true
+    }
+
     /// Runs a callback for each player still in this world when their turn starts.
     // ASYNC: A player can move while another operation holds their region.
     pub(crate) async fn run_player_batches<F>(
@@ -374,12 +402,10 @@ impl World {
                 if !turn.active(self, packets) {
                     continue;
                 }
-                let routes = turn.regions(self);
-                if self
+                let published = self
                     .regions()
-                    .published_region_for_member(turn.player.get_entity().region_member())
-                    .is_none()
-                {
+                    .published_region_for_member(turn.player.get_entity().region_member());
+                if published.is_none() {
                     // New arrivals still have their packets in the inbound queue.
                     // A turn interrupted by a merge has already removed its packet.
                     if turn.pending.is_some()
@@ -390,7 +416,7 @@ impl World {
                     }
                     continue;
                 }
-                items.push((routes, turn));
+                items.push((turn.regions(self, published), turn));
             }
             let work = work.clone();
             pending = self
@@ -415,6 +441,9 @@ impl World {
         packets: bool,
         work: &PlayerAction,
     ) -> Result<Vec<PlayerTurn>, SchedulerError> {
+        let _batch = packets.then(|| {
+            crate::net::java::PacketBatch::new(turns.iter().map(|turn| turn.player.as_ref()))
+        });
         let mut retry = Vec::new();
         for mut turn in turns {
             if !turn.active(self, packets) {
@@ -425,19 +454,19 @@ impl World {
                 continue;
             };
             if turn
-                .regions(self)
+                .regions(self, Some(route))
                 .into_iter()
                 .any(|route| !context.contains_route(route))
             {
                 retry.push(turn);
                 continue;
             }
-            let result = context.with_region(route, || {
+            let result = self.try_player_step(context, route, || {
                 let selected =
                     RegionContext::current().ok_or(SchedulerError::InactiveRegionContext)?;
                 Ok::<_, SchedulerError>(work(self, &mut turn, &selected))
-            })??;
-            if matches!(result, TurnResult::Retry) {
+            })?;
+            if !matches!(result.transpose()?, Some(TurnResult::Done)) {
                 retry.push(turn);
             }
         }

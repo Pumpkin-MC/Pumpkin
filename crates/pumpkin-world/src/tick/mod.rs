@@ -178,6 +178,7 @@ where
 /// across chunks. Keeps its buffers between ticks.
 #[derive(Default)]
 pub(crate) struct ChunkTickMerge {
+    pub(crate) limit: Option<usize>,
     heads: BinaryHeap<Reverse<(TickPriority, i64, usize)>>,
 }
 
@@ -193,9 +194,11 @@ impl ChunkTickMerge {
             usize,
             Option<(TickPriority, i64)>,
             &mut Vec<OrderedTick<T>>,
+            usize,
         ) -> Option<(TickPriority, i64)>,
     ) {
-        while ticks.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+        let limit = self.limit.take().unwrap_or(MAX_SCHEDULED_TICKS_PER_TICK);
+        while ticks.len() < limit {
             let Some(Reverse((_, _, chunk))) = self.heads.pop() else {
                 break;
             };
@@ -203,7 +206,7 @@ impl ChunkTickMerge {
                 .heads
                 .peek()
                 .map(|Reverse((priority, order, _))| (*priority, *order));
-            if let Some(head) = drain(chunk, next_best, ticks) {
+            if let Some(head) = drain(chunk, next_best, ticks, limit) {
                 self.push(chunk, head);
             }
         }
@@ -212,7 +215,7 @@ impl ChunkTickMerge {
 }
 
 /// Vanilla `ServerLevel` applies this budget separately to blocks and fluids.
-const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
+pub(crate) const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
 
 #[cfg(test)]
 mod tests {
@@ -254,8 +257,8 @@ mod tests {
                 queue
             })
             .collect();
-        merge.merge(&mut ticks, |index, next, out| {
-            queues[index].drain_due(5, next, out)
+        merge.merge(&mut ticks, |index, next, out, limit| {
+            queues[index].drain_due(5, next, out, limit)
         });
         ticks.iter().map(|tick| *tick.value).collect()
     }

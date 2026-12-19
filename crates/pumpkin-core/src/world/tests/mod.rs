@@ -4,8 +4,6 @@ mod tnt_bench;
 #[tokio::test]
 async fn shutdown_reports_save_and_storage_failures_together()
 -> Result<(), Box<dyn std::error::Error>> {
-    use pumpkin_world::chunk::ChunkData;
-
     let folder = tempfile::tempdir()?;
     let world = crate::entity::ai::test_support::world(&folder);
     let data = pumpkin_world::world_info::data_files::minecraft_data_dir(
@@ -13,7 +11,29 @@ async fn shutdown_reports_save_and_storage_failures_together()
     );
     std::fs::create_dir_all(data.join("raids.dat"))?;
 
-    // A region callback cannot drain its own directory.
+    let pos = Vector2::new(0, 0);
+    unsupported_entity_file(&world, pos)?;
+    world
+        .level
+        .write_chunks(vec![(pos, Arc::new(terrain_with_pending_spawns()))])
+        .await;
+    let error = world.shutdown().await.unwrap_err();
+    assert!(error.contains("Failed to save raids"), "{error}");
+    assert!(
+        error.contains("Failed to save generated entities"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn region_handler_rejects_shutdown_before_waiting_for_its_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    use futures::FutureExt;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
     let pos = Vector2::new(0, 0);
     world
         .level
@@ -22,11 +42,18 @@ async fn shutdown_reports_save_and_storage_failures_together()
     let regions = world.level.regions();
     let route = regions.region_at(pos).ok_or("missing test region")?;
     let session = regions.owner(route)?.begin(route).await?;
-    let error = session.context().scope(world.shutdown()).await.unwrap_err();
-    drop(session);
-    assert!(error.contains("Failed to save raids"), "{error}");
+    let tick = world.regional_ticks.lock().await;
+    let error = session
+        .context()
+        .scope(world.shutdown())
+        .now_or_never()
+        .ok_or("shutdown waited for the current tick")?
+        .unwrap_err();
     assert!(error.contains("active operation"), "{error}");
-    world.level.try_shutdown().await?;
+    assert!(!tick.closed);
+    drop(tick);
+    drop(session);
+    world.shutdown().await?;
     Ok(())
 }
 

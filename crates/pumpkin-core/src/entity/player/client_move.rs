@@ -523,9 +523,19 @@ impl Player {
                 entity,
                 &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
-        } else if pos_changed && rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            if rot_changed {
+                world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+            }
+            return;
+        }
+
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) else {
+            return;
+        };
+        let head = rot_changed.then(|| CHeadRot::new(entity_id.into(), head));
+        if pos_changed && rot_changed {
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityPosRot::new(
                     entity_id.into(),
                     packed_delta(last_pos, pos),
@@ -533,24 +543,28 @@ impl Player {
                     pitch,
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                head.as_ref(),
             );
         } else if pos_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                None,
             );
         } else if rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                head.as_ref(),
             );
+        } else {
+            return;
         }
-
-        if rot_changed {
-            world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+        if tracked.has_bedrock_watchers() {
+            tracked.send_to_tracking_players_bedrock(
+                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &world,
+            );
         }
     }
 }
