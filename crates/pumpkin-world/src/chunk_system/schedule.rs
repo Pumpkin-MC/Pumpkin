@@ -112,6 +112,7 @@ pub struct GenerationSchedule {
     last_high_priority: Vec<ChunkPos>,
     send_level: Arc<LevelChannel>,
 
+    scheduled_ticks: crate::level::ScheduledChunks,
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<LoadedChunkChanges>,
     regions: Arc<crate::region::RegionDirectory>,
@@ -148,6 +149,12 @@ impl GenerationSchedule {
     // unchanged, but the world still needs to activate the new instance.
     fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk.clone());
+        if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
+            self.scheduled_ticks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pos);
+        }
         if previous.is_none() {
             self.regions.chunk_changed(pos);
         }
@@ -217,6 +224,7 @@ impl GenerationSchedule {
                     last_level: ChunkLevel::default(),
                     last_high_priority: Vec::new(),
                     send_level: level_channel,
+                    scheduled_ticks: level_sched.scheduled_chunks.clone(),
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     regions: level_sched.regions.clone(),
@@ -1029,6 +1037,21 @@ impl GenerationSchedule {
         }
     }
 
+    fn drop_unloaded_tasks(&mut self, holder: &mut ChunkHolder) {
+        for task in holder.tasks {
+            if !task.is_null() {
+                let is_in_flight = self.graph.nodes.get(task).is_some_and(|n| n.in_flight);
+                if !is_in_flight {
+                    self.waiting_for_chunks.remove(&task);
+                    self.drop_node(task);
+                }
+            }
+        }
+
+        self.graph.drop_edge_chain(holder.occupied_by);
+        holder.occupied_by = EdgeKey::null();
+    }
+
     fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
             return;
@@ -1065,18 +1088,7 @@ impl GenerationSchedule {
                 continue;
             }
 
-            for task in holder.tasks {
-                if !task.is_null() {
-                    let is_in_flight = self.graph.nodes.get(task).is_some_and(|n| n.in_flight);
-                    if !is_in_flight {
-                        self.waiting_for_chunks.remove(&task);
-                        self.drop_node(task);
-                    }
-                }
-            }
-
-            self.graph.drop_edge_chain(holder.occupied_by);
-            holder.occupied_by = EdgeKey::null();
+            self.drop_unloaded_tasks(&mut holder);
 
             // Register the write before the chunk disappears from snapshots.
             if holder.chunk.is_some() {

@@ -25,7 +25,6 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::level::SyncEntityChunk;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::region::{RegionDirectory, RegionMember};
-use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
@@ -68,9 +67,9 @@ pub use spawner::{
     wandering_trader_spawner,
 };
 pub mod stopwatches;
+mod tick;
 
 use crate::block::BlockEvent;
-use crate::block::RandomTickArgs;
 use crate::{
     block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
@@ -109,7 +108,7 @@ use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{
     Block, BlockStateId, entity::EntityType, fluid::Fluid, item_stack::ItemStack, world::WorldEvent,
 };
-use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
+use pumpkin_data::{BlockDirection, BlockState, translation};
 use pumpkin_inventory::Clearable;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
@@ -317,47 +316,6 @@ fn read_custom_data(level: &Level) -> NbtCompound {
     }
 }
 
-/// Vanilla `LevelTicks.toRunThisTick` with its lazy `toRunThisTickSet`.
-#[derive(Default)]
-struct BlockTicksThisTick {
-    ticks: Vec<OrderedTick<&'static Block>>,
-    next: usize,
-    /// Ticks not run yet, built on the first query.
-    set: FxHashSet<(BlockPos, BlockId)>,
-}
-
-impl BlockTicksThisTick {
-    const fn start(&mut self, ticks: &mut Vec<OrderedTick<&'static Block>>) {
-        std::mem::swap(&mut self.ticks, ticks);
-        self.next = 0;
-    }
-
-    fn next(&mut self) -> Option<(BlockPos, &'static Block)> {
-        let tick = self.ticks.get(self.next)?;
-        let entry = (tick.position, tick.value);
-        self.next += 1;
-        if !self.set.is_empty() {
-            self.set.remove(&(entry.0, entry.1.id));
-        }
-        Some(entry)
-    }
-
-    fn finish(&mut self, ticks: &mut Vec<OrderedTick<&'static Block>>) {
-        std::mem::swap(&mut self.ticks, ticks);
-        self.next = 0;
-        self.set.clear();
-    }
-
-    fn contains(&mut self, pos: BlockPos, block: BlockId) -> bool {
-        if self.set.is_empty() && self.next < self.ticks.len() {
-            let remaining = &self.ticks[self.next..];
-            self.set
-                .extend(remaining.iter().map(|tick| (tick.position, tick.value.id)));
-        }
-        self.set.contains(&(pos, block))
-    }
-}
-
 type UnloadedEntities = (Vec<(ChunkPos, Arc<dyn EntityBase>)>, Arc<SpawnState>);
 
 #[repr(C)]
@@ -405,8 +363,7 @@ pub struct World {
     /// still waiting is not queued twice.
     synced_block_event_queue: std::sync::Mutex<RingSet<BlockEvent, FxBuildHasher>>,
     handling_tick: std::sync::atomic::AtomicBool,
-    /// Block ticks of the running tick, for `will_block_tick_this_tick`.
-    block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
+    chunk_tick_batches: DashMap<Option<pumpkin_scheduler::RegionRoute>, tick::ChunkTickBatch>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
     spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
@@ -645,7 +602,7 @@ impl World {
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),
-            block_ticks_this_tick: std::sync::Mutex::default(),
+            chunk_tick_batches: DashMap::new(),
             unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
             block_change_buffer: std::sync::Mutex::new(Vec::new()),
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
@@ -1526,7 +1483,7 @@ impl World {
     /// matching vanilla `ServerLevel.isHandlingTick`.
     #[must_use]
     pub fn is_handling_tick(&self) -> bool {
-        self.handling_tick.load(Ordering::Relaxed)
+        self.handling_tick.load(Ordering::Relaxed) || tick::ChunkTickScope::is_active(self)
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, block: &Block, r#type: u8, data: u8) {
@@ -2335,9 +2292,7 @@ impl World {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
-        const BATCH_SIZE: usize = 32;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_chunks = self
@@ -2345,112 +2300,7 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let mut tick_data = std::mem::take(
-            &mut *self
-                .tick_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        // Collected ticks leave their chunk, so it must stay loaded until they ran.
-        let unloads = self.level.hold_unloads();
-        self.level
-            .get_tick_data(&mut tick_data, &active_chunks, random_tick_speed);
-
-        // 1. Block ticks, then fluid ticks, one at a time in collected order (vanilla
-        // `ServerLevel.tick`). Redstone depends on this order.
-        // TODO: run independent redstone islands in parallel.
-        self.lock_block_ticks_this_tick()
-            .start(&mut tick_data.block_ticks);
-        loop {
-            // The lock must be released before the tick runs.
-            let next = self.lock_block_ticks_this_tick().next();
-            let Some((pos, scheduled_block)) = next else {
-                break;
-            };
-            let (block, state_id) = self.get_block_and_state_id(&pos);
-            if block.id != scheduled_block.id {
-                continue;
-            }
-            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
-                pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                    world: self,
-                    block,
-                    state_id,
-                    position: &pos,
-                });
-            }
-        }
-        self.lock_block_ticks_this_tick()
-            .finish(&mut tick_data.block_ticks);
-
-        // 2. Fluid ticks, collected only now (vanilla `ServerLevel.tick`)
-        self.level
-            .collect_fluid_ticks(&mut tick_data, &active_chunks);
-        for &pos in &tick_data.chunks_waiting_for_entities {
-            self.request_entity_chunk(pos);
-        }
-        for scheduled_tick in &tick_data.fluid_ticks {
-            let pos = scheduled_tick.position;
-            let fluid = self.get_fluid(&pos);
-            // Vanilla `tickFluid`: a stale tick must not run on a replacement fluid.
-            // TODO: Pumpkin has no flowing fluid types, so flowing and source still match.
-            if fluid.id != scheduled_tick.value.id {
-                continue;
-            }
-            if let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id) {
-                pumpkin_fluid.on_scheduled_tick(self, fluid, &pos);
-            }
-        }
-        drop(unloads);
-
-        // 3. Parallel Random Ticks via Rayon
-        // TODO: vanilla runs these in order too; observers on crops get their tick order from it.
-        let world = self.clone();
-        tick_data
-            .random_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let (block_and_state, fluid) =
-                        match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
-                            (true, true) => {
-                                let state_id = world.get_block_state_id(&pos);
-                                (
-                                    Some((state_id.to_block(), state_id)),
-                                    Some(Fluid::of_block_state(state_id)),
-                                )
-                            }
-                            (true, false) => (Some(world.get_block_and_state_id(&pos)), None),
-                            (false, true) => (None, Some(world.get_fluid(&pos))),
-                            (false, false) => (None, None),
-                        };
-
-                    if let Some((block, state_id)) = block_and_state
-                        && let Some(pumpkin_block) =
-                            world.block_registry.get_pumpkin_block(block.id)
-                    {
-                        pumpkin_block.random_tick(RandomTickArgs {
-                            world: &world,
-                            block,
-                            state_id,
-                            position: &pos,
-                        });
-                    }
-
-                    if let Some(fluid) = fluid
-                        && let Some(pumpkin_fluid) =
-                            world.block_registry.get_pumpkin_fluid(fluid.id)
-                    {
-                        pumpkin_fluid.random_tick(fluid, &world, &pos);
-                    }
-                }
-            });
-        *self
-            .tick_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = tick_data;
+        tick::ChunkTick::run(self, &active_chunks, random_tick_speed);
 
         // 4. Calculate Spawn List (Sequential setup)
         let spawn_state = self.spawn_state.load();
@@ -6379,14 +6229,7 @@ impl World {
     /// Returns whether `(block_pos, block)` is queued to run later in the current tick
     /// (vanilla `LevelTicks.willTickThisTick`).
     pub fn will_block_tick_this_tick(&self, block_pos: &BlockPos, block: &Block) -> bool {
-        self.lock_block_ticks_this_tick()
-            .contains(*block_pos, block.id)
-    }
-
-    fn lock_block_ticks_this_tick(&self) -> std::sync::MutexGuard<'_, BlockTicksThisTick> {
-        self.block_ticks_this_tick
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        tick::ChunkTickScope::is_pending(self, *block_pos, block)
     }
 
     pub fn is_fluid_tick_scheduled(&self, block_pos: &BlockPos, fluid: &Fluid) -> bool {

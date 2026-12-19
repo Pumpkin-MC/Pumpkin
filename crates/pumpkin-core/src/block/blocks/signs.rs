@@ -619,11 +619,13 @@ mod tests {
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
-        let pos = BlockPos::new(38, 64, 38);
+        let chunk = world.get_spawn_location().0.chunk_position().add_raw(2, 2);
+        let pos = BlockPos::new(chunk.x * 16 + 6, 64, chunk.y * 16 + 6);
+        assert!(!world.is_in_spawn_protection(&player, &pos));
         world
             .level
             .loaded_chunks
-            .insert(pos.chunk_position(), ChunkData::empty_sync(2, 2));
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
         player
             .get_entity()
             .set_pos(pos.to_centered_f64().add_raw(0.0, 0.0, 2.0));

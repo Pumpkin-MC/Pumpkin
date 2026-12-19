@@ -1,3 +1,5 @@
+//! Scheduled updates run in two phases so block callbacks can schedule fluid ticks for the same tick.
+
 use std::{cmp::Reverse, collections::BinaryHeap, str::FromStr};
 
 use pumpkin_nbt::compound::NbtCompound;
@@ -7,8 +9,11 @@ use pumpkin_util::{
 };
 
 mod active;
+pub(crate) mod delivery;
 pub use active::ActiveChunks;
+pub use delivery::TickClaim;
 pub mod order;
+pub mod region;
 pub mod scheduler;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
@@ -67,6 +72,7 @@ impl TryFrom<i32> for TickPriority {
     }
 }
 
+/// A block or fluid update with a delay relative to the level clock.
 #[derive(Clone)]
 pub struct ScheduledTick<T> {
     /// Ticks until it runs; saved ticks keep vanilla's signed `t`, negative when overdue.
@@ -89,6 +95,17 @@ pub struct OrderedTick<T> {
 }
 
 impl<T> OrderedTick<T> {
+    #[must_use]
+    pub const fn new(position: BlockPos, value: T) -> Self {
+        Self {
+            trigger_tick: 0,
+            priority: TickPriority::Normal,
+            sub_tick_order: 0,
+            position,
+            value,
+        }
+    }
+
     pub(crate) const fn key(&self) -> (i64, TickPriority, i64) {
         (self.trigger_tick, self.priority, self.sub_tick_order)
     }
