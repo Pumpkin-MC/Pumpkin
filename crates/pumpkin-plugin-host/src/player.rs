@@ -3316,7 +3316,8 @@ impl JavaPlayer {
     /// Shows a dialog to the player.
     pub async fn show_dialog(&self, dialog: Dialog) {
         let protocol_dialog = ProtocolDialog::from(dialog);
-        if let Some(server) = self.0.world().server.upgrade() {
+        let server = self.0.world().server.upgrade();
+        if let Some(server) = server {
             let mut event = DialogShowEvent::new(self.0.clone(), protocol_dialog.clone());
             event = server.plugin_manager.fire(&server, event).await;
             if event.cancelled {
@@ -3343,7 +3344,8 @@ impl JavaPlayer {
 
     /// Clears any currently shown dialog for the player.
     pub async fn clear_dialog(&self) {
-        if let Some(server) = self.0.world().server.upgrade() {
+        let server = self.0.world().server.upgrade();
+        if let Some(server) = server {
             let mut event = DialogClearEvent::new(self.0.clone());
             event = server.plugin_manager.fire(&server, event).await;
             if event.cancelled {
