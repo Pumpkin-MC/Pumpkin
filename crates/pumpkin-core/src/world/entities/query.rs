@@ -50,10 +50,10 @@ impl World {
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
+            .query(&self.entities.load(), *aabb)
             .chain(
                 self.entity_index
-                    .query_players(self.players.load_full(), *aabb)
+                    .query_players(&self.players.load(), *aabb)
                     .map(|p| p as Arc<dyn EntityBase>),
             )
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
@@ -63,7 +63,7 @@ impl World {
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
+            .query(&self.entities.load(), *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -75,7 +75,7 @@ impl World {
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query_types(self.entities.load_full(), *aabb, matches)
+            .query_types(&self.entities.load(), *aabb, matches)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -83,7 +83,7 @@ impl World {
     // Gets all Player entities at a Box
     pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
         self.entity_index
-            .query_players(self.players.load_full(), *aabb)
+            .query_players(&self.players.load(), *aabb)
             .inspect(|player| entity_islands::check_reached(player.entity_id()))
             .collect()
     }
@@ -160,19 +160,26 @@ impl World {
     /// * `pos`: The center of the sphere.
     /// * `radius`: The radius of the sphere. The higher the radius, the more area will be checked (in every direction).
     pub fn get_nearby_players(&self, pos: Vector3<f64>, radius: f64) -> Vec<Arc<Player>> {
-        let radius_squared = radius.powi(2);
+        let players = self.players.load();
+        let nearby = self.entity_index.nearby_players(&players, pos, radius);
+        for player in &nearby {
+            entity_islands::check_reached(player.entity_id());
+        }
+        nearby
+    }
 
-        self.players
-            .load()
-            .iter()
-            .filter_map(|player| {
-                let player_pos = player.get_entity().pos.load();
-                (player_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
-                    entity_islands::check_reached(player.entity_id());
-                    player.clone()
-                })
-            })
-            .collect()
+    pub(crate) fn has_nearby_player(&self, pos: Vector3<f64>, radius: f64) -> bool {
+        let players = self.players.load();
+        let Some(slot) = self.entity_index.nearby_player_slot(&players, pos, radius) else {
+            return false;
+        };
+        entity_islands::check_reached(players[slot].entity_id());
+        true
+    }
+
+    pub(crate) fn nearest_player_distance_sq(&self, pos: Vector3<f64>) -> Option<f64> {
+        self.entity_index
+            .nearest_player_distance_sq(&self.players.load(), pos)
     }
 
     pub fn get_nearby_entities(
@@ -285,7 +292,7 @@ impl World {
         }
         for player in self
             .entity_index
-            .query_players(self.players.load_full(), bounding_box)
+            .query_players(&self.players.load(), bounding_box)
         {
             if predicate(player.as_ref()) {
                 entity_islands::check_reached(player.entity_id());
@@ -295,10 +302,7 @@ impl World {
                 }
             }
         }
-        for entity in self
-            .entity_index
-            .query(self.entities.load_full(), bounding_box)
-        {
+        for entity in self.entity_index.query(&self.entities.load(), bounding_box) {
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);
