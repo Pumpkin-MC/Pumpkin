@@ -854,19 +854,7 @@ impl ChunkSections {
             .as_mut()
             .and_then(|sections| sections.get_mut(section_index))
         {
-            let cell = BlockPalette::SIZE / BiomePalette::SIZE;
-            for y in 0..cell {
-                for z in 0..cell {
-                    for x in 0..cell {
-                        section.set(
-                            relative_x * cell + x,
-                            relative_y * cell + y,
-                            relative_z * cell + z,
-                            biome_id,
-                        );
-                    }
-                }
-            }
+            section.fill_cell(relative_x, relative_y, relative_z, biome_id);
         }
     }
 

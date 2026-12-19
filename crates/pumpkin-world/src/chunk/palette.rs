@@ -760,6 +760,34 @@ impl BiomePalette {
     }
 }
 
+impl<const DIM: usize> PalettedContainer<u8, DIM> {
+    #[must_use]
+    pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
+        let palette = nbt.palette;
+
+        Self::from_palette_and_packed_data(
+            &palette,
+            nbt.data.as_ref().unwrap_or(&Box::default()),
+            BIOME_DISK_MIN_BITS,
+        )
+    }
+
+    #[must_use]
+    pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
+        #[expect(clippy::unnecessary_min_or_max)]
+        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
+        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+        ChunkSectionBiomes {
+            data: if packed_data.is_empty() {
+                None
+            } else {
+                Some(packed_data)
+            },
+            palette,
+        }
+    }
+}
+
 impl BlockPalette {
     /// Builds Bedrock's secondary water storage for blocks whose Java state also contains water.
     ///
@@ -1321,33 +1349,7 @@ impl BlockPalette {
     }
 }
 
-impl<const DIM: usize> PalettedContainer<u8, DIM> {
-    #[must_use]
-    pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
-        let palette = nbt.palette;
-
-        Self::from_palette_and_packed_data(
-            &palette,
-            nbt.data.as_ref().unwrap_or(&Box::default()),
-            BIOME_DISK_MIN_BITS,
-        )
-    }
-
-    #[must_use]
-    pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
-        #[expect(clippy::unnecessary_min_or_max)]
-        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
-        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
-        ChunkSectionBiomes {
-            data: if packed_data.is_empty() {
-                None
-            } else {
-                Some(packed_data)
-            },
-            palette,
-        }
-    }
-
+impl BiomePalette {
     #[cfg(test)]
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
@@ -1417,8 +1419,6 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
             }
             Self::Heterogeneous(data) => {
                 out.put_u8(1);
-                // A section of 4096 can hold all 256 ids, which wraps to 0 here. The reader
-                // turns it back.
                 out.put_u8(data.palette.len() as u8);
                 for &id in &data.palette {
                     out.put_u16(idx_of(id));
@@ -1474,10 +1474,7 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
                         "Unexpected EOF reading indexed biome palette length".into(),
                     ));
                 }
-                let palette_len = match buf.get_u8() {
-                    0 if Self::VOLUME > usize::from(u8::MAX) => usize::from(u8::MAX) + 1,
-                    len => usize::from(len),
-                };
+                let palette_len = buf.get_u8() as usize;
                 if !(1..=Self::VOLUME).contains(&palette_len)
                     || buf.remaining() < palette_len * 2 + Self::VOLUME
                 {
@@ -1494,7 +1491,7 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
                 }
-                let mut cube = Box::new([[[0u8; DIM]; DIM]; DIM]);
+                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 let mut counts = vec![0u16; palette_len];
                 for (slot, &idx) in cube
                     .as_flattened_mut()
@@ -1566,7 +1563,7 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
                     counts.push(c);
                     count_sum += u32::from(c);
                 }
-                let mut cube = Box::new([[[0u8; DIM]; DIM]; DIM]);
+                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 cube.as_flattened_mut()
                     .as_flattened_mut()
                     .copy_from_slice(&buf[..Self::VOLUME]);
@@ -1665,6 +1662,41 @@ impl SectionBiomePalette {
             data.len() == longs
         } else {
             false
+        }
+    }
+
+    /// Gives all 64 blocks of one 4x4x4 cell the same biome. The coordinates count cells, like
+    /// those of a `BiomePalette`.
+    pub fn fill_cell(&mut self, cell_x: usize, cell_y: usize, cell_z: usize, biome: u8) {
+        let cell = Self::SIZE / BiomePalette::SIZE;
+        for y in 0..cell {
+            for z in 0..cell {
+                for x in 0..cell {
+                    self.set(
+                        cell_x * cell + x,
+                        cell_y * cell + y,
+                        cell_z * cell + z,
+                        biome,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Catches up with noise biomes that changed while these blocks were not looked at. `saved`
+    /// is the noise palette these blocks were stored with and `current` is the one the chunk
+    /// holds now. A build that doesn't know per-block biomes only changes the noise palette, so
+    /// a cell that differs between the two gives its new biome to all of its blocks.
+    pub fn follow_noise_biomes(&mut self, saved: &BiomePalette, current: &BiomePalette) {
+        for y in 0..BiomePalette::SIZE {
+            for z in 0..BiomePalette::SIZE {
+                for x in 0..BiomePalette::SIZE {
+                    let biome = current.get(x, y, z);
+                    if saved.get(x, y, z) != biome {
+                        self.fill_cell(x, y, z, biome);
+                    }
+                }
+            }
         }
     }
 
@@ -1876,17 +1908,26 @@ mod tests {
     }
 
     #[test]
-    fn pump_block_biomes_round_trip_a_256_entry_palette() {
-        let palette = SectionBiomePalette::from_fn(|x, y, _| (y * 16 + x) as u8);
-        let index_map = (0..=u8::MAX).map(|id| (id, u16::from(id))).collect();
-        let table: Vec<u8> = (0..=u8::MAX).collect();
+    fn block_biomes_follow_only_the_noise_cells_that_changed() {
+        // Two single blocks of biome 7 in a section of biome 1, in the cells (1, 0, 0) and
+        // (2, 0, 0).
+        let mut blocks = SectionBiomePalette::Homogeneous(1);
+        blocks.set(5, 0, 0, 7);
+        blocks.set(9, 0, 0, 7);
+        let saved = BiomePalette::Homogeneous(1);
+        let mut current = saved.clone();
+        current.set(1, 0, 0, 3);
 
-        let mut out = Vec::new();
-        palette.write_pump_binary_v4(&mut out, &index_map);
-        let read = SectionBiomePalette::read_pump_binary_v4(&mut out.as_slice(), &table)
-            .expect("a full palette reads back");
+        blocks.follow_noise_biomes(&saved, &current);
 
-        assert_eq!(read.get(3, 9, 0), 147);
-        assert_eq!(read.get(15, 15, 7), 255);
+        // The whole changed cell, from its first block to its last.
+        assert_eq!(blocks.get(4, 0, 0), 3);
+        assert_eq!(blocks.get(5, 0, 0), 3);
+        assert_eq!(blocks.get(7, 3, 3), 3);
+        // Its neighbours keep what they had, block by block.
+        assert_eq!(blocks.get(3, 0, 0), 1);
+        assert_eq!(blocks.get(8, 0, 0), 1);
+        assert_eq!(blocks.get(9, 0, 0), 7);
+        assert_eq!(blocks.get(4, 4, 0), 1);
     }
 }

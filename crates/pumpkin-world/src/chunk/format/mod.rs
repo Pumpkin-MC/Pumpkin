@@ -293,6 +293,130 @@ fn read_section_biomes(
     Ok(Some(ChunkSectionBiomes { data, palette }))
 }
 
+/// One section's biomes the way Anvil stores them: the packed entries and a palette of names.
+fn biome_compound(
+    biomes_nbt: ChunkSectionBiomes,
+    biome_name: &impl Fn(u8) -> Option<Box<str>>,
+) -> NbtCompound {
+    use pumpkin_nbt::tag::NbtTag;
+
+    let mut b_comp = NbtCompound::new();
+    if let Some(data_arr) = biomes_nbt.data {
+        b_comp.put("data", NbtTag::LongArray(data_arr.into_vec()));
+    }
+    let biome_palette_tags: Vec<NbtTag> = biomes_nbt
+        .palette
+        .iter()
+        .map(|&val| {
+            if let Some(custom) = biome_name(val) {
+                return NbtTag::String(custom);
+            }
+            let name = pumpkin_data::biome::Biome::from_id(val).map_or("plains", |b| b.registry_id);
+            let full_name = if name.starts_with("minecraft:") {
+                name.to_string()
+            } else {
+                format!("minecraft:{name}")
+            };
+            NbtTag::String(full_name.into())
+        })
+        .collect();
+    b_comp.put_list("palette", biome_palette_tags);
+    b_comp
+}
+
+/// A pump chunk carries its per-block biomes under this name in its preserved tags. Every build
+/// that reads pump chunks keeps those tags, so one that doesn't know per-block biomes still
+/// loads the chunk from its noise biomes and saves the tag back untouched.
+const BLOCK_BIOMES_TAG: &str = "PumpkinBlockBiomes";
+/// The layout of the tag. A build that finds another number here leaves the tag alone.
+const BLOCK_BIOMES_TAG_VERSION: i32 = 1;
+
+/// Builds the `PumpkinBlockBiomes` tag. Each section holds its per-block biomes and a copy of its
+/// noise biomes, both in the Anvil layout. The copy is how a later load tells which cells a build
+/// that doesn't know the tag has changed.
+fn block_biomes_tag(
+    block_biomes: &[SectionBiomePalette],
+    noise_biomes: &[BiomePalette],
+    min_section_y: i32,
+    biome_name: &impl Fn(u8) -> Option<Box<str>>,
+) -> NbtCompound {
+    use pumpkin_nbt::tag::NbtTag;
+
+    let sections = block_biomes
+        .iter()
+        .zip(noise_biomes)
+        .enumerate()
+        .map(|(index, (blocks, noise))| {
+            let mut section = NbtCompound::new();
+            section.put_int("Y", min_section_y + index as i32);
+            section.put_compound("biomes", biome_compound(blocks.to_disk_nbt(), biome_name));
+            section.put_compound(
+                "noise_biomes",
+                biome_compound(noise.to_disk_nbt(), biome_name),
+            );
+            NbtTag::Compound(section)
+        })
+        .collect();
+
+    let mut tag = NbtCompound::new();
+    tag.put_int("version", BLOCK_BIOMES_TAG_VERSION);
+    tag.put_list("sections", sections);
+    tag
+}
+
+/// Takes the `PumpkinBlockBiomes` tag out of the preserved tags and returns the per-block biomes
+/// it holds, one palette for each section of `noise_biomes`.
+///
+/// A build that doesn't know the tag changes only the noise biomes, for example with
+/// `/fillbiome`. So every section is compared with the noise biomes it was saved with, and a cell
+/// that changed since then gives its new biome to its 64 blocks. A tag that doesn't cover every
+/// section is dropped, and the chunk goes on with its noise biomes alone.
+fn take_block_biomes(
+    preserved_tags: &mut NbtCompound,
+    noise_biomes: &[BiomePalette],
+    min_section_y: i32,
+) -> Result<Option<Box<[SectionBiomePalette]>>, ChunkParsingError> {
+    use pumpkin_nbt::tag::NbtTag;
+
+    let known = preserved_tags
+        .get_compound(BLOCK_BIOMES_TAG)
+        .is_some_and(|tag| tag.get_int("version") == Some(BLOCK_BIOMES_TAG_VERSION));
+    if !known {
+        return Ok(None);
+    }
+    let Some(NbtTag::Compound(tag)) = preserved_tags.child_tags.remove(BLOCK_BIOMES_TAG) else {
+        return Ok(None);
+    };
+
+    let mut block_biomes = vec![None; noise_biomes.len()];
+    for section in tag.get_list("sections").unwrap_or_default() {
+        let NbtTag::Compound(section) = section else {
+            continue;
+        };
+        let Ok(index) = usize::try_from(section_y(section).saturating_sub(min_section_y)) else {
+            continue;
+        };
+        let Some(current) = noise_biomes.get(index) else {
+            continue;
+        };
+        let (Some(biomes), Some(saved)) = (
+            read_section_biomes(section, "biomes")?,
+            read_section_biomes(section, "noise_biomes")?,
+        ) else {
+            continue;
+        };
+        // One name is a section with a single biome. More than one needs an entry per block.
+        if biomes.palette.len() != 1 && !SectionBiomePalette::is_stored_per_block(&biomes) {
+            continue;
+        }
+        let mut blocks = SectionBiomePalette::from_disk_nbt(biomes);
+        blocks.follow_noise_biomes(&BiomePalette::from_disk_nbt(saved), current);
+        block_biomes[index] = Some(blocks);
+    }
+
+    Ok(block_biomes.into_iter().collect())
+}
+
 fn parse_scheduled_tick<T>(nbt: &pumpkin_nbt::compound::NbtCompound) -> Option<ScheduledTick<T>>
 where
     T: FromResourceLocation,
@@ -364,10 +488,6 @@ const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
 /// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
 pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
-/// Written for a chunk that carries per-block biomes, so a build that can't read them rejects
-/// the chunk instead of misreading it.
-const PUMP_CHUNK_VERSION_BLOCK_BIOMES: u8 = 5;
-const PUMP_HAS_BLOCK_BIOMES: u8 = 1 << 6;
 
 const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
 const PUMP_HEIGHTMAP_MOTION_BLOCKING: u8 = 4;
@@ -786,10 +906,20 @@ impl ChunkData {
             }
         }
 
+        // A build that doesn't know per-block biomes converts a pump chunk to this format with
+        // its noise biomes in the sections and the `PumpkinBlockBiomes` tag at the root.
+        let mut preserved_tags = preserved_root_tags(&root_tag);
+        let carried_block_biomes = take_block_biomes(
+            &mut preserved_tags,
+            &biome_palettes,
+            i32::from(min_y_section),
+        )?;
+
         // A section with one biome is saved the same way in both layouts, so only a mixed
         // section tells which one the chunk uses.
         let block_biome_sections = (has_block_biomes && !has_noise_only_section)
-            .then(|| block_biome_palettes.into_boxed_slice());
+            .then(|| block_biome_palettes.into_boxed_slice())
+            .or(carried_block_biomes);
 
         restore_open_sky(&mut sky_lights);
 
@@ -924,7 +1054,7 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
+            preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         })
     }
@@ -1073,40 +1203,23 @@ impl ChunkData {
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes
-            let biome_compound = |biomes_nbt: ChunkSectionBiomes| {
-                let mut b_comp = NbtCompound::new();
-                if let Some(ref data_arr) = biomes_nbt.data {
-                    b_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
-                }
-                let biome_palette_tags: Vec<NbtTag> = biomes_nbt
-                    .palette
-                    .iter()
-                    .map(|&val| {
-                        if let Some(custom) = biome_name(val) {
-                            return NbtTag::String(custom);
-                        }
-                        let name = pumpkin_data::biome::Biome::from_id(val)
-                            .map_or("plains", |b| b.registry_id);
-                        let full_name = if name.starts_with("minecraft:") {
-                            name.to_string()
-                        } else {
-                            format!("minecraft:{name}")
-                        };
-                        NbtTag::String(full_name.into())
-                    })
-                    .collect();
-                b_comp.put_list("palette", biome_palette_tags);
-                b_comp
-            };
             if let Some(block_biomes) = block_biomes {
-                section_comp.put_compound("biomes", biome_compound(block_biomes[i].to_disk_nbt()));
-                // Vanilla saves the noise biomes too while a chunk is still generating.
-                if self.status != ChunkStatus::Full {
-                    section_comp
-                        .put_compound("noise_biomes", biome_compound(biome_lock[i].to_disk_nbt()));
-                }
+                section_comp.put_compound(
+                    "biomes",
+                    biome_compound(block_biomes[i].to_disk_nbt(), &biome_name),
+                );
+                // Vanilla saves the noise biomes too while a chunk is still generating, and
+                // ignores them in a full one. Here they also mark the chunk as per-block when
+                // every section has a single biome, which reads the same in both layouts.
+                section_comp.put_compound(
+                    "noise_biomes",
+                    biome_compound(biome_lock[i].to_disk_nbt(), &biome_name),
+                );
             } else {
-                section_comp.put_compound("biomes", biome_compound(biome_lock[i].to_disk_nbt()));
+                section_comp.put_compound(
+                    "biomes",
+                    biome_compound(biome_lock[i].to_disk_nbt(), &biome_name),
+                );
             }
 
             // block_light
@@ -1236,10 +1349,24 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::lighting::SkyLightHeightMigration::persist_locked(self, &mut custom_data);
-        let preserved_tags = self
+        let mut preserved_tags = self
             .preserved_tags
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // The layout of a pump chunk has no place for per-block biomes, and a new version would
+        // make an older build treat the chunk as missing and generate over it.
+        if let Some(block_biomes) = block_biomes {
+            preserved_tags.put_compound(
+                BLOCK_BIOMES_TAG,
+                block_biomes_tag(
+                    block_biomes,
+                    &biome_lock,
+                    section_coords::block_to_section(self.section.min_y),
+                    &custom_biome_name,
+                ),
+            );
+        }
 
         let ws = heightmap_lock
             .world_surface
@@ -1263,9 +1390,6 @@ impl ChunkData {
         // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
         if has_preserved {
             flags |= 1 << 5;
-        }
-        if block_biomes.is_some() {
-            flags |= PUMP_HAS_BLOCK_BIOMES;
         }
 
         let status_u8 = match self.status {
@@ -1294,9 +1418,6 @@ impl ChunkData {
             block_lock[i].collect_pump_v4_states(&mut block_state_table, &mut block_state_index);
             biome_lock[i].collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
         }
-        for section in block_biomes.unwrap_or_default() {
-            section.collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
-        }
 
         let mut block_tick_table: Vec<&'static Block> = Vec::new();
         let mut block_tick_index: FxHashMap<BlockId, u16> = FxHashMap::default();
@@ -1322,11 +1443,7 @@ impl ChunkData {
 
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
-        out.put_u8(if block_biomes.is_some() {
-            PUMP_CHUNK_VERSION_BLOCK_BIOMES
-        } else {
-            PUMP_CHUNK_VERSION
-        });
+        out.put_u8(PUMP_CHUNK_VERSION);
         out.put_i32(WORLD_DATA_VERSION);
         out.put_i32(self.x);
         out.put_i32(self.z);
@@ -1391,9 +1508,6 @@ impl ChunkData {
         for i in 0..self.section.count {
             block_lock[i].write_pump_binary_v4(&mut out, &block_state_index);
             biome_lock[i].write_pump_binary_v4(&mut out, &biome_index);
-            if let Some(block_biomes) = block_biomes {
-                block_biomes[i].write_pump_binary_v4(&mut out, &biome_index);
-            }
 
             let bl = pump_light_payload(light_lock.block_light.get(i));
             let sl = pump_light_payload(light_lock.sky_light.get(i));
@@ -1452,8 +1566,7 @@ impl ChunkData {
         }
 
         if has_preserved {
-            let bytes =
-                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), preserved_tags).write_unnamed();
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1465,9 +1578,33 @@ impl ChunkData {
         chunk_data: &[u8],
         position: Vector2<i32>,
     ) -> Result<Self, ChunkParsingError> {
-        Self::decode_pump(chunk_data, position, |_, name| {
+        let mut chunk = Self::decode_pump(chunk_data, position, |_, name| {
             crate::biome::custom::id(name)
-        })
+        })?;
+
+        // Done here and not in `decode_pump`, which the converters also call. They run before
+        // plugins register their biomes, so they can't resolve the names in the tag, and they
+        // carry it along untouched like any other preserved tag.
+        let min_section_y = section_coords::block_to_section(chunk.section.min_y);
+        let block_biomes = take_block_biomes(
+            chunk
+                .preserved_tags
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            chunk
+                .section
+                .biome_sections
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            min_section_y,
+        )?;
+        *chunk
+            .section
+            .block_biome_sections
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = block_biomes;
+
+        Ok(chunk)
     }
 
     /// Conversion runs before plugins register biomes. Keep the IDs local to this chunk.
@@ -1518,7 +1655,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1..=PUMP_CHUNK_VERSION_BLOCK_BIOMES) {
+        if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -1559,8 +1696,6 @@ impl ChunkData {
             _ => ChunkStatus::Empty,
         };
         let light_correct = (flags & 1) != 0;
-        let has_block_biomes =
-            version >= PUMP_CHUNK_VERSION_BLOCK_BIOMES && (flags & PUMP_HAS_BLOCK_BIOMES) != 0;
 
         let heightmaps = if is_v4 {
             if !buf.has_remaining() {
@@ -1676,7 +1811,6 @@ impl ChunkData {
 
         let mut block_palettes = Vec::with_capacity(section_count);
         let mut biome_palettes = Vec::with_capacity(section_count);
-        let mut block_biome_palettes = Vec::new();
         let mut block_lights = Vec::with_capacity(section_count);
         let mut sky_lights = Vec::with_capacity(section_count);
 
@@ -1687,12 +1821,6 @@ impl ChunkData {
                     block_state_table,
                 )?);
                 biome_palettes.push(BiomePalette::read_pump_binary_v4(&mut buf, biome_table)?);
-                if has_block_biomes {
-                    block_biome_palettes.push(SectionBiomePalette::read_pump_binary_v4(
-                        &mut buf,
-                        biome_table,
-                    )?);
-                }
             } else {
                 block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
                 biome_palettes.push(BiomePalette::read_pump_binary(
@@ -1735,9 +1863,7 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
-            block_biome_sections: RwLock::new(
-                has_block_biomes.then(|| block_biome_palettes.into_boxed_slice()),
-            ),
+            block_biome_sections: RwLock::new(None),
             min_y,
         };
         let light_engine = ChunkLight {
@@ -2422,14 +2548,14 @@ mod tests {
             .to_vec()
     }
 
-    /// Vanilla 26.4 stores a biome for each of the 4096 blocks, ordered y, z, x.
-    #[test]
-    fn per_block_biomes_survive_anvil_and_pump_round_trips() {
+    /// The biomes of one section, one for each of its 4096 blocks, ordered y, z, x like vanilla
+    /// 26.4 saves them. Plains, desert from x = 4 on, and two forest blocks: (x 5, y 0, z 0) and
+    /// (x 0, y 2, z 1).
+    fn per_block_biome_data() -> Vec<i64> {
         const PLAINS: i64 = 0;
         const DESERT: i64 = 1;
         const FOREST: i64 = 2;
-        // Two bits per entry, 32 entries per long. Desert from x = 4 on, and two forest blocks:
-        // (x 5, y 0, z 0) and (x 0, y 2, z 1), which is entry (2 << 4 | 1) << 4.
+        // Two bits per entry, 32 entries per long. (x 0, y 2, z 1) is entry (2 << 4 | 1) << 4.
         let mut data = vec![0i64; 128];
         for index in 0..4096 {
             let x = index & 15;
@@ -2440,13 +2566,25 @@ mod tests {
             };
             data[index / 32] |= biome << (2 * (index % 32));
         }
+        data
+    }
+
+    /// A chunk as it loads from a vanilla 26.4 save: `per_block_biome_data` in its lowest
+    /// section and one biome in the section above.
+    fn per_block_chunk() -> ChunkData {
         let palette = ["minecraft:plains", "minecraft:desert", "minecraft:forest"];
         let nbt = test_chunk(vec![
-            biome_section(-4, &palette, data.clone()),
+            biome_section(-4, &palette, per_block_biome_data()),
             test_section(-3, "minecraft:stone", true),
         ]);
+        ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses")
+    }
 
-        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+    /// Vanilla 26.4 stores a biome for each of the 4096 blocks, ordered y, z, x.
+    #[test]
+    fn per_block_biomes_survive_anvil_and_pump_round_trips() {
+        let data = per_block_biome_data();
+        let chunk = per_block_chunk();
         let section = &chunk.section;
         assert_eq!(
             section.get_block_biome(5, section.min_y, 0),
@@ -2470,11 +2608,221 @@ mod tests {
         let anvil = chunk.to_bytes().expect("chunk serializes");
         assert_eq!(saved_biome_data(&anvil, -4), data);
 
+        // The pump layout stays the one older builds read. The biomes ride in a preserved tag.
         let pump = chunk.to_pump_bytes().expect("chunk serializes");
-        assert_eq!(pump[4], PUMP_CHUNK_VERSION_BLOCK_BIOMES);
+        assert_eq!(pump[4], PUMP_CHUNK_VERSION);
         let reloaded = ChunkData::from_bytes(&pump, Vector2::new(0, 0)).expect("pump chunk parses");
+        // The tag is taken on load, so it doesn't end up as a root tag of an Anvil chunk.
+        assert!(reloaded.preserved_tags.lock().unwrap().is_empty());
         let anvil = reloaded.to_bytes().expect("chunk serializes");
         assert_eq!(saved_biome_data(&anvil, -4), data);
+    }
+
+    /// How a build that predates per-block biomes sees a pump chunk: the noise biomes, and the
+    /// tag as one more preserved tag it saves back untouched. `decode_pump` reads the same way.
+    fn loaded_by_an_older_build(pump: &Bytes) -> ChunkData {
+        let chunk = ChunkData::decode_pump(pump, Vector2::new(0, 0), |_, name| {
+            crate::biome::custom::id(name)
+        })
+        .expect("an older build reads the chunk");
+        assert_eq!(
+            chunk.section.get_block_biome(5, chunk.section.min_y, 0),
+            None
+        );
+        assert!(chunk.preserved_tags.lock().unwrap().has(BLOCK_BIOMES_TAG));
+        chunk
+    }
+
+    #[test]
+    fn block_biomes_come_back_from_a_build_that_does_not_know_them() {
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let older = loaded_by_an_older_build(&pump);
+        assert_eq!(
+            older.section.get_noise_biome(0, 1, 0, 0),
+            Some(Biome::DESERT.id)
+        );
+
+        // Saved by that build as pump, or converted by it to Anvil.
+        for resaved in [
+            older.to_pump_bytes().expect("chunk serializes"),
+            older.to_bytes().expect("chunk serializes"),
+        ] {
+            let reloaded =
+                ChunkData::from_bytes(&resaved, Vector2::new(0, 0)).expect("chunk parses");
+            let section = &reloaded.section;
+            assert_eq!(
+                section.get_block_biome(5, section.min_y, 0),
+                Some(Biome::FOREST.id)
+            );
+            assert_eq!(
+                section.get_block_biome(0, section.min_y + 2, 1),
+                Some(Biome::FOREST.id)
+            );
+            assert_eq!(
+                section.get_block_biome(0, section.min_y + 16, 0),
+                Some(Biome::PLAINS.id)
+            );
+            assert!(reloaded.preserved_tags.lock().unwrap().is_empty());
+        }
+    }
+
+    /// The older build's `/fillbiome` changes a cell of the noise biomes and nothing in the tag.
+    #[test]
+    fn block_biomes_follow_a_cell_an_older_build_changed() {
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let older = loaded_by_an_older_build(&pump);
+        // The cell that holds the forest block at x = 5, among desert.
+        older.section.set_relative_biome(1, 0, 0, Biome::SAVANNA.id);
+
+        for resaved in [
+            older.to_pump_bytes().expect("chunk serializes"),
+            older.to_bytes().expect("chunk serializes"),
+        ] {
+            let reloaded =
+                ChunkData::from_bytes(&resaved, Vector2::new(0, 0)).expect("chunk parses");
+            let section = &reloaded.section;
+            let savanna = Some(Biome::SAVANNA.id);
+            assert_eq!(section.get_noise_biome(0, 1, 0, 0), savanna);
+            // All 64 blocks of the changed cell, from its first to its last.
+            assert_eq!(section.get_block_biome(4, section.min_y, 0), savanna);
+            assert_eq!(section.get_block_biome(5, section.min_y, 0), savanna);
+            assert_eq!(section.get_block_biome(7, section.min_y + 3, 3), savanna);
+            // The cells around it keep their own blocks.
+            assert_eq!(
+                section.get_block_biome(3, section.min_y, 0),
+                Some(Biome::PLAINS.id)
+            );
+            assert_eq!(
+                section.get_block_biome(8, section.min_y, 0),
+                Some(Biome::DESERT.id)
+            );
+            assert_eq!(
+                section.get_block_biome(4, section.min_y + 4, 0),
+                Some(Biome::DESERT.id)
+            );
+            assert_eq!(
+                section.get_block_biome(0, section.min_y + 2, 1),
+                Some(Biome::FOREST.id)
+            );
+        }
+    }
+
+    /// Saves a per-block chunk, lets `edit` change the saved `PumpkinBlockBiomes` tag, and loads
+    /// the result.
+    fn reloaded_with_edited_tag(edit: impl FnOnce(&mut NbtCompound)) -> ChunkData {
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let older = loaded_by_an_older_build(&pump);
+        let mut preserved = older.preserved_tags.lock().unwrap();
+        let Some(NbtTag::Compound(tag)) = preserved.child_tags.get_mut(BLOCK_BIOMES_TAG) else {
+            panic!("the tag is a compound");
+        };
+        edit(tag);
+        // Saving takes this lock again.
+        drop(preserved);
+        let pump = older.to_pump_bytes().expect("chunk serializes");
+        ChunkData::from_bytes(&pump, Vector2::new(0, 0)).expect("chunk parses")
+    }
+
+    /// The sections of the tag, for a test to damage.
+    fn tag_sections(tag: &mut NbtCompound) -> &mut Vec<NbtTag> {
+        let Some(NbtTag::List(sections)) = tag.child_tags.get_mut("sections") else {
+            panic!("the tag lists its sections");
+        };
+        sections
+    }
+
+    /// A later build may lay the tag out differently. It is carried along like any unknown tag.
+    #[test]
+    fn a_block_biome_tag_of_another_version_is_left_alone() {
+        let reloaded = reloaded_with_edited_tag(|tag| {
+            tag.put_int("version", BLOCK_BIOMES_TAG_VERSION + 1);
+        });
+        let section = &reloaded.section;
+        assert_eq!(section.get_block_biome(5, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+        assert!(
+            reloaded
+                .preserved_tags
+                .lock()
+                .unwrap()
+                .has(BLOCK_BIOMES_TAG)
+        );
+    }
+
+    /// Without a palette for every section the chunk goes back to its noise biomes.
+    #[test]
+    fn a_block_biome_tag_that_misses_a_section_is_dropped() {
+        let reloaded = reloaded_with_edited_tag(|tag| {
+            tag_sections(tag).pop();
+        });
+        let section = &reloaded.section;
+        assert_eq!(section.get_block_biome(5, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+        assert!(reloaded.preserved_tags.lock().unwrap().is_empty());
+    }
+
+    /// Three biomes need 4096 entries. A section that has fewer isn't read as if it had them.
+    #[test]
+    fn a_block_biome_tag_with_too_little_data_is_dropped() {
+        let reloaded = reloaded_with_edited_tag(|tag| {
+            for section in tag_sections(tag) {
+                let NbtTag::Compound(section) = section else {
+                    panic!("a section is a compound");
+                };
+                let Some(NbtTag::Compound(biomes)) = section.child_tags.get_mut("biomes") else {
+                    panic!("a section has biomes");
+                };
+                if biomes.has("data") {
+                    biomes.put("data", NbtTag::LongArray(vec![0; 2]));
+                }
+            }
+        });
+        let section = &reloaded.section;
+        assert_eq!(section.get_block_biome(5, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+    }
+
+    /// The converters run before plugins register their biomes, so they can't read the names in
+    /// the tag. They carry it along, and the next load takes it.
+    #[test]
+    fn converters_carry_block_biomes_along() {
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let position = Vector2::new(0, 0);
+
+        for converted in [
+            ChunkData::pump_to_anvil_bytes(&pump, position).expect("converts to Anvil"),
+            ChunkData::upgrade_pump_chunk_bytes(&pump, position).expect("rewrites as pump"),
+        ] {
+            let reloaded = ChunkData::from_bytes(&converted, position).expect("chunk parses");
+            let section = &reloaded.section;
+            assert_eq!(
+                section.get_block_biome(5, section.min_y, 0),
+                Some(Biome::FOREST.id)
+            );
+        }
+    }
+
+    /// The tag names its biomes, so one that a plugin registers comes back as well.
+    #[test]
+    fn block_biomes_keep_a_custom_biome_by_name() {
+        use crate::biome::custom;
+
+        let id = 247;
+        let name = "pumpkin_test:block_biome_tag";
+        custom::register(id, name);
+        let chunk = per_block_chunk();
+        if let Some(sections) = chunk.section.block_biome_sections.write().unwrap().as_mut() {
+            sections[0].set(9, 0, 0, id);
+        }
+
+        let pump = chunk.to_pump_bytes().expect("chunk serializes");
+        let reloaded = ChunkData::from_bytes(&pump, Vector2::new(0, 0)).expect("pump chunk parses");
+        let section = &reloaded.section;
+        assert_eq!(section.get_block_biome(9, section.min_y, 0), Some(id));
+        assert_eq!(
+            section.get_block_biome(8, section.min_y, 0),
+            Some(Biome::DESERT.id)
+        );
     }
 
     /// Pumpkin's own chunks store one biome per 4x4x4 cell, 64 a section.
@@ -2530,9 +2878,10 @@ mod tests {
             .clone()
     }
 
-    /// Vanilla keeps `noise_biomes` beside `biomes` until a chunk is full.
+    /// Vanilla keeps `noise_biomes` beside `biomes` until a chunk is full, and ignores them in a
+    /// full chunk.
     #[test]
-    fn unfinished_chunks_keep_their_noise_biomes_beside_block_biomes() {
+    fn noise_biomes_are_saved_beside_block_biomes() {
         let palette = ["minecraft:plains", "minecraft:desert"];
         // Every block is plains except the first, but the noise biomes say cell x = 1 is desert.
         let mut block_data = vec![0i64; 64];
@@ -2571,7 +2920,12 @@ mod tests {
 
         chunk.status = ChunkStatus::Full;
         let saved = saved_section(&chunk.to_bytes().expect("chunk serializes"), -4);
-        assert!(saved.get_compound("noise_biomes").is_none());
+        assert_eq!(
+            saved
+                .get_compound("noise_biomes")
+                .and_then(|biomes| biomes.get_long_array("data")),
+            Some(&[0b10][..])
+        );
     }
 
     /// A chunk whose every section has one biome still tells its layout by `noise_biomes`.
@@ -2586,10 +2940,22 @@ mod tests {
         let nbt = test_chunk(vec![section]);
 
         let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
         assert!(
             chunk
                 .section
                 .get_block_biome(0, chunk.section.min_y, 0)
+                .is_some()
+        );
+
+        // Saved as a full chunk it has to stay that way, or its biomes would be blended across
+        // its edges after the next load.
+        let anvil = chunk.to_bytes().expect("chunk serializes");
+        let reloaded = ChunkData::from_bytes(&anvil, Vector2::new(0, 0)).expect("chunk parses");
+        assert!(
+            reloaded
+                .section
+                .get_block_biome(0, reloaded.section.min_y, 0)
                 .is_some()
         );
     }
@@ -2948,7 +3314,7 @@ mod tests {
         assert_eq!(sky_levels(&reloaded), before);
 
         let mut future_bytes = v4_bytes.to_vec();
-        future_bytes[4] = PUMP_CHUNK_VERSION_BLOCK_BIOMES + 1;
+        future_bytes[4] = PUMP_CHUNK_VERSION + 1;
         assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
     }
 
