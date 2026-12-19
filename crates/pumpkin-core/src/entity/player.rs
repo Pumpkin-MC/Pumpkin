@@ -6032,12 +6032,20 @@ impl Player {
         &self,
         position: Vector3<f64>,
         expected: i32,
+        revision: u64,
     ) -> Option<i32> {
         let mut awaiting = self
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (self.teleport_id_count.load(Ordering::Acquire) == expected)
+        // Every attachment change holds vehicle through its revision update.
+        let rider = self.get_entity();
+        let _vehicle = rider
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.teleport_id_count.load(Ordering::Acquire) == expected
+            && rider.riding_revision() == revision)
             .then(|| self.record_teleport(position, &mut awaiting))
     }
 

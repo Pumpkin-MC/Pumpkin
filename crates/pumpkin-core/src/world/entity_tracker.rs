@@ -2161,6 +2161,7 @@ impl EntityTracker {
         }
 
         tracked_entities.par_iter().for_each(|tracked| {
+            tracked.entity.get_entity().flush_bedrock_riding_flags();
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {

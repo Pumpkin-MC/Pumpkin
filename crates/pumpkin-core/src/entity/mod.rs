@@ -2103,6 +2103,7 @@ pub struct Entity {
     pub flags: std::sync::atomic::AtomicI8,
     /// Stores Bedrock-specific entity boolean flags (bit 0-63)
     pub bedrock_flags: std::sync::atomic::AtomicI64,
+    bedrock_riding_flags_dirty: AtomicBool,
     /// Stores more Bedrock-specific entity boolean flags (bit 0-63)
     pub bedrock_flags_two: std::sync::atomic::AtomicI64,
     /// If true, the entity bypasses physics, collisions, and block effects (e.g. spectator, markers, display entities)
@@ -2424,6 +2425,7 @@ impl Entity {
             data: AtomicI32::new(0),
             flags: std::sync::atomic::AtomicI8::new(0),
             bedrock_flags: std::sync::atomic::AtomicI64::new(0),
+            bedrock_riding_flags_dirty: AtomicBool::new(false),
             bedrock_flags_two: std::sync::atomic::AtomicI64::new(0),
             fire_immune: AtomicBool::new(false),
             fire_ticks: AtomicI32::new(-1),
@@ -2910,7 +2912,16 @@ impl Entity {
         new_position: Vector3<f64>,
         deferred: bool,
     ) -> Option<impl FnOnce() -> BlockPos + '_> {
-        if self.pos.load() == new_position {
+        self.prepare_position_from(self.pos.load(), new_position, deferred)
+    }
+
+    fn prepare_position_from(
+        &self,
+        before: Vector3<f64>,
+        new_position: Vector3<f64>,
+        deferred: bool,
+    ) -> Option<impl FnOnce() -> BlockPos + '_> {
+        if before == new_position {
             return None;
         }
         let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
@@ -7457,9 +7468,10 @@ impl Entity {
             return false;
         }
         if let Some(player) = passenger.get_player()
+            && player.client.java().is_some()
             && let (Some(seat_pos), Some(expected)) = (seat, teleport)
             && seat_pos == rider.pos.load()
-            && let Some(id) = player.reserve_riding_teleport(seat_pos, expected)
+            && let Some(id) = player.reserve_riding_teleport(seat_pos, expected, revision)
         {
             player.send_teleport_packet(&CPlayerPosition::new(
                 id.into(),
@@ -7648,16 +7660,39 @@ impl Entity {
         }
     }
 
+    pub(crate) fn flush_bedrock_riding_flags(&self) {
+        if self.bedrock_riding_flags_dirty.load(Relaxed)
+            && self
+                .bedrock_riding_flags_dirty
+                .swap(false, Ordering::AcqRel)
+        {
+            self.send_bedrock_riding_flags(self.riding_revision());
+        }
+    }
+
     fn send_bedrock_riding_flags(&self, revision: u64) {
         if self.riding_revision() != revision {
             return;
         }
-        let mut rider_meta = SyncedActorDataList::new();
-        rider_meta.set(
-            entity_data_key::FLAGS,
-            MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
-        );
-        self.send_bedrock_actor_data(&rider_meta);
+        self.publish_riding_flags_with(|flags| {
+            let mut data = SyncedActorDataList::new();
+            data.set(entity_data_key::FLAGS, MetadataValue::Int64(flags));
+            self.send_bedrock_actor_data(&data);
+        });
+    }
+
+    fn publish_riding_flags_with(&self, mut send: impl FnMut(i64)) {
+        // A leash can change during delivery without changing the riding revision.
+        for _ in 0..2 {
+            let flags = self.bedrock_flags.load(Relaxed);
+            send(flags);
+            if self.bedrock_flags.load(Relaxed) == flags {
+                return;
+            }
+        }
+        // A second interruption yields to the next tracker update.
+        self.bedrock_riding_flags_dirty
+            .store(true, Ordering::Release);
     }
 
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
@@ -7949,8 +7984,9 @@ impl Entity {
             let teleport_id = if reposition && let Some(player) = passenger.get_player() {
                 // Use fallback position as placeholder — updated below with real position
                 let placeholder = Vector3::new(exit_position.x, vehicle_box.max.y, exit_position.z);
-                previous_teleport
-                    .and_then(|expected| player.reserve_riding_teleport(placeholder, expected))
+                previous_teleport.and_then(|expected| {
+                    player.reserve_riding_teleport(placeholder, expected, riding_revision)
+                })
             } else {
                 None
             };
@@ -8073,9 +8109,19 @@ impl Entity {
         position: Vector3<f64>,
     ) -> bool {
         let rider = player.get_entity();
+        let target = rider
+            .behavior
+            .as_ref()
+            .map_or(position, |behavior| behavior.position(rider, position));
+        // Use the same starting position for preparation and the guarded commit.
+        let update = rider.prepare_position_from(before, target, true);
         // Keep the reservation through the position write. Packet callbacks run after release.
         let mut awaiting = player
             .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let vehicle = rider
+            .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if player.teleport_id_count.load(Ordering::Acquire) != id.0
@@ -8089,7 +8135,14 @@ impl Entity {
         if let Some((_, target)) = awaiting.as_mut() {
             *target = position;
         }
-        rider.set_pos(position);
+        let old = update.map(|apply| apply());
+        drop(vehicle);
+        drop(awaiting);
+        if let Some(old) = old
+            && let Some(behavior) = &rider.behavior
+        {
+            behavior.on_position_changed(rider, old);
+        }
         true
     }
 
@@ -8610,6 +8663,55 @@ fn interact_with_shears(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prepared_exit_uses_the_guarded_start_even_when_already_at_the_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use std::time::{Duration, Instant};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        let rider = player.get_entity();
+        let before = rider.pos.load();
+        let exit = before.add_raw(1.0, 0.0, 0.0);
+        let revision = rider.riding_revision();
+        let id = player.start_teleport(exit);
+        rider.set_pos(exit);
+        std::thread::scope(|scope| {
+            // Once the exit owns the teleport lock it has prepared the position, but
+            // it cannot validate the starting point until we release the riding link.
+            let link = rider
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            scope.spawn(|| {
+                assert!(Entity::commit_dismount_position(
+                    &player,
+                    id.into(),
+                    revision,
+                    before,
+                    exit
+                ));
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while player.awaiting_teleport.try_lock().is_ok() {
+                assert!(
+                    Instant::now() < deadline,
+                    "exit never acquired the reservation"
+                );
+                std::thread::yield_now();
+            }
+            rider.set_pos(before);
+            drop(link);
+        });
+        assert_eq!(rider.pos.load(), exit);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn prepared_seat_keeps_chunk_and_block_in_sync_after_an_intervening_move()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -8698,6 +8800,35 @@ mod tests {
         position_rider(boat.as_ref(), rider.as_ref());
         assert!(next.has_passenger(rider.entity_id));
         assert_eq!(rider.pos.load().x, next.pos.load().x);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delayed_dismount_flags_preserve_a_new_leash() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::entity::passive::pig::PigEntity;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let holder = Arc::new(Entity::new(world.clone(), pos, &EntityType::COW));
+        let pig = PigEntity::new(Entity::new(world.clone(), pos, &EntityType::PIG));
+        let rider = pig.get_entity();
+        let boat = Arc::new(Entity::new(world.clone(), pos, &EntityType::OAK_BOAT));
+        assert!(boat.add_passenger_forced(boat.clone(), pig.clone()));
+        assert!(boat.remove_passenger_before_teleport(rider.entity_id));
+        let revision = rider.riding_revision();
+        let mut sent = Vec::new();
+        // Pause after the snapshot, before delivery, without changing the riding revision.
+        rider.publish_riding_flags_with(|flags| {
+            if sent.is_empty() {
+                assert!(rider.leash_to(holder.clone()));
+            }
+            sent.push(flags & (1i64 << entity_data_flag::LEASHED) != 0);
+        });
+        assert_eq!(rider.riding_revision(), revision);
+        assert_eq!(sent, [false, true]);
+        assert!(rider.is_leashed());
         world.level.shutdown().await;
         Ok(())
     }
@@ -8903,6 +9034,63 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn riding_reservations_require_the_current_attachment_even_with_the_same_teleport_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, vehicle::boat::BoatEntity};
+        use pumpkin_data::dimension::Dimension;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        let rider = player.get_entity();
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            pos,
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let hull = boat.get_entity();
+        let id = player.teleport_id_count.load(Ordering::Acquire);
+        // Pause both operations after changing the link but before reserving a position.
+        hull.add_passenger_silently(boat.clone(), player.clone());
+        let old_seat = rider.riding_revision();
+        assert!(hull.remove_passenger_before_teleport(rider.entity_id));
+        let old_exit = rider.riding_revision();
+        hull.add_passenger_silently(boat.clone(), player.clone());
+        let current = rider.riding_revision();
+        assert_ne!(old_seat, old_exit);
+        assert_ne!(old_exit, current);
+        assert_eq!(player.teleport_id_count.load(Ordering::Acquire), id);
+        for stale in [old_exit, old_seat] {
+            assert_eq!(player.reserve_riding_teleport(pos, id, stale), None);
+        }
+        let seat = pos.add_raw(0.0, 0.5, 0.0);
+        let reserved = player
+            .reserve_riding_teleport(seat, id, current)
+            .ok_or("lost seat")?;
+        // A superseded exit must not use the current reservation to overwrite the seat.
+        let before = rider.pos.load();
+        assert!(!Entity::commit_dismount_position(
+            &player,
+            reserved.into(),
+            old_exit,
+            before,
+            pos.add_raw(2.0, 0.0, 0.0)
+        ));
+        assert_eq!(rider.pos.load(), before);
+        assert_eq!(
+            *player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some((reserved.into(), seat))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn riding_reservations_yield_to_a_newer_teleport_on_mount_and_exit()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{ai::test_support, vehicle::boat::BoatEntity};
@@ -9002,7 +9190,7 @@ mod tests {
         // A same-world teleport wins after exit selection but before the placement commit.
         player.request_teleport(destination, 0.0, 0.0);
         let latest = player.teleport_id_count.load(Ordering::Acquire);
-        assert_eq!(player.reserve_riding_teleport(exit, stale), None);
+        assert_eq!(player.reserve_riding_teleport(exit, stale, revision), None);
         assert_eq!(player.teleport_id_count.load(Ordering::Acquire), latest);
         assert_ne!(latest, stale);
         assert_eq!(rider.pos.load(), destination);

@@ -34,7 +34,7 @@ use pumpkin_data::{Block, game_event::GameEvent};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::chunk::ChunkData;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const CENTER: Vector3<f64> = Vector3::new(8.5, 64.0, 8.5);
 
 async fn vehicle_world(
@@ -233,6 +233,207 @@ async fn ordinary_vehicle_interaction_switches_mounts_after_an_allowed_exit() ->
         assert_mounted(target.get_entity(), player);
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+async fn bedrock_links(bedrock: &crate::entity::player::Player) -> TestResult<Vec<(i64, i64, u8)>> {
+    use pumpkin_protocol::{
+        Packet, bedrock::client::CSetActorLink, codec::var_uint::VarUInt, serial::PacketRead,
+    };
+    let mut links = Vec::new();
+    for packet in
+        crate::net::bedrock::nethernet::test_packets(bedrock.client.bedrock().ok_or("Bedrock")?)
+            .await
+    {
+        let mut data = packet.as_ref();
+        if VarUInt::read(&mut data)?.0 as i32 == CSetActorLink::PACKET_ID {
+            use pumpkin_protocol::codec::var_long::VarLong;
+            links.push((
+                VarLong::read(&mut data)?.0,
+                VarLong::read(&mut data)?.0,
+                u8::read(&mut data)?,
+            ));
+        }
+    }
+    Ok(links)
+}
+
+fn riding_flags_of(mut data: &[u8], id: i32) -> Option<i64> {
+    use pumpkin_protocol::{
+        bedrock::client::set_actor_data::{MetadataValue, entity_data_key},
+        codec::{var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+        serial::PacketRead,
+    };
+    let kind = MetadataValue::Int64(0).type_id();
+    if VarULong::read(&mut data).ok()?.0 != id as u64
+        || VarUInt::read(&mut data).ok()?.0 != 1
+        || VarUInt::read(&mut data).ok()?.0 != entity_data_key::FLAGS
+        || VarUInt::read(&mut data).ok()?.0 != kind
+        || u8::read(&mut data).ok()? != kind as u8
+    {
+        return None;
+    }
+    Some(VarLong::read(&mut data).ok()?.0)
+}
+
+async fn queued_riding_flags(client: &crate::net::bedrock::BedrockClient, id: i32) -> Vec<i64> {
+    use crate::net::bedrock::nethernet::test_packets;
+    use pumpkin_protocol::{
+        Packet, bedrock::client::CSetActorData, codec::var_uint::VarUInt, serial::PacketRead,
+    };
+    test_packets(client)
+        .await
+        .iter()
+        .filter_map(|packet| {
+            let mut data = packet.as_ref();
+            if VarUInt::read(&mut data).ok()?.0 as i32 != CSetActorData::PACKET_ID {
+                return None;
+            }
+            riding_flags_of(data, id)
+        })
+        .collect::<Vec<_>>()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_dismount_retries_interrupted_flags_on_a_clean_player_tracker_tick() -> TestResult {
+    use crate::{
+        entity::player::Player, net::bedrock::nethernet::test_packets,
+        plugin::server::packet::PacketSentEvent,
+    };
+    use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key;
+    use pumpkin_protocol::{Packet, bedrock::client::CSetActorData};
+
+    use pumpkin_protocol::bedrock::client::set_actor_data::{MetadataValue, SyncedActorDataList};
+    use std::sync::atomic::AtomicUsize;
+
+    struct Interrupt(Arc<Player>, AtomicUsize);
+    impl EventRwHandler<PacketSentEvent> for Interrupt {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id != CSetActorData::PACKET_ID
+                    || riding_flags_of(&event.payload, self.0.entity_id()).is_none()
+                {
+                    return;
+                }
+                let attempt = self.1.fetch_add(1, Ordering::Relaxed);
+                if attempt < 2 {
+                    let rider = self.0.get_entity();
+                    rider
+                        .bedrock_flags
+                        .fetch_xor(1i64 << entity_data_flag::SNEAKING, Ordering::Relaxed);
+                    if attempt == 1 {
+                        // Queue the newer flags on another thread before the older retry lands.
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| {
+                                let mut data = SyncedActorDataList::new();
+                                data.set(
+                                    entity_data_key::FLAGS,
+                                    MetadataValue::Int64(
+                                        rider.bedrock_flags.load(Ordering::Relaxed),
+                                    ),
+                                );
+                                rider.send_bedrock_actor_data(&data);
+                            });
+                        });
+                    }
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let player = bedrock_rider(&server, &world, "Rider").await?;
+    let client = player.client.bedrock().ok_or("Bedrock")?;
+    client.set_player(player.clone());
+    world
+        .entity_tracker
+        .add_entity(&(player.clone() as Arc<dyn EntityBase>), &world);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    boat.get_entity()
+        .add_passenger_silently(boat.clone(), player.clone());
+    // Drain setup packets before observing the dismount.
+    let _ = test_packets(client).await;
+    server.plugin_manager.register_blocking(
+        Arc::new(Interrupt(player.clone(), AtomicUsize::new(0))),
+        EventPriority::Normal,
+        None,
+    );
+    assert!(
+        boat.get_entity()
+            .remove_passenger_before_teleport(player.entity_id())
+    );
+    let flags = player.get_entity().bedrock_flags.load(Ordering::Relaxed);
+    let interrupted = flags ^ (1i64 << entity_data_flag::SNEAKING);
+    let before = queued_riding_flags(client, player.entity_id()).await;
+    player.get_entity().synched_data.clear_dirty();
+    world.entity_tracker.update_all(&world);
+    let repair = queued_riding_flags(client, player.entity_id()).await;
+    world.entity_tracker.update_all(&world);
+    let subsequent = queued_riding_flags(client, player.entity_id()).await;
+    client.clear_player();
+    assert_eq!(before, [flags, flags, interrupted]);
+    assert_eq!(repair, [flags]);
+    assert!(subsequent.is_empty());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_boat_switch_does_not_wait_for_a_java_seat_teleport() -> TestResult {
+    use pumpkin_data::item_stack::ItemStack;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let player = bedrock_rider(&server, &world, "Rider").await?;
+    player
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            std::num::NonZeroU8::new(4).ok_or("view")?,
+        ));
+    let pending = || {
+        *player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    assert!(pending().is_none());
+    let initial = player.teleport_id_count.load(Ordering::Acquire);
+    let mut hand = ItemStack::EMPTY.clone();
+    let mut boats = Vec::new();
+    for offset in [0.0, 2.0] {
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER.add_raw(offset, 0.0, 0.0),
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(boat.interact(&player, &mut hand));
+        assert_mounted(boat.get_entity(), player.get_entity());
+        assert!(pending().is_none());
+        assert_eq!(player.teleport_id_count.load(Ordering::Acquire), initial);
+        boats.push(boat);
+    }
+    let rider = i64::from(player.entity_id());
+    let first = i64::from(boats[0].get_entity().entity_id);
+    let second = i64::from(boats[1].get_entity().entity_id);
+    assert_eq!(
+        bedrock_links(&player).await?,
+        [(first, rider, 1), (first, rider, 0), (second, rider, 1)]
+    );
+    assert!(!boats[0].get_entity().has_passengers());
+    assert!(boats[1].get_entity().remove_passenger(player.entity_id()));
+    assert!(pending().is_some_and(|(_, pos)| pos == player.get_entity().pos.load()));
+    world.level.shutdown().await;
     Ok(())
 }
 
@@ -2071,16 +2272,12 @@ async fn immediate_dismount_invalidates_mount_result() -> TestResult {
 async fn callback_remount_keeps_both_editions_linked() -> TestResult {
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{
-        Packet,
-        bedrock::client::CSetActorLink,
-        codec::var_uint::VarUInt,
         java::{
             client::play::{CKeepAlive, CSetPassengers},
             packet_decoder::TCPNetworkDecoder,
         },
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
-        serial::PacketRead,
     };
     use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
     let folder = tempfile::tempdir()?;
@@ -2134,21 +2331,7 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
             assert!(data.is_empty());
         }
     }
-    let mut links = Vec::new();
-    for packet in
-        crate::net::bedrock::nethernet::test_packets(bedrock.client.bedrock().ok_or("Bedrock")?)
-            .await
-    {
-        let mut data = packet.as_ref();
-        if VarUInt::read(&mut data)?.0 as i32 == CSetActorLink::PACKET_ID {
-            use pumpkin_protocol::codec::var_long::VarLong;
-            links.push((
-                VarLong::read(&mut data)?.0,
-                VarLong::read(&mut data)?.0,
-                u8::read(&mut data)?,
-            ));
-        }
-    }
+    let links = bedrock_links(&bedrock).await?;
     assert_eq!(passengers, [rider_id, rider_id]);
     let link = (i64::from(boat_id), i64::from(rider_id), 1);
     assert_eq!(links, [link, link]);
