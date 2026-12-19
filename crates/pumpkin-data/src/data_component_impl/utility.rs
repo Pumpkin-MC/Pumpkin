@@ -483,17 +483,24 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+/// Decoration id to `{type, x, z, rotation}`, as vanilla's `MapDecorations.CODEC` stores it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecorationsImpl {
+    pub decorations: Option<NbtCompound>,
+}
+#[allow(non_upper_case_globals)]
+pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl { decorations: None };
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let decorations = data.extract_compound()?;
+        Some(Self {
+            decorations: (!decorations.child_tags.is_empty()).then(|| decorations.clone()),
+        })
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        NbtTag::Compound(self.decorations.clone().unwrap_or_default())
     }
     default_impl!(MapDecorations);
 }
