@@ -1062,6 +1062,7 @@ impl World {
         );
         for &pos in &loaded_for_poi {
             self.index_test_instance_pois(pos);
+            self.restore_moving_blocks(pos);
         }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
@@ -2627,8 +2628,8 @@ impl World {
 
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
-    // TODO: vanilla `shouldTickBlocksAt` ticks every block entity in the ring, also ones not
-    // restored from the chunk yet, and only once the chunk's entities are loaded.
+    // TODO: vanilla `shouldTickBlocksAt` ticks every block entity in the ring, and only once
+    // the chunk's entities are loaded.
     fn ticking_block_entities(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
@@ -9360,6 +9361,27 @@ impl World {
         }
     }
 
+    /// Makes the saved moving blocks of a loaded chunk live in any range, like vanilla
+    /// `registerAllBlockEntitiesAfterLevelLoad`, so they also finish in the ring.
+    fn restore_moving_blocks(&self, chunk_pos: Vector2<i32>) {
+        let positions: Vec<BlockPos> = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .filter(|(_, nbt)| nbt.get_string("id") == Some(PistonBlockEntity::ID))
+                    .map(|(pos, _)| *pos)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for pos in positions {
+            self.get_block_entity(&pos);
+        }
+    }
+
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
         let positions: Vec<BlockPos> = self
             .level
@@ -12208,6 +12230,58 @@ mod tests {
             world.moving_blocks.tick(&world, ticking.iter().collect());
         }
         assert_eq!(world.get_block(&head), &Block::PISTON_HEAD);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saved_moving_blocks_resume_in_the_block_ticking_ring()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_world::chunk::ChunkData;
+
+        // Vanilla creates the block entities of every loaded chunk, also in the ring.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        world
+            .forced_chunks
+            .lock()
+            .map_err(|_| "forced chunks")?
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+
+        let pos = BlockPos::new(24, 64, 8);
+        let chunk = ChunkData::empty_sync(1, 0);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", crate::world::PistonBlockEntity::ID.to_string());
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        chunk
+            .pending_block_entities
+            .lock()
+            .map_err(|_| "block entities")?
+            .insert(pos, nbt);
+        world.level.insert_loaded_chunk(pos.chunk_position(), chunk);
+        world
+            .level
+            .set_block_state(&pos, Block::MOVING_PISTON.default_state.id);
+        world.update_active_chunks();
+
+        let active = world
+            .active_chunks
+            .read()
+            .map_err(|_| "active chunks")?
+            .clone();
+        assert!(!active.contains(&pos.chunk_position()));
+        let ticking = world.ticking_block_entities(&active);
+        assert_eq!(ticking.len(), 1);
+        assert_eq!(ticking[0].get_position(), pos);
+        for _ in 0..3 {
+            let ticking = world.ticking_block_entities(&active);
+            world.moving_blocks.tick(&world, ticking.iter().collect());
+        }
+        assert_ne!(world.get_block(&pos), &Block::MOVING_PISTON);
         world.level.shutdown().await;
         Ok(())
     }
