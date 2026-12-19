@@ -680,6 +680,8 @@ pub(crate) async fn in_active_context<R>(
     if accessor.with(|mut host| host.get().plugin.is_none()) {
         return Ok(future.await);
     }
+    // Keep a single copy of the host future across the nested plugin and region scopes.
+    let future = std::pin::pin!(future);
     active_plugin(accessor)?
         .store
         .in_active_context(async {
