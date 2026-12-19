@@ -343,7 +343,8 @@ const PUMP_BLOCK_LIGHT_UNIFORM: u8 = 1 << 2;
 const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
 /// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
-pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
+const PUMP_CHUNK_VERSION_V4: u8 = 4;
+pub(crate) const PUMP_CHUNK_VERSION: u8 = 5;
 
 const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
 const PUMP_HEIGHTMAP_MOTION_BLOCKING: u8 = 4;
@@ -1462,7 +1463,7 @@ impl ChunkData {
         if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
             return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
         }
-        let is_v4 = version >= PUMP_CHUNK_VERSION;
+        let is_v4 = version >= PUMP_CHUNK_VERSION_V4;
 
         let data_version = buf.get_i32();
         check_chunk_data_version(data_version)?;
