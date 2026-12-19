@@ -630,12 +630,32 @@ impl GenerationSchedule {
         }
 
         // Positions whose own Empty disk-read is still pending can still satisfy a Full
-        // fetch. Do not fail their listeners yet; the IO path will complete them, or
-        // check_waiting_tasks will fail generation that still cannot proceed.
+        // fetch. Empty is often an *ancestor* of a cancelled generation stage, so it does
+        // not appear in the outgoing-edge successor walk — also check each holder's Empty
+        // task / occupancy, not only Empty nodes found as edge successors.
         let mut pending_disk_read_positions = HashSetType::default();
         for key in &disk_reads_to_release {
             if let Some(node) = self.graph.nodes.get(*key) {
                 pending_disk_read_positions.insert(node.pos);
+            }
+        }
+        for pos in &failed_positions {
+            if pending_disk_read_positions.contains(pos) {
+                continue;
+            }
+            if let Some(holder) = self.chunk_map.get(pos) {
+                let empty_slot = holder.tasks[StagedChunkEnum::Empty as usize];
+                let empty_pending = (!empty_slot.is_null()
+                    && self.graph.nodes.contains_key(empty_slot))
+                    || (!holder.occupied.is_null()
+                        && self
+                            .graph
+                            .nodes
+                            .get(holder.occupied)
+                            .is_some_and(|n| n.stage == StagedChunkEnum::Empty));
+                if empty_pending {
+                    pending_disk_read_positions.insert(*pos);
+                }
             }
         }
 
