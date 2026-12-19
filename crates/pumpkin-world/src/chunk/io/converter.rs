@@ -113,7 +113,7 @@ fn transcode_payload(
                     }
                     Err(_) => {
                         if let Err(err) = ChunkEntityData::from_bytes(&payload, chunk_pos)
-                            && err.is_unsupported_data_version()
+                            && err.is_unsupported_version()
                         {
                             return Err(err.into());
                         }
