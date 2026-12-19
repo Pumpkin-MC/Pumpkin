@@ -1527,6 +1527,100 @@ fn resource_wrapper(
         .map_err(|e| e.to_string())
 }
 
+fn owner_access(op: &Operation, module: &syn::Ident) -> (TokenStream, bool) {
+    let resource = op.resource.as_deref().unwrap_or_default();
+    let method = op.name.as_str();
+    let identity = (module == "block_entity" && method == "get-block-entity")
+        || (resource == "command-sender" && method == "get-command-sender-type");
+    if identity {
+        return (quote!(#[owner_identity]), true);
+    }
+    if matches!(
+        (resource, method),
+        (
+            "player",
+            "as-entity"
+                | "get-id"
+                | "get-name"
+                | "get-ip"
+                | "get-port"
+                | "perform-command"
+                | "chat"
+        ) | ("entity", "is-valid" | "is-dead")
+            | ("living-entity" | "mob", "as-entity")
+            | ("block-entity", "get-position")
+            | ("chunk", "is-loaded")
+            | ("command-sender", "as-player")
+    ) || (module == "display" && method == "get-entity")
+        || (module == "scheduler"
+            && matches!(
+                method,
+                "run-region-task" | "run-area-task" | "run-entity-task"
+            ))
+    {
+        return (quote!(#[owner_unchecked]), true);
+    }
+    if resource != "world" {
+        return (TokenStream::new(), false);
+    }
+    let block = quote!(pumpkin_util::math::position::BlockPos);
+    let position = quote!(crate::world::position_block);
+    let attr = match method {
+        "get-chunk" => quote!(#[owner_chunk(receiver, arg_0, arg_1)]),
+        "get-top-block-y" | "get-motion-blocking-height" => {
+            quote!(#[owner_at(receiver, #block::new(arg_0, 0, arg_1))])
+        }
+        "get-heightmap-height" => quote!(#[owner_at(receiver, #block::new(arg_1, 0, arg_2))]),
+        "get-entities-in-box" => {
+            quote!(#[owner_area(receiver, #position(arg_0), #position(arg_1))])
+        }
+        "create-explosion" => {
+            quote!(#[owner_area(receiver, crate::world::explosion_bounds(arg_0, arg_1).0, crate::world::explosion_bounds(arg_0, arg_1).1)])
+        }
+        "play-sound" | "play-custom-sound" | "play-sound-with-seed" | "spawn-particle-raw" => {
+            quote!(#[owner_at(receiver, #position(arg_2))])
+        }
+        "spawn-particle" | "spawn-entity" | "spawn-entity-with-uuid" => {
+            quote!(#[owner_at(receiver, #position(arg_1))])
+        }
+        "strike-lightning"
+        | "drop-item"
+        | "drop-item-naturally"
+        | "spawn-experience-orb"
+        | "spawn-item-with-uuid"
+        | "spawn-experience-orb-with-uuid" => quote!(#[owner_at(receiver, #position(arg_0))]),
+        "set-block"
+        | "set-block-by-id"
+        | "set-block-by-name"
+        | "set-block-state"
+        | "break-block"
+        | "break-block-as"
+        | "break-block-naturally" => {
+            quote!(#[owner_block_update(receiver, #block::new(arg_0.x, arg_0.y, arg_0.z))])
+        }
+        "get-block-state-id"
+        | "get-block-state"
+        | "get-block"
+        | "get-block-id"
+        | "get-sky-light"
+        | "set-sky-light"
+        | "get-block-light"
+        | "set-block-light"
+        | "get-biome-raw-id"
+        | "get-biome"
+        | "set-biome"
+        | "get-block-entity"
+        | "get-block-entity-nbt"
+        | "set-block-entity-nbt"
+        | "remove-block-entity"
+        | "get-block-drops"
+        | "is-preferred-tool"
+        | "drop-stack" => quote!(#[owner_at(receiver, #block::new(arg_0.x, arg_0.y, arg_0.z))]),
+        _ => TokenStream::new(),
+    };
+    (attr, false)
+}
+
 fn method(
     op: &Operation,
     module: &syn::Ident,
@@ -1535,6 +1629,21 @@ fn method(
     modules: &[Interface],
     adapter: Option<(&Route, &syn::Ident)>,
 ) -> Result<TokenStream, String> {
+    let (access, unchecked) = if adapter.is_none() {
+        owner_access(op, module)
+    } else {
+        (TokenStream::new(), false)
+    };
+    let get = if unchecked {
+        quote!(get_unchecked)
+    } else {
+        quote!(get)
+    };
+    let get_res = if unchecked {
+        quote!(get_res_unchecked)
+    } else {
+        quote!(get_res)
+    };
     let adaptation = |index| adapter.and_then(|(route, _)| route.resources.get(&index));
     let name = if let Some((_, name)) = adapter {
         name.clone()
@@ -1584,19 +1693,19 @@ fn method(
                 if mutable {
                     quote!(Self::get_mut(self, &receiver)?.into())
                 } else {
-                    quote!(Self::get(self, &receiver)?.into())
+                    quote!(Self::#get(self, &receiver)?.into())
                 }
             } else if let Some(owner) = mapped {
                 // Clone the shared provider before the future can suspend.
                 borrow.extend(quote! {
-                    let receiver = accessor.get_res(&receiver)?;
+                    let receiver = accessor.#get_res(&receiver)?;
                     let receiver = #owner(receiver);
                 });
                 quote!(&receiver)
             } else if mutable {
                 quote!(Self::get_mut(self, &receiver)?)
             } else {
-                quote!(Self::get(self, &receiver)?)
+                quote!(Self::#get(self, &receiver)?)
             });
         }
     }
@@ -1680,7 +1789,7 @@ fn method(
                         let value = if op.execution == Execution::Sync {
                             quote!(Self::get(self, &#id)?.clone())
                         } else {
-                            quote!(accessor.get_res(&#id)?)
+                            quote!(accessor.#get_res(&#id)?)
                         };
                         borrow.extend(quote!(let #id = #owner(#value);));
                         quote!(&#id)
@@ -1700,13 +1809,13 @@ fn method(
                         if op.execution == Execution::Sync {
                             quote!(#id.as_ref().map(|handle| Self::get(self, handle)).transpose()?)
                         } else {
-                            borrow.extend(quote!(let #id = #id.as_ref().map(|handle| accessor.get_res(handle)).transpose()?;));
+                            borrow.extend(quote!(let #id = #id.as_ref().map(|handle| accessor.#get_res(handle)).transpose()?;));
                             quote!(#id.as_ref())
                         }
                     }
                     Value::BorrowedField { .. } if op.execution != Execution::Sync => {
                         // Clone the backing value after owned transfers and before suspension.
-                        borrow.extend(quote!(let #id=accessor.get_res(&#id)?;));
+                        borrow.extend(quote!(let #id=accessor.#get_res(&#id)?;));
                         quote!(&#id)
                     }
                     Value::BorrowedField { .. } | Value::Resource { borrowed: true, .. } => {
@@ -1722,19 +1831,30 @@ fn method(
     {
         return Err(format!("{}: resource input out of bounds", route.source));
     }
+    if op.resource.as_deref() == Some("server") && op.name == "execute-command" {
+        transfers = quote! {
+            if accessor.with(|mut host| host.get().regional()) {
+                if let crate::pumpkin::plugin::server::CommandSender::Player(player) = arg_1 {
+                    accessor.with(|mut host| host.get().drop(player))?;
+                }
+                return Ok(());
+            }
+            #transfers
+        };
+    }
     prepare.extend(checked);
     prepare.extend(borrow);
     let call = quote!(#path(#(#args),*));
     let (ty, result) = method_result(op, module, mapped_resources, call);
     Ok(if op.execution == Execution::Sync {
-        quote!(fn #name(&mut self, #(#params),*)->wasmtime::Result<#ty>{#transfers #prepare #result})
+        quote!(#access fn #name(&mut self, #(#params),*)->wasmtime::Result<#ty>{#transfers #prepare #result})
     } else {
         let accessor = if adapter.is_some() {
             quote!(Accessor<Self, HasSelf<Self>>)
         } else {
             quote!(Accessor<PluginHostState, Self>)
         };
-        quote!(async fn #name(accessor:&#accessor, #(#params),*)->wasmtime::Result<#ty>{#transfers #prepare #result})
+        quote!(#access async fn #name(accessor:&#accessor, #(#params),*)->wasmtime::Result<#ty>{#transfers #prepare #result})
     })
 }
 
@@ -1762,6 +1882,35 @@ fn method_result(
         call.clone()
     };
     let result = match &op.result {
+        _ if op.resource.as_deref() == Some("world")
+            && matches!(
+                op.name.as_str(),
+                "spawn-entity" | "drop-item" | "drop-item-naturally"
+            ) =>
+        {
+            quote! {
+                let entity = #value;
+                accessor.with(|mut host| {
+                    let state = host.get();
+                    let registered = state.regional() && entity.get_entity().world.load().get_entity_by_id(entity.get_entity().entity_id)
+                        .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &entity));
+                    crate::world::add_spawned_entity(state, entity, registered)
+                })
+            }
+        }
+        _ if op.resource.as_deref() == Some("world")
+            && matches!(
+                op.name.as_str(),
+                "spawn-entity-with-uuid"
+                    | "spawn-item-with-uuid"
+                    | "spawn-experience-orb-with-uuid"
+            ) =>
+        {
+            quote! {
+                let entity = #value;
+                accessor.with(|mut host| entity.map(|entity| crate::world::add_spawned_entity(host.get(), entity, true)).transpose())
+            }
+        }
         // An error arm holding handles goes through the generic transfer below.
         Value::Result(ok, err)
             if matches!(**ok, Value::OwnedField { .. }) && !err.holds_handles() =>
@@ -1856,6 +2005,84 @@ fn resource_drop(ty: TokenStream) -> TokenStream {
     quote! {
         fn drop(&mut self, rep: Resource<#ty>) -> wasmtime::Result<()> {
             Self::drop(self, rep)
+        }
+    }
+}
+
+fn resource_ownership(interface: &str, resource: &str) -> TokenStream {
+    let mut requirements = TokenStream::new();
+    let owner = match (interface, resource) {
+        ("block-entity", _) => {
+            return quote! {
+                const INHERIT_OWNER: bool = true;
+                fn requires_owner(_item: &Self::Internal) -> bool { true }
+            };
+        }
+        ("inventory", "inventory") => {
+            requirements = quote! {
+                const INHERIT_OWNER: bool = true;
+                fn requires_owner(item: &Self::Internal) -> bool {
+                    matches!(item, pumpkin_plugin_host::inventory::InventoryProvider::Generic(_))
+                }
+            };
+            quote! {
+                use pumpkin_plugin_host::inventory::InventoryProvider;
+                match item {
+                    InventoryProvider::PlayerMain(player) | InventoryProvider::PlayerEnderChest(player) => {
+                        Some(ResourceOwner::player(player))
+                    }
+                    InventoryProvider::Generic(_) | InventoryProvider::Plugin(_) => None,
+                }
+            }
+        }
+        ("player", "player" | "java-player" | "bedrock-player")
+        | ("inventory", "player-inventory")
+        | ("scoreboard", "bedrock-scoreboard") => quote!(Some(ResourceOwner::player(item))),
+        ("scoreboard", "scoreboard") => quote! {
+            use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
+            match item {
+                ScoreboardProvider::Player(player) => Some(ResourceOwner::player(player)),
+                ScoreboardProvider::World(_) => None,
+            }
+        },
+        ("command", "command-sender") => quote! {
+            use pumpkin_core::command::CommandSender;
+            match item {
+                CommandSender::Player(player) => Some(ResourceOwner::player(player)),
+                CommandSender::CommandBlock(block, world, _) => Some(ResourceOwner::block(
+                    world,
+                    pumpkin_core::block::entities::BlockEntity::get_position(block.as_ref()),
+                )),
+                CommandSender::Console | CommandSender::Dummy => None,
+            }
+        },
+        ("world", "chunk") => quote! {
+            let chunk = item.1.upgrade()?;
+            Some(ResourceOwner::chunk(
+                &item.0,
+                pumpkin_util::math::vector2::Vector2::new(chunk.x, chunk.z),
+            ))
+        },
+        ("world", "entity" | "living-entity" | "mob") => quote!(Some(ResourceOwner::entity(item))),
+        ("display", "item-display-entity") => quote! {
+            Some(ResourceOwner::entity(&(item.clone() as std::sync::Arc<dyn pumpkin_core::entity::EntityBase>)))
+        },
+        (
+            "display",
+            "display-entity"
+            | "block-display-entity"
+            | "text-display-entity"
+            | "interaction-entity",
+        ) => {
+            quote!(Some(ResourceOwner::entity(&item.get_entity())))
+        }
+        _ => return TokenStream::new(),
+    };
+    quote! {
+        #requirements
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            use crate::ownership::ResourceOwner;
+            #owner
         }
     }
 }
@@ -1973,7 +2200,10 @@ pub fn opaque_handles(
             }
             if let Some((path, _)) = backing {
                 let path = syn::parse_str::<syn::Path>(&path).map_err(|e| e.to_string())?;
-                code.extend(quote!(impl FromResource for #wire { type Internal = #path; }));
+                let ownership = resource_ownership(owner, name);
+                code.extend(
+                    quote!(impl FromResource for #wire { type Internal = #path; #ownership }),
+                );
             }
             let mut direct = resource_drop(wire);
             let mut deferred = TokenStream::new();
@@ -1988,10 +2218,10 @@ pub fn opaque_handles(
             }
             if !deferred.is_empty() {
                 let concurrent = format_ident!("{host}WithStore");
-                code.extend(quote!(impl crate::pumpkin::plugin::#module::#concurrent<PluginHostState> for HasSelf<PluginHostState> {#deferred}));
+                code.extend(quote!(#[pumpkin_macros::owner_access] impl crate::pumpkin::plugin::#module::#concurrent<PluginHostState> for HasSelf<PluginHostState> {#deferred}));
             }
             code.extend(quote! {
-                impl crate::pumpkin::plugin::#module::#host for PluginHostState { #direct }
+                #[pumpkin_macros::owner_access] impl crate::pumpkin::plugin::#module::#host for PluginHostState { #direct }
             });
         }
     }
@@ -2052,9 +2282,9 @@ pub(crate) fn host_group(apis: &[&Interface]) -> Result<TokenStream, String> {
             }
         }
     }
-    code.extend(quote! {impl #module::Host for PluginHostState {#free_direct}});
+    code.extend(quote! {#[pumpkin_macros::owner_access] impl #module::Host for PluginHostState {#free_direct}});
     if !free_deferred.is_empty() {
-        code.extend(quote! {impl #module::HostWithStore<PluginHostState> for HasSelf<PluginHostState>{#free_deferred}});
+        code.extend(quote! {#[pumpkin_macros::owner_access] impl #module::HostWithStore<PluginHostState> for HasSelf<PluginHostState>{#free_deferred}});
     }
     for api in apis {
         for (owner, name) in &api.resources {
@@ -2092,11 +2322,14 @@ pub(crate) fn host_group(apis: &[&Interface]) -> Result<TokenStream, String> {
             } else {
                 quote!(#owner)
             };
-            code.extend(quote!(impl FromResource for #module::#id {type Internal=#internal;}));
+            let ownership = resource_ownership(&api.name, name);
+            code.extend(
+                quote!(impl FromResource for #module::#id {type Internal=#internal; #ownership}),
+            );
             direct.extend(resource_drop(quote!(#module::#id)));
-            code.extend(quote! {impl #module::#sync for PluginHostState {#direct}});
+            code.extend(quote! {#[pumpkin_macros::owner_access] impl #module::#sync for PluginHostState {#direct}});
             if !deferred.is_empty() {
-                code.extend(quote! {impl #module::#concurrent<PluginHostState> for HasSelf<PluginHostState>{#deferred}});
+                code.extend(quote! {#[pumpkin_macros::owner_access] impl #module::#concurrent<PluginHostState> for HasSelf<PluginHostState>{#deferred}});
             }
         }
     }

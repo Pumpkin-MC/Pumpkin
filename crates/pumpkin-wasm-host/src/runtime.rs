@@ -5,7 +5,7 @@ use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Link
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
 use crate::{
-    concurrent_store::{self, LegacySyncReentry},
+    concurrent_store::{self, ReentryPolicy},
     plugin::{PluginInitError, WasmPlugin, scan_component_names},
     scheduler::TaskScheduler,
     signature,
@@ -83,7 +83,7 @@ pub struct PluginRuntime {
     engine: Engine,
     cache_dir: std::path::PathBuf,
     linker: wasmtime::component::Linker<PluginHostState>,
-    legacy_sync_reentry: LegacySyncReentry,
+    reentry_policy: ReentryPolicy,
     task_scheduler: Arc<TaskScheduler>,
     store_spawner: Arc<dyn RuntimeSpawner>,
 }
@@ -91,7 +91,7 @@ pub struct PluginRuntime {
 impl PluginRuntime {
     pub fn new<P: AsRef<Path>>(
         path: P,
-        legacy_sync_reentry: LegacySyncReentry,
+        reentry_policy: ReentryPolicy,
         task_scheduler: Arc<TaskScheduler>,
         store_spawner: Arc<dyn RuntimeSpawner>,
     ) -> Result<Self, PluginInitError> {
@@ -108,7 +108,7 @@ impl PluginRuntime {
             engine,
             cache_dir: path,
             linker,
-            legacy_sync_reentry,
+            reentry_policy,
             task_scheduler,
             store_spawner,
         })
@@ -149,13 +149,9 @@ impl PluginRuntime {
             let plugin_pre =
                 crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
 
-            let (plugin, store, metadata) = crate::init_plugin(
-                engine,
-                plugin_pre,
-                &self.legacy_sync_reentry,
-                &self.cache_dir,
-            )
-            .await?;
+            let (plugin, store, metadata) =
+                crate::init_plugin(engine, plugin_pre, &self.reentry_policy, &self.cache_dir)
+                    .await?;
             (
                 Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
                 store,
@@ -163,9 +159,9 @@ impl PluginRuntime {
             )
         };
 
-        let store = concurrent_store::start_legacy_store(
+        let store = concurrent_store::start_store(
             store,
-            self.legacy_sync_reentry.clone(),
+            self.reentry_policy.clone(),
             Arc::clone(&self.store_spawner),
         )
         .await
@@ -190,7 +186,7 @@ impl PluginRuntime {
         tracing::debug!(
             wasm_plugin_api = &wasm_plugin.api_version,
             wasm_plugin_language = wasm_plugin.binding_language.as_deref().unwrap_or("wasm"),
-            wasm_plugin_policy = LegacySyncReentry::NAME,
+            wasm_plugin_policy = ReentryPolicy::NAME,
             "Loaded Wasm plugin with synchronous compatibility policy"
         );
 
@@ -210,7 +206,7 @@ static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Result<Engine, String>> =
     });
 
 struct StoreHandleConcurrentRunner(
-    pumpkin_plugin_runtime::StoreHandle<PluginHostState, LegacySyncReentry>,
+    pumpkin_plugin_runtime::StoreHandle<PluginHostState, ReentryPolicy>,
 );
 
 impl pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState> for StoreHandleConcurrentRunner {
@@ -226,7 +222,7 @@ impl pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState> for StoreHandleC
 /// Loads and initializes a native (`cdylib`) WIT plugin into the shared `WasmPlugin` runtime.
 pub async fn init_native_plugin<P: AsRef<Path>>(
     path: P,
-    legacy_sync_reentry: &LegacySyncReentry,
+    reentry_policy: &ReentryPolicy,
     task_scheduler: Arc<TaskScheduler>,
     store_spawner: Arc<dyn RuntimeSpawner>,
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
@@ -250,10 +246,9 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
         let (plugin, store) = crate::load_native_plugin(engine, path)?;
         let plugin = Arc::new(plugin);
 
-        let store =
-            concurrent_store::start_legacy_store(store, legacy_sync_reentry.clone(), store_spawner)
-                .await
-                .map_err(PluginInitError::InstantiationFailed)?;
+        let store = concurrent_store::start_store(store, reentry_policy.clone(), store_spawner)
+            .await
+            .map_err(PluginInitError::InstantiationFailed)?;
 
         plugin.attach_concurrent_store(Arc::new(StoreHandleConcurrentRunner(store.handle())));
 
@@ -306,7 +301,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
     tracing::debug!(
         wasm_plugin_api = &wasm_plugin.api_version,
         wasm_plugin_language = "native-wit",
-        wasm_plugin_policy = LegacySyncReentry::NAME,
+        wasm_plugin_policy = ReentryPolicy::NAME,
         "Loaded native WIT plugin"
     );
 

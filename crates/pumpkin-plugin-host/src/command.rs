@@ -45,6 +45,15 @@ use std::{
     sync::{Arc, Weak},
 };
 
+// A command can schedule writes that outlive the caller's region locks.
+pub(crate) fn can_dispatch_command(server: &Server) -> bool {
+    if server.advanced_config.world.region_tick_scheduler {
+        tracing::warn!("Ignoring a plugin command because regional ticking is enabled");
+        return false;
+    }
+    true
+}
+
 pub const API_SINCE: &str = "0.1.0";
 pub const API_REEXPORTS: &[&str] = &["world.entity", "item-stack.item-stack", "server.server"];
 
