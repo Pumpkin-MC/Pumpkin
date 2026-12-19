@@ -475,10 +475,10 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                let available = handler.get_available_recipes(&input_stack);
+                                let available = handler.recipes_for_input();
                                 let recipe_idx =
                                     crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                                        self.stonecutter_recipes.get().map_or(&[], |sent| sent),
+                                        &self.stonecutter_recipes.load(),
                                         recipe_id.0,
                                     )
                                     .and_then(|(out_id, out_aux)| {
