@@ -155,6 +155,7 @@ pub struct ChunkData {
     pub z: i32,
     pub block_ticks: ChunkTickScheduler<&'static Block>,
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
+    pub block_entity_snapshot_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -163,6 +164,7 @@ pub struct ChunkData {
     pub dirty: AtomicBool,
     pub inhabited_time: AtomicU64,
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    pub sky_light_height_cache: std::sync::atomic::AtomicU32,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
     /// `carving_mask` and others; writing the chunk back without them loses
@@ -983,6 +985,7 @@ impl ChunkData {
             z,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -991,6 +994,7 @@ impl ChunkData {
             dirty: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         }
@@ -1164,12 +1168,23 @@ impl ChunkData {
         let y = relative_y as i32 + min_y;
         let z = relative_z as i32;
 
-        heightmap.update_all(x, y, z, block_state, min_y, dimension_height, |y_at| {
-            let id = self
-                .section
-                .get_block_absolute_y(relative_x, y_at, relative_z)
-                .unwrap_or(BlockStateId::AIR);
-            BlockState::from_id(id)
+        // Hold one section read guard for the shared downward scan across all heightmaps.
+        self.section.with_blocks(|sections| {
+            heightmap.update_all(x, y, z, block_state, min_y, dimension_height, |y_at| {
+                let rel_y = y_at - min_y;
+                let id = if rel_y < 0 {
+                    BlockStateId::AIR
+                } else {
+                    let relative_y = rel_y as usize;
+                    let section_index = relative_y / BlockPalette::SIZE;
+                    let sub_y = relative_y % BlockPalette::SIZE;
+                    sections
+                        .get(section_index)
+                        .map(|section| section.get(relative_x, sub_y, relative_z))
+                        .unwrap_or(BlockStateId::AIR)
+                };
+                BlockState::from_id(id)
+            });
         });
     }
     /// Gets the given block in the chunk

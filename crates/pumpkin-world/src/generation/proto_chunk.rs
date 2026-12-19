@@ -461,11 +461,13 @@ impl ProtoChunk {
                         (height, bottom_y, sea_level)
                     },
                     |noise_gen| {
-                        let shape = noise_gen
-                            .settings
-                            .shape
-                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                        (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                        let shape = &noise_gen.settings.shape;
+                        let trimmed_min_y = i32::from(shape.min_y).max(bottom_y);
+                        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+                        let dim_top_y = bottom_y + i32::from(height);
+                        let trimmed_top_y = shape_top_y.min(dim_top_y);
+                        let trimmed_height = (trimmed_top_y - trimmed_min_y).max(0) as u16;
+                        (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
                     },
                 )
             }
@@ -690,10 +692,7 @@ impl ProtoChunk {
         proto_chunk.has_structure_data =
             !layout_changed || saved_stage < StagedChunkEnum::Features;
 
-        if let Some(generator) = &generator::WorldGenerator::get_global_generator()
-            && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features)
-                .contains(&saved_stage)
-        {
+        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // Structure starts and references are currently transient proto-chunk data.
             // Rebuild them when resuming a partially generated chunk so structures
             // that cross chunk boundaries are not truncated at the unload boundary.
