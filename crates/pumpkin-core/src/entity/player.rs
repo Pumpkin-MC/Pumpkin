@@ -886,6 +886,8 @@ pub struct Player {
     pub teleport_commit_lock: Mutex<()>,
     /// Whether this player's data may be saved after successful setup.
     save_ready: AtomicBool,
+    /// Whether the play join lifecycle has started.
+    join_started: AtomicBool,
     respawn_attempt_counter: AtomicU64,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
@@ -1242,6 +1244,7 @@ impl Player {
             world_rule_lock: Mutex::new(()),
             teleport_commit_lock: Mutex::new(()),
             save_ready: AtomicBool::new(false),
+            join_started: AtomicBool::new(true),
             respawn_attempt_counter: AtomicU64::new(0),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
@@ -1812,7 +1815,12 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        if world.remove_player(self, true).await.is_none() {
+        let removed = if self.join_started.load(Ordering::Acquire) {
+            world.remove_player(self, true).await
+        } else {
+            world.remove_player_without_leave(self).await
+        };
+        if removed.is_none() {
             // A dimension change can detach the player before disconnect.
             world.broadcast_player_list_removal(self);
         }
@@ -7780,6 +7788,10 @@ impl Player {
 
     pub fn mark_save_ready(&self) {
         self.save_ready.store(true, Ordering::Release);
+    }
+
+    pub fn set_join_started(&self, started: bool) {
+        self.join_started.store(started, Ordering::Release);
     }
 
     pub fn should_persist_player_data(&self) -> bool {

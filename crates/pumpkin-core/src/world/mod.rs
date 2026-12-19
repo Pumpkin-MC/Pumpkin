@@ -4943,6 +4943,7 @@ impl World {
         let Some(client) = player.client.java() else {
             return false;
         };
+        player.set_join_started(false);
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5009,6 +5010,7 @@ impl World {
             return false;
         }
         client.login_sent.store(true, Ordering::Relaxed);
+        player.set_join_started(true);
 
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
@@ -6805,6 +6807,20 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
+        self.remove_player_inner(player, fire_event, fire_event)
+            .await
+    }
+
+    pub async fn remove_player_without_leave(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
+        self.remove_player_inner(player, false, true).await
+    }
+
+    async fn remove_player_inner(
+        &self,
+        player: &Arc<Player>,
+        fire_event: bool,
+        remove_from_list: bool,
+    ) -> Option<Arc<Player>> {
         let mut removed_player = Self::take_from_list(&self.players, player);
         // Out of the level already, so only the tab list entry goes.
         let left_credits = removed_player.is_none() && self.leave_credits(player);
@@ -6819,8 +6835,10 @@ impl World {
             );
         }
         if let Some(ref player) = removed_player {
-            if fire_event {
+            if remove_from_list {
                 self.broadcast_player_list_removal(player);
+            }
+            if fire_event {
                 let uuid = player.gameprofile.id;
                 let msg_comp = TextComponent::translate_cross(
                     translation::java::MULTIPLAYER_PLAYER_LEFT,
