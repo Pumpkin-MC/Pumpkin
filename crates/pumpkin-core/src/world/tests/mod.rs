@@ -740,7 +740,11 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
             }
         })
         .collect::<Vec<_>>();
-    let tickable: Vec<_> = entities.iter().collect();
+    let tickable: Vec<_> = entities
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (i, e.get_entity().chunk_pos.load()))
+        .collect();
     let config = EntityIslandsConfig::default();
     let unrelated = PluginManager::new(Vec::new());
     unrelated.register_blocking::<BlockPhysicsEvent, _>(
@@ -749,7 +753,14 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
         None,
     );
     let plan = world
-        .plan_entity_islands(&unrelated, &config, &entities, &tickable, &[])
+        .plan_entity_islands(
+            &unrelated,
+            &config,
+            &[],
+            &entities,
+            &tickable,
+            &world.island_schedule,
+        )
         .ok_or("separated free Creaking fixture must plan in parallel")?;
     assert!(plan.islands.len() > 1);
     let relevant = PluginManager::new(Vec::new());
@@ -760,7 +771,14 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
     );
     assert!(
         world
-            .plan_entity_islands(&relevant, &config, &entities, &tickable, &[])
+            .plan_entity_islands(
+                &relevant,
+                &config,
+                &[],
+                &entities,
+                &tickable,
+                &world.island_schedule
+            )
             .is_none()
     );
     world.level.shutdown().await;
@@ -797,7 +815,11 @@ async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
         .collect::<Vec<_>>();
     entities.push(creaking.clone());
     // An idle protector can still be hit by the first ticking entity.
-    let tickable: Vec<_> = entities[..16].iter().collect();
+    let tickable: Vec<_> = entities[..16]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (i, e.get_entity().chunk_pos.load()))
+        .collect();
     let config = EntityIslandsConfig {
         unaudited_reach: 0.0,
         ..EntityIslandsConfig::default()
@@ -805,7 +827,14 @@ async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
     let plugins = PluginManager::new(Vec::new());
     let joined = || -> Result<bool, &'static str> {
         let plan = world
-            .plan_entity_islands(&plugins, &config, &entities, &tickable, &[])
+            .plan_entity_islands(
+                &plugins,
+                &config,
+                &[],
+                &entities,
+                &tickable,
+                &world.island_schedule,
+            )
             .ok_or("fixture should have parallel islands")?;
         Ok(plan
             .islands
@@ -1702,7 +1731,7 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
     assert!(!protector.prepare_mob_tick());
     assert!(world.level.is_chunk_retained(&home.chunk_position()));
 
-    let active = super::ActiveChunks::default();
+    let active = super::TickingChunks::default();
     let other_folder = tempfile::tempdir()?;
     let other = crate::entity::ai::test_support::world(&other_folder);
     assert!(other.tickable_entities(&entities, &active).is_empty());
@@ -1779,12 +1808,16 @@ async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::e
 
     let head = ring.offset(facing.to_offset());
     assert_eq!(world.get_block(&head), &Block::MOVING_PISTON);
+    let active = super::TickingChunks {
+        area: active,
+        deferred: None,
+    };
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, head.chunk_position()).await?;
     assert!(world.block_entities_to_tick(&active).is_empty());
     world.level.get_tick_data(
         &mut pumpkin_world::level::TickData::default(),
-        &active.iter().copied().collect(),
+        &active.area.iter().copied().collect(),
         0,
     );
     for _ in 0..3 {
@@ -1836,12 +1869,16 @@ async fn saved_moving_blocks_resume_in_the_block_ticking_ring()
         .map_err(|_| "active chunks")?
         .clone();
     assert!(!active.contains(&pos.chunk_position()));
+    let active = super::TickingChunks {
+        area: active,
+        deferred: None,
+    };
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, pos.chunk_position()).await?;
     assert!(world.block_entities_to_tick(&active).is_empty());
     world.level.get_tick_data(
         &mut pumpkin_world::level::TickData::default(),
-        &active.iter().copied().collect(),
+        &active.area.iter().copied().collect(),
         0,
     );
     let ticking = world.block_entities_to_tick(&active);
@@ -1892,6 +1929,7 @@ async fn moving_block_keeps_its_entity_when_the_chunk_unloads()
         })
     );
     world.sync_block_entities_to_chunk(&chunk, true);
+    assert!(world.moving_blocks.is_empty());
     assert!(is_saved(), "the saved moving block lost its entity");
 
     world.level.insert_loaded_chunk(chunk_pos, chunk.clone());
@@ -3604,6 +3642,81 @@ async fn unload_defers_if_another_spawn_moved_during_the_transfer()
     }
     reopened.level.shutdown().await;
     world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gateway_waits_for_the_boats_destination_before_moving_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::{
+            BlockBehaviour, OnEntityCollisionArgs, blocks::end_gateway::EndGatewayBlock,
+            entities::end_gateway::EndGatewayBlockEntity,
+        },
+        entity::{ai::test_support, r#type::from_type},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let entry = BlockPos::new(8, 64, 8);
+    let exit = BlockPos::new(4104, 64, 8);
+    let chunks = [entry.chunk_position(), exit.chunk_position()];
+    for chunk in chunks {
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    let gateway = Arc::new(EndGatewayBlockEntity::new(entry));
+    gateway.set_exit_position(exit, true);
+    world.add_block_entity(gateway);
+    let start = Vector3::new(8.5, 64., 8.5);
+    let boat = from_type(&EntityType::OAK_BOAT, start, &world, uuid::Uuid::new_v4());
+    assert!(world.add_entity_silent(boat.clone()));
+    world.level.maintain_regions_for(chunks).await?;
+    let source = world
+        .regions()
+        .region_at(chunks[0])
+        .ok_or("missing entrance")?;
+    let destination = world.regions().region_at(chunks[1]).ok_or("missing exit")?;
+    let held = world
+        .regions()
+        .owner(destination)?
+        .begin(destination)
+        .await?;
+    world
+        .regions()
+        .owner(source)?
+        .try_run(|_| {
+            EndGatewayBlock.on_entity_collision(OnEntityCollisionArgs {
+                server: &server,
+                world: &world,
+                block: &Block::END_GATEWAY,
+                state: Block::END_GATEWAY.default_state,
+                position: &entry,
+                entity: boat.as_ref(),
+            });
+            boat.get_entity().base_tick(boat.as_ref());
+            assert_eq!(boat.get_entity().pos.load(), start);
+        })?
+        .ok_or("entrance busy")?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while world.pending_portal_teleports.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let mut drain = std::pin::pin!(world.drain_pending_portal_teleports());
+    assert!(futures::poll!(&mut drain).is_pending());
+    assert_eq!(boat.get_entity().pos.load(), start);
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), drain).await??;
+    assert_eq!(boat.get_entity().pos.load(), exit.to_f64());
+    server.shutdown().await;
     Ok(())
 }
 

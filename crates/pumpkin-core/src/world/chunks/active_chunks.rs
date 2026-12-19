@@ -34,6 +34,10 @@ impl TickingChunks {
             .is_none_or(|skip| !skip.contains_chunk(pos))
     }
 
+    pub fn contains(&self, pos: ChunkPos) -> bool {
+        self.area.contains(&pos) && self.includes(pos)
+    }
+
     /// A chunk can finish loading between callbacks, weather and spawning.
     /// Each phase gets the latest positions in the original tick order.
     pub fn loaded(&self, level: &Level) -> Arc<[ChunkPos]> {
