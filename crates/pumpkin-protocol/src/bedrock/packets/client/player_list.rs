@@ -26,9 +26,10 @@ pub struct CPlayerList {
 ///
 /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-list-packet/
 pub enum Entry {
-    Remove {
-        uuid: Uuid,
-    },
+    /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-remove-entry/
+    Remove { uuid: Uuid },
+
+    /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-add-entry/
     Add {
         uuid: Uuid,
         actor_unique_id: ActorUniqueID,
@@ -41,15 +42,8 @@ pub enum Entry {
         is_teacher: bool,
         is_host: bool,
         is_sub_client: bool,
-        player_color: Color, // ARGB
+        player_color: Color,
     },
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, PacketRead, PacketWrite)]
-#[repr(u8)]
-pub enum Type {
-    Remove,
-    Add,
 }
 
 impl PacketWrite for Entry {
@@ -129,4 +123,12 @@ impl Entry {
         }
         Some((action, uuid))
     }
+}
+
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-packet-type/
+#[derive(Copy, Clone, PartialEq, Eq, PacketRead, PacketWrite)]
+#[repr(u8)]
+pub enum Type {
+    Add,
+    Remove,
 }
