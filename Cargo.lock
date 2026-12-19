@@ -3176,6 +3176,7 @@ dependencies = [
  "pumpkin-macros",
  "pumpkin-nbt",
  "pumpkin-protocol",
+ "pumpkin-scheduler",
  "pumpkin-util",
  "pumpkin-world",
  "rand 0.10.5",

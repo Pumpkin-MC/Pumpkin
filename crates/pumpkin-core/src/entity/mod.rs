@@ -1868,8 +1868,8 @@ pub struct Entity {
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
-    /// The chunk coordinates of the entity's current position
-    pub chunk_pos: AtomicCell<Vector2<i32>>,
+    /// The chunk containing the entity's current position.
+    pub chunk_pos: EntityChunkPos,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2063,6 +2063,30 @@ pub(crate) trait EntityBehavior: Send + Sync {
     }
 }
 
+// Crossbeam needs eight-byte alignment to load both coordinates in one
+// atomic operation. A pair of i32 coordinates normally has four-byte alignment.
+#[derive(Clone, Copy)]
+#[repr(align(8))]
+struct AlignedChunkPos(Vector2<i32>);
+
+/// Keeps the entity's chunk coordinates together when it crosses a region boundary.
+pub struct EntityChunkPos(AtomicCell<AlignedChunkPos>);
+
+impl EntityChunkPos {
+    const fn new(pos: Vector2<i32>) -> Self {
+        Self(AtomicCell::new(AlignedChunkPos(pos)))
+    }
+
+    #[must_use]
+    pub fn load(&self) -> Vector2<i32> {
+        self.0.load().0
+    }
+
+    pub fn store(&self, pos: Vector2<i32>) {
+        self.0.store(AlignedChunkPos(pos));
+    }
+}
+
 /// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
 pub struct EntityVelocity {
     value: AtomicCell<Vector3<f64>>,
@@ -2113,13 +2137,17 @@ impl EntityBoundingBox {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
-                index.set_bounds(self.entity_id, &self.value, bounds);
-            }
+            self.store_in(&index, bounds);
         } else {
             self.value.store(bounds);
+        }
+    }
+
+    fn store_in(&self, index: &crate::world::EntityIndex, bounds: BoundingBox) {
+        if self.is_player {
+            index.set_player_bounds(self.entity_id, &self.value, bounds);
+        } else {
+            index.set_bounds(self.entity_id, &self.value, bounds);
         }
     }
 
@@ -2129,11 +2157,7 @@ impl EntityBoundingBox {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *owner = Arc::downgrade(index);
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, self.value.load());
-        } else {
-            index.set_bounds(self.entity_id, &self.value, self.value.load());
-        }
+        self.store_in(index, self.value.load());
     }
 }
 
@@ -2274,7 +2298,7 @@ impl Entity {
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: AtomicCell::new(Vector2::new(
+            chunk_pos: EntityChunkPos::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
             )),
@@ -2379,7 +2403,45 @@ impl Entity {
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
-        self.world.store(world);
+        let previous = self.world.swap(world);
+        let current = self.world.load();
+        if previous.uuid != current.uuid {
+            previous.detach_region_member(self.region_member());
+        }
+        self.update_region_membership(&current, None);
+    }
+
+    fn update_region_membership(&self, world: &World, new_bounds: Option<BoundingBox>) {
+        // Bounds stores take a read lock from the transfer check through
+        // publication. A move must see the complete update or precede it.
+        let index = self
+            .bounding_box
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if index.as_ptr() == Arc::as_ptr(&world.entity_index) {
+            world
+                .regions()
+                .move_member_with_bounds(self.region_member(), || {
+                    (
+                        self.chunk_pos.load(),
+                        Some(new_bounds.unwrap_or_else(|| self.bounding_box.load())),
+                    )
+                });
+            // A query at the destination must be able to find the source region
+            // as soon as the spatial index exposes the new bounds.
+            if let Some(bounds) = new_bounds {
+                self.bounding_box.store_in(&world.entity_index, bounds);
+            }
+        }
+    }
+
+    pub fn region_member(&self) -> pumpkin_world::region::RegionMember {
+        if self.entity_type == &EntityType::PLAYER {
+            pumpkin_world::region::RegionMember::Player(self.entity_id)
+        } else {
+            pumpkin_world::region::RegionMember::Entity(self.entity_id)
+        }
     }
 
     fn init_bedrock_flags(&self) {
@@ -2780,36 +2842,24 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.bounding_box
-                .store(self.current_bounding_box(new_position, &self.entity_dimension.load()));
-
-            let floor_x = new_position.x.floor() as i32;
-            let floor_y = new_position.y.floor() as i32;
-            let floor_z = new_position.z.floor() as i32;
-
-            let block_pos = self.block_pos.load();
-            let block_pos_vec = block_pos.0;
-            if floor_x != block_pos_vec.x
-                || floor_y != block_pos_vec.y
-                || floor_z != block_pos_vec.z
-            {
-                let new_block_pos = Vector3::new(floor_x, floor_y, floor_z);
-                let new_bp = BlockPos(new_block_pos);
-                self.block_pos.store(new_bp);
+            let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
+            let new_block_pos = BlockPos::floored_v(new_position);
+            if new_block_pos == old_block_pos {
+                self.bounding_box.store(bounds);
+            } else {
+                self.block_pos.store(new_block_pos);
 
                 let world = self.world.load();
-                let biome = world.level.get_biome(&new_bp);
+                let biome = world.level.get_biome(&new_block_pos);
                 self.current_biome.store(Arc::new(biome));
-                self.last_biome_update_pos.store(new_bp);
+                self.last_biome_update_pos.store(new_block_pos);
 
-                let chunk_pos = self.chunk_pos.load();
-                if get_section_cord(floor_x) != chunk_pos.x
-                    || get_section_cord(floor_z) != chunk_pos.y
-                {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                let chunk = new_block_pos.chunk_position();
+                if chunk == self.chunk_pos.load() {
+                    self.bounding_box.store(bounds);
+                } else {
+                    self.chunk_pos.store(chunk);
+                    self.update_region_membership(&world, Some(bounds));
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -5551,6 +5601,9 @@ impl Entity {
                 .map(Teleported::ToWorld);
         }
 
+        if cause == TeleportCause::Plugin && !world.permits_plugin_teleport(position) {
+            return None;
+        }
         self.apply_teleport_transform(position, yaw, pitch);
         // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
         // for a hanging entity is its block.
@@ -5716,17 +5769,9 @@ impl Entity {
 
         // Tear down `source_world` registration in the same order as `World::discard_entity`.
         source_world
-            .spawn_state
-            .load()
-            .remove_entity(source_world, old_arc.as_ref());
-        source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
+        source_world.unregister_entity(old_arc.as_ref());
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
@@ -7879,6 +7924,18 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_coordinates_fit_in_one_atomic_word() {
+        assert_eq!(size_of::<EntityChunkPos>(), size_of::<u64>());
+        #[cfg(target_has_atomic = "64")]
+        assert!(AtomicCell::<AlignedChunkPos>::is_lock_free());
+
+        let pos = EntityChunkPos::new(Vector2::new(i32::MIN, i32::MAX));
+        assert_eq!(pos.load(), Vector2::new(i32::MIN, i32::MAX));
+        pos.store(Vector2::new(-1, 0));
+        assert_eq!(pos.load(), Vector2::new(-1, 0));
+    }
 
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
