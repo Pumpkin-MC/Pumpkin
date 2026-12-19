@@ -381,6 +381,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
+        // Restoring saved state is no change for plugins to veto, like a baby's speed bonus.
+        let _loading = self.get_living_entity().map(LivingEntity::load_nbt);
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
         if let Some(cube) = self.get_mob().and_then(mob::Mob::as_cube_mob) {
@@ -4545,6 +4547,10 @@ impl Entity {
             self.send_bedrock_actor_data(&bedrock_meta);
         }
 
+        if let Some(living) = caller.get_living_entity() {
+            living.update_frozen_effect_movement_speed_penalty();
+        }
+
         // Vanilla parity: full-freeze damage is tick-phase based.
         if can_freeze
             && new_frozen_ticks >= Self::MAX_FROZEN_TICKS
@@ -4585,6 +4591,13 @@ impl Entity {
             VarInt(new_frozen_ticks),
         );
         self.send_bedrock_actor_data(&bedrock_meta);
+    }
+
+    /// Vanilla `getPercentFrozen`.
+    #[must_use]
+    pub fn percent_frozen(&self) -> f32 {
+        let ticks = self.get_frozen_ticks().min(Self::MAX_FROZEN_TICKS);
+        ticks as f32 / Self::MAX_FROZEN_TICKS as f32
     }
 
     /// Returns the number of ticks the entity has been frozen.

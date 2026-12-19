@@ -25,9 +25,9 @@ use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
-        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        EntityAttributeChangeEvent, EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent,
+        EntityPoseChangeEvent, EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent,
+        PigZombieAngerEvent, StriderTemperatureChangeEvent,
     },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
@@ -146,6 +146,8 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
+        // Mobs and freezing change attributes during their tick.
+        || plugins.has_handlers::<EntityAttributeChangeEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()
         || plugins.has_handlers::<GenericGameEvent>()
         || plugins.has_handlers::<PacketSentEvent>()
@@ -1188,6 +1190,7 @@ impl DisjointSets {
 mod tests {
     use super::*;
     use crate::Server;
+    use crate::plugin::api::events::entity::AttributeCause;
     use crate::{
         entity::{Entity, ai::test_support, r#type::from_type},
         plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
@@ -1831,10 +1834,11 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::ZOMBIE,
         ));
-        zombie
-            .get_mob_entity()
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0);
+        zombie.get_mob_entity().living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            1000.0,
+            AttributeCause::Unknown,
+        );
         let config = EntityIslandsConfig::default();
         let reports = (0..16)
             .map(|_| EntityReach::of(zombie.as_ref(), &config))

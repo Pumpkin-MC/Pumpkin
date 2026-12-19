@@ -1,7 +1,8 @@
 use super::{AccessorExt, run_blocking};
+use crate::LockIgnorePoison;
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
-use crate::{LockIgnorePoison, RwLockIgnorePoison};
 
+use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
@@ -75,12 +76,12 @@ pub const fn from_wit_modifier_op(
     op: WitModifierOperation,
 ) -> pumpkin_core::entity::attributes::ModifierOperation {
     match op {
-        WitModifierOperation::Add => pumpkin_core::entity::attributes::ModifierOperation::Add,
+        WitModifierOperation::Add => pumpkin_core::entity::attributes::ModifierOperation::AddValue,
         WitModifierOperation::MultiplyBase => {
-            pumpkin_core::entity::attributes::ModifierOperation::MultiplyBase
+            pumpkin_core::entity::attributes::ModifierOperation::AddMultipliedBase
         }
         WitModifierOperation::MultiplyTotal => {
-            pumpkin_core::entity::attributes::ModifierOperation::MultiplyTotal
+            pumpkin_core::entity::attributes::ModifierOperation::AddMultipliedTotal
         }
     }
 }
@@ -90,11 +91,11 @@ pub const fn to_wit_modifier_op(
     op: pumpkin_core::entity::attributes::ModifierOperation,
 ) -> WitModifierOperation {
     match op {
-        pumpkin_core::entity::attributes::ModifierOperation::Add => WitModifierOperation::Add,
-        pumpkin_core::entity::attributes::ModifierOperation::MultiplyBase => {
+        pumpkin_core::entity::attributes::ModifierOperation::AddValue => WitModifierOperation::Add,
+        pumpkin_core::entity::attributes::ModifierOperation::AddMultipliedBase => {
             WitModifierOperation::MultiplyBase
         }
-        pumpkin_core::entity::attributes::ModifierOperation::MultiplyTotal => {
+        pumpkin_core::entity::attributes::ModifierOperation::AddMultipliedTotal => {
             WitModifierOperation::MultiplyTotal
         }
     }
@@ -181,7 +182,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.set_max_health(max_health);
+            living.set_max_health(max_health, AttributeCause::Plugin);
         }
         Ok(())
     }
@@ -292,11 +293,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            living.set_attribute_base(attribute, value);
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+            living.set_attribute_base(attribute, value, AttributeCause::Plugin);
         }
         Ok(())
     }
@@ -310,16 +307,20 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            let internal_mod = pumpkin_core::entity::attributes::Modifier {
-                id: modifier.id,
+            let modifier = pumpkin_core::entity::attributes::Modifier {
+                id: modifier.id.into(),
                 amount: modifier.amount,
                 operation: from_wit_modifier_op(modifier.operation),
             };
-            living.update_attribute(attribute, |inst| inst.add_or_replace_modifier(internal_mod));
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+            // Like before, an attribute the type lacks is created for it.
+            if !living.has_attribute(attribute) {
+                living.set_attribute_base(
+                    attribute,
+                    living.default_attribute_base(attribute),
+                    AttributeCause::Plugin,
+                );
+            }
+            living.add_attribute_modifier(attribute, modifier, AttributeCause::Plugin);
         }
         Ok(())
     }
@@ -333,11 +334,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            living.update_attribute(attribute, |inst| inst.remove_modifier(&id));
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+            living.remove_attribute_modifier(attribute, &id, AttributeCause::Plugin);
         }
         Ok(())
     }
@@ -350,13 +347,16 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            let map = living.attributes.read_ignore_poison();
+            let map = living
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(inst) = map.get(&attribute.id) {
                 return Ok(inst
                     .modifiers
                     .iter()
                     .map(|m| WitAttributeModifier {
-                        id: m.id.clone(),
+                        id: m.id.to_string(),
                         amount: m.amount,
                         operation: to_wit_modifier_op(m.operation),
                     })
@@ -374,14 +374,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            {
-                let mut map = living.attributes.write_ignore_poison();
-                map.remove(&attribute.id);
-            };
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+            living.reset_attribute(attribute, AttributeCause::Plugin);
         }
         Ok(())
     }
@@ -389,7 +382,10 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            // Attributes only: active effects keep theirs and end through `clear-effects`.
+            for attribute in pumpkin_data::attributes::Attributes::ALL {
+                living.reset_attribute(attribute, AttributeCause::Plugin);
+            }
         }
         Ok(())
     }
