@@ -225,7 +225,6 @@ const WORLD_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
 const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
-
 const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
     match dimension.minecraft_name.as_bytes() {
         b"minecraft:the_nether" => 1,
@@ -2542,22 +2541,18 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
-        let start = std::time::Instant::now();
-
         self.flush_block_updates();
         self.flush_synced_block_events();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
-        let t_packets = std::time::Instant::now();
         self.players.load().par_iter().for_each(|player| {
             player.process_inbound_packets();
         });
         for player in self.players_in_credits.load().iter() {
             player.process_inbound_packets();
         }
-        let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
         {
@@ -2590,16 +2585,12 @@ impl World {
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
-        let t_chunks = std::time::Instant::now();
         self.handling_tick.store(true, Ordering::Relaxed);
         self.tick_chunks();
         self.handling_tick.store(false, Ordering::Relaxed);
-        let chunk_elapsed = t_chunks.elapsed();
 
         let players = self.players.load();
-        let player_count = players.len();
 
-        let t_players = std::time::Instant::now();
         players.par_iter().for_each(|player| {
             player.tick(server);
         });
@@ -2615,19 +2606,16 @@ impl World {
         for player in players.iter() {
             touch_entities(self, player);
         }
-        let player_elapsed = t_players.elapsed();
 
         self.drain_pending_portal_teleports();
 
         let entities_to_tick = self.entities.load();
-        let entity_count = entities_to_tick.len();
         let active_chunks = self
             .active_chunks
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let t_entities = std::time::Instant::now();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
 
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
@@ -2764,7 +2752,6 @@ impl World {
             order::set_entity_order(None);
         }
         self.order_tick_spawns();
-        let entity_elapsed = t_entities.elapsed();
 
         // Like vanilla `sendChanges`: before the next tick's packets
         for player in players.iter() {
@@ -2786,9 +2773,6 @@ impl World {
                 }
             }
         }
-        let block_entity_count = block_entities.len();
-
-        let t_be = std::time::Instant::now();
         if self.moving_blocks.is_empty() {
             block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
@@ -2822,7 +2806,6 @@ impl World {
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
-        let block_entity_elapsed = t_be.elapsed();
 
         self.level
             .chunk_loading
@@ -2832,22 +2815,6 @@ impl World {
 
         if let Some(ref fight_mutex) = self.dragon_fight {
             dragon_fight::DragonFight::tick(fight_mutex, self);
-        }
-
-        let total_elapsed = start.elapsed();
-        if total_elapsed.as_millis() > 50 {
-            debug!(
-                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
-                total_elapsed.as_millis(),
-                packet_elapsed,
-                chunk_elapsed,
-                player_count,
-                player_elapsed,
-                entity_count,
-                entity_elapsed,
-                block_entity_count,
-                block_entity_elapsed,
-            );
         }
     }
 
@@ -3247,7 +3214,6 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
         const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_chunks = self
@@ -3360,7 +3326,7 @@ impl World {
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
         if !spawn_list.is_empty() {
-            let mut spawning_chunks = Vec::new();
+            let mut spawning_chunks = Vec::with_capacity(active_chunks.len());
             for pos in active_chunks.iter() {
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
                     spawning_chunks.push((*pos, chunk));
@@ -3382,18 +3348,12 @@ impl World {
             self.wandering_trader_spawner.tick(self);
         }
 
-        // Batch these cheap lookups and atomic increments to avoid waking Rayon
-        // workers for tiny tasks every tick, while retaining parallelism for large sets.
         let loaded_chunks = self.level.loaded_chunks.clone();
-        let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-        active_chunks_vec
-            .par_iter()
-            .with_min_len(INHABITED_TIME_BATCH_SIZE)
-            .for_each(|pos| {
-                if let Some(chunk) = loaded_chunks.get(pos) {
-                    chunk.inhabited_time.fetch_add(1, Relaxed);
-                }
-            });
+        for pos in active_chunks.iter() {
+            if let Some(chunk) = loaded_chunks.get(pos) {
+                chunk.inhabited_time.fetch_add(1, Relaxed);
+            }
+        }
     }
 
     pub fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
@@ -3590,20 +3550,28 @@ impl World {
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
     ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
+        self.get_block_collisions_inner(bounding_box, entity)
+    }
+
+    fn get_block_collisions_inner(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+    ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
         let mut collisions = Vec::new();
 
         let mut positions = Vec::new();
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
-        let pos_iter = BlockPos::iterate(min, max);
+        let states = self.get_block_states_in_box(min, max);
         let ignored = entity.ignored_block_collisions();
 
-        for pos in pos_iter {
+        for (pos, &state_id) in BlockPos::iterate(min, max).zip(&states) {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
-            let state = self.get_block_state(&pos);
+            let state = BlockState::from_id(state_id);
 
             if state.is_air() {
                 continue;
@@ -3731,9 +3699,10 @@ impl World {
     pub fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
         let min = bounding_box.min_block_pos();
         let max = bounding_box.max_block_pos();
+        let states = self.get_block_states_in_box(min, max);
 
-        for pos in BlockPos::iterate(min, max) {
-            let state = self.get_block_state(&pos);
+        for (pos, &state_id) in BlockPos::iterate(min, max).zip(&states) {
+            let state = BlockState::from_id(state_id);
             let collided = Self::check_collision(&bounding_box, pos, state, false, |_| ());
 
             if collided {
@@ -3750,11 +3719,14 @@ impl World {
             .min_block_pos()
             .offset(Vector3::new(-1, -1, -1));
         let max = bounding_box.max_block_pos().offset(Vector3::new(1, 1, 1));
-        BlockPos::iterate(min, max).all(|position| {
-            self.get_block_state(&position)
-                .get_block_collision_shapes_at(&position)
-                .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
+        let states = self.get_block_states_in_box(min, max);
+        BlockPos::iterate(min, max)
+            .zip(&states)
+            .all(|(position, &state_id)| {
+                BlockState::from_id(state_id)
+                    .get_block_collision_shapes_at(&position)
+                    .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
+            })
     }
 
     /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.
@@ -3822,7 +3794,7 @@ impl World {
         }
 
         let area = bounding_box.expand_all(1.0E-7);
-        !self.get_all_at_box(&area).iter().any(|entity| {
+        !self.any_entity_at_box(&area, |entity| {
             let other = entity.get_entity();
             !entity.is_spectator()
                 && source.is_none_or(|source| other.entity_id != source.get_entity().entity_id)
@@ -3874,13 +3846,13 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty()
-            || !self
+        let inside_border = !spawn_list.is_empty()
+            && self
                 .worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_chunk(chunk_pos.x, chunk_pos.y)
-        {
+                .contains_chunk(chunk_pos.x, chunk_pos.y);
+        if !inside_border {
             return;
         }
         spawn_for_chunk(
@@ -6087,6 +6059,73 @@ impl World {
             )
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
+    }
+
+    /// Visits entities and players at `aabb` without cloning their handles.
+    pub fn for_each_entity_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut visitor: impl FnMut(&dyn EntityBase),
+    ) {
+        let entities = self.entities.load_full();
+        self.entity_index
+            .for_each_in_box(&entities, *aabb, |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                visitor(entity.as_ref());
+            });
+        let players = self.players.load_full();
+        self.entity_index
+            .for_each_player_in_box(&players, *aabb, |player| {
+                entity_islands::check_reached(player.entity_id());
+                visitor(player.as_ref());
+            });
+    }
+
+    /// Entities and players in `aabb` that pass `predicate`, cloning only accepted handles.
+    pub fn get_filtered_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut predicate: impl FnMut(&dyn EntityBase) -> bool,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        let mut result = Vec::new();
+        let entities = self.entities.load_full();
+        self.entity_index
+            .for_each_in_box(&entities, *aabb, |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                if predicate(entity.as_ref()) {
+                    result.push(entity.clone());
+                }
+            });
+        let players = self.players.load_full();
+        self.entity_index
+            .for_each_player_in_box(&players, *aabb, |player| {
+                entity_islands::check_reached(player.entity_id());
+                if predicate(player.as_ref()) {
+                    result.push(player.clone() as Arc<dyn EntityBase>);
+                }
+            });
+        result
+    }
+
+    /// Stops at the first entity or player in `aabb` for which `predicate` returns `true`.
+    pub fn any_entity_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut predicate: impl FnMut(&dyn EntityBase) -> bool,
+    ) -> bool {
+        let entities = self.entities.load_full();
+        if self.entity_index.any_in_box(&entities, *aabb, |entity| {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+            predicate(entity)
+        }) {
+            return true;
+        }
+        let players = self.players.load_full();
+        self.entity_index
+            .any_player_in_box(&players, *aabb, |player| {
+                entity_islands::check_reached(player.get_entity().entity_id);
+                predicate(player)
+            })
     }
 
     // Gets all non Player entities at a Box
@@ -8689,6 +8728,73 @@ impl World {
     pub fn get_block_state_id(&self, position: &BlockPos) -> BlockStateId {
         self.get_block_state_id_if_loaded(position)
             .unwrap_or(Block::AIR.default_state.id)
+    }
+
+    /// Batch-fetches block state IDs for every position yielded by
+    /// `BlockPos::iterate(min, max)`, holding each chunk's section lock once.
+    /// Missing chunks and out-of-world positions map to air.
+    #[must_use]
+    pub fn get_block_states_in_box(&self, min: BlockPos, max: BlockPos) -> Vec<BlockStateId> {
+        const SECTION_SIZE: usize = 16;
+        let count = (max.0.x - min.0.x + 1) as usize
+            * (max.0.y - min.0.y + 1) as usize
+            * (max.0.z - min.0.z + 1) as usize;
+        let air = Block::AIR.default_state.id;
+        let mut states = Vec::with_capacity(count.min(4096));
+        let mut positions = BlockPos::iterate(min, max).peekable();
+        while let Some(&first) = positions.peek() {
+            if !self.is_in_build_limit(first) {
+                positions.next();
+                states.push(air);
+                continue;
+            }
+            let (chunk_coordinate, _) = first.chunk_and_chunk_relative_position();
+            if let Some(chunk) = self.level.read_chunk_sync(&chunk_coordinate, Arc::clone) {
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let min_y = chunk.section.min_y;
+                while let Some(&pos) = positions.peek() {
+                    if !self.is_in_build_limit(pos) {
+                        break;
+                    }
+                    let (pos_chunk, relative) = pos.chunk_and_chunk_relative_position();
+                    if pos_chunk != chunk_coordinate {
+                        break;
+                    }
+                    let y = relative.y - min_y;
+                    let id = if y < 0 {
+                        None
+                    } else {
+                        let relative_y = y as usize;
+                        sections.get(relative_y / SECTION_SIZE).map(|section| {
+                            section.get(
+                                relative.x as usize,
+                                relative_y % SECTION_SIZE,
+                                relative.z as usize,
+                            )
+                        })
+                    };
+                    states.push(id.unwrap_or(air));
+                    positions.next();
+                }
+            } else {
+                while let Some(&pos) = positions.peek() {
+                    if !self.is_in_build_limit(pos) {
+                        break;
+                    }
+                    let (pos_chunk, _) = pos.chunk_and_chunk_relative_position();
+                    if pos_chunk != chunk_coordinate {
+                        break;
+                    }
+                    states.push(air);
+                    positions.next();
+                }
+            }
+        }
+        states
     }
 
     /// Gets the `BlockState` from the block registry. Returns Air if the block state was not found.

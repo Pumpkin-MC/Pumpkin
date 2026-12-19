@@ -4,7 +4,6 @@ use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spaw
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use arc_swap::ArcSwap;
-use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::chunk::Biome;
@@ -27,9 +26,10 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::IndexedRandom;
 use rand::{RngExt, rng};
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 const MAGIC_NUMBER: i32 = 17 * 17;
@@ -85,24 +85,28 @@ struct ActiveSpawnPlayer {
 }
 
 pub struct LocalMobCapCalculator {
-    player_mob_counts: DashMap<i32, MobCounts>,
-    players_near_chunk: DashMap<Vector2<i32>, Arc<[i32]>>,
+    player_mob_counts: RwLock<HashMap<i32, MobCounts>>,
+    players_near_chunk: RwLock<HashMap<Vector2<i32>, Arc<[i32]>>>,
     active_players: Option<Arc<[ActiveSpawnPlayer]>>,
 }
 
 impl Clone for LocalMobCapCalculator {
     fn clone(&self) -> Self {
-        let player_mob_counts = DashMap::new();
-        for r in &self.player_mob_counts {
-            player_mob_counts.insert(*r.key(), r.value().clone());
-        }
-        let players_near_chunk = DashMap::new();
-        for r in &self.players_near_chunk {
-            players_near_chunk.insert(*r.key(), r.value().clone());
-        }
+        let player_mob_counts = self
+            .player_mob_counts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        let players_near_chunk = self
+            .players_near_chunk
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         Self {
-            player_mob_counts,
-            players_near_chunk,
+            player_mob_counts: RwLock::new(player_mob_counts),
+            players_near_chunk: RwLock::new(players_near_chunk),
             active_players: self.active_players.clone(),
         }
     }
@@ -111,8 +115,8 @@ impl Clone for LocalMobCapCalculator {
 impl Default for LocalMobCapCalculator {
     fn default() -> Self {
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
+            player_mob_counts: RwLock::new(HashMap::new()),
+            players_near_chunk: RwLock::new(HashMap::new()),
             active_players: None,
         }
     }
@@ -142,8 +146,8 @@ impl LocalMobCapCalculator {
             });
         }
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
+            player_mob_counts: RwLock::new(HashMap::new()),
+            players_near_chunk: RwLock::new(HashMap::new()),
             active_players: Some(active.into()),
         }
     }
@@ -188,8 +192,13 @@ impl LocalMobCapCalculator {
     }
 
     fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> Arc<[i32]> {
-        if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
-            return players.value().clone();
+        if let Some(players) = self
+            .players_near_chunk
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&chunk_pos)
+        {
+            return players.clone();
         }
 
         let mut players = Vec::new();
@@ -213,17 +222,24 @@ impl LocalMobCapCalculator {
             }
         }
         let players: Arc<[i32]> = players.into();
-        self.players_near_chunk.insert(chunk_pos, players.clone());
+        self.players_near_chunk
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk_pos, players.clone());
         players
     }
 
     pub fn add_mob(&self, chunk_pos: Vector2<i32>, world: &World, category: &'static MobCategory) {
         let players = self.get_players_near(world, chunk_pos);
+        if players.is_empty() {
+            return;
+        }
+        let mut counts = self
+            .player_mob_counts
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for &player in players.iter() {
-            self.player_mob_counts
-                .entry(player)
-                .or_default()
-                .add(category);
+            counts.entry(player).or_default().add(category);
         }
     }
 
@@ -234,8 +250,15 @@ impl LocalMobCapCalculator {
         category: &'static MobCategory,
     ) {
         let players = self.get_players_near(world, chunk_pos);
+        if players.is_empty() {
+            return;
+        }
+        let counts = self
+            .player_mob_counts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for &player in players.iter() {
-            if let Some(count) = self.player_mob_counts.get(&player) {
+            if let Some(count) = counts.get(&player) {
                 count.remove(category);
             }
         }
@@ -248,8 +271,16 @@ impl LocalMobCapCalculator {
         chunk_pos: Vector2<i32>,
     ) -> bool {
         let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            if let Some(count) = self.player_mob_counts.get(&player) {
+        self.can_spawn_with_players(category, &players)
+    }
+
+    fn can_spawn_with_players(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        let counts = self
+            .player_mob_counts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &player in players {
+            if let Some(count) = counts.get(&player) {
                 if count.can_spawn(category) {
                     return true;
                 }
@@ -548,8 +579,14 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    let near_players = spawn_state
+        .local_mob_cap_calculator
+        .get_players_near(world, chunk_pos);
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
+        let can_spawn = spawn_state
+            .local_mob_cap_calculator
+            .can_spawn_with_players(category, &near_players);
+        if can_spawn {
             let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
             if random_pos.0.y > world.min_y {
                 spawn_category_for_position(
@@ -846,6 +883,7 @@ pub fn spawn_category_for_position(
         let mut group_size = 0;
         let mut group_data = None;
         let mut ll = 0;
+        let mut fresh_spawner = false;
 
         while ll < max {
             x += rng.random_range(0..6) - rng.random_range(0..6);
@@ -884,10 +922,13 @@ pub fn spawn_category_for_position(
                     max = spawner.min_count
                         + rng.random_range(0..=(spawner.max_count - spawner.min_count).max(0));
                     current_spawner = Some((spawner, entity_type));
+                    fresh_spawner = true;
                     (spawner, entity_type)
                 };
 
-                if is_valid_spawn_position_for_type(
+                let spawner_validated = fresh_spawner;
+                fresh_spawner = false;
+                if is_valid_spawn_position_for_type_impl(
                     world,
                     &check_pos,
                     category,
@@ -895,6 +936,7 @@ pub fn spawn_category_for_position(
                     spawner,
                     player_distance_sq,
                     is_thundering,
+                    spawner_validated,
                 ) && spawn_state.can_spawn(entity_type, &check_pos, world)
                 {
                     let spawn_pos_f64 = Vector3::new(xx, f64::from(y_start), zz);
@@ -1113,6 +1155,29 @@ pub fn is_valid_spawn_position_for_type(
     distance: f64,
     is_thundering: bool,
 ) -> bool {
+    is_valid_spawn_position_for_type_impl(
+        world,
+        block_pos,
+        category,
+        entity_type,
+        spawner,
+        distance,
+        is_thundering,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_valid_spawn_position_for_type_impl(
+    world: &Arc<World>,
+    block_pos: &BlockPos,
+    category: &'static MobCategory,
+    entity_type: &'static EntityType,
+    spawner: &Spawner,
+    distance: f64,
+    is_thundering: bool,
+    spawner_validated: bool,
+) -> bool {
     if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
         return false;
     }
@@ -1123,7 +1188,9 @@ pub fn is_valid_spawn_position_for_type(
     {
         return false;
     }
-    if !entity_type.summonable || !can_spawn_mob_at(world, category, spawner, block_pos) {
+    if !entity_type.summonable
+        || (!spawner_validated && !can_spawn_mob_at(world, category, spawner, block_pos))
+    {
         return false;
     }
     if !is_spawn_position_ok(world, block_pos, entity_type) {
@@ -1166,16 +1233,19 @@ pub fn is_spawn_position_ok(
             if !within_bounds {
                 return false;
             }
-            let above_state = world.get_block_state(&block_pos.up());
-            world.get_fluid(block_pos).has_tag(&MINECRAFT_WATER) && !above_state.is_solid_block()
+            let states = world.get_block_states_in_box(*block_pos, block_pos.up());
+            let cur = BlockState::from_id(states[0]);
+            let above_state = BlockState::from_id(states[1]);
+            Fluid::of_block_state(cur.id).has_tag(&MINECRAFT_WATER) && !above_state.is_solid_block()
         }
         SpawnLocation::OnGround => {
             if !within_bounds {
                 return false;
             }
-            let down = world.get_block_state(&block_pos.down());
-            let up = world.get_block_state(&block_pos.up());
-            let cur = world.get_block_state(block_pos);
+            let states = world.get_block_states_in_box(block_pos.down(), block_pos.up());
+            let down = BlockState::from_id(states[0]);
+            let cur = BlockState::from_id(states[1]);
+            let up = BlockState::from_id(states[2]);
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
             if is_valid_spawn_below {

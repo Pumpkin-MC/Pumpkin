@@ -22,6 +22,32 @@ fn bedrock_palette_bits(palette_len: usize) -> u8 {
 /// 3d array indexed by y,z,x
 type AbstractCube<T, const DIM: usize> = [[[T; DIM]; DIM]; DIM];
 
+/// Packs mapped values across 64-bit boundaries without spanning two longs, reusing `output`.
+fn pack_values_into<T: Copy>(
+    output: &mut Vec<i64>,
+    bits_per_entry: u8,
+    values: &[T],
+    mut to_value: impl FnMut(T) -> u64,
+) {
+    output.clear();
+    if bits_per_entry == 0 || values.is_empty() {
+        return;
+    }
+
+    let bits = u32::from(bits_per_entry);
+    let values_per_i64 = (64 / bits) as usize;
+    output.reserve(values.len().div_ceil(values_per_i64));
+    for chunk in values.chunks(values_per_i64) {
+        let mut word = 0u64;
+        let mut shift = 0u32;
+        for &value in chunk {
+            word |= to_value(value) << shift;
+            shift += bits;
+        }
+        output.push(word as i64);
+    }
+}
+
 #[inline]
 #[must_use]
 pub fn has_random_ticking_fluid(id: BlockStateId) -> bool {
@@ -64,6 +90,53 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
         match &self.storage {
             PaletteStorage::Dense(cube) => cube[y][z][x],
             PaletteStorage::Indexed(indices) => self.palette[indices[y][z][x] as usize],
+        }
+    }
+
+    fn pack_indirect_into(&self, bits_per_entry: u8, output: &mut Vec<i64>) {
+        match &self.storage {
+            PaletteStorage::Dense(cube) => {
+                let lookup: FxHashMap<V, u64> = self
+                    .palette
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &value)| (value, index as u64))
+                    .collect();
+                pack_values_into(
+                    output,
+                    bits_per_entry,
+                    cube.as_flattened().as_flattened(),
+                    |value| lookup[&value],
+                );
+            }
+            PaletteStorage::Indexed(indices) => pack_values_into(
+                output,
+                bits_per_entry,
+                indices.as_flattened().as_flattened(),
+                |index| u64::from(index),
+            ),
+        }
+    }
+
+    fn pack_direct_into(
+        &self,
+        bits_per_entry: u8,
+        output: &mut Vec<i64>,
+        to_value: impl Fn(V) -> u64,
+    ) {
+        match &self.storage {
+            PaletteStorage::Dense(cube) => pack_values_into(
+                output,
+                bits_per_entry,
+                cube.as_flattened().as_flattened(),
+                |value| to_value(value),
+            ),
+            PaletteStorage::Indexed(indices) => pack_values_into(
+                output,
+                bits_per_entry,
+                indices.as_flattened().as_flattened(),
+                |index| to_value(self.palette[index as usize]),
+            ),
         }
     }
 
@@ -366,44 +439,12 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                 debug_assert!(bits_per_entry >= encompassing_bits(data.counts.len()));
                 debug_assert!(bits_per_entry <= 15);
 
-                // Don't use HashMap's here, because its slow
-                let blocks_per_i64 = 64 / bits_per_entry;
-
-                let packed_indices: Box<[i64]> = match &data.storage {
-                    PaletteStorage::Dense(cube) => cube
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key)| {
-                                let key_index =
-                                    data.palette.iter().position(|&x| x == *key).unwrap_or(0);
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
-                    PaletteStorage::Indexed(indices) => indices
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key_index)| {
-                                let key_index = *key_index as usize;
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
-                };
-
-                (data.palette.clone().into_boxed_slice(), packed_indices)
+                let mut packed = Vec::new();
+                data.pack_indirect_into(bits_per_entry, &mut packed);
+                (
+                    data.palette.clone().into_boxed_slice(),
+                    packed.into_boxed_slice(),
+                )
             }
         }
     }
@@ -624,54 +665,65 @@ impl<V: Default + Hash + Eq + Copy, const DIM: usize> Default for PalettedContai
 }
 
 impl BiomePalette {
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+    pub fn convert_network_into<'a>(
+        &'a self,
+        packed: &'a mut Vec<i64>,
+    ) -> NetworkSerializationRef<'a, u8> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(*registry_id),
-                packed_data: Box::new([]),
-            },
+            Self::Homogeneous(registry_id) => {
+                packed.clear();
+                NetworkSerializationRef {
+                    bits_per_entry: 0,
+                    palette: NetworkPaletteRef::Single(*registry_id),
+                    packed_data: packed.as_slice(),
+                }
+            }
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.counts.len());
                 if raw_bits_per_entry > BIOME_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = crate::biome::custom::direct_bits();
-                    let values_per_i64 = 64 / bits_per_entry;
-                    let mut packed_data =
-                        Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
-                    let mut current_idx = 0;
-                    while current_idx < Self::VOLUME {
-                        let mut acc = 0u64;
-                        for i in 0..values_per_i64 as usize {
-                            if current_idx + i < Self::VOLUME {
-                                let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
-                                let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
-                                let x = (current_idx + i) % Self::SIZE;
-                                let value = data.get(x, y, z);
-                                debug_assert!((1u16 << bits_per_entry) > u16::from(value));
-                                acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
-                            }
-                        }
-                        packed_data.push(acc as i64);
-                        current_idx += values_per_i64 as usize;
-                    }
+                    data.pack_direct_into(bits_per_entry, packed, |value| {
+                        debug_assert!((1u16 << bits_per_entry) > u16::from(value));
+                        u64::from(value)
+                    });
 
-                    NetworkSerialization {
+                    NetworkSerializationRef {
                         bits_per_entry,
-                        palette: NetworkPalette::Direct,
-                        packed_data: packed_data.into_boxed_slice(),
+                        palette: NetworkPaletteRef::Direct,
+                        packed_data: packed.as_slice(),
                     }
                 } else {
                     let bits_per_entry = raw_bits_per_entry.max(BIOME_NETWORK_MIN_MAP_BITS);
-                    let (palette, packed) = self.to_palette_and_packed_data(bits_per_entry);
+                    data.pack_indirect_into(bits_per_entry, packed);
 
-                    NetworkSerialization {
+                    NetworkSerializationRef {
                         bits_per_entry,
-                        palette: NetworkPalette::Indirect(palette),
-                        packed_data: packed,
+                        palette: NetworkPaletteRef::Indirect(&data.palette),
+                        packed_data: packed.as_slice(),
                     }
                 }
             }
+        }
+    }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        let mut packed = Vec::new();
+        let (bits_per_entry, palette) = {
+            let network = self.convert_network_into(&mut packed);
+            let palette = match network.palette {
+                NetworkPaletteRef::Single(value) => NetworkPalette::Single(value),
+                NetworkPaletteRef::Indirect(values) => {
+                    NetworkPalette::Indirect(values.to_vec().into_boxed_slice())
+                }
+                NetworkPaletteRef::Direct => NetworkPalette::Direct,
+            };
+            (network.bits_per_entry, palette)
+        };
+        NetworkSerialization {
+            bits_per_entry,
+            palette,
+            packed_data: packed.into_boxed_slice(),
         }
     }
 
@@ -834,56 +886,66 @@ impl BlockPalette {
         }
     }
 
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u16> {
+    pub fn convert_network_into<'a>(
+        &'a self,
+        packed: &'a mut Vec<i64>,
+    ) -> NetworkSerializationRef<'a, BlockStateId> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(registry_id.as_u16()),
-                packed_data: Box::new([]),
-            },
+            Self::Homogeneous(registry_id) => {
+                packed.clear();
+                NetworkSerializationRef {
+                    bits_per_entry: 0,
+                    palette: NetworkPaletteRef::Single(*registry_id),
+                    packed_data: packed.as_slice(),
+                }
+            }
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.counts.len());
                 if raw_bits_per_entry > BLOCK_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = BLOCK_NETWORK_MAX_BITS;
-                    let values_per_i64 = 64 / bits_per_entry;
-                    let mut packed_data =
-                        Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
-                    let mut current_idx = 0;
-                    while current_idx < Self::VOLUME {
-                        let mut acc = 0u64;
-                        for i in 0..values_per_i64 as usize {
-                            if current_idx + i < Self::VOLUME {
-                                let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
-                                let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
-                                let x = (current_idx + i) % Self::SIZE;
-                                let value = data.get(x, y, z).as_u16();
-                                debug_assert!((1u32 << bits_per_entry) > u32::from(value));
-                                acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
-                            }
-                        }
-                        packed_data.push(acc as i64);
-                        current_idx += values_per_i64 as usize;
-                    }
+                    data.pack_direct_into(bits_per_entry, packed, |state| {
+                        let value = state.as_u16();
+                        debug_assert!((1u32 << bits_per_entry) > u32::from(value));
+                        u64::from(value)
+                    });
 
-                    NetworkSerialization {
+                    NetworkSerializationRef {
                         bits_per_entry,
-                        palette: NetworkPalette::Direct,
-                        packed_data: packed_data.into_boxed_slice(),
+                        palette: NetworkPaletteRef::Direct,
+                        packed_data: packed.as_slice(),
                     }
                 } else {
                     let bits_per_entry = raw_bits_per_entry.max(BLOCK_NETWORK_MIN_MAP_BITS);
-                    let (palette, packed) = self.to_palette_and_packed_data(bits_per_entry);
+                    data.pack_indirect_into(bits_per_entry, packed);
 
-                    NetworkSerialization {
+                    NetworkSerializationRef {
                         bits_per_entry,
-                        palette: NetworkPalette::Indirect(
-                            palette.iter().map(|v| v.as_u16()).collect(),
-                        ),
-                        packed_data: packed,
+                        palette: NetworkPaletteRef::Indirect(&data.palette),
+                        packed_data: packed.as_slice(),
                     }
                 }
             }
+        }
+    }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u16> {
+        let mut packed = Vec::new();
+        let (bits_per_entry, palette) = {
+            let network = self.convert_network_into(&mut packed);
+            let palette = match network.palette {
+                NetworkPaletteRef::Single(value) => NetworkPalette::Single(value.as_u16()),
+                NetworkPaletteRef::Indirect(values) => {
+                    NetworkPalette::Indirect(values.iter().map(|value| value.as_u16()).collect())
+                }
+                NetworkPaletteRef::Direct => NetworkPalette::Direct,
+            };
+            (network.bits_per_entry, palette)
+        };
+        NetworkSerialization {
+            bits_per_entry,
+            palette,
+            packed_data: packed.into_boxed_slice(),
         }
     }
 
@@ -1602,6 +1664,20 @@ pub enum NetworkPalette<V> {
     Direct,
 }
 
+/// Borrowed network palette used by the packet encoder to avoid per-section allocations.
+pub enum NetworkPaletteRef<'a, V> {
+    Single(V),
+    Indirect(&'a [V]),
+    Direct,
+}
+
+/// Network serialization borrowing both the palette and a reusable packed-data buffer.
+pub struct NetworkSerializationRef<'a, V> {
+    pub bits_per_entry: u8,
+    pub palette: NetworkPaletteRef<'a, V>,
+    pub packed_data: &'a [i64],
+}
+
 pub struct NetworkSerialization<V> {
     pub bits_per_entry: u8,
     pub palette: NetworkPalette<V>,
@@ -1634,23 +1710,49 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+    pub fn convert_network_into<'a>(
+        &'a self,
+        packed: &'a mut Vec<i64>,
+    ) -> NetworkSerializationRef<'a, u8> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(*registry_id),
-                packed_data: Box::new([]),
-            },
-            Self::Heterogeneous(data) => {
-                let bits_per_entry = encompassing_bits(data.counts.len());
-                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
-                NetworkSerialization {
-                    bits_per_entry,
-                    palette: NetworkPalette::Indirect(palette),
-                    packed_data,
+            Self::Homogeneous(registry_id) => {
+                packed.clear();
+                NetworkSerializationRef {
+                    bits_per_entry: 0,
+                    palette: NetworkPaletteRef::Single(*registry_id),
+                    packed_data: packed.as_slice(),
                 }
             }
+            Self::Heterogeneous(data) => {
+                let bits_per_entry = encompassing_bits(data.counts.len());
+                data.pack_indirect_into(bits_per_entry, packed);
+                NetworkSerializationRef {
+                    bits_per_entry,
+                    palette: NetworkPaletteRef::Indirect(&data.palette),
+                    packed_data: packed.as_slice(),
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        let mut packed = Vec::new();
+        let (bits_per_entry, palette) = {
+            let network = self.convert_network_into(&mut packed);
+            let palette = match network.palette {
+                NetworkPaletteRef::Single(value) => NetworkPalette::Single(value),
+                NetworkPaletteRef::Indirect(values) => {
+                    NetworkPalette::Indirect(values.to_vec().into_boxed_slice())
+                }
+                NetworkPaletteRef::Direct => NetworkPalette::Direct,
+            };
+            (network.bits_per_entry, palette)
+        };
+        NetworkSerialization {
+            bits_per_entry,
+            palette,
+            packed_data: packed.into_boxed_slice(),
         }
     }
 }

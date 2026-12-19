@@ -96,6 +96,8 @@ impl PlanningBudget {
 const MIN_PARALLEL_ENTITIES: usize = 16;
 const SERIAL_PROBE_INTERVAL: u8 = 20;
 const PARALLEL_SHARE_DIVISOR: usize = 4;
+const COUNT_CHANGE_PROBE_DIVISOR: usize = 4;
+const MAX_PAIRWISE_WORK: usize = 65_536;
 
 #[derive(Default)]
 pub(super) struct Schedule {
@@ -105,10 +107,26 @@ pub(super) struct Schedule {
 
 impl Schedule {
     pub(super) const fn should_plan(&mut self, entity_count: usize) -> bool {
-        if self.entity_count != entity_count {
-            self.entity_count = entity_count;
+        let larger = if self.entity_count > entity_count {
+            self.entity_count
+        } else {
+            entity_count
+        };
+        let threshold = larger / COUNT_CHANGE_PROBE_DIVISOR;
+        let threshold = if threshold < MIN_PARALLEL_ENTITIES {
+            MIN_PARALLEL_ENTITIES
+        } else {
+            threshold
+        };
+        let change = if self.entity_count > entity_count {
+            self.entity_count - entity_count
+        } else {
+            entity_count - self.entity_count
+        };
+        if change >= threshold {
             self.ticks_until_probe = 0;
         }
+        self.entity_count = entity_count;
         if entity_count < MIN_PARALLEL_ENTITIES {
             return false;
         }
@@ -792,12 +810,16 @@ pub(crate) fn partition_with_passive_writes(
     let mut query = Query::new(sets.len());
     for (slot, (_, reach)) in nodes.iter().enumerate() {
         entity_grid.union_overlapping(&mut sets, &mut query, slot, &reach.entities, &mut budget)?;
+    }
+    for (slot, (_, reach)) in nodes.iter().enumerate() {
         budget.spend(players.len())?;
         for (offset, (_, body)) in players.iter().enumerate() {
             if overlaps(&reach.players, body) {
                 sets.union(slot, first_player + offset);
             }
         }
+    }
+    for (slot, (_, reach)) in nodes.iter().enumerate() {
         budget.spend(reach.links.len())?;
         for link in &reach.links {
             let other = *slots.entry(*link).or_insert_with(|| sets.push());
@@ -815,9 +837,21 @@ pub(crate) fn partition_with_passive_writes(
         for (slot, (_, reach)) in nodes.iter().enumerate() {
             block_grid.insert(slot, reach.block_reads, &mut budget)?;
         }
-        let mut query = Query::new(sets.len());
-        for (slot, writes) in writers {
-            block_grid.union_overlapping(&mut sets, &mut query, slot, &writes, &mut budget)?;
+        let pairwise_work = writers.len().saturating_mul(block_grid.boxes.len());
+        if pairwise_work <= MAX_PAIRWISE_WORK {
+            budget.spend(pairwise_work)?;
+            for (slot, writes) in &writers {
+                for (other, reads) in block_grid.boxes.iter().enumerate() {
+                    if overlaps(writes, reads) {
+                        sets.union(*slot, other);
+                    }
+                }
+            }
+        } else {
+            let mut query = Query::new(sets.len());
+            for (slot, writes) in &writers {
+                block_grid.union_overlapping(&mut sets, &mut query, *slot, writes, &mut budget)?;
+            }
         }
         // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
         let mut passive_grid = Grid::default();
@@ -1389,7 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn serial_schedule_retries_after_twenty_ticks_or_a_count_change() {
+    fn serial_schedule_retries_after_twenty_ticks_or_a_large_count_change() {
         let mut schedule = Schedule::default();
         assert!(!schedule.should_plan(1));
         assert!(schedule.should_plan(64));
@@ -1399,14 +1433,18 @@ mod tests {
         }
         assert!(schedule.should_plan(64));
         assert!(!schedule.record_plan(48));
-        assert!(!schedule.should_plan(64));
+        // Small count churn does not discard the serial probe backoff.
+        assert!(!schedule.should_plan(65));
+        for _ in 0..18 {
+            assert!(!schedule.should_plan(65));
+        }
         assert!(schedule.should_plan(65));
         assert!(!schedule.record_plan(49));
-        assert!(!schedule.should_plan(65));
-        assert!(schedule.should_plan(66));
-        assert!(schedule.record_plan(32));
-        assert!(schedule.should_plan(66));
-        assert!(schedule.should_plan(66));
+        // A large change probes immediately.
+        assert!(schedule.should_plan(97));
+        assert!(schedule.record_plan(48));
+        assert!(schedule.should_plan(97));
+        assert!(schedule.should_plan(97));
         assert!(!schedule.should_plan(1));
         assert!(!schedule.should_plan(1));
         assert!(schedule.should_plan(65));

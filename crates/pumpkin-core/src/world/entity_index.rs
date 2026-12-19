@@ -15,6 +15,89 @@ type PlayerRegistry = Vec<Arc<Player>>;
 type Cell = [i32; 3];
 
 const CELL_SIZE: f64 = 4.0;
+const SLOT_INLINE: usize = 64;
+
+struct SlotBuffer {
+    inline: [usize; SLOT_INLINE],
+    len: usize,
+    spill: Option<Vec<usize>>,
+}
+
+impl SlotBuffer {
+    fn new() -> Self {
+        Self {
+            inline: [0; SLOT_INLINE],
+            len: 0,
+            spill: None,
+        }
+    }
+
+    fn push(&mut self, slot: usize) {
+        if let Some(vec) = &mut self.spill {
+            vec.push(slot);
+        } else if self.len < SLOT_INLINE {
+            self.inline[self.len] = slot;
+            self.len += 1;
+        } else {
+            let mut vec = Vec::with_capacity(SLOT_INLINE * 2);
+            vec.extend_from_slice(&self.inline[..self.len]);
+            vec.push(slot);
+            self.spill = Some(vec);
+        }
+    }
+
+    fn retain(&mut self, mut predicate: impl FnMut(&usize) -> bool) {
+        if let Some(vec) = &mut self.spill {
+            vec.retain(predicate);
+            return;
+        }
+        let mut write = 0;
+        for read in 0..self.len {
+            let slot = self.inline[read];
+            if predicate(&slot) {
+                self.inline[write] = slot;
+                write += 1;
+            }
+        }
+        self.len = write;
+    }
+
+    fn sort_dedup(&mut self) {
+        if let Some(vec) = &mut self.spill {
+            vec.sort_unstable();
+            vec.dedup();
+            return;
+        }
+        self.inline[..self.len].sort_unstable();
+        let mut write = 0;
+        let mut last = None;
+        for read in 0..self.len {
+            let slot = self.inline[read];
+            if last != Some(slot) {
+                self.inline[write] = slot;
+                write += 1;
+                last = Some(slot);
+            }
+        }
+        self.len = write;
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        if let Some(vec) = &self.spill {
+            vec.as_slice()
+        } else {
+            &self.inline[..self.len]
+        }
+    }
+
+    fn into_vec(self) -> Vec<usize> {
+        if let Some(vec) = self.spill {
+            vec
+        } else {
+            self.inline[..self.len].to_vec()
+        }
+    }
+}
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
 
@@ -165,9 +248,9 @@ impl Index {
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
-    ) -> Vec<usize> {
+    ) -> SlotBuffer {
         let mut slots = self.candidates(area, matches);
-        slots.retain(|&slot| self.intersects(slot, area));
+        slots.retain(|slot| self.intersects(*slot, area));
         slots
     }
 
@@ -176,28 +259,44 @@ impl Index {
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
-    ) -> Vec<usize> {
+    ) -> SlotBuffer {
         let matches = |slot: &usize| matches(self.types[*slot]);
         let Some(range) = CellRange::of(area) else {
-            return (0..self.types.len()).filter(matches).collect();
+            let mut slots = SlotBuffer::new();
+            for slot in 0..self.types.len() {
+                if matches(&slot) {
+                    slots.push(slot);
+                }
+            }
+            return slots;
         };
-        let mut slots: Vec<usize> = self.oversized.iter().copied().filter(matches).collect();
+        let mut slots = SlotBuffer::new();
+        for &slot in self.oversized.iter().filter(|slot| matches(slot)) {
+            slots.push(slot);
+        }
         if range.count() <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    for &slot in members {
+                        if matches(&slot) {
+                            slots.push(slot);
+                        }
+                    }
                 }
             }
         } else {
             for (&cell, members) in &self.cells {
                 if range.contains(cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    for &slot in members {
+                        if matches(&slot) {
+                            slots.push(slot);
+                        }
+                    }
                 }
             }
         }
         // Keep the registry order, including entities spanning several cells.
-        slots.sort_unstable();
-        slots.dedup();
+        slots.sort_dedup();
         slots
     }
 }
@@ -280,26 +379,36 @@ impl PlayerIndex {
         area.intersects(&self.bounds[slot].load())
     }
 
-    fn candidates(&self, area: &BoundingBox) -> Vec<usize> {
+    fn candidates(&self, area: &BoundingBox) -> SlotBuffer {
         let Some(range) = CellRange::of(area) else {
-            return (0..self.bounds.len()).collect();
+            let mut slots = SlotBuffer::new();
+            for slot in 0..self.bounds.len() {
+                slots.push(slot);
+            }
+            return slots;
         };
-        let mut slots: Vec<usize> = self.oversized.clone();
+        let mut slots = SlotBuffer::new();
+        for &slot in &self.oversized {
+            slots.push(slot);
+        }
         if range.count() <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
-                    slots.extend(members.iter().copied());
+                    for &slot in members {
+                        slots.push(slot);
+                    }
                 }
             }
         } else {
             for (&cell, members) in &self.cells {
                 if range.contains(cell) {
-                    slots.extend(members.iter().copied());
+                    for &slot in members {
+                        slots.push(slot);
+                    }
                 }
             }
         }
-        slots.sort_unstable();
-        slots.dedup();
+        slots.sort_dedup();
         slots
     }
 }
@@ -406,9 +515,99 @@ impl EntityIndex {
             (slots, parts)
         });
         slots
+            .into_vec()
             .into_iter()
             .map(move |slot| registry[slot].clone())
             .chain(parts)
+    }
+
+    /// Visits non-player entities overlapping `area` in registry order, then parts.
+    pub fn for_each_in_box(
+        &self,
+        registry: &Arc<Registry>,
+        area: BoundingBox,
+        mut visitor: impl FnMut(&Arc<dyn EntityBase>),
+    ) {
+        let (slots, parts) = self.with_index(registry, |index| {
+            let slots = index.intersecting_slots(&area, |_| true);
+            let parts: Vec<_> = index
+                .parts
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|part| part.get_entity().bounding_box.load().intersects(&area))
+                .collect();
+            (slots, parts)
+        });
+        for &slot in slots.as_slice() {
+            visitor(&registry[slot]);
+        }
+        for part in &parts {
+            visitor(part);
+        }
+    }
+
+    pub fn for_each_player_in_box(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        area: BoundingBox,
+        mut visitor: impl FnMut(&Arc<Player>),
+    ) {
+        let slots = self.with_players(registry, |index| {
+            let mut slots = index.candidates(&area);
+            slots.retain(|&slot| index.intersects(slot, &area));
+            slots
+        });
+        for &slot in slots.as_slice() {
+            visitor(&registry[slot]);
+        }
+    }
+
+    pub fn any_in_box(
+        &self,
+        registry: &Arc<Registry>,
+        area: BoundingBox,
+        mut predicate: impl FnMut(&dyn EntityBase) -> bool,
+    ) -> bool {
+        let (slots, parts) = self.with_index(registry, |index| {
+            let slots = index.intersecting_slots(&area, |_| true);
+            let parts: Vec<_> = index
+                .parts
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|part| part.get_entity().bounding_box.load().intersects(&area))
+                .collect();
+            (slots, parts)
+        });
+        for &slot in slots.as_slice() {
+            if predicate(registry[slot].as_ref()) {
+                return true;
+            }
+        }
+        for part in &parts {
+            if predicate(part.as_ref()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn any_player_in_box(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        area: BoundingBox,
+        mut predicate: impl FnMut(&dyn EntityBase) -> bool,
+    ) -> bool {
+        let slots = self.with_players(registry, |index| {
+            let mut slots = index.candidates(&area);
+            slots.retain(|&slot| index.intersects(slot, &area));
+            slots
+        });
+        for &slot in slots.as_slice() {
+            if predicate(registry[slot].as_ref()) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn part_by_id(
@@ -433,7 +632,10 @@ impl EntityIndex {
         matches: F,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
         let slots = self.with_index(&registry, |index| index.intersecting_slots(&area, matches));
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        slots
+            .into_vec()
+            .into_iter()
+            .map(move |slot| registry[slot].clone())
     }
 
     pub fn query_players(
@@ -446,7 +648,10 @@ impl EntityIndex {
             slots.retain(|&slot| index.intersects(slot, &area));
             slots
         });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        slots
+            .into_vec()
+            .into_iter()
+            .map(move |slot| registry[slot].clone())
     }
 
     /// Mobs with game event listeners whose body overlaps `area`, in list order.

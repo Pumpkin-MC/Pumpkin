@@ -70,7 +70,7 @@ use pumpkin_util::math::{
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{
     Arc, Weak,
     atomic::{
@@ -3096,16 +3096,18 @@ impl Entity {
         caller: &dyn EntityBase,
     ) -> Vec<BoundingBox> {
         let mut collisions = Vec::new();
-        for entity in self.world.load().get_all_at_box(test_area) {
-            let other = entity.get_entity();
-            if other.entity_id != self.entity_id
-                && !entity.is_spectator()
-                && entity.is_collidable(Some(caller))
-                && !self.is_passenger_of_same_vehicle(other)
-            {
-                collisions.push(other.bounding_box.load());
-            }
-        }
+        self.world
+            .load()
+            .for_each_entity_at_box(test_area, |entity| {
+                let other = entity.get_entity();
+                if other.entity_id != self.entity_id
+                    && !entity.is_spectator()
+                    && entity.is_collidable(Some(caller))
+                    && !self.is_passenger_of_same_vehicle(other)
+                {
+                    collisions.push(other.bounding_box.load());
+                }
+            });
         collisions
     }
 
@@ -3411,6 +3413,7 @@ impl Entity {
 
         let min = aabb.min_block_pos();
         let max = aabb.max_block_pos();
+        let states = world.get_block_states_in_box(min, max);
 
         let eye_height = self.get_eye_height();
         let eye_width = f64::from(self.width()) * 0.8;
@@ -3429,8 +3432,8 @@ impl Entity {
         let can_suffocate = !self.no_physics.load(Relaxed);
         let mut suffocating = false;
 
-        for pos in BlockPos::iterate(min, max) {
-            let (block, state) = world.get_block_and_state(&pos);
+        for (pos, &state_id) in BlockPos::iterate(min, max).zip(&states) {
+            let (block, state) = BlockState::from_id_with_block(state_id);
             if state.is_air() {
                 continue;
             }
@@ -3511,19 +3514,11 @@ impl Entity {
     /// fluid's `entityInside` effects. Returns the fluids the entity is in.
     fn update_fluid_interaction(&self, caller: &dyn EntityBase) -> Vec<&'static Fluid> {
         let is_pushed = caller.is_pushed_by_fluids();
-        let mut fluids = BTreeMap::new();
+        let mut fluids: Vec<&'static Fluid> = Vec::new();
 
-        let water_push = Vector3::default();
+        let mut fluid_push = [Vector3::default(), Vector3::default()];
 
-        let water_n = 0;
-
-        let lava_push = Vector3::default();
-
-        let lava_n = 0;
-
-        let mut fluid_push = [water_push, lava_push];
-
-        let mut fluid_n = [water_n, lava_n];
+        let mut fluid_n = [0, 0];
 
         let mut in_fluid = [false, false];
 
@@ -3539,45 +3534,40 @@ impl Entity {
         let max = bounding_box.max_block_pos();
 
         let world = self.world.load();
+        let states = world.get_block_states_in_box(min, max);
 
-        for x in min.0.x..=max.0.x {
-            for y in min.0.y..=max.0.y {
-                for z in min.0.z..=max.0.z {
-                    let pos = BlockPos::new(x, y, z);
+        for (pos, &state_id) in BlockPos::iterate(min, max).zip(&states) {
+            let (fluid, state) = Fluid::fluid_state_of(state_id);
 
-                    let (fluid, state) = world.get_fluid_and_fluid_state(&pos);
+            if fluid.id != Fluid::EMPTY.id {
+                let surface_y =
+                    f64::from(world.get_fluid_height(&pos, fluid, &state)) + f64::from(pos.0.y);
 
-                    if fluid.id != Fluid::EMPTY.id {
-                        let surface_y =
-                            f64::from(world.get_fluid_height(&pos, fluid, &state)) + f64::from(y);
+                if surface_y >= bounding_box.min.y {
+                    let marginal_height = surface_y - entity_box.min.y;
+                    let i = usize::from(fluid.matches_type(&Fluid::LAVA));
 
-                        if surface_y >= bounding_box.min.y {
-                            let marginal_height = surface_y - entity_box.min.y;
-                            let i = usize::from(fluid.matches_type(&Fluid::LAVA));
+                    fluid_height[i] = fluid_height[i].max(marginal_height);
 
-                            fluid_height[i] = fluid_height[i].max(marginal_height);
+                    in_fluid[i] = true;
 
-                            in_fluid[i] = true;
-
-                            if !is_pushed {
-                                fluids.insert(fluid.id, fluid);
-
-                                continue;
-                            }
-
-                            let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
-
-                            if fluid_height[i] < 0.4 {
-                                fluid_velo = fluid_velo * fluid_height[i];
-                            }
-
-                            fluid_push[i] += fluid_velo;
-
-                            fluid_n[i] += 1;
-
-                            fluids.insert(fluid.id, fluid);
-                        }
+                    if !fluids.iter().any(|existing| existing.id == fluid.id) {
+                        fluids.push(fluid);
                     }
+
+                    if !is_pushed {
+                        continue;
+                    }
+
+                    let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
+
+                    if fluid_height[i] < 0.4 {
+                        fluid_velo = fluid_velo * fluid_height[i];
+                    }
+
+                    fluid_push[i] += fluid_velo;
+
+                    fluid_n[i] += 1;
                 }
             }
         }
@@ -3619,8 +3609,10 @@ impl Entity {
 
         self.touching_lava.store(in_lava, Ordering::SeqCst);
 
-        // BTreeMap auto-sorts water before lava as in vanilla
-        fluids.into_values().collect()
+        if fluids.len() > 1 {
+            fluids.sort_unstable_by_key(|fluid| fluid.id);
+        }
+        fluids
     }
 
     fn push_by_fluid(&self, speed: f64, mut push: Vector3<f64>, n: usize) {
@@ -3651,7 +3643,7 @@ impl Entity {
     fn get_on_pos_with_offset(&self, offset: f32) -> BlockPos {
         let y = (self.pos.load().y - f64::from(offset)).floor() as i32;
         if let Some(supporting) = self.supporting_block_pos.load() {
-            if offset <= ON_POS_OFFSET {
+            if offset <= ON_POS_OFFSET || y == supporting.0.y {
                 return supporting;
             }
             let below = self.world.load().get_block(&supporting);
@@ -5884,9 +5876,10 @@ impl Entity {
         let min = eye_bb.min_block_pos();
         let max = eye_bb.max_block_pos();
         let world = self.world.load();
+        let states = world.get_block_states_in_box(min, max);
 
-        for pos in BlockPos::iterate(min, max) {
-            let (block, state) = world.get_block_and_state(&pos);
+        for (_, &state_id) in BlockPos::iterate(min, max).zip(&states) {
+            let (block, state) = BlockState::from_id_with_block(state_id);
             if state.is_air() {
                 continue;
             }

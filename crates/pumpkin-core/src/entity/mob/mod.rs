@@ -1266,9 +1266,11 @@ impl MobEntity {
         }
 
         let brightness = if is_thundering {
-            world.get_raw_brightness(pos, 10)
+            sky_light.saturating_sub(10).max(block_light)
         } else {
-            world.get_max_local_raw_brightness(pos)
+            sky_light
+                .saturating_sub(world.get_sky_darken())
+                .max(block_light)
         };
 
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rng.random()));
