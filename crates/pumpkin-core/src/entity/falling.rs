@@ -117,6 +117,7 @@ impl FallingEntity {
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::FALLING_BLOCK);
         if world.cancelled_by_plugin(|| {
             EntityChangeBlockEvent::new(
+                world.clone(),
                 entity.entity_id,
                 position,
                 Block::from_state_id(leftover).to_resource_location(),
@@ -286,6 +287,7 @@ impl EntityBase for FallingEntity {
                     }
                     if world.cancelled_by_plugin(|| {
                         EntityChangeBlockEvent::new(
+                            Arc::clone(&world),
                             entity.entity_id,
                             landing_pos,
                             Block::from_state_id(state_id).to_resource_location(),

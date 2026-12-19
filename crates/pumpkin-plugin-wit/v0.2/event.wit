@@ -318,6 +318,7 @@ interface event {
     }
 
     record block-place-event {
+        target-world: %world,
         player: player,
         block-placed: string,
         block-placed-against: string,
@@ -715,6 +716,7 @@ interface event {
     }
 
     record entity-change-block-event {
+        target-world: %world,
         entity-id: s32,
         block-pos: block-pos,
         new-block: string,
@@ -1438,6 +1440,7 @@ interface event {
     }
 
     record block-ignite-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
@@ -1521,6 +1524,7 @@ interface event {
     }
 
     record tnt-prime-event {
+        target-world: %world,
         block-pos: block-pos,
         prime-reason: string,
         cancelled: bool

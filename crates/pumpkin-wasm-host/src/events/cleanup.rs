@@ -246,6 +246,7 @@ impl CleanupEvent for wit_event::BlockGrowEvent {
 
 impl CleanupEvent for wit_event::BlockPlaceEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         cleanup_player(state, &self.player);
     }
 }
@@ -571,7 +572,9 @@ impl CleanupEvent for wit_event::BlockDamageEvent {
 }
 
 impl CleanupEvent for wit_event::BlockIgniteEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockFromToEvent {
@@ -638,7 +641,9 @@ impl CleanupEvent for wit_event::SpongeAbsorbEvent {
 }
 
 impl CleanupEvent for wit_event::TntPrimeEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::WeatherChangeEvent {
@@ -1103,7 +1108,9 @@ impl CleanupEvent for wit_event::EntityBreakDoorEvent {
 }
 
 impl CleanupEvent for wit_event::EntityChangeBlockEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::EntityDamageByBlockEvent {

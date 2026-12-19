@@ -1,4 +1,5 @@
 use crate::entity::player::Player;
+use crate::world::World;
 use pumpkin_data::Block;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
@@ -8,6 +9,9 @@ use std::sync::Arc;
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct BlockIgniteEvent {
+    /// The world of the ignited block.
+    pub world: Arc<World>,
+
     /// The position of the ignited block.
     pub block_pos: BlockPos,
 
@@ -21,11 +25,13 @@ pub struct BlockIgniteEvent {
 impl BlockIgniteEvent {
     #[must_use]
     pub const fn new(
+        world: Arc<World>,
         block_pos: BlockPos,
         igniting_block: &'static Block,
         player: Option<Arc<Player>>,
     ) -> Self {
         Self {
+            world,
             block_pos,
             igniting_block,
             player,
