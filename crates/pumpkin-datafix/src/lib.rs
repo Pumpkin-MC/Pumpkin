@@ -195,6 +195,37 @@ mod tests {
     }
 
     #[test]
+    fn clears_level_chunk_heightmaps_at_5138() {
+        let mut heightmaps = NbtCompound::new();
+        for name in [
+            "WORLD_SURFACE",
+            "OCEAN_FLOOR",
+            "MOTION_BLOCKING",
+            "MOTION_BLOCKING_NO_LEAVES",
+            "WORLD_SURFACE_WG",
+        ] {
+            heightmaps.put(name, NbtTag::LongArray(vec![1]));
+        }
+        let mut chunk = NbtCompound::new();
+        chunk.put_int("DataVersion", 5137);
+        chunk.put_compound("Heightmaps", heightmaps);
+
+        assert!(update(
+            DataFixType::Chunk,
+            &mut chunk,
+            5137,
+            5138,
+            &FixContext::default(),
+        ));
+        let heightmaps = chunk.get_compound("Heightmaps").unwrap();
+        assert!(!heightmaps.has("WORLD_SURFACE"));
+        assert!(!heightmaps.has("OCEAN_FLOOR"));
+        assert!(!heightmaps.has("MOTION_BLOCKING"));
+        assert!(!heightmaps.has("MOTION_BLOCKING_NO_LEAVES"));
+        assert!(heightmaps.has("WORLD_SURFACE_WG"));
+    }
+
+    #[test]
     fn noop_when_already_at_current_version() {
         let mut chunk = NbtCompound::new();
         chunk.put_int("DataVersion", CURRENT_DATA_VERSION);
