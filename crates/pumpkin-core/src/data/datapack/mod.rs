@@ -16,7 +16,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -31,6 +31,7 @@ use tracing::{info, warn};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;
+use pumpkin_data::tag::RegistryKey;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
@@ -112,6 +113,54 @@ fn share_function_bodies(
         .into_iter()
         .map(|(name, lines)| (name, lines.into()))
         .collect()
+}
+
+/// Compares registry ids, treating a missing namespace as `minecraft`.
+fn same_id(left: &str, right: &str) -> bool {
+    fn path_if_vanilla(id: &str) -> &str {
+        id.strip_prefix("minecraft:").unwrap_or(id)
+    }
+    path_if_vanilla(left) == path_if_vanilla(right)
+}
+
+fn full_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
+
+/// `tag` is a full identifier; `visited` holds every tag already searched for `value`, so
+/// each tag is expanded once per query and self-referencing tags end the search.
+fn tag_contains(
+    registry: Option<RegistryKey>,
+    datapack_tags: Option<&HashMap<String, tag_loader::DynamicTagEntry>>,
+    tag: &str,
+    value: &str,
+    visited: &mut HashSet<String>,
+) -> bool {
+    // A tag searched earlier either held no match or is still being searched further up.
+    if !visited.insert(tag.to_owned()) {
+        return false;
+    }
+    let entry = datapack_tags.and_then(|tags| tags.get(tag));
+    if entry.is_none_or(|entry| !entry.replace)
+        && registry
+            .and_then(|registry| pumpkin_data::tag::get_tag_values(registry, tag))
+            .is_some_and(|names| names.iter().any(|name| same_id(name, value)))
+    {
+        return true;
+    }
+    let Some(entry) = entry else {
+        return false;
+    };
+    entry.values.iter().any(|entry_value| {
+        entry_value.strip_prefix('#').map_or_else(
+            || same_id(entry_value, value),
+            |nested| tag_contains(registry, datapack_tags, &full_id(nested), value, visited),
+        )
+    })
 }
 
 /// Maximum nested functions per command chain. Far below vanilla's `maxCommandChainLength`
@@ -941,6 +990,11 @@ impl DatapackManager {
         registries
     }
 
+    /// Whether `entry_id` is in the tag `tag_id` of `category` (the folder under `tags/`),
+    /// resolved like vanilla: datapack tag files add to the built-in values unless one of them
+    /// sets `replace`, and `#` entries pull in other tags. An unknown tag contains nothing.
+    ///
+    /// Ids may leave out the `minecraft` namespace, like built-in entry names do.
     #[must_use]
     pub fn is_in_tag(&self, category: &str, tag_id: &str, entry_id: &str) -> bool {
         let guard = self
@@ -948,26 +1002,13 @@ impl DatapackManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        if let Some(cat_tags) = guard.get(category) {
-            let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-            let full_tag = if tag_id.contains(':') {
-                tag_id.to_string()
-            } else {
-                format!("minecraft:{tag_id}")
-            };
-            if let Some(tag_entry) = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id)) {
-                let full_entry = if entry_id.contains(':') {
-                    entry_id.to_string()
-                } else {
-                    format!("minecraft:{entry_id}")
-                };
-                return tag_entry
-                    .values
-                    .iter()
-                    .any(|v| v == &full_entry || v == entry_id);
-            }
-        }
-        false
+        tag_contains(
+            RegistryKey::from_string(category),
+            guard.get(category),
+            &full_id(tag_id.strip_prefix('#').unwrap_or(tag_id)),
+            entry_id,
+            &mut HashSet::new(),
+        )
     }
 
     #[must_use]
@@ -3640,5 +3681,103 @@ mod tests {
                 .iter()
                 .any(|r| r.registry_id == "minecraft:wolf_variant")
         );
+    }
+
+    #[test]
+    fn datapack_tags_merge_with_built_in_tags() {
+        use std::collections::HashMap;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let write = |namespace: &str, name: &str, json: &str| {
+            let dir = temp.path().join(namespace).join("tags").join("entity_type");
+            std::fs::create_dir_all(&dir).expect("create dir");
+            std::fs::write(dir.join(format!("{name}.json")), json).expect("write tag");
+        };
+        write("repro", "test", r#"{"values":["minecraft:pig"]}"#);
+        write(
+            "repro",
+            "nested",
+            r##"{"values":["#repro:test","#skeletons",{"id":"cow","required":false}]}"##,
+        );
+        write("repro", "loop_a", r##"{"values":["#repro:loop_b"]}"##);
+        write(
+            "repro",
+            "loop_b",
+            r##"{"values":["#repro:loop_a","minecraft:pig"]}"##,
+        );
+        write("minecraft", "skeletons", r#"{"values":["minecraft:pig"]}"#);
+        write(
+            "minecraft",
+            "zombies",
+            r#"{"replace":true,"values":["minecraft:pig"]}"#,
+        );
+
+        let mut tags = HashMap::new();
+        for namespace in ["repro", "minecraft"] {
+            super::tag_loader::load_tags_from_dir(
+                namespace,
+                &temp.path().join(namespace).join("tags"),
+                &mut tags,
+            );
+        }
+        let manager = DatapackManager::new();
+        *manager.tags.write().expect("tags lock") = tags;
+        let in_tag = |tag: &str, entity: &str| manager.is_in_tag("entity_type", tag, entity);
+
+        // A tag that only a datapack defines.
+        assert!(in_tag("repro:test", "pig"));
+        assert!(!in_tag("repro:test", "cow"));
+        assert!(!in_tag("repro:unknown", "pig"));
+        // Datapack files extend the built-in tag unless they replace it.
+        assert!(in_tag("minecraft:skeletons", "skeleton"));
+        assert!(in_tag("minecraft:skeletons", "pig"));
+        assert!(!in_tag("minecraft:zombies", "zombie"));
+        assert!(in_tag("minecraft:zombies", "pig"));
+        // Built-in tags datapacks do not touch.
+        assert!(in_tag("minecraft:raiders", "pillager"));
+        // Tag references, with and without namespace, and object entries.
+        assert!(in_tag("repro:nested", "minecraft:pig"));
+        assert!(in_tag("repro:nested", "stray"));
+        assert!(in_tag("repro:nested", "cow"));
+        assert!(!in_tag("repro:nested", "zombie"));
+        // A reference cycle ends instead of recursing forever.
+        assert!(in_tag("repro:loop_a", "pig"));
+        assert!(!in_tag("repro:loop_a", "cow"));
+    }
+
+    #[test]
+    fn shared_tag_references_are_expanded_once_per_query() {
+        use std::collections::HashMap;
+
+        // Every tag references the next two, so the number of paths doubles with each level
+        // while the number of distinct tags stays linear.
+        const LEVELS: usize = 40;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("repro").join("tags").join("entity_type");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        for level in 0..LEVELS {
+            let json = if level + 2 < LEVELS {
+                format!(
+                    r##"{{"values":["#repro:t{}","#repro:t{}"]}}"##,
+                    level + 1,
+                    level + 2
+                )
+            } else {
+                r#"{"values":["minecraft:pig"]}"#.to_owned()
+            };
+            std::fs::write(dir.join(format!("t{level}.json")), json).expect("write tag");
+        }
+
+        let mut tags = HashMap::new();
+        super::tag_loader::load_tags_from_dir(
+            "repro",
+            &temp.path().join("repro").join("tags"),
+            &mut tags,
+        );
+        let manager = DatapackManager::new();
+        *manager.tags.write().expect("tags lock") = tags;
+
+        assert!(manager.is_in_tag("entity_type", "repro:t0", "pig"));
+        assert!(!manager.is_in_tag("entity_type", "repro:t0", "cow"));
     }
 }
