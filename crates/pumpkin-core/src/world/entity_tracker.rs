@@ -1156,6 +1156,7 @@ impl TrackedEntity {
         viewer: i32,
         carrier: &dyn EntityBase,
         packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
+        repair: Option<&PendingLink>,
         eligible: impl Fn() -> bool,
     ) {
         let vehicle = carrier.get_entity();
@@ -1178,11 +1179,17 @@ impl TrackedEntity {
                         .passengers
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    let ids = passengers.iter().map(|p| p.get_entity().entity_id);
-                    // An unlink is still needed when the rider moved to another vehicle.
-                    let current = Self::rider_role(ids, rider).unwrap_or(0);
+                    let current = repair.map_or_else(
+                        || {
+                            // A rider that switched vehicles still needs an unlink.
+                            let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                            Some(Self::rider_role(ids, rider).unwrap_or(0))
+                        },
+                        // A remount can reuse both the rider ID and the seat.
+                        |link| link.role(&passengers),
+                    );
                     state.get_or_init(|| (passengers, current, primary.is_some()));
-                    (current == role).then_some(())
+                    (current == Some(role)).then_some(())
                 },
                 |extra| {
                     let Some((_guard, current, _)) = state.get() else {
@@ -1192,13 +1199,14 @@ impl TrackedEntity {
                     let update = BedrockUpdate::Link {
                         vehicle: i64::from(vehicle.entity_id),
                         rider,
-                        replacement_role: Some(*current),
+                        replacement_role: *current,
                         keep_unlinks: false,
                     };
                     (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
                 },
             );
             let (passengers, current, accepted) = state.into_inner()?;
+            let current = current?;
             if accepted && current != role && current != 0 && role != 0 {
                 revision = passengers
                     .iter()
@@ -2037,11 +2045,25 @@ impl TrackedEntity {
 }
 
 #[derive(Eq, Hash, PartialEq)]
-struct PendingLink {
+pub(crate) struct PendingLink {
     viewer: i32,
     vehicle: i32,
     rider: i32,
     revision: u64,
+}
+
+impl PendingLink {
+    fn role(&self, passengers: &[Arc<dyn EntityBase>]) -> Option<u8> {
+        passengers
+            .iter()
+            .position(|p| {
+                let entity = p.get_entity();
+                entity.entity_id == self.rider
+                    && entity.riding_revision() == self.revision
+                    && !entity.is_removed()
+            })
+            .map(|seat| if seat == 0 { 1 } else { 2 })
+    }
 }
 
 pub struct EntityTracker {
@@ -2242,18 +2264,19 @@ impl EntityTracker {
                 .passengers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let Some(seat) = passengers.iter().position(|p| {
-                let entity = p.get_entity();
-                entity.entity_id == link.rider
-                    && entity.riding_revision() == link.revision
-                    && !entity.is_removed()
-            }) else {
+            let Some(role) = link.role(&passengers) else {
                 continue;
             };
             drop(passengers);
-            let packet =
-                vehicle.bedrock_passenger_link(link.rider, if seat == 0 { 1 } else { 2 }, false);
-            TrackedEntity::send_live_link(client, link.viewer, carrier.as_ref(), &packet, eligible);
+            let packet = vehicle.bedrock_passenger_link(link.rider, role, false);
+            TrackedEntity::send_live_link(
+                client,
+                link.viewer,
+                carrier.as_ref(),
+                &packet,
+                Some(&link),
+                eligible,
+            );
         }
     }
 

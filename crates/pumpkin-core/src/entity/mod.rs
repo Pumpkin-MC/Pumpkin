@@ -7907,6 +7907,7 @@ impl Entity {
                     player.entity_id(),
                     self,
                     link,
+                    None,
                     || true,
                 );
             }

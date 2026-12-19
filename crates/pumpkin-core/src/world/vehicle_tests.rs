@@ -3084,7 +3084,8 @@ async fn bedrock_repairs_a_twice_superseded_live_link() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_respects_cancellation_of_a_stale_link_retry() -> TestResult {
-    check_link_retry(LinkRetry::Cancel).await
+    check_link_retry(LinkRetry::Cancel).await?;
+    check_link_retry(LinkRetry::Remount).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3096,6 +3097,7 @@ async fn bedrock_link_repair_skips_a_viewer_leaving_range_during_send() -> TestR
 enum LinkRetry {
     Repair,
     Cancel,
+    Remount,
     LeaveRange,
 }
 
@@ -3110,6 +3112,8 @@ async fn link_watcher(
             Vector2::new(0, 0),
             std::num::NonZeroU8::new(4).ok_or("view")?,
         ));
+    let client = viewer.client.bedrock().ok_or("bedrock")?;
+    client.set_player(viewer.clone());
     Ok(viewer)
 }
 
@@ -3134,7 +3138,7 @@ fn leave_range_with_extra_links(
 }
 
 async fn check_link_retry(action: LinkRetry) -> TestResult {
-    use crate::{entity::player::Player, plugin::server::packet::PacketSentEvent};
+    use crate::plugin::server::packet::PacketSentEvent;
     use pumpkin_protocol::{
         Packet, bedrock::client::CSetActorLink, codec::var_long::VarLong, serial::PacketRead,
     };
@@ -3142,8 +3146,7 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     struct Shuffle {
         boat: Arc<dyn EntityBase>,
         front: i32,
-        rear: i64,
-        player: Arc<Player>,
+        rear: Arc<PigEntity>,
         attempts: AtomicUsize,
         action: LinkRetry,
     }
@@ -3157,22 +3160,28 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
                 if event.packet_id != CSetActorLink::PACKET_ID {
                     return;
                 }
+                let rear = self.rear.get_entity().entity_id;
                 let mut data = event.payload.as_ref();
                 if VarLong::read(&mut data).is_err()
-                    || VarLong::read(&mut data).ok().map(|id| id.0) != Some(self.rear)
+                    || VarLong::read(&mut data).ok().map(|id| id.0) != Some(i64::from(rear))
                 {
                     return;
                 }
+                let board = |rider: Arc<dyn EntityBase>| {
+                    assert!(Entity::start_riding(rider, self.boat.clone(), true));
+                };
                 match self.attempts.fetch_add(1, Ordering::Relaxed) {
                     0 => self.boat.get_entity().remove_passenger_sync(self.front),
                     1 => {
                         event.cancelled = self.action == LinkRetry::Cancel;
-                        assert!(Entity::start_riding(
-                            self.player.clone(),
-                            self.boat.clone(),
-                            true
-                        ));
+                        board(event.player.clone());
                     }
+                    2 if self.action == LinkRetry::Remount => {
+                        self.boat.get_entity().remove_passenger_sync(rear);
+                        board(self.rear.clone());
+                    }
+                    // Suppress the new ride's own link so a stale repair is observable.
+                    4 if self.action == LinkRetry::Remount => event.cancelled = true,
                     2 if self.action == LinkRetry::LeaveRange => {
                         leave_range_with_extra_links(event, self.boat.get_entity());
                     }
@@ -3184,8 +3193,6 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let viewer = link_watcher(&server, &world).await?;
-    let client = viewer.client.bedrock().ok_or("bedrock")?;
-    client.set_player(viewer.clone());
     let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         CENTER,
@@ -3199,8 +3206,7 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     let listener = Arc::new(Shuffle {
         boat: boat.clone(),
         front: front.get_entity().entity_id,
-        rear: id,
-        player: viewer.clone(),
+        rear: rear.clone(),
         attempts: AtomicUsize::new(0),
         action,
     });
@@ -3217,13 +3223,15 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
         assert_eq!(links, [(-42, i64::from(viewer.entity_id()), 1)]);
     }
     let links = links.into_iter().filter(rear_link).collect::<Vec<_>>();
-    let expected_attempts = if action == LinkRetry::Cancel { 2 } else { 3 };
-    assert_eq!(listener.attempts.load(Ordering::Relaxed), expected_attempts);
-    if action == LinkRetry::Repair {
-        assert_eq!(links, [(i64::from(boat.get_entity().entity_id), id, 2)]);
-    } else {
-        assert!(links.is_empty());
-    }
+    let (attempts, role) = match action {
+        LinkRetry::Repair => (3, Some(2)),
+        LinkRetry::Cancel => (2, None),
+        LinkRetry::Remount => (5, Some(0)), // Only the dismount may reach the viewer.
+        LinkRetry::LeaveRange => (3, None),
+    };
+    assert_eq!(listener.attempts.load(Ordering::Relaxed), attempts);
+    let expected = role.map(|role| (i64::from(boat.get_entity().entity_id), id, role));
+    assert_eq!(links, expected.as_slice());
     world.entity_tracker.update_all(&world);
     assert!(!bedrock_links(&viewer).await?.iter().any(rear_link));
     shutdown_vehicle_world(&world).await;
