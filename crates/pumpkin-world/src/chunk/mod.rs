@@ -160,6 +160,8 @@ pub struct ChunkData {
     /// map data that nothing here can regenerate.
     pub preserved_tags: std::sync::Mutex<NbtCompound>,
     pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    pub block_entity_snapshot_revision: AtomicU64,
+    pub sky_light_height_cache: std::sync::atomic::AtomicU32,
 }
 
 pub struct ChunkEntityData {
@@ -267,6 +269,14 @@ impl ChunkSections {
             .iter()
             .flat_map(|section| section.iter())
             .collect()
+    }
+
+    pub fn with_blocks<T>(&self, f: impl FnOnce(&[BlockPalette]) -> T) -> T {
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(sections.as_ref())
     }
 }
 
@@ -461,6 +471,57 @@ impl ChunkHeightmaps {
         }
 
         false
+    }
+
+    #[must_use]
+    pub fn same_columns(&self, other: &Self, min_y: i32) -> bool {
+        for heightmap in [
+            ChunkHeightmapType::WorldSurface,
+            ChunkHeightmapType::MotionBlocking,
+            ChunkHeightmapType::MotionBlockingNoLeaves,
+        ] {
+            for x in 0..16_i32 {
+                for z in 0..16_i32 {
+                    if self.get(heightmap, x, z, min_y) != other.get(heightmap, x, z, min_y) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub fn update_all<F>(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block_state: &BlockState,
+        min_y: i32,
+        dimension_height: u32,
+        get_block: F,
+    ) -> bool
+    where
+        F: Fn(i32) -> &'static BlockState,
+    {
+        let mut changed = false;
+        for heightmap in [
+            ChunkHeightmapType::WorldSurface,
+            ChunkHeightmapType::MotionBlocking,
+            ChunkHeightmapType::MotionBlockingNoLeaves,
+        ] {
+            changed |= self.update(
+                heightmap,
+                x,
+                y,
+                z,
+                block_state,
+                min_y,
+                dimension_height,
+                &get_block,
+            );
+        }
+        changed
     }
 }
 
@@ -791,6 +852,21 @@ impl ChunkSections {
         }
         None
     }
+
+    #[must_use]
+    pub fn get_noise_biome_quart(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        let min_biome_y = self.min_y.div_euclid(4);
+        let relative_y = y.saturating_sub(min_biome_y);
+        if relative_y < 0 {
+            return None;
+        }
+        self.get_noise_biome(
+            relative_y.div_euclid(4) as usize,
+            x.rem_euclid(4) as usize,
+            relative_y.rem_euclid(4) as usize,
+            z.rem_euclid(4) as usize,
+        )
+    }
 }
 
 impl ChunkData {
@@ -813,6 +889,8 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
             structure_spawn_bounds: std::sync::OnceLock::new(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -984,21 +1062,13 @@ impl ChunkData {
         let y = relative_y as i32 + min_y;
         let z = relative_z as i32;
 
-        heightmap.update_all(
-            x,
-            y,
-            z,
-            block_state,
-            min_y,
-            dimension_height,
-            |y_at| {
-                let id = self
-                    .section
-                    .get_block_absolute_y(relative_x, y_at, relative_z)
-                    .unwrap_or(BlockStateId::AIR);
-                BlockState::from_id(id)
-            },
-        );
+        heightmap.update_all(x, y, z, block_state, min_y, dimension_height, |y_at| {
+            let id = self
+                .section
+                .get_block_absolute_y(relative_x, y_at, relative_z)
+                .unwrap_or(BlockStateId::AIR);
+            BlockState::from_id(id)
+        });
     }
     /// Gets the given block in the chunk
     #[inline]
@@ -1139,6 +1209,8 @@ pub enum ChunkParsingError {
     FailedReadStatus(pumpkin_nbt::Error),
     #[error("The chunk isn't generated yet")]
     ChunkNotGenerated,
+    #[error("Unsupported world data version: {0}")]
+    UnsupportedDataVersion(i32),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1298,5 +1370,15 @@ mod tests {
         chunk.remove_custom_data("my_plugin", "test_key");
         assert!(!chunk.has_custom_data("my_plugin", "test_key"));
         assert!(chunk.has_custom_data("my_plugin", "number_key"));
+    }
+}
+
+impl ChunkReadingError {
+    #[must_use]
+    pub fn is_unsupported_data_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+        )
     }
 }

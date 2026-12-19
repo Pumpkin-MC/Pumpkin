@@ -75,7 +75,7 @@ pub fn get_biome_blend_unclamped(seed: i64, x: i32, y: i32, z: i32) -> Vector3<i
 
 // This blends biome boundaries, returning which biome to populate the surface on based on the seed
 pub fn get_biome_blend(
-    bottom_y: i8,
+    bottom_y: i32,
     height: u16,
     seed: i64,
     x: i32,

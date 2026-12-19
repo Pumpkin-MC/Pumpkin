@@ -329,6 +329,16 @@ impl ProtoChunk {
 
         let section_data = &chunk_data.section;
         let expected_sections = proto_chunk.light.sky_light.len();
+        let layout_changed =
+            section_data.min_y != proto_chunk.bottom_y() || section_data.count != expected_sections;
+        let persisted_spawning_completed = chunk_data
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_compound("pumpkin")
+            .and_then(|tag| tag.get_byte("spawning_completed"))
+            .is_some_and(|value| value != 0);
+
         let saved_light = chunk_data
             .light_engine
             .lock()
