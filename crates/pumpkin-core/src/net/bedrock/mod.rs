@@ -30,27 +30,43 @@ use pumpkin_protocol::{
         packet_decoder::BedrockBatchDecoder,
         packet_encoder::BedrockBatchEncoder,
         server::{
-            actor_event::SActorEvent, animate::SAnimate, block_actor_data::SBlockActorData,
+            actor_event::SActorEvent,
+            animate::SAnimate,
+            block_actor_data::SBlockActorData,
             block_pick_request::SBlockPickRequest,
             client_cache_blob_status::SClientCacheBlobStatus,
             client_cache_status::SClientCacheStatus,
             client_movement_prediction_sync::SClientMovementPredictionSync,
-            command_request::SCommandRequest, container_close::SContainerClose,
-            cursor_item_drag::SCursorItemDrag, disconnect::SDisconnect, emote::SEmote,
-            emote_list::SEmoteList, interact::SInteract,
-            inventory_transaction::SInventoryTransaction, item_stack_request::SItemStackRequest,
-            loading_screen::SLoadingScreen, login::SLogin, matchmaking_cancel::SMatchmakingCancel,
-            mob_equipment::SMobEquipment, modal_form_response::SModalFormResponse,
-            packet_violation_warning::SPacketViolationWarning, player_action::SPlayerAction,
-            player_auth_input::SPlayerAuthInput, player_hotbar::SPlayerHotbar,
-            register_audio_content::SRegisterAudioContent, request_ability::SRequestAbility,
+            command_request::SCommandRequest,
+            container_close::SContainerClose,
+            cursor_item_drag::SCursorItemDrag,
+            disconnect::SDisconnect,
+            emote::SEmote,
+            emote_list::SEmoteList,
+            interact::SInteract,
+            inventory_transaction::SInventoryTransaction,
+            item_stack_request::SItemStackRequest,
+            loading_screen::SLoadingScreen,
+            login::SLogin,
+            matchmaking_cancel::SMatchmakingCancel,
+            mob_equipment::SMobEquipment,
+            modal_form_response::SModalFormResponse,
+            packet_violation_warning::SPacketViolationWarning,
+            player_action::{PlayerActionType, SPlayerAction},
+            player_auth_input::SPlayerAuthInput,
+            player_hotbar::SPlayerHotbar,
+            register_audio_content::SRegisterAudioContent,
+            request_ability::SRequestAbility,
             request_chunk_radius::SRequestChunkRadius,
             request_network_settings::SRequestNetworkSettings,
             resource_pack_chunk_request::SResourcePackChunkRequest,
-            resource_pack_client_response::SResourcePackClientResponse, respawn::SRespawn,
+            resource_pack_client_response::SResourcePackClientResponse,
+            respawn::SRespawn,
             set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            set_player_inventory_options::SSetPlayerInventoryOptions, show_credits::SShowCredits,
-            stonecutter_set_recipe::SStonecutterSetRecipe, sub_client_login::SSubClientLogin,
+            set_player_inventory_options::SSetPlayerInventoryOptions,
+            show_credits::SShowCredits,
+            stonecutter_set_recipe::SStonecutterSetRecipe,
+            sub_client_login::SSubClientLogin,
             text::SText,
         },
     },
@@ -255,6 +271,17 @@ pub struct BedrockClient {
     incoming_game_packet_recv: Mutex<Option<Receiver<RawPacket>>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
+}
+
+const fn action_targets_block(action: PlayerActionType) -> bool {
+    matches!(
+        action,
+        PlayerActionType::StartDestroyBlock
+            | PlayerActionType::CreativeDestroyBlock
+            | PlayerActionType::ContinueDestroyBlock
+            | PlayerActionType::PredictDestroyBlock
+            | PlayerActionType::StopDestroyBlock
+    )
 }
 
 impl BedrockClient {
@@ -1820,7 +1847,9 @@ impl BedrockClient {
                 let packet = SPlayerAuthInput::read(reader)?;
                 let mut owned = regions.movement(packet.position.to_f64());
                 for action in packet.block_actions.iter().flatten() {
-                    owned &= regions.block(action.block_pos);
+                    if action_targets_block(action.action) {
+                        owned &= regions.block(action.block_pos);
+                    }
                 }
                 if owned {
                     self.handle_player_auth_input(player, packet, server);
@@ -1832,8 +1861,18 @@ impl BedrockClient {
             }
             SInventoryTransaction::PACKET_ID => {
                 use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
+                if let Some((target, action)) = regions.pending_interaction.take() {
+                    // The first attempt already applied the inventory changes and fired the event.
+                    Self::finish_entity_interaction(player, server, target, action, regions);
+                    return Ok(());
+                }
                 let packet = SInventoryTransaction::read(reader)?;
                 let owned = match &packet.transaction_data {
+                    TransactionData::UseItem(item)
+                        if item.action_type.0 == 1 && !player.is_spectator() =>
+                    {
+                        true
+                    }
                     TransactionData::UseItem(item) => regions.block(item.block_position),
                     TransactionData::UseItemOnEntity(item) => {
                         i32::try_from(item.target_entity_runtime_id.0)
@@ -1842,7 +1881,7 @@ impl BedrockClient {
                     _ => true,
                 };
                 if owned {
-                    self.handle_inventory_action(player, packet);
+                    self.handle_inventory_action(player, packet, regions);
                 }
             }
             SItemStackRequest::PACKET_ID => {
@@ -1906,17 +1945,8 @@ impl BedrockClient {
                 // Ignore for now
             }
             SPlayerAction::PACKET_ID => {
-                use pumpkin_protocol::bedrock::server::player_action::PlayerActionType;
                 let packet = SPlayerAction::read(reader)?;
-                let targets_block = matches!(
-                    packet.action,
-                    PlayerActionType::StartDestroyBlock
-                        | PlayerActionType::CreativeDestroyBlock
-                        | PlayerActionType::ContinueDestroyBlock
-                        | PlayerActionType::PredictDestroyBlock
-                        | PlayerActionType::StopDestroyBlock
-                );
-                if !targets_block || regions.block(packet.block_position) {
+                if !action_targets_block(packet.action) || regions.block(packet.block_position) {
                     self.handle_player_action(player, server, &packet);
                 }
             }
@@ -2061,6 +2091,14 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[test]
+    fn embedded_and_standalone_actions_only_check_the_blocks_they_use() {
+        assert!(action_targets_block(PlayerActionType::StartDestroyBlock));
+        assert!(action_targets_block(PlayerActionType::PredictDestroyBlock));
+        assert!(!action_targets_block(PlayerActionType::AbortDestroyBlock));
+        assert!(!action_targets_block(PlayerActionType::CrackBlock));
+    }
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {

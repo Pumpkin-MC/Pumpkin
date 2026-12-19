@@ -71,7 +71,7 @@ impl JavaClient {
         if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
             return;
         }
-        let Some(target) = regions.attack_target(target) else {
+        let Some(target) = regions.interaction_target(target, ActionType::Attack) else {
             return;
         };
         let world = player.world();

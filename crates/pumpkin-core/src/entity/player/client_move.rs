@@ -268,14 +268,9 @@ impl Player {
             }}
             // A plugin can redirect a move after we locked the packet's destination.
             // Replaying the packet would fire the move event twice.
-            if server.advanced_config.world.region_tick_scheduler
-                && target != Some(pos)
+            if target != Some(pos)
                 && let Some(destination) = target
-                && let Some(context) = pumpkin_scheduler::RegionContext::current()
-                && let Some(route) = self.world().regions().region_at(
-                    pumpkin_util::math::position::BlockPos::floored_v(destination).chunk_position(),
-                )
-                && !context.contains_route(route)
+                && !self.world().permits_plugin_teleport(destination)
             {
                 cancelled = true;
             }

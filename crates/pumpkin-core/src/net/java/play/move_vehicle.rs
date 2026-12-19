@@ -7,6 +7,7 @@ impl JavaClient {
         player: &Arc<Player>,
         packet: &SMoveVehicle,
         server: &Server,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) {
         // A movement packet was received this tick — tracked for SClientTickEnd zeroing.
         self.received_movement_this_tick
@@ -50,8 +51,11 @@ impl JavaClient {
             return;
         }
 
-        let last_pos = entity.pos.load();
         let pos = Vector3::new(packet.x, packet.y, packet.z);
+        if !regions.block(BlockPos::floored_v(pos)) {
+            return;
+        }
+        let last_pos = entity.pos.load();
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
         let old_y = old_pos.y;

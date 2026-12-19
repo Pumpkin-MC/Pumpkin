@@ -17,8 +17,9 @@
 
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
-use pumpkin_protocol::RawPacket;
+use pumpkin_protocol::{RawPacket, java::server::play::ActionType};
 use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
+use pumpkin_util::math::vector2::Vector2;
 
 use super::{World, region::RegionAccessError};
 use crate::{
@@ -47,7 +48,8 @@ struct PlayerTurn {
     // has already counted and must not fire PacketReceivedEvent again.
     remaining: usize,
     pending: Option<RawPacket>,
-    pending_attack: Option<Arc<dyn EntityBase>>,
+    pending_interaction: Option<(Arc<dyn EntityBase>, ActionType)>,
+    unpublished_chunk: Option<Vector2<i32>>,
     targets: Vec<RegionRoute>,
 }
 
@@ -58,7 +60,8 @@ impl PlayerTurn {
             player,
             remaining: Player::MAX_PACKETS_PER_TICK,
             pending: None,
-            pending_attack: None,
+            pending_interaction: None,
+            unpublished_chunk: None,
             targets: Vec::new(),
         }
     }
@@ -172,10 +175,11 @@ impl PlayerTurn {
             };
             let mut regions =
                 context.map_or_else(PacketRegions::default, |ctx| PacketRegions::new(world, ctx));
-            regions.pending_attack = self.pending_attack.take();
+            regions.pending_interaction = self.pending_interaction.take();
             player.handle_inbound_packet(server, packet, &mut regions);
-            self.pending_attack = regions.pending_attack;
-            if !regions.missing.is_empty() {
+            self.pending_interaction = regions.pending_interaction;
+            self.unpublished_chunk = regions.unpublished_chunk;
+            if self.unpublished_chunk.is_some() || !regions.missing.is_empty() {
                 self.targets.extend(regions.missing);
                 return TurnResult::Retry;
             }
@@ -378,8 +382,16 @@ impl World {
             .collect();
         let work: Arc<PlayerAction> = Arc::new(work);
         while !pending.is_empty() {
-            self.maintain_regions().await?;
+            self.level
+                .maintain_regions_for(
+                    pending
+                        .iter_mut()
+                        .filter_map(|turn| turn.unpublished_chunk.take()),
+                )
+                .await?;
+            let revision = self.regions().revision();
             let mut items = Vec::with_capacity(pending.len());
+            let mut waiting = Vec::new();
             for turn in pending {
                 if !turn.active(self, packets) {
                     continue;
@@ -390,8 +402,14 @@ impl World {
                     .published_region_for_member(turn.player.get_entity().region_member())
                     .is_none()
                 {
-                    // A player can join before the region map includes them.
-                    // Leave their packets queued until the next tick.
+                    // New arrivals still have their packets in the inbound queue.
+                    // A turn interrupted by a merge has already removed its packet.
+                    if turn.pending.is_some()
+                        && (self.regions().needs_maintenance()
+                            || self.regions().revision() != revision)
+                    {
+                        waiting.push(turn);
+                    }
                     continue;
                 }
                 items.push((routes, turn));
@@ -406,6 +424,7 @@ impl World {
             for route in pending.iter().flat_map(|turn| &turn.targets) {
                 let _ = super::region_tests::PACKET_RETRY_ROUTE.try_with(|tx| tx.send(*route));
             }
+            pending.extend(waiting);
             pending.sort_unstable_by_key(|turn| turn.index);
         }
         Ok(())

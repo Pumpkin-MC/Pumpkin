@@ -1193,7 +1193,7 @@ impl JavaClient {
         match packet_id {
             id if id == SConfirmTeleport::to_id(version) => {
                 let packet = SConfirmTeleport::read(&mut payload, &version)?;
-                if regions.teleport(player) {
+                if regions.teleport(player, packet.teleport_id) {
                     self.handle_confirm_teleport(player, &packet);
                 }
             }
@@ -1294,11 +1294,7 @@ impl JavaClient {
             }
             id if id == SMoveVehicle::to_id(version) => {
                 let packet = SMoveVehicle::read(&mut payload, &version)?;
-                if regions.block(pumpkin_util::math::position::BlockPos::floored(
-                    packet.x, packet.y, packet.z,
-                )) {
-                    self.handle_move_vehicle(player, &packet, server);
-                }
+                self.handle_move_vehicle(player, &packet, server, regions);
             }
             id if id == SPaddleBoat::to_id(version) => {
                 self.handle_paddle_boat(player, &SPaddleBoat::read(&mut payload, &version)?);
@@ -1317,7 +1313,7 @@ impl JavaClient {
             }
             id if id == SAttack::to_id(version) => {
                 let packet = SAttack::read(&mut payload, &version)?;
-                if let Some(target) = regions.pending_attack.take() {
+                if let Some((target, _)) = regions.pending_interaction.take() {
                     Self::finish_attack(player, target, server, regions);
                 } else if regions.entity(packet.entity_id.0) {
                     self.handle_attack(player, &packet, server, regions);

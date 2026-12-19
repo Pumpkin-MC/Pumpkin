@@ -1263,8 +1263,12 @@ async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
             event: &'a mut PlayerMoveEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                self.0.fetch_add(1, Relaxed);
-                event.to = Vector3::new(4096.0, 64.0, 0.0);
+                let x = if self.0.fetch_add(1, Relaxed) == 0 {
+                    4096.0
+                } else {
+                    8192.0
+                };
+                event.to = Vector3::new(x, 64.0, 0.0);
             })
         }
     }
@@ -1288,14 +1292,18 @@ async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
     }
     .write_packet_data(&mut data, &CURRENT_MC_VERSION)
     .unwrap();
-    player.inbound_packets.push(RawPacket {
-        id: SPlayerPosition::to_id(CURRENT_MC_VERSION),
-        payload: data.into(),
-    });
-    world.process_player_packets(&server).await?;
-    assert_eq!(handler.0.load(Relaxed), 1);
-    assert_eq!(player.get_entity().pos.load(), initial);
-    assert!(player.awaiting_teleport.lock().unwrap().is_some());
+    // The first redirect has a different owner. The second has no owner yet.
+    assert!(world.regions().region_at(Vector2::new(512, 0)).is_none());
+    for attempt in 1..=2 {
+        player.inbound_packets.push(RawPacket {
+            id: SPlayerPosition::to_id(CURRENT_MC_VERSION),
+            payload: data.clone().into(),
+        });
+        world.process_player_packets(&server).await?;
+        assert_eq!(handler.0.load(Relaxed), attempt);
+        assert_eq!(player.get_entity().pos.load(), initial);
+        assert!(player.awaiting_teleport.lock().unwrap().take().is_some());
+    }
     server.shutdown().await;
     Ok(())
 }

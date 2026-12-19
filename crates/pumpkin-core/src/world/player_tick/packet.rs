@@ -9,8 +9,9 @@
 
 use std::sync::Arc;
 
+use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::ActionType};
 use pumpkin_scheduler::{RegionContext, RegionRoute};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 
 use super::{EntityBase, Player, Server, World};
 
@@ -23,7 +24,8 @@ use super::{EntityBase, Player, Server, World};
 pub struct PacketRegions<'a> {
     current: Option<(&'a World, &'a RegionContext)>,
     pub(super) missing: Vec<RegionRoute>,
-    pub(crate) pending_attack: Option<Arc<dyn EntityBase>>,
+    pub(super) unpublished_chunk: Option<Vector2<i32>>,
+    pub(crate) pending_interaction: Option<(Arc<dyn EntityBase>, ActionType)>,
 }
 
 impl<'a> PacketRegions<'a> {
@@ -31,7 +33,8 @@ impl<'a> PacketRegions<'a> {
         Self {
             current: Some((world, context)),
             missing: Vec::new(),
-            pending_attack: None,
+            unpublished_chunk: None,
+            pending_interaction: None,
         }
     }
 
@@ -47,22 +50,34 @@ impl<'a> PacketRegions<'a> {
 
     pub(crate) fn block(&mut self, pos: BlockPos) -> bool {
         if let Some((world, _)) = self.current {
-            self.require(world.regions().packet_target_route(pos.chunk_position()));
+            let chunk = pos.chunk_position();
+            if let Some(route) = world.regions().packet_target_route(chunk) {
+                self.require(Some(route));
+            } else if world.level.is_chunk_loaded(&chunk) {
+                // A chunk can arrive after the player turn acquired its regions.
+                self.unpublished_chunk = Some(chunk);
+            }
         }
-        self.missing.is_empty()
+        self.missing.is_empty() && self.unpublished_chunk.is_none()
     }
 
     pub(crate) fn movement(&mut self, position: Vector3<f64>) -> bool {
         self.block(BlockPos::floored_v(Player::clamp_client_position(position)))
     }
 
-    pub(crate) fn teleport(&mut self, player: &Player) -> bool {
+    pub(crate) fn teleport(&mut self, player: &Player, id: VarInt) -> bool {
         if self.current.is_some() {
             let pending = *player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((_, position)) = pending {
+            if let Some((expected, position)) = pending
+                && id == expected
+                && id.0
+                    == player
+                        .teleport_id_count
+                        .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 return self.block(BlockPos::floored_v(position));
             }
         }
@@ -73,7 +88,7 @@ impl<'a> PacketRegions<'a> {
     /// Until then, an interaction needs both the old and the new region.
     pub(crate) fn entity(&mut self, id: i32) -> bool {
         if let Some((world, _)) = self.current
-            && let Some(target) = world.get_entity_by_id(id)
+            && let Some(target) = world.get_entity_or_part(id)
         {
             return self.entity_regions(world, target.as_ref());
         }
@@ -82,20 +97,36 @@ impl<'a> PacketRegions<'a> {
 
     fn entity_regions(&mut self, world: &World, target: &dyn EntityBase) -> bool {
         let entity = target.get_entity();
-        self.require(
-            world
-                .regions()
-                .published_region_for_member(entity.region_member()),
-        );
-        self.require(world.regions().packet_target_route(entity.chunk_pos.load()));
-        self.missing.is_empty()
+        // Dragon parts have their own hitboxes, but damage runs on the parent.
+        let parent = entity.parent_entity();
+        let owner = parent.as_deref().map_or(entity, EntityBase::get_entity);
+        let published = world
+            .regions()
+            .published_region_for_member(owner.region_member());
+        let chunk = owner.chunk_pos.load();
+        let current = world.regions().packet_target_route(chunk);
+        self.require(published);
+        self.require(current);
+        if current.is_none()
+            && (world.regions().needs_maintenance() || world.level.is_chunk_loaded(&chunk))
+        {
+            self.unpublished_chunk = Some(chunk);
+        }
+        if published.is_none() && current.is_none() {
+            return false;
+        }
+        if parent.is_some() {
+            return self.block(entity.block_pos.load());
+        }
+        self.missing.is_empty() && self.unpublished_chunk.is_none()
     }
 
     /// A plugin may replace the target after the packet's entity check.
     /// Keep that choice across retries and discard it if the target leaves.
-    pub(crate) fn attack_target(
+    pub(crate) fn interaction_target(
         &mut self,
         target: Arc<dyn EntityBase>,
+        action: ActionType,
     ) -> Option<Arc<dyn EntityBase>> {
         let Some((world, _)) = self.current else {
             return Some(target);
@@ -103,13 +134,15 @@ impl<'a> PacketRegions<'a> {
         let entity = target.get_entity();
         if !std::ptr::eq(entity.world.load().as_ref(), world)
             || !world
-                .get_entity_by_id(entity.entity_id)
+                .get_entity_or_part(entity.entity_id)
                 .is_some_and(|current| Arc::ptr_eq(&current, &target))
         {
             return None;
         }
         if !self.entity_regions(world, target.as_ref()) {
-            self.pending_attack = Some(target);
+            if !self.missing.is_empty() || self.unpublished_chunk.is_some() {
+                self.pending_interaction = Some((target, action));
+            }
             return None;
         }
         Some(target)
@@ -129,5 +162,93 @@ impl<'a> PacketRegions<'a> {
             self.require(world.regions().region_at(entity.chunk_pos.load()));
         }
         self.missing.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{Entity, ai::test_support, boss::ender_dragon::EnderDragonEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn a_loaded_packet_target_waits_for_publication() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let source = Vector2::new(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(source, ChunkData::empty_sync(0, 0));
+        world.level.maintain_regions_for([source]).await?;
+        let route = world.regions().region_at(source).ok_or("missing source")?;
+        let session = world.regions().owner(route)?.begin(route).await?;
+        let context = session.context();
+        let mut regions = PacketRegions::new(&world, &context);
+        let target = BlockPos::new(4096, 64, 0);
+        let chunk = target.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        assert!(!regions.block(target));
+        assert_eq!(regions.unpublished_chunk, Some(chunk));
+        drop(session);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dragon_part_keeps_its_identity_across_an_interaction_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let dragon = EnderDragonEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4096.0, 64.0, 0.0),
+            &EntityType::ENDER_DRAGON,
+        ));
+        assert!(world.add_entity_silent(dragon.clone()));
+        let source = Vector2::new(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(source, ChunkData::empty_sync(0, 0));
+        world.level.maintain_regions_for([source]).await?;
+        let route = world.regions().region_at(source).ok_or("missing source")?;
+        let target = world
+            .regions()
+            .published_region_for_member(dragon.get_entity().region_member())
+            .ok_or("missing dragon region")?;
+        assert_ne!(route, target);
+        let part: Arc<dyn EntityBase> = dragon.parts[0].clone();
+        let session = world.regions().owner(route)?.begin(route).await?;
+        let context = session.context();
+        let mut regions = PacketRegions::new(&world, &context);
+        assert!(
+            regions
+                .interaction_target(part.clone(), ActionType::Attack)
+                .is_none()
+        );
+        assert_eq!(regions.missing, [target]);
+        let (pending, action) = regions
+            .pending_interaction
+            .take()
+            .ok_or("lost interaction")?;
+        assert_eq!(action, ActionType::Attack);
+        drop(session);
+
+        let session = world.regions().owner(target)?.begin(target).await?;
+        let context = session.context();
+        let mut regions = PacketRegions::new(&world, &context);
+        let accepted = regions
+            .interaction_target(pending, action)
+            .ok_or("rejected dragon part")?;
+        assert!(Arc::ptr_eq(&part, &accepted));
+        drop(session);
+        world.level.shutdown().await;
+        Ok(())
     }
 }
