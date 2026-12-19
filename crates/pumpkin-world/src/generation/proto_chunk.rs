@@ -228,6 +228,7 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// Root tags Pumpkin does not model, carried for the same reason as `custom_data`.
     pub preserved_tags: NbtCompound,
+    pub(crate) unload_generator: Option<Arc<crate::coordination::GeneratorSnapshot>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -584,14 +585,20 @@ impl ProtoChunk {
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
             preserved_tags: NbtCompound::new(),
+            unload_generator: None,
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
     }
 
+    pub(crate) const GENERATOR_ID: &str = "PumpkinGeneratorId";
     pub const POST_PROCESSING: &str = "pumpkin:post_processing";
 
     pub(crate) fn store_generation_metadata(&mut self) {
+        if let Some(snapshot) = &self.unload_generator {
+            self.preserved_tags
+                .put_uuid(Self::GENERATOR_ID, snapshot.id);
+        }
         if !self.post_processing.is_empty() {
             self.custom_data.put(
                 Self::POST_PROCESSING,
