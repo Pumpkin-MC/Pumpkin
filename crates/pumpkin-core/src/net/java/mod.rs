@@ -228,8 +228,8 @@ pub struct JavaClient {
     pub client_vehicle_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating a non-flying vehicle.
     pub above_ground_vehicle_tick_count: AtomicI32,
-    /// Vanilla `suspendFlushingOnServerThread`.
-    suspend_flushing: Arc<AtomicBool>,
+    /// The source and destination can both suspend a player's writer during a transfer.
+    flush_holds: Arc<AtomicUsize>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
 }
@@ -275,14 +275,14 @@ impl JavaClient {
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
-            suspend_flushing: Arc::new(AtomicBool::new(false)),
+            flush_holds: Arc::new(AtomicUsize::new(0)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
     pub fn suspend_flushing(&self) {
-        self.suspend_flushing.store(true, Ordering::Release);
+        self.flush_holds.fetch_add(1, Ordering::Release);
     }
 
     pub fn reset_flying_ticks(&self) {
@@ -294,10 +294,16 @@ impl JavaClient {
             .store(0, Ordering::Relaxed);
     }
 
-    /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
+    /// Flushes when the last tick using this connection finishes.
     pub fn resume_flushing(&self) {
-        self.flush_channel();
-        self.suspend_flushing.store(false, Ordering::Release);
+        let previous = self
+            .flush_holds
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |holds| {
+                holds.checked_sub(1)
+            });
+        if previous == Ok(1) {
+            self.flush_channel();
+        }
     }
 
     /// Flushes Channel even while suspended.
@@ -1139,14 +1145,14 @@ impl JavaClient {
             return;
         };
         let id = self.id;
-        let suspend_flushing = self.suspend_flushing.clone();
+        let flush_holds = self.flush_holds.clone();
         let in_transform = self.writer_in_transform.clone();
         self.spawn_task(async move {
             run_outgoing_packet_writer(
                 packet_receiver,
                 writer,
                 close_token,
-                suspend_flushing,
+                flush_holds,
                 pending_bytes,
                 id,
                 in_transform,
@@ -1710,6 +1716,24 @@ mod tests {
     use tokio::{sync::Notify, time::timeout};
 
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
+
+    #[tokio::test]
+    async fn flushing_stays_suspended_until_both_world_ticks_finish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "FlushTest")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.suspend_flushing();
+        client.suspend_flushing();
+        client.resume_flushing();
+        assert_eq!(client.flush_holds.load(Ordering::Acquire), 1);
+        client.resume_flushing();
+        assert_eq!(client.flush_holds.load(Ordering::Acquire), 0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     struct CenterChunkHandler {
         entered: Notify,
