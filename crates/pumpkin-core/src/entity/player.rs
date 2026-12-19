@@ -812,6 +812,9 @@ pub struct Player {
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
+    /// A queued transfer belongs to one visit to a world. Teleports within
+    /// that world reset chunk delivery but leave this counter unchanged.
+    world_change_count: AtomicU32,
     pub has_played_before: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
@@ -1166,6 +1169,7 @@ impl Player {
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
+            world_change_count: AtomicU32::new(0),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
             last_sent_food: AtomicU8::new(0),
@@ -1825,6 +1829,7 @@ impl Player {
         old_level: &Arc<pumpkin_world::level::Level>,
         new_world: &Arc<crate::world::World>,
     ) {
+        self.world_change_count.fetch_add(1, Ordering::Release);
         self.clean_up_chunk_tickets(old_level);
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
@@ -5755,7 +5760,8 @@ impl Player {
 
     /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
     /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
-    /// Returns whether the player moved; false when a plugin cancelled it.
+    /// Returns true when the transfer completes or a regional callback queues it.
+    /// A queued transfer can still fail once the source region is released.
     pub async fn teleport_world_with_cause(
         self: &Arc<Self>,
         new_world: Arc<World>,
@@ -5952,9 +5958,11 @@ impl Player {
         mount_vehicle_id: Option<i32>,
         expected_world: Option<Arc<World>>,
     ) -> bool {
+        let source_visit = self.world_change_count.load(Ordering::Acquire);
         let (source, prepared) = loop {
             let source = self.world();
             if self.client.closed()
+                || self.world_change_count.load(Ordering::Acquire) != source_visit
                 || source
                     .get_online_player_by_uuid(self.gameprofile.id)
                     .is_none_or(|player| !Arc::ptr_eq(&player, self))
@@ -6062,12 +6070,12 @@ impl Player {
             return self
                 .spawn_task(async move {
                     player
-                        .change_world(source, transition, mount_vehicle_id)
+                        .change_world(source, source_visit, transition, mount_vehicle_id)
                         .await;
                 })
                 .is_some();
         }
-        self.change_world(source, transition, mount_vehicle_id)
+        self.change_world(source, source_visit, transition, mount_vehicle_id)
             .await
     }
 
@@ -6116,7 +6124,14 @@ impl Player {
                 let new_world = event.new_world;
 
                 // Fired before anything moves, so a cancel leaves the player where they are.
-                let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+                // A Wasm listener may need the same Store as the plugin requesting the transfer.
+                let (position, yaw, pitch) = if let Some((server, event)) =
+                    self.teleport_event(position, yaw, pitch, cause)
+                {
+                    self.teleport_target(&server.plugin_manager.fire(&server, event).await)?
+                } else {
+                    (position, yaw, pitch)
+                };
                 return Some(TeleportTransition {
                     new_world, position, yaw, pitch, missing_respawn_block, relative_rotation: false,
                 });
@@ -6129,6 +6144,7 @@ impl Player {
     async fn change_world(
         self: &Arc<Self>,
         current_world: Arc<World>,
+        source_visit: u32,
         transition: TeleportTransition,
         mount_vehicle_id: Option<i32>,
     ) -> bool {
@@ -6152,6 +6168,7 @@ impl Player {
         let regional = server.advanced_config.world.region_tick_scheduler;
         let transfer = || async {
             if self.client.closed()
+                || self.world_change_count.load(Ordering::Acquire) != source_visit
                 || !Arc::ptr_eq(&self.world(), &current_world)
                 || current_world
                     .get_online_player_by_uuid(self.gameprofile.id)
@@ -6295,7 +6312,12 @@ impl Player {
             self.on_screen_handler_opened(&self.player_screen_handler);
 
             new_world.send_world_info(&player);
-            if !new_world.send_center_chunk(&player).await {
+            // Regional transfers leave the center chunk to the regular sender.
+            // Once the player has moved, a cancelled kick still needs the teleport.
+            if !regional
+                && !new_world.send_center_chunk(&player).await
+                && (self.client.closed() || !Arc::ptr_eq(&self.world(), &new_world))
+            {
                 return false;
             }
 
@@ -6475,48 +6497,52 @@ impl Player {
         self.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Unknown);
     }
 
-    /// Fires `PlayerTeleportEvent` and returns the accepted target, or `None`
-    /// when a plugin cancelled the teleport.
-    fn fire_teleport_event(
+    fn teleport_event(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
+    ) -> Option<(Arc<Server>, PlayerTeleportEvent)> {
         let world = self.world();
-        if let Some(server) = world.server.upgrade()
-            && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
-            && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
-        {
-            let mut event = PlayerTeleportEvent {
-                player: player_arc,
-                from: self.living_entity.entity.pos.load(),
-                to: position,
+        let server = world.server.upgrade()?;
+        if !server.plugin_manager.has_handlers::<PlayerTeleportEvent>() {
+            return None;
+        }
+        let player = world.get_online_player_by_uuid(self.gameprofile.id)?;
+        Some((
+            server,
+            PlayerTeleportEvent::new(
+                player,
+                self.living_entity.entity.pos.load(),
+                position,
                 yaw,
                 pitch,
                 cause,
-                cancelled: false,
-            };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return None;
-            }
-            if !event.to.is_finite() {
-                warn!(
-                    "Plugin teleported {} to a non-finite position",
-                    self.gameprofile.name
-                );
-                return None;
-            }
-            // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
-            return Some((
-                event.to,
-                event.yaw.filter(|yaw| yaw.is_finite()),
-                event.pitch.filter(|pitch| pitch.is_finite()),
-            ));
+            ),
+        ))
+    }
+
+    fn teleport_target(
+        &self,
+        event: &PlayerTeleportEvent,
+    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
+        if event.cancelled {
+            return None;
         }
-        Some((position, yaw, pitch))
+        if !event.to.is_finite() {
+            warn!(
+                "Plugin teleported {} to a non-finite position",
+                self.gameprofile.name
+            );
+            return None;
+        }
+        // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
+        Some((
+            event.to,
+            event.yaw.filter(|yaw| yaw.is_finite()),
+            event.pitch.filter(|pitch| pitch.is_finite()),
+        ))
     }
 
     fn prepare_same_world_teleport(
@@ -6526,7 +6552,12 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
-        let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+        let (position, yaw, pitch) =
+            if let Some((server, event)) = self.teleport_event(position, yaw, pitch, cause) {
+                self.teleport_target(&server.plugin_manager.fire_blocking(&server, event))?
+            } else {
+                (position, yaw, pitch)
+            };
         if cause == TeleportCause::Plugin && !self.world().permits_plugin_teleport(position) {
             return None;
         }
@@ -11366,6 +11397,49 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prepared_transfer_expires_when_the_player_leaves_and_returns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let destination = server.create_world("visit".into(), Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        for world in [&source, &destination] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(0, 0));
+            world.level.maintain_regions_for([pos]).await?;
+        }
+        let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
+        let visit = player.world_change_count.load(Ordering::Acquire);
+        let position = Vector3::new(8.0, 64.0, 8.0);
+        let pending =
+            super::TeleportTransition::absolute(destination.clone(), position, None, None);
+        player
+            .teleport_world(destination.clone(), position, None, None)
+            .await;
+        assert!(Arc::ptr_eq(&player.world(), &destination));
+        player
+            .teleport_world(source.clone(), position, None, None)
+            .await;
+        assert!(Arc::ptr_eq(&player.world(), &source));
+        assert!(
+            !player
+                .change_world(source.clone(), visit, pending, None)
+                .await
+        );
+        assert!(Arc::ptr_eq(&player.world(), &source));
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

@@ -1557,11 +1557,17 @@ impl World {
     async fn drain_pending_portal_teleports(
         self: &Arc<Self>,
     ) -> Result<(), region::RegionAccessError> {
-        while let Some(pending) = self.pending_portal_teleports.pop() {
+        // A region can disappear between planning and dispatch. Leave retries
+        // for the next drain so one missing destination cannot stall the tick.
+        for _ in 0..self.pending_portal_teleports.len() {
+            let Some(pending) = self.pending_portal_teleports.pop() else {
+                break;
+            };
             let Some(entity) = self.get_entity_by_id(pending.entity_id) else {
                 continue;
             };
             let destination = pending.transition.new_world.clone();
+            let transition = pending.transition.clone();
             let position = BlockPos::new(
                 pending.transition.position.x.floor() as i32,
                 pending.transition.position.y.floor() as i32,
@@ -1574,22 +1580,25 @@ impl World {
                     position,
                     Vec::new(),
                     move |world, entity| {
-                        Entity::complete_portal_teleport(
-                            world,
-                            entity,
-                            pending.cause,
-                            pending.transition,
-                        );
+                        Entity::complete_portal_teleport(world, entity, pending.cause, transition);
                     },
                 )
                 .await;
-            if let Err(error) = result
-                && !error.is_owner_unavailable()
-            {
-                return Err(error);
+            if let Err(error) = result {
+                if !error.is_owner_unavailable() {
+                    return Err(error);
+                }
+                if !self.regions().is_closed()
+                    && !pending.transition.new_world.regions().is_closed()
+                {
+                    self.pending_portal_teleports.push(pending);
+                }
             }
         }
-        while let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() {
+        for _ in 0..self.pending_mounts.len() {
+            let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() else {
+                break;
+            };
             let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
                 continue;
             };
@@ -1616,10 +1625,13 @@ impl World {
                     },
                 )
                 .await;
-            if let Err(error) = result
-                && !error.is_owner_unavailable()
-            {
-                return Err(error);
+            if let Err(error) = result {
+                if !error.is_owner_unavailable() {
+                    return Err(error);
+                }
+                if !self.regions().is_closed() {
+                    self.queue_pending_mount(vehicle_id, player_uuid);
+                }
             }
         }
         Ok(())
@@ -13615,6 +13627,41 @@ mod tests {
             reopened.level.shutdown().await;
             world.level.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_portal_destination_defers_the_request_until_the_next_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let id = cow.get_entity().entity_id;
+        world.spawn_entity_non_save(cow);
+        world.queue_portal_teleport(
+            id,
+            super::TeleportCause::NetherPortal,
+            super::portal::TeleportTransition::absolute(
+                world.clone(),
+                Vector3::new(528.5, 64.0, 0.5),
+                None,
+                None,
+            ),
+        );
+        world.drain_pending_portal_teleports().await?;
+        assert_eq!(world.pending_portal_teleports.pop().unwrap().entity_id, id);
+        assert!(world.pending_portal_teleports.is_empty());
+        world.level.shutdown().await;
         Ok(())
     }
 
