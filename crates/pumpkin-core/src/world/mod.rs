@@ -5244,6 +5244,8 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
+        // TODO: send `CUpdateRecipes` here and on a reload, like vanilla `PlayerList`: the client
+        // lists the stonecutter recipes from it.
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2

@@ -158,6 +158,8 @@ impl JavaClient {
             if target_id < crafting_display_count + cooking_display_count {
                 return;
             }
+            // TODO: `CRecipeBookAdd` numbers only the crafting and cooking recipes, this index counts
+            // all of them. Dynamic cooking recipes cannot be placed at all.
             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
             let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
                 return;

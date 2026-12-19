@@ -99,6 +99,8 @@ impl ItemBehaviour for KnowledgeBookItem {
             }
         }
 
+        // TODO: this numbers the matching recipes anew, so their display ids collide with those of
+        // the recipes sent on join.
         let packet = CRecipeBookAdd::new(false, &matching_recipes);
         player.try_send_client_packet(&packet);
         player.increment_stat(
