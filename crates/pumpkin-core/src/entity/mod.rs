@@ -2137,13 +2137,17 @@ impl EntityBoundingBox {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
-                index.set_bounds(self.entity_id, &self.value, bounds);
-            }
+            self.store_in(&index, bounds);
         } else {
             self.value.store(bounds);
+        }
+    }
+
+    fn store_in(&self, index: &crate::world::EntityIndex, bounds: BoundingBox) {
+        if self.is_player {
+            index.set_player_bounds(self.entity_id, &self.value, bounds);
+        } else {
+            index.set_bounds(self.entity_id, &self.value, bounds);
         }
     }
 
@@ -2153,11 +2157,7 @@ impl EntityBoundingBox {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *owner = Arc::downgrade(index);
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, self.value.load());
-        } else {
-            index.set_bounds(self.entity_id, &self.value, self.value.load());
-        }
+        self.store_in(index, self.value.load());
     }
 }
 
@@ -2408,10 +2408,10 @@ impl Entity {
         if previous.uuid != current.uuid {
             previous.detach_region_member(self.region_member());
         }
-        self.update_region_membership(&current);
+        self.update_region_membership(&current, None);
     }
 
-    fn update_region_membership(&self, world: &World) {
+    fn update_region_membership(&self, world: &World, new_bounds: Option<BoundingBox>) {
         // Bounds stores take a read lock from the transfer check through
         // publication. A move must see the complete update or precede it.
         let index = self
@@ -2423,8 +2423,16 @@ impl Entity {
             world
                 .regions()
                 .move_member_with_bounds(self.region_member(), || {
-                    (self.chunk_pos.load(), Some(self.bounding_box.load()))
+                    (
+                        self.chunk_pos.load(),
+                        Some(new_bounds.unwrap_or_else(|| self.bounding_box.load())),
+                    )
                 });
+            // A query at the destination must be able to find the source region
+            // as soon as the spatial index exposes the new bounds.
+            if let Some(bounds) = new_bounds {
+                self.bounding_box.store_in(&world.entity_index, bounds);
+            }
         }
     }
 
@@ -2834,37 +2842,24 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.bounding_box
-                .store(self.current_bounding_box(new_position, &self.entity_dimension.load()));
-
-            let floor_x = new_position.x.floor() as i32;
-            let floor_y = new_position.y.floor() as i32;
-            let floor_z = new_position.z.floor() as i32;
-
-            let block_pos = self.block_pos.load();
-            let block_pos_vec = block_pos.0;
-            if floor_x != block_pos_vec.x
-                || floor_y != block_pos_vec.y
-                || floor_z != block_pos_vec.z
-            {
-                let new_block_pos = Vector3::new(floor_x, floor_y, floor_z);
-                let new_bp = BlockPos(new_block_pos);
-                self.block_pos.store(new_bp);
+            let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
+            let new_block_pos = BlockPos::floored_v(new_position);
+            if new_block_pos == old_block_pos {
+                self.bounding_box.store(bounds);
+            } else {
+                self.block_pos.store(new_block_pos);
 
                 let world = self.world.load();
-                let biome = world.level.get_biome(&new_bp);
+                let biome = world.level.get_biome(&new_block_pos);
                 self.current_biome.store(Arc::new(biome));
-                self.last_biome_update_pos.store(new_bp);
+                self.last_biome_update_pos.store(new_block_pos);
 
-                let chunk_pos = self.chunk_pos.load();
-                if get_section_cord(floor_x) != chunk_pos.x
-                    || get_section_cord(floor_z) != chunk_pos.y
-                {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
-                    self.update_region_membership(&world);
+                let chunk = new_block_pos.chunk_position();
+                if chunk == self.chunk_pos.load() {
+                    self.bounding_box.store(bounds);
+                } else {
+                    self.chunk_pos.store(chunk);
+                    self.update_region_membership(&world, Some(bounds));
                 }
             }
             if let Some(behavior) = &self.behavior {
