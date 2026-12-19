@@ -84,7 +84,8 @@ use crate::{
     plugin::{
         api::events::world::chunk_send::ChunkSend,
         server::packet::{
-            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent, PacketSentEvent,
+            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent,
+            PacketSentEvent, packets_to_handle,
         },
     },
     server::Server,
@@ -1539,7 +1540,9 @@ impl BedrockClient {
     }
 
     async fn run_sub_client_session(self: Arc<Self>, server: Arc<Server>, packet: RawPacket) {
-        let Some(packet) = self.translate_incoming_login(&server, packet).await else {
+        // Play starts after a single packet, so only the first one counts
+        let (packet, extras) = self.translate_incoming_login(&server, packet).await;
+        let Some(packet) = packets_to_handle(packet, extras).next() else {
             self.close().await;
             self.await_tasks().await;
             return;
@@ -1663,13 +1666,13 @@ impl BedrockClient {
         &self,
         server: &Arc<Server>,
         packet: RawPacket,
-    ) -> Option<RawPacket> {
+    ) -> (Option<RawPacket>, Vec<(i32, Bytes)>) {
         if self.is_current_protocol()
             || !server
                 .plugin_manager
                 .has_handlers::<BedrockConnectionPacketReceivedEvent>()
         {
-            return Some(packet);
+            return (Some(packet), Vec::new());
         }
         let mut event = BedrockConnectionPacketReceivedEvent::new(
             self.id,
@@ -1679,10 +1682,22 @@ impl BedrockClient {
             packet.payload,
         );
         event = server.plugin_manager.fire(server, event).await;
-        (!event.cancelled).then_some(RawPacket {
+        let packet = (!event.cancelled).then_some(RawPacket {
             id: event.packet_id,
             payload: event.payload,
-        })
+        });
+        (packet, event.extra_packets)
+    }
+
+    /// Handles `SRequestNetworkSettings`. `false` ends the login.
+    async fn negotiate_network_settings(&self, packet: &RawPacket, server: &Server) -> bool {
+        match SRequestNetworkSettings::read(&mut Cursor::new(&packet.payload)) {
+            Ok(packet) => self.handle_request_network_settings(packet, server).await,
+            Err(err) => {
+                error!("Failed to read SRequestNetworkSettings: {err}");
+                true
+            }
+        }
     }
 
     pub async fn handle_login_sequence(
@@ -1691,15 +1706,7 @@ impl BedrockClient {
     ) -> PacketHandlerResult {
         while let Some(packet) = self.get_packet().await {
             if packet.id == SRequestNetworkSettings::PACKET_ID {
-                let payload = &mut Cursor::new(&packet.payload);
-                let packet = match SRequestNetworkSettings::read(payload) {
-                    Ok(p) => p,
-                    Err(err) => {
-                        error!("Failed to read SRequestNetworkSettings: {err}");
-                        continue;
-                    }
-                };
-                if !self.handle_request_network_settings(packet, server).await {
+                if !self.negotiate_network_settings(&packet, server).await {
                     return PacketHandlerResult::Stop;
                 }
                 continue;
@@ -1720,34 +1727,43 @@ impl BedrockClient {
                 }
             }
 
-            let Some(packet) = self.translate_incoming_login(server, packet).await else {
-                continue;
-            };
-            let payload = &mut Cursor::new(&packet.payload);
-            match packet.id {
-                SLogin::PACKET_ID => {
-                    let packet = match SLogin::read(payload) {
-                        Ok(p) => p,
-                        Err(err) => {
-                            error!("Failed to read SLogin: {err}");
-                            self.kick(DisconnectReason::BadPacket, err.to_string())
-                                .await;
-                            return PacketHandlerResult::Stop;
-                        }
-                    };
-                    match self.handle_login(packet, server).await {
-                        Ok(result) => return result,
-                        Err(err) => {
-                            self.kick(DisconnectReason::Unknown, err.to_string()).await;
+            let (packet, extras) = self.translate_incoming_login(server, packet).await;
+            for packet in packets_to_handle(packet, extras) {
+                let payload = &mut Cursor::new(&packet.payload);
+                match packet.id {
+                    SRequestNetworkSettings::PACKET_ID => {
+                        if !self.negotiate_network_settings(&packet, server).await {
                             return PacketHandlerResult::Stop;
                         }
                     }
-                }
-                _ => {
-                    debug!(
-                        "Received unexpected game packet {} during login sequence",
-                        packet.id
-                    );
+                    SDisconnect::PACKET_ID => {
+                        self.close().await;
+                        return PacketHandlerResult::Stop;
+                    }
+                    SLogin::PACKET_ID => {
+                        let packet = match SLogin::read(payload) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                error!("Failed to read SLogin: {err}");
+                                self.kick(DisconnectReason::BadPacket, err.to_string())
+                                    .await;
+                                return PacketHandlerResult::Stop;
+                            }
+                        };
+                        match self.handle_login(packet, server).await {
+                            Ok(result) => return result,
+                            Err(err) => {
+                                self.kick(DisconnectReason::Unknown, err.to_string()).await;
+                                return PacketHandlerResult::Stop;
+                            }
+                        }
+                    }
+                    _ => {
+                        debug!(
+                            "Received unexpected game packet {} during login sequence",
+                            packet.id
+                        );
+                    }
                 }
             }
         }
@@ -2011,7 +2027,114 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+    use crate::{
+        data::VanillaData,
+        plugin::{BoxFuture, EventPriority, EventRwHandler},
+    };
+    use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+    use pumpkin_protocol::bedrock::client::{
+        biome_definition_list::CBiomeDefinitionList, network_settings::CNetworkSettings,
+    };
+
+    /// Replaces every packet with `packets`.
+    struct Replace(Vec<(i32, Bytes)>);
+
+    impl EventRwHandler<BedrockConnectionPacketReceivedEvent> for Replace {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BedrockConnectionPacketReceivedEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.cancelled = true;
+                event.extra_packets.clone_from(&self.0);
+            })
+        }
+    }
+
+    /// Extra packets can do everything the client's own can before play.
+    #[tokio::test]
+    async fn extra_login_packets_negotiate_and_disconnect() -> Result<(), Box<dyn std::error::Error>>
+    {
+        const OLDER_PROTOCOL: u32 = CURRENT_BEDROCK_MC_PROTOCOL - 1;
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+        let settings = CURRENT_BEDROCK_MC_PROTOCOL.to_be_bytes().to_vec();
+        server.plugin_manager.register_blocking(
+            Arc::new(Replace(vec![
+                (SRequestNetworkSettings::PACKET_ID, settings.into()),
+                (SDisconnect::PACKET_ID, Bytes::new()),
+                // Unreadable, so it would be answered with a kick
+                (SLogin::PACKET_ID, Bytes::new()),
+            ])),
+            EventPriority::Normal,
+            None,
+        );
+
+        let client = nethernet::test_client(&server).await?;
+        client
+            .protocol_version
+            .store(OLDER_PROTOCOL, Ordering::Relaxed);
+        let mut queue = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("an outgoing queue")?;
+        let received = RawPacket {
+            id: SLogin::PACKET_ID,
+            payload: Bytes::new(),
+        };
+        client.incoming_game_packet_send.send(received).await?;
+        // Dropping a packet lets the login go on as if it was written
+        let mut sent = Vec::new();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut login = std::pin::pin!(client.handle_login_sequence(&server));
+            loop {
+                tokio::select! {
+                    result = &mut login => return result,
+                    Some(packet) = queue.recv() => sent.push(packet.data),
+                }
+            }
+        })
+        .await?;
+        while let Ok(packet) = queue.try_recv() {
+            sent.push(packet.data);
+        }
+
+        assert!(matches!(result, PacketHandlerResult::Stop));
+        assert!(client.is_closed());
+        assert_eq!(
+            client.protocol_version.load(Ordering::Relaxed),
+            CURRENT_BEDROCK_MC_PROTOCOL
+        );
+        let sent: Vec<_> = sent
+            .iter()
+            .filter_map(split_raw_packet)
+            .map(|(id, _)| i32::from(id))
+            .collect();
+        assert_eq!(sent, [CNetworkSettings::PACKET_ID]);
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {

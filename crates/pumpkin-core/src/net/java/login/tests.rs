@@ -4,7 +4,10 @@ use bytes::Bytes;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket,
-    java::{client::login::CSetCompression, packet_decoder::TCPNetworkDecoder},
+    java::{
+        client::login::CSetCompression, packet_decoder::TCPNetworkDecoder,
+        server::login::SLoginAcknowledged,
+    },
     packet::MultiVersionJavaPacket,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -12,7 +15,13 @@ use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
 use super::*;
-use crate::{data::VanillaData, net::PacketRateLimiter};
+use crate::{
+    data::VanillaData,
+    net::PacketRateLimiter,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::JavaConnectionPacketReceivedEvent,
+    },
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -22,6 +31,13 @@ const SECRET: [u8; 16] = [7; 16];
 async fn encrypting_server(
     folder: &tempfile::TempDir,
 ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+    offline_server(folder, true).await
+}
+
+async fn offline_server(
+    folder: &tempfile::TempDir,
+    encryption: bool,
+) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
     let basic = BasicConfiguration {
         default_level_name: folder.path().to_string_lossy().into_owned(),
         allow_nether: false,
@@ -30,7 +46,7 @@ async fn encrypting_server(
     };
     let mut advanced = AdvancedConfiguration::default();
     advanced.networking.java.online_mode = false;
-    advanced.networking.java.encryption = true;
+    advanced.networking.java.encryption = encryption;
     advanced.networking.bedrock.online_mode = false;
     Ok(Server::new(
         basic,
@@ -207,6 +223,55 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     assert!(payload.is_empty());
     assert!(request.verify_token.is_empty());
     assert!(connection.session_key_exchange.is_some());
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Replaces every packet with `packets`.
+struct Replace(Vec<(i32, Bytes)>);
+
+impl EventRwHandler<JavaConnectionPacketReceivedEvent> for Replace {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaConnectionPacketReceivedEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = true;
+            event.extra_packets.clone_from(&self.0);
+        })
+    }
+}
+
+/// A plugin can answer for a client that does not know a part of the login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extra_packets_continue_the_login() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = offline_server(&folder, false).await?;
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    let acknowledged = (SLoginAcknowledged::to_id(CURRENT_MC_VERSION), Bytes::new());
+    server.plugin_manager.register_blocking(
+        Arc::new(Replace(vec![(start.id, start.payload), acknowledged])),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let unknown = RawPacket {
+        id: i32::MAX,
+        payload: Bytes::new(),
+    };
+    assert!(connection.handle_packet(&server, &unknown).await?.is_none());
+    assert!(!connection.is_closed());
+    // The acknowledgement is only valid after the login start
+    assert_eq!(connection.connection_state.load(), ConnectionState::Config);
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;

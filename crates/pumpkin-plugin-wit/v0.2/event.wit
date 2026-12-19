@@ -429,18 +429,21 @@ interface event {
         cancelled: bool
     }
 
+    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
+    /// packets, the server's current one for received packets.
+    record raw-packet {
+        packet-id: s32,
+        payload: list<u8>,
+    }
+
     record packet-received-event {
         player: player,
         packet: serverbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// Handled right after this packet as if the client had sent them, even when it is cancelled.
+        extra-packets: list<raw-packet>,
         cancelled: bool
-    }
-
-    /// A packet already in the client's format.
-    record raw-packet {
-        packet-id: s32,
-        payload: list<u8>,
     }
 
     record packet-sent-event {
@@ -467,6 +470,8 @@ interface event {
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// As for packet-received-event, but dropped once a packet ends the login.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -486,6 +491,8 @@ interface event {
         version: bedrock-minecraft-version,
         packet-id: s32,
         raw-payload: list<u8>,
+        /// As for packet-received-event, but dropped once a packet ends the login.
+        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 

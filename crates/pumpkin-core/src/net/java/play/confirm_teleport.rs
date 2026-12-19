@@ -98,8 +98,8 @@ mod tests {
 #[cfg(test)]
 mod view_tests {
     use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use arc_swap::ArcSwap;
@@ -115,10 +115,12 @@ mod view_tests {
         PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-    use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
+    use pumpkin_protocol::java::server::play::{
+        SChatMessage, SClientCommand, SConfirmTeleport, SSetHeldItem,
+    };
     use pumpkin_protocol::packet::MultiVersionJavaPacket;
     use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
-    use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
+    use pumpkin_protocol::{ConnectionState, RawPacket, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
         math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
@@ -144,10 +146,11 @@ mod view_tests {
                 EventPriority,
                 entity::entity_portal::EntityPortalEvent,
                 player::{
-                    player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
+                    item_held::PlayerItemHeldEvent, player_change_world::PlayerChangeWorldEvent,
+                    player_leave::PlayerLeaveEvent,
                 },
             },
-            server::packet::PacketSentEvent,
+            server::packet::{PacketReceivedEvent, PacketSentEvent},
         },
         server::Server,
         world::{World, chunker},
@@ -852,6 +855,46 @@ mod view_tests {
         confirm(&player, last_id, newer)?;
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert_eq!(player.get_entity().pos.load(), newer);
+        Ok(())
+    }
+
+    /// Handlers can add packets the client never sent, also in place of the one it did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extra_packets_are_handled_after_the_received_one() -> TestResult<()> {
+        const RECEIVED: u8 = 1;
+        let (_directory, server, _world, player, _peer) = java_player_with_peer().await?;
+        let slot_packet = SSetHeldItem::to_id(CURRENT_MC_VERSION);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let (cancelled, events) = (cancelled.clone(), events.clone());
+            move |event: &mut PacketReceivedEvent| {
+                events.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = cancelled.load(Ordering::Relaxed);
+                event.extra_packets = [2u8, 3]
+                    .map(|slot| (slot_packet, vec![0, slot].into()))
+                    .into();
+            }
+        });
+        let slots = Arc::new(Mutex::new(Vec::new()));
+        listen(&server, {
+            let slots = slots.clone();
+            move |event: &mut PlayerItemHeldEvent| {
+                slots.lock().unwrap().push(event.new_slot);
+            }
+        });
+
+        for (cancel, expected) in [(false, vec![1, 2, 3]), (true, vec![2, 3])] {
+            cancelled.store(cancel, Ordering::Relaxed);
+            player.inbound_packets.push(RawPacket {
+                id: slot_packet,
+                payload: vec![0, RECEIVED].into(),
+            });
+            player.process_inbound_packets();
+            assert_eq!(std::mem::take(&mut *slots.lock().unwrap()), expected);
+        }
+        // None for the extra packets
+        assert_eq!(events.load(Ordering::Relaxed), 2);
         Ok(())
     }
 }
