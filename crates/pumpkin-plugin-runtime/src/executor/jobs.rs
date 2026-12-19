@@ -1,12 +1,14 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
+use pumpkin_scheduler::{RegionContext, RegionInvocationGuard};
 use tokio::sync::oneshot;
 use wasmtime::component::Accessor;
 
-use super::guest_scope::{GuestCallFailure, LegacyGuestScope};
+use super::guest_scope::{GuestCallFailure, GuestScope};
 use crate::{
     chain::{ReentryContext, ReentryState, RootAdmissionGuard, scope, submitter_scope},
-    policy::LegacySyncReentry,
+    origin::INVOCATION_ID,
+    policy::ReentryPolicy,
 };
 
 pub type StoreFuture<'a, R> = Pin<Box<dyn Future<Output = wasmtime::Result<R>> + Send + 'a>>;
@@ -23,12 +25,38 @@ pub(super) trait AccessorJob<T>: Send {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()>;
 }
 
-// TODO: merge with `BlockingAccessorCall`; only the reply channel differs.
+/// The driver finishes accepted work after the caller drops its reply future.
+/// Keep every reservation usable until the last poll of that work.
+pub(super) struct JobRegion {
+    context: Option<RegionContext>,
+    _reservation: Option<RegionInvocationGuard>,
+}
+
+impl JobRegion {
+    pub(super) fn capture(context: Option<RegionContext>) -> wasmtime::Result<Self> {
+        Ok(Self {
+            _reservation: context.as_ref().map(RegionContext::retain).transpose()?,
+            context,
+        })
+    }
+
+    async fn scope<F: Future>(self, work: F) -> F::Output {
+        RegionContext::scope_optional(self.context, work).await
+    }
+}
+
+pub(super) enum AccessorReply<R> {
+    Async(oneshot::Sender<wasmtime::Result<R>>),
+    Blocking(std::sync::mpsc::SyncSender<wasmtime::Result<R>>),
+}
+
 pub(super) struct AccessorCall<F, R> {
     pub(super) call: F,
-    pub(super) result: oneshot::Sender<wasmtime::Result<R>>,
+    pub(super) result: AccessorReply<R>,
     pub(super) context: Option<ReentryContext>,
     pub(super) lease: Option<RootAdmissionGuard>,
+    pub(super) region: JobRegion,
+    pub(super) reentry: Arc<ReentryState>,
 }
 
 impl<T, F, R> AccessorJob<T> for AccessorCall<F, R>
@@ -43,48 +71,38 @@ where
             result,
             context,
             lease,
+            region,
+            reentry,
         } = *self;
-        Box::pin(submitter_scope(context, async move {
-            let output = call(accessor).await;
-            let _ = result.send(output);
+        let regional = region.context.is_some();
+        Box::pin(async move {
+            let output = region
+                .scope(submitter_scope(context, async move {
+                    // A nested import must still recognize this chain after its guest returned.
+                    let _invocation = context
+                        .filter(|_| regional)
+                        .map(|context| reentry.enter_active_context(context));
+                    call(accessor).await
+                }))
+                .await;
             drop(lease);
+            match result {
+                AccessorReply::Async(reply) => {
+                    let _ = reply.send(output);
+                }
+                AccessorReply::Blocking(reply) => {
+                    let _ = reply.send(output);
+                }
+            }
             Ok(())
-        }))
-    }
-}
-
-pub(super) struct BlockingAccessorCall<F, R> {
-    pub(super) call: F,
-    pub(super) result: std::sync::mpsc::SyncSender<wasmtime::Result<R>>,
-    pub(super) context: Option<ReentryContext>,
-    pub(super) lease: Option<RootAdmissionGuard>,
-}
-
-impl<T, F, R> AccessorJob<T> for BlockingAccessorCall<F, R>
-where
-    T: Send + 'static,
-    F: for<'a> FnOnce(&'a Accessor<T>) -> StoreFuture<'a, R> + Send + 'static,
-    R: Send + 'static,
-{
-    fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self {
-            call,
-            result,
-            context,
-            lease,
-        } = *self;
-        Box::pin(submitter_scope(context, async move {
-            let output = call(accessor).await;
-            let _ = result.send(output);
-            drop(lease);
-            Ok(())
-        }))
+        })
     }
 }
 
 pub(super) struct StoreCall<F, R> {
     pub(super) call: F,
     pub(super) result: oneshot::Sender<wasmtime::Result<R>>,
+    pub(super) region: JobRegion,
 }
 
 impl<T, F, R> StoreJob<T> for StoreCall<F, R>
@@ -94,17 +112,25 @@ where
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
-        let output = accessor.with(|mut access| call(access.data_mut()));
-        let _ = result.send(Ok(output));
-        Box::pin(std::future::ready(Ok(())))
+        let Self {
+            call,
+            result,
+            region,
+        } = *self;
+        Box::pin(async move {
+            let output = region
+                .scope(async move { accessor.with(|mut access| call(access.data_mut())) })
+                .await;
+            let _ = result.send(Ok(output));
+            Ok(())
+        })
     }
 }
 
 pub(super) struct ShutdownStoreCall<F, R> {
     pub(super) call: F,
     pub(super) result: oneshot::Sender<wasmtime::Result<R>>,
-    pub(super) policy: LegacySyncReentry,
+    pub(super) policy: ReentryPolicy,
     pub(super) inherited: Option<(ReentryContext, RootAdmissionGuard)>,
     pub(super) reentry: Arc<ReentryState>,
 }
@@ -112,7 +138,7 @@ pub(super) struct ShutdownStoreCall<F, R> {
 impl<T, F, R> StoreJob<T> for ShutdownStoreCall<F, R>
 where
     T: Send + 'static,
-    F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+    F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
@@ -132,7 +158,7 @@ where
                     (root.context(), root)
                 }
             };
-            let guest = LegacyGuestScope {
+            let guest = GuestScope {
                 accessor,
                 guest_call_failure: Arc::new(GuestCallFailure::default()),
                 admission: admission.clone(),
@@ -140,8 +166,10 @@ where
                 reentry: Arc::clone(&reentry),
             };
             let output = scope(context, async move {
-                let _active_context = reentry.enter_active_context(context);
-                call(guest).await
+                let invocation = reentry.enter_active_context(context);
+                INVOCATION_ID
+                    .scope(invocation.id, async move { call(guest).await })
+                    .await
             })
             .await;
             drop(admission);
@@ -168,6 +196,7 @@ pub(super) struct GuestStoreCall<F, R> {
     pub(super) guest_call_failure: Arc<GuestCallFailure>,
     /// The root's admission or a lease on it, held until the call finishes.
     pub(super) root_admission: RootAdmissionGuard,
+    pub(super) region: JobRegion,
 }
 
 impl<F, R> GuestStoreCall<F, R>
@@ -177,9 +206,7 @@ where
     async fn execute<T>(self, accessor: &Accessor<T>) -> wasmtime::Result<()>
     where
         T: Send + 'static,
-        F: for<'scope> FnOnce(LegacyGuestScope<'scope, T>) -> StoreFuture<'scope, R>
-            + Send
-            + 'static,
+        F: for<'scope> FnOnce(GuestScope<'scope, T>) -> StoreFuture<'scope, R> + Send + 'static,
     {
         let Self {
             call,
@@ -188,6 +215,7 @@ where
             reentry,
             guest_call_failure,
             root_admission,
+            region,
         } = self;
         // A detached chain can expire while this job is waiting in the Store queue.
         if !root_admission.is_current() {
@@ -196,18 +224,21 @@ where
             )));
             return Ok(());
         }
-        let guest = LegacyGuestScope {
+        let guest = GuestScope {
             accessor,
             guest_call_failure: Arc::clone(&guest_call_failure),
             admission: root_admission.clone(),
             context,
             reentry: Arc::clone(&reentry),
         };
-        let output = scope(context, async move {
-            let _active_context = reentry.enter_active_context(context);
-            call(guest).await
-        })
-        .await;
+        let output = region
+            .scope(scope(context, async move {
+                let invocation = reentry.enter_active_context(context);
+                INVOCATION_ID
+                    .scope(invocation.id, async move { call(guest).await })
+                    .await
+            }))
+            .await;
         let guest_call_failure = guest_call_failure.message();
         drop(root_admission);
         if let Some(message) = guest_call_failure {
@@ -227,7 +258,7 @@ where
 impl<T, F, R> GuestStoreJob<T> for GuestStoreCall<F, R>
 where
     T: Send + 'static,
-    F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+    F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
