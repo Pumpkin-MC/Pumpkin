@@ -385,8 +385,8 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
-    /// Bumped when a respawn anchor block state is committed.
-    pub anchor_state_revision: std::sync::atomic::AtomicU64,
+    /// Per-position revision bumped when a respawn anchor block state is committed.
+    anchor_revisions: std::sync::Mutex<HashMap<BlockPos, u64>>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -627,7 +627,7 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
-            anchor_state_revision: std::sync::atomic::AtomicU64::new(0),
+            anchor_revisions: std::sync::Mutex::new(HashMap::new()),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -5566,40 +5566,69 @@ impl World {
         player: &Arc<Player>,
         checkpoint: &RespawnCheckpoint,
     ) -> FinishRespawn {
-        match player.request_respawn_teleport_to(
-            self.uuid,
-            checkpoint.id,
-            checkpoint.position,
-            checkpoint.yaw,
-            checkpoint.pitch,
-            TeleportCause::Unknown,
-        ) {
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
+        }
+        let checkpoint = if checkpoint.teleport_target.is_some() {
+            checkpoint.clone()
+        } else {
+            let Some(target) = player.resolve_respawn_teleport_target(
+                checkpoint.position,
+                checkpoint.yaw,
+                checkpoint.pitch,
+                TeleportCause::Unknown,
+            ) else {
+                return FinishRespawn::Incomplete;
+            };
+            let Some(updated) = player.set_checkpoint_teleport_target(checkpoint.id, target) else {
+                return FinishRespawn::Superseded;
+            };
+            updated
+        };
+        let Some((position, yaw, pitch)) = checkpoint.teleport_target else {
+            return FinishRespawn::Superseded;
+        };
+        let target_chunk = BlockPos::floored_v(position).chunk_position();
+        if target_chunk != checkpoint.destination_chunk {
+            let Some(already_delivered) =
+                player.arm_center_chunk_wait_for(&checkpoint, target_chunk)
+            else {
+                return FinishRespawn::Superseded;
+            };
+            if !already_delivered {
+                match self.send_center_chunk_for(player, target_chunk).await {
+                    CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
+                    CenterChunkSend::Deferred
+                    | CenterChunkSend::Cancelled
+                    | CenterChunkSend::Failed => {
+                        if player.world().uuid != self.uuid
+                            || !player.owns_respawn_checkpoint(checkpoint.id)
+                        {
+                            return FinishRespawn::Superseded;
+                        }
+                        return FinishRespawn::Incomplete;
+                    }
+                }
+            }
+        }
+        match player.commit_respawn_teleport(self.uuid, checkpoint.id, position, yaw, pitch) {
             crate::entity::player::RespawnTeleport::Sent => {
                 self.refresh_java_player_for_bedrock(player).await;
                 FinishRespawn::Complete
             }
-            crate::entity::player::RespawnTeleport::Cancelled => FinishRespawn::Incomplete,
             crate::entity::player::RespawnTeleport::Superseded => FinishRespawn::Superseded,
         }
     }
 
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
         let Ok(lock) = player.respawn_lock.try_lock() else {
-            if player.in_respawn_callback() {
-                debug!(
-                    "Ignoring nested respawn request for {}",
-                    player.gameprofile.name
-                );
-            } else {
-                player.queue_plugin_respawn();
-            }
+            player.defer_plugin_respawn();
             return false;
         };
         let generation = player.respawn_death_generation();
         let completed = self.respawn_player_locked(player, alive, generation).await;
         player.set_respawn_incomplete(!completed);
         drop(lock);
-        player.service_pending_respawn();
         completed
     }
 
@@ -5706,9 +5735,7 @@ impl World {
             position,
         );
             if let Some(ref s) = server {
-                let callback_guard = player.respawn_callback_guard();
                 spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
-                drop(callback_guard);
             }
             let position = spawn_loc_event.spawn_pos;
 
@@ -5744,9 +5771,7 @@ impl World {
                         pitch,
                         cancelled: false,
                     };
-                    let callback_guard = player.respawn_callback_guard();
                     event = s.plugin_manager.fire(s, event).await;
-                    drop(callback_guard);
 
                     if event.cancelled {
                         (None, position, yaw, pitch)
@@ -5773,10 +5798,11 @@ impl World {
 
             // Cancelled or unresolved cross-dimension respawns fall back to the current
             // world's spawn below; otherwise the resolved values from the event apply.
-            let (target_world, position, yaw, pitch) = resolved_world.as_ref().map_or_else(
-                || (self.clone(), position, yaw, pitch),
-                |new_world| (new_world.clone(), position, yaw, pitch),
-            );
+            let (target_world, mut position, mut yaw, mut pitch) =
+                resolved_world.as_ref().map_or_else(
+                    || (self.clone(), position, yaw, pitch),
+                    |new_world| (new_world.clone(), position, yaw, pitch),
+                );
 
             if !target_world.can_enter_chunk(player, position).await {
                 return false;
@@ -5814,10 +5840,9 @@ impl World {
                 target_world.update_sleeping_player_list();
             }
 
-            let attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+            let mut attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             // Notify plugins that the player has respawned (non-cancellable).
             if let Some(server) = self.server.upgrade() {
-                let callback_guard = player.respawn_callback_guard();
                 server
                     .plugin_manager
                     .fire(
@@ -5833,12 +5858,18 @@ impl World {
                         ),
                     )
                     .await;
-                drop(callback_guard);
             }
-            if player.respawn_death_generation() != attempt_death_generation
-                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
-            {
+            if player.respawn_death_generation() != attempt_death_generation {
                 return false;
+            }
+            if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
+                if target_world.uuid == self.uuid {
+                    return false;
+                }
+                position = player.get_entity().pos.load();
+                yaw = player.get_entity().yaw.load();
+                pitch = player.get_entity().pitch.load();
+                attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             }
 
             let (chunk_epoch, center_chunk_floor) = player.center_chunk_delivery_snapshot();
@@ -5890,10 +5921,17 @@ impl World {
                     },
                 )
                 .await;
-            if player.respawn_death_generation() != attempt_death_generation
-                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
-            {
+            if player.respawn_death_generation() != attempt_death_generation {
                 return false;
+            }
+            if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
+                if target_world.uuid == self.uuid {
+                    return false;
+                }
+                position = player.get_entity().pos.load();
+                yaw = player.get_entity().yaw.load();
+                pitch = player.get_entity().pitch.load();
+                attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             }
 
             // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
@@ -6690,10 +6728,18 @@ impl World {
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub async fn send_center_chunk(&self, player: &Player) -> CenterChunkSend {
+        self.send_center_chunk_for(player, player.get_entity().chunk_pos.load())
+            .await
+    }
+
+    pub(crate) async fn send_center_chunk_for(
+        &self,
+        player: &Player,
+        center_chunk: Vector2<i32>,
+    ) -> CenterChunkSend {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return CenterChunkSend::Sent;
         };
-        let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
         let Some(chunk) = self
             .level
@@ -7493,26 +7539,36 @@ impl World {
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
-        self.set_block_state_if_committed(position, block_state_id, flags, condition, || {})
+        self.set_block_state_if_committed(position, block_state_id, flags, condition, |_| {})
     }
 
-    /// Like [`Self::set_block_state_if`], invoking `on_commit` after the state write
-    /// succeeds and before neighbor callbacks can unwind.
+    /// Like [`Self::set_block_state_if`], invoking `on_commit` with the new anchor
+    /// revision after the state write succeeds and before neighbor callbacks can unwind.
     pub fn set_block_state_if_committed(
         self: &Arc<Self>,
         position: &BlockPos,
         block_state_id: BlockStateId,
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
-        on_commit: impl FnOnce(),
+        on_commit: impl FnOnce(Option<u64>),
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
         let replaced_block_state_id =
-            self.write_block_state_if(position, block_state_id, condition)?;
-        on_commit();
+            self.write_block_state_if_with(position, block_state_id, condition, |revision| {
+                on_commit(revision);
+            })?;
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+    }
+
+    pub fn anchor_revision(&self, position: &BlockPos) -> u64 {
+        self.anchor_revisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(position)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Writes the state into the loaded chunk
@@ -7525,6 +7581,16 @@ impl World {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
 
+    fn write_block_state_if_with(
+        &self,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        condition: impl Fn(BlockStateId) -> bool,
+        on_write: impl FnOnce(Option<u64>),
+    ) -> Option<BlockChange> {
+        self.write_block_state_checked_with(position, block_state_id, condition, |_| true, on_write)
+    }
+
     fn write_block_state_checked(
         &self,
         position: &BlockPos,
@@ -7532,6 +7598,24 @@ impl World {
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
+        self.write_block_state_checked_with(
+            position,
+            block_state_id,
+            condition,
+            matches_heart,
+            |_| {},
+        )
+    }
+
+    fn write_block_state_checked_with(
+        &self,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        condition: impl Fn(BlockStateId) -> bool,
+        matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
+        on_write: impl FnOnce(Option<u64>),
+    ) -> Option<BlockChange> {
+        let on_write = std::cell::RefCell::new(Some(on_write));
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
@@ -7581,12 +7665,24 @@ impl World {
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
                 }
-                if replaced_block_state_id != block_state_id {
+                let anchor_revision = if replaced_block_state_id == block_state_id {
+                    None
+                } else {
                     let old_block = Block::from_state_id(replaced_block_state_id);
                     let new_block = Block::from_state_id(block_state_id);
-                    if old_block == &Block::RESPAWN_ANCHOR || new_block == &Block::RESPAWN_ANCHOR {
-                        self.anchor_state_revision.fetch_add(1, Ordering::AcqRel);
-                    }
+                    (old_block == &Block::RESPAWN_ANCHOR || new_block == &Block::RESPAWN_ANCHOR)
+                        .then(|| {
+                            let mut revisions = self
+                                .anchor_revisions
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let revision = revisions.entry(*position).or_default();
+                            *revision = revision.wrapping_add(1);
+                            *revision
+                        })
+                };
+                if let Some(on_write) = on_write.borrow_mut().take() {
+                    on_write(anchor_revision);
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,
