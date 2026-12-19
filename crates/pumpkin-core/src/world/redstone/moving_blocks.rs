@@ -162,13 +162,12 @@ impl MovingBlocks {
         found
     }
 
-    /// Ticks `moving` one after another in creation order, ties by position.
-    pub fn tick(&self, world: &Arc<World>, mut moving: Vec<&Arc<dyn BlockEntity>>) {
-        if self.len.load(Ordering::Relaxed) == 0 && moving.is_empty() {
+    pub(crate) fn prune_unloaded(&self, world: &World) {
+        if self.is_empty() {
             return;
         }
-        // Unloaded chunks drop their block entities without removing them. Look them up before
-        // taking the lock: World::get_block_entity holds block_entities while it takes the lock.
+        // Check liveness outside the order lock. Restoring a block entity takes
+        // the block entity map first and the order lock second.
         let mut dead: Vec<(BlockPos, u64)> = self
             .order
             .read()
@@ -177,6 +176,9 @@ impl MovingBlocks {
             .map(|(pos, created)| (*pos, *created))
             .collect();
         dead.retain(|(pos, _)| world.get_live_block_entity(pos).is_none());
+        if dead.is_empty() {
+            return;
+        }
         let mut order = self
             .order
             .write()
@@ -189,12 +191,6 @@ impl MovingBlocks {
             }
         }
         self.len.store(order.len(), Ordering::Relaxed);
-        moving.sort_by_key(|block_entity| {
-            let pos = block_entity.get_position();
-            let created = order.get(&pos).copied().unwrap_or(RESTORED);
-            (created, pos.0.y, pos.0.z, pos.0.x)
-        });
-        // Ticking removes finished moving blocks, which takes the lock again.
         drop(order);
         // A chunk that loaded again in between restored its moving block before the removal.
         for (pos, _) in dead {
@@ -204,6 +200,21 @@ impl MovingBlocks {
             {
                 self.track_restored(pos);
             }
+        }
+    }
+
+    /// Ticks `moving` one after another in creation order, ties by position.
+    pub fn tick(&self, world: &Arc<World>, mut moving: Vec<&Arc<dyn BlockEntity>>) {
+        if moving.len() > 1 {
+            let order = self
+                .order
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            moving.sort_by_key(|block_entity| {
+                let pos = block_entity.get_position();
+                let created = order.get(&pos).copied().unwrap_or(RESTORED);
+                (created, pos.0.y, pos.0.z, pos.0.x)
+            });
         }
         for block_entity in moving {
             // Vanilla skips a block entity removed earlier in the same tick.

@@ -189,6 +189,19 @@ enum RegionGroupResult<T, R> {
 }
 
 impl World {
+    pub(crate) fn regions_in_box(&self, area: BoundingBox) -> Vec<RegionRoute> {
+        self.regions().routes_in_area(
+            Vector2::new(
+                (area.min.x.floor() as i32) >> 4,
+                (area.min.z.floor() as i32) >> 4,
+            ),
+            Vector2::new(
+                (area.max.x.floor() as i32) >> 4,
+                (area.max.z.floor() as i32) >> 4,
+            ),
+        )
+    }
+
     /// Requests a plugin teleport from the entity's current region. If the
     /// destination needs another region, the move runs after the caller can
     /// release its own region. The entity may have left the world by then.
@@ -833,6 +846,74 @@ impl World {
             }
         }
         Ok(waiting)
+    }
+
+    /// Runs chunk updates in order within each region and sums the results.
+    /// For block entity ticks, each worker reports how many block entities
+    /// it actually ticked. A chunk can contain any number of them.
+    pub(super) async fn run_counted_chunk_updates<T, F>(
+        self: &Arc<Self>,
+        items: Vec<T>,
+        chunk: impl Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
+        apply: F,
+    ) -> Result<usize, RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, Vec<T>) -> usize + Send + Sync + 'static,
+    {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        if self.server.upgrade().is_none_or(|server| {
+            !server.advanced_config.world.region_tick_scheduler
+                || super::entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
+        }) {
+            return self
+                .run_shared_gameplay(move |world| apply(&world, items))
+                .await;
+        }
+        let mut routes = FxHashMap::default();
+        for item in &items {
+            routes.entry(chunk(item)).or_insert(None);
+        }
+        self.regions().resolve_routes(&mut routes);
+        // A chunk can unload between producing an update and sending it. The
+        // callback still has to run, even if its original region has retired.
+        if routes.values().any(Option::is_none) {
+            return self
+                .run_shared_gameplay(move |world| apply(&world, items))
+                .await;
+        }
+        let mut groups = FxHashMap::default();
+        for item in items {
+            let route = routes[&chunk(&item)].ok_or(SchedulerError::InactiveRegionContext)?;
+            groups.entry(route).or_insert_with(Vec::new).push(item);
+        }
+        if self.regions().is_closed() {
+            return Err(SchedulerError::Stopped.into());
+        }
+        self.dispatch_batches(
+            groups,
+            Arc::new(move |item: &T| Some(chunk(item))),
+            false,
+            Arc::new(apply),
+        )
+        .await
+    }
+
+    pub(crate) async fn run_region_batches<T, F, P>(
+        self: &Arc<Self>,
+        items: impl IntoIterator<Item = T>,
+        chunk: P,
+        work: F,
+    ) -> Result<(), RegionAccessError>
+    where
+        T: Send + 'static,
+        P: Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
+    {
+        self.run_batches(items, move |item| Some(chunk(item)), false, work)
+            .await
     }
 
     pub(super) async fn run_batches<T, F, P>(
