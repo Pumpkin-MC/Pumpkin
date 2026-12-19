@@ -13,6 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use thiserror::Error;
 
 pub mod format;
@@ -221,7 +222,7 @@ pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
+    pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -237,6 +238,72 @@ impl RandomTickSectionCache {
     pub const fn is_randomly_ticking(&self) -> bool {
         self.random_ticking_block_count > 0 || self.random_ticking_fluid_count > 0
     }
+}
+
+/// Most sections a chunk can have: vanilla dimension types allow a height of up to 4064 blocks (254 sections).
+pub const MAX_CHUNK_SECTIONS: usize = 256;
+const RANDOM_TICK_MASK_WORDS: usize = MAX_CHUNK_SECTIONS / 64;
+
+/// Plain bits of a [`RandomTickMask`], one bit per section index.
+pub type RandomTickMaskBits = [u64; RANDOM_TICK_MASK_WORDS];
+
+/// One bit per section that holds at least one randomly ticking block or fluid.
+///
+/// Covers every section index vanilla allows (up to 256), so tall datapack dimensions cannot overflow
+/// the shift the way a single `u32` would.
+#[derive(Default)]
+pub struct RandomTickMask([AtomicU64; RANDOM_TICK_MASK_WORDS]);
+
+impl RandomTickMask {
+    #[must_use]
+    pub fn from_bits(bits: RandomTickMaskBits) -> Self {
+        Self(bits.map(AtomicU64::new))
+    }
+
+    /// Sets or clears the bit of `section_index`. Indices past [`MAX_CHUNK_SECTIONS`] are ignored.
+    pub fn set(&self, section_index: usize, ticking: bool) {
+        let Some(word) = self.0.get(section_index / 64) else {
+            debug_assert!(
+                false,
+                "section index {section_index} exceeds MAX_CHUNK_SECTIONS"
+            );
+            return;
+        };
+        let bit = 1u64 << (section_index % 64);
+        if ticking {
+            word.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            word.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, section_index: usize) -> bool {
+        self.0
+            .get(section_index / 64)
+            .is_some_and(|word| word.load(Ordering::Relaxed) & (1u64 << (section_index % 64)) != 0)
+    }
+
+    #[must_use]
+    pub fn load(&self) -> RandomTickMaskBits {
+        std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed))
+    }
+}
+
+/// Section indices whose bit is set, in ascending order.
+pub fn iter_random_tick_sections(bits: RandomTickMaskBits) -> impl Iterator<Item = usize> {
+    bits.into_iter()
+        .enumerate()
+        .flat_map(|(word_index, mut word)| {
+            std::iter::from_fn(move || {
+                if word == 0 {
+                    return None;
+                }
+                let bit = word.trailing_zeros() as usize;
+                word &= word - 1;
+                Some(word_index * 64 + bit)
+            })
+        })
 }
 
 impl ChunkSections {
@@ -461,8 +528,8 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
-        let mut mask = 0;
+    ) -> (Option<Box<[RandomTickSectionCache]>>, RandomTickMaskBits) {
+        let mut mask = RandomTickMaskBits::default();
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -471,7 +538,9 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    mask |= 1 << i;
+                    if let Some(word) = mask.get_mut(i / 64) {
+                        *word |= 1u64 << (i % 64);
+                    }
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -485,7 +554,7 @@ impl ChunkSections {
         if has_ticks {
             (Some(cache), mask)
         } else {
-            (None, 0)
+            (None, RandomTickMaskBits::default())
         }
     }
 
@@ -500,7 +569,7 @@ impl ChunkSections {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -525,7 +594,7 @@ impl ChunkSections {
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -739,16 +808,8 @@ impl ChunkSections {
                 }
 
                 // Update the bitmask
-                let mut mask = self
-                    .randomly_ticking_mask
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if random_tick_cache.is_randomly_ticking() {
-                    mask |= 1 << section_index;
-                } else {
-                    mask &= !(1 << section_index);
-                }
                 self.randomly_ticking_mask
-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
+                    .set(section_index, random_tick_cache.is_randomly_ticking());
             }
 
             return Some(replaced_block_state_id);
@@ -958,18 +1019,9 @@ impl ChunkData {
                                 .saturating_add(1);
                         }
 
-                        let mut mask = self
-                            .section
-                            .randomly_ticking_mask
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if random_tick_cache.is_randomly_ticking() {
-                            mask |= 1 << section_index;
-                        } else {
-                            mask &= !(1 << section_index);
-                        }
                         self.section
                             .randomly_ticking_mask
-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                            .set(section_index, random_tick_cache.is_randomly_ticking());
                     }
                 }
                 results.push((rel_x, y, rel_z, replaced_id));
@@ -1164,6 +1216,33 @@ mod tests {
     use super::ChunkSections;
     use crate::chunk::palette::BlockPalette;
     use pumpkin_data::{Block, block_properties::has_random_ticks};
+
+    #[test]
+    fn random_tick_mask_covers_sections_past_32() {
+        // 254 sections = vanilla's maximum dimension height of 4064 blocks.
+        let mut sections = vec![BlockPalette::default(); 254];
+        for index in [0, 31, 32, 33, 63, 64, 200, 253] {
+            sections[index].set(0, 0, 0, Block::LAVA.default_state.id);
+        }
+
+        let (_cache, bits) = ChunkSections::build_random_tick_sections_cache(&sections);
+        let ticking: Vec<usize> = super::iter_random_tick_sections(bits).collect();
+        assert_eq!(ticking, vec![0, 31, 32, 33, 63, 64, 200, 253]);
+
+        let mask = super::RandomTickMask::from_bits(bits);
+        assert!(mask.contains(200));
+        assert!(
+            !mask.contains(8),
+            "section 8 must not alias section 40 or 200"
+        );
+        mask.set(200, false);
+        mask.set(100, true);
+        assert!(!mask.contains(200));
+        assert_eq!(
+            super::iter_random_tick_sections(mask.load()).collect::<Vec<_>>(),
+            vec![0, 31, 32, 33, 63, 64, 100, 253]
+        );
+    }
 
     #[test]
     fn random_tick_cache_initializes_from_palette_contents() {

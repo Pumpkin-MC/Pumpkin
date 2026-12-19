@@ -149,6 +149,10 @@ impl Player {
 
     /// Snap the client back. Vanilla `ServerGamePacketListenerImpl.teleport` used when a move is refused.
     pub fn reject_client_move(&self) {
+        self.send_position_correction();
+    }
+
+    pub(super) fn send_position_correction(&self) {
         let entity = self.get_entity();
         let position = entity.pos.load();
         let teleport_id = self.start_teleport(position);

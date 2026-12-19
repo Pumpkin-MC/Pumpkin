@@ -43,12 +43,16 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
+
+/// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
+const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -355,6 +359,11 @@ impl TrackedEntity {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
+        if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
+            && let Some(frame) = self.entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        {
+            frame.send_map_data(world);
+        }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
@@ -900,13 +909,11 @@ impl TrackedEntity {
                 self.entity.send_java_spawn_packets(client, &mut enqueue);
             }
             ClientPlatform::Bedrock(client) => {
-                let simulated = self.entity.get_player().filter(|target| {
-                    matches!(target.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                });
+                let target_player = self.entity.get_player();
                 let entries = &client.temporary_list_entries;
                 let mut owner = None;
                 self.entity.send_bedrock_spawn_packets(client, &mut |data| {
-                    let Some(target) = simulated else {
+                    let Some(target) = target_player else {
                         return enqueue(data);
                     };
                     let uuid = target.gameprofile.id;
@@ -955,7 +962,7 @@ impl TrackedEntity {
                         enqueue(data);
                     }
                 });
-                if let (Some(target), Some(token)) = (simulated, owner) {
+                if let (Some(target), Some(token)) = (target_player, owner) {
                     let mut pending = entries.lock().unwrap_or_else(PoisonError::into_inner);
                     if token.strong_count() != 0 {
                         pending.remove(&target.gameprofile.id);
@@ -1262,7 +1269,7 @@ impl TrackedEntity {
             .is_some_and(|mut entries| entries.any(|(kind, id, _)| kind == action && id == uuid))
     }
 
-    fn without_list_entry(data: Bytes, uuid: Uuid, action: u8) -> Option<Bytes> {
+    pub(super) fn without_list_entry(data: Bytes, uuid: Uuid, action: u8) -> Option<Bytes> {
         if !Self::player_list_entry(&data, uuid, action) {
             return Some(data);
         }

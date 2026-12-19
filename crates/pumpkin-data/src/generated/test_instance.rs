@@ -465,6 +465,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:piston_pushes_west_and_east" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_pushes_west_and_east.json"
         )),
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_retracts_in_the_tick_its_repeater_turns_off.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
@@ -729,6 +732,18 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
         )),
+        "pumpkin:sleeper_wakes_at_daytime" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_at_daytime.json"
+        )),
+        "pumpkin:sleeper_wakes_when_bed_is_removed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_bed_is_removed.json"
+        )),
+        "pumpkin:sleeper_wakes_when_hurt" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_hurt.json"
+        )),
+        "pumpkin:sleeping_spectator_wakes_up" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeping_spectator_wakes_up.json"
+        )),
         "pumpkin:slime_hurts_iron_golem_on_contact" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_hurts_iron_golem_on_contact.json"
         )),
@@ -854,6 +869,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_without_johnny_name_leaves_mobs_alone.json"
+        )),
+        "pumpkin:wake_up_stands_beside_bed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wake_up_stands_beside_bed.json"
         )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
@@ -1075,6 +1093,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_pushes_north_and_south",
         "pumpkin:piston_pushes_upward_and_retracts",
         "pumpkin:piston_pushes_west_and_east",
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:powered_rail_bidirectional_boost_from_center",
@@ -1163,6 +1182,10 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:simulated_player_slot_change_stops_item_use",
         "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:sleeper_wakes_at_daytime",
+        "pumpkin:sleeper_wakes_when_bed_is_removed",
+        "pumpkin:sleeper_wakes_when_hurt",
+        "pumpkin:sleeping_spectator_wakes_up",
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_pushed_up_launches_entities",
         "pumpkin:slime_scales_in_place",
@@ -1205,6 +1228,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:vindicator_ignores_dropped_items",
         "pumpkin:vindicator_johnny_attacks_non_player_mobs",
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
+        "pumpkin:wake_up_stands_beside_bed",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",
