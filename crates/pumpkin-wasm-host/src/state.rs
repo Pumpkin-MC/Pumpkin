@@ -82,6 +82,15 @@ impl WasmCommandNode {
     }
 
     #[must_use]
+    pub fn requires(self, permission: String) -> Self {
+        use pumpkin_core::command::argument_builder::ArgumentBuilder;
+        match self {
+            Self::Literal(b) => Self::Literal(b.requires(permission)),
+            Self::Argument(b) => Self::Argument(b.requires(permission)),
+        }
+    }
+
+    #[must_use]
     pub fn into_detached_node(self) -> pumpkin_core::command::node::detached::DetachedNode {
         use pumpkin_core::command::argument_builder::ArgumentBuilder;
         match self {
