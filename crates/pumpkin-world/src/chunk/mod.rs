@@ -202,6 +202,8 @@ pub struct ChunkEntityData {
     pub activation_revision: AtomicU64,
     /// Serialized with the records under the data lock, even if every mob has since left.
     pub(crate) applied_generation: AtomicU64,
+    /// The first save must include the original records alongside their batch ID.
+    pub(crate) generation_pending_sync: AtomicBool,
 
     pub dirty: AtomicBool,
 }
@@ -217,6 +219,7 @@ impl ChunkEntityData {
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
         self.applied_generation
             .store(batch, std::sync::atomic::Ordering::Release);
+        self.generation_pending_sync.store(true, Ordering::Release);
     }
 
     /// Returns the revision published after all entities in this chunk were registered.

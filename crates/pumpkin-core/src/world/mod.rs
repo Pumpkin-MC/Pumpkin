@@ -36,6 +36,7 @@ use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
+use pumpkin_world::level::SyncEntityChunk;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::region::{RegionDirectory, RegionMember};
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
@@ -503,6 +504,9 @@ pub struct World {
     pub(crate) entity_index: Arc<EntityIndex>,
     /// Keeps entity registration and region membership updates in sync.
     entity_registration: std::sync::Mutex<()>,
+    /// A generated mob may leave its chunk before either chunk is saved.
+    /// Track it until the first snapshot replaces the original spawn records.
+    unsaved_spawns: std::sync::Mutex<FxHashMap<ChunkPos, Vec<Weak<dyn EntityBase>>>>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
@@ -769,6 +773,7 @@ impl World {
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_registration: std::sync::Mutex::new(()),
+            unsaved_spawns: std::sync::Mutex::default(),
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
@@ -1607,80 +1612,138 @@ impl World {
         Ok(())
     }
 
-    /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
-    /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
-    /// even when nothing is left in them; a chunk that never went live keeps its records.
+    /// Check the entire snapshot before replacing any records. An entity may
+    /// have moved between two of these chunks while the save was waiting.
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
-        snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
-        snapshot: Option<&FxHashMap<ChunkPos, (pumpkin_world::level::SyncEntityChunk, u64)>>,
-    ) {
-        let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
-        for entity in entities {
-            let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
-                continue;
+        live: &FxHashMap<ChunkPos, (SyncEntityChunk, u64)>,
+    ) -> Result<bool, String> {
+        let mut records = entity_records(entities);
+        let mut chunks: FxHashMap<_, _> = live
+            .iter()
+            .map(|(&pos, (chunk, _))| (pos, chunk.clone()))
+            .collect();
+        for &pos in records.keys() {
+            if !live.contains_key(&pos) {
+                chunks.insert(pos, self.level.get_entity_chunk(pos).await);
             }
-            let mut nbt = NbtCompound::new();
-            entity.write_nbt(&mut nbt);
-            groups
-                .entry(base_entity.chunk_pos.load())
-                .or_default()
-                .1
-                .push(nbt);
         }
-        for pos in snapshot_chunks {
-            groups.entry(pos).or_default().0 = true;
+        let mut guards = Vec::with_capacity(chunks.len());
+        for (pos, chunk) in &chunks {
+            let Ok(guard) = chunk.activation_lock.try_lock() else {
+                return Ok(false);
+            };
+            if !self
+                .level
+                .read_entity_chunk_sync(pos, |current| Arc::ptr_eq(current, chunk))
+                .unwrap_or(false)
+                || chunk.live_revision() != live.get(pos).map(|(_, revision)| *revision)
+            {
+                return Ok(false);
+            }
+            guards.push(guard);
         }
+        self.sync_generated_entities(&chunks).await?;
+        for (pos, chunk) in &chunks {
+            store_entity_records(chunk, records.remove(pos).unwrap_or_default());
+        }
+        self.forget_saved_spawns(chunks.keys());
+        drop(guards);
+        Ok(true)
+    }
 
-        for (pos, (was_live, records)) in groups {
-            let chunk = if records.is_empty() {
-                let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
-                    continue;
-                };
-                chunk
-            } else {
-                self.level.get_entity_chunk(pos).await
+    fn forget_saved_spawns<'a>(&self, positions: impl Iterator<Item = &'a ChunkPos>) {
+        let mut spawns = self
+            .unsaved_spawns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !spawns.is_empty() {
+            for pos in positions {
+                spawns.remove(pos);
+            }
+        }
+    }
+
+    /// A batch ID belongs to the source chunk even when a mob has crossed
+    /// into another region file. Save the original batch, then the moved
+    /// records, before letting a snapshot remove them from the source.
+    async fn sync_generated_entities(
+        &self,
+        chunks: &FxHashMap<ChunkPos, SyncEntityChunk>,
+    ) -> Result<(), String> {
+        self.level
+            .sync_generated_entities(chunks.values())
+            .await
+            .map_err(|err| format!("Failed to save generated entities: {err}"))?;
+        let mut moved = FxHashMap::default();
+        {
+            let spawns = self
+                .unsaved_spawns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (&origin, batch) in spawns.iter() {
+                for mut entity in batch.iter().filter_map(Weak::upgrade) {
+                    while let Some(vehicle) = saving_vehicle(entity.as_ref()) {
+                        entity = vehicle;
+                    }
+                    let base = entity.get_entity();
+                    let current = base.chunk_pos.load();
+                    // If the destination unloads first, the mob will no longer
+                    // be in the registry when the origin saves.
+                    if current != origin
+                        && !base.is_removed()
+                        && (chunks.contains_key(&origin) || chunks.contains_key(&current))
+                    {
+                        moved.insert(base.entity_uuid, entity);
+                    }
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut records = entity_records(&moved.into_values().collect::<Vec<_>>());
+        let mut destinations = Vec::with_capacity(records.len());
+        for &pos in records.keys() {
+            let destination = match chunks.get(&pos) {
+                Some(chunk) => chunk.clone(),
+                None => self.level.get_entity_chunk(pos).await,
             };
-            // Unloading removes these entities from the world. Wait for registration
-            // to finish so the chunk keeps their last saved state.
-            let unloading = if snapshot.is_none() {
-                Some(chunk.activation_lock.lock().await)
-            } else {
-                None
-            };
+            destinations.push((pos, destination));
+        }
+        let mut guards = Vec::new();
+        for (pos, chunk) in &destinations {
+            if !chunks.contains_key(pos) {
+                let guard = chunk
+                    .activation_lock
+                    .try_lock()
+                    .map_err(|_| format!("Entity chunk {pos:?} is being activated"))?;
+                if !self
+                    .level
+                    .read_entity_chunk_sync(pos, |current| Arc::ptr_eq(current, chunk))
+                    .unwrap_or(false)
+                {
+                    return Err(format!("Entity chunk {pos:?} changed during save"));
+                }
+                guards.push(guard);
+            }
+        }
+        for (pos, chunk) in &destinations {
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Registration may still be adding entities to the world. Keep
-            // the chunk's records until a save can see all of them.
-            if unloading.is_none() && chunk.activation_lock.try_lock().is_err() {
-                continue;
-            }
-            let live = chunk.live.load(Ordering::Acquire);
-            if let Some(snapshot) = snapshot {
-                match snapshot.get(&pos) {
-                    Some((saved, revision))
-                        if live
-                            && Arc::ptr_eq(saved, &chunk)
-                            && *revision == chunk.activation_revision.load(Ordering::Acquire) => {}
-                    None if !live => {}
-                    _ => continue,
-                }
-            }
-            if !live && records.is_empty() {
-                continue;
-            }
-            // Activation during the snapshot can publish entities absent from this list.
-            merge_entity_records(&mut data, live && was_live, records);
+            // This save only covers arrivals. Other residents still belong to the destination.
+            merge_entity_records(&mut data, false, records.remove(pos).unwrap_or_default());
             chunk.mark_dirty(true);
-            if snapshot.is_none() {
-                // The records are now authoritative, even while the chunk stays cached for I/O.
-                chunk.live.store(false, Ordering::Release);
-            }
         }
+        self.level
+            .sync_entity_chunks(&destinations)
+            .await
+            .map_err(|err| format!("Failed to save moved entities: {err}"))?;
+        drop(guards);
+        Ok(())
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -6232,27 +6295,63 @@ impl World {
                         }
                     }
                 }
-                let result = world.run_player_chunk_job(player.clone(), region::PlayerChunks::Watched(position), move |world, player| {
-                    if !world.level.is_chunk_watched(&position) {
-                        return;
-                    }
-                    if let Some(entities) = world.activate_entity_chunk(&chunk) {
-                        for entity in entities {
-                            player.try_restore_vehicle(&entity);
-                        }
-                    } else {
-                        world.entity_tracker.update_player_chunks(&player, &world, &[position]);
-                    }
-                }).await;
-                if let Err(error) = result && !error.is_owner_unavailable() {
-                    warn!("Failed to activate watched entity chunk {position:?}: {error}");
-                }
+                world.activate_watched_chunk(&player, &chunk, position).await;
 
             }
 
             #[cfg(debug_assertions)]
             debug!("Chunks queued after {}ms", inst.elapsed().as_millis());
         });
+    }
+
+    // ASYNC: A save can hold the activation lock across disk writes. Wait for
+    // it outside the player's region, then recheck the watch and chunk identity.
+    async fn activate_watched_chunk(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        chunk: &SyncEntityChunk,
+        position: ChunkPos,
+    ) {
+        loop {
+            let candidate = chunk.clone();
+            let result = self
+                .run_player_chunk_job(
+                    player.clone(),
+                    region::PlayerChunks::Watched(position),
+                    move |world, player| {
+                        if !world.level.is_chunk_watched(&position) {
+                            return false;
+                        }
+                        if let Some(entities) = world.activate_entity_chunk(&candidate) {
+                            for entity in entities {
+                                player.try_restore_vehicle(&entity);
+                            }
+                        } else if candidate.live.load(Ordering::Acquire) {
+                            world
+                                .entity_tracker
+                                .update_player_chunks(&player, &world, &[position]);
+                        } else {
+                            return world.level.read_entity_chunk_sync(&position, |current| {
+                                Arc::ptr_eq(current, &candidate)
+                            }) == Some(true);
+                        }
+                        false
+                    },
+                )
+                .await;
+            match result {
+                Ok(Some(true)) => tokio::select! {
+                    () = player.client.await_close_interrupt() => return,
+                    () = self.level.cancel_token.cancelled() => return,
+                    _guard = chunk.activation_lock.lock() => {}
+                },
+                Err(error) if !error.is_owner_unavailable() => {
+                    warn!("Failed to activate watched entity chunk {position:?}: {error}");
+                    return;
+                }
+                _ => return,
+            }
+        }
     }
 
     /// Keeps loaded entity chunks in range of non-stopped raids from being evicted while
@@ -6399,7 +6498,7 @@ impl World {
                 }
             }
         }
-        entities.extend(self.register_generated_entities(chunk));
+        entities.extend(self.register_generated_entities(chunk).unwrap_or_default());
         chunk.activation_revision.fetch_add(1, Ordering::Release);
         chunk.live.store(true, Ordering::Release);
         Some(entities)
@@ -6417,13 +6516,16 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(_activation) = chunk.activation_lock.try_lock() else {
+            self.pending_activation.push(position);
             return Vec::new();
         };
         drop(data);
         if !chunk.live.load(Ordering::Acquire) {
             return Vec::new();
         }
-        let entities = self.register_generated_entities(&chunk);
+        let Some(entities) = self.register_generated_entities(&chunk) else {
+            return Vec::new();
+        };
         chunk.activation_revision.fetch_add(1, Ordering::Release);
         entities
     }
@@ -6431,19 +6533,16 @@ impl World {
     fn register_generated_entities(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
-    ) -> Vec<Arc<dyn EntityBase>> {
+    ) -> Option<Vec<Arc<dyn EntityBase>>> {
         use pumpkin_world::generation::entity::GenerationSpawn;
 
         let position = Vector2::new(chunk.x, chunk.z);
-        let Some((batch, mut generated)) = self
+        let (batch, mut generated) = self
             .level
             .read_chunk_sync(&position, |terrain| {
                 terrain.pending_generated_entities(chunk)
             })
-            .flatten()
-        else {
-            return Vec::new();
-        };
+            .flatten()?;
         // Older entity files do not record a batch ID. Skip only the mobs
         // already present in that file, keeping the rest of each spawn group.
         {
@@ -6498,8 +6597,27 @@ impl World {
                 }
             }
         }
+        self.record_generated_entities(chunk, batch, &finalized);
+        Some(entities)
+    }
+
+    fn record_generated_entities(
+        &self,
+        chunk: &SyncEntityChunk,
+        batch: u64,
+        finalized: &[Arc<dyn EntityBase>],
+    ) {
+        if !finalized.is_empty() {
+            self.unsaved_spawns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    Vector2::new(chunk.x, chunk.z),
+                    finalized.iter().map(Arc::downgrade).collect(),
+                );
+        }
         let records: Vec<_> = finalized
-            .into_iter()
+            .iter()
             .map(|entity| {
                 let mut record = NbtCompound::new();
                 entity.write_nbt(&mut record);
@@ -6507,7 +6625,6 @@ impl World {
             })
             .collect();
         chunk.finish_generation(batch, records);
-        entities
     }
 
     /// Gets a `Player` by an entity id
@@ -7672,6 +7789,72 @@ impl World {
         state.remove_entity(self, entity);
     }
 
+    async fn entity_chunks_for_unload(
+        &self,
+        chunks_set: &FxHashSet<ChunkPos>,
+    ) -> FxHashMap<ChunkPos, SyncEntityChunk> {
+        // A generated mob can be the first entity in a chunk. Finish any
+        // required reads before removing it from the registry.
+        let mut loaded = FxHashMap::default();
+        for &pos in chunks_set {
+            if let Some(chunk) = self.level.get_entity_chunk_sync(&pos) {
+                loaded.insert(pos, chunk);
+            }
+        }
+        if loaded.len() < chunks_set.len() {
+            let missing: FxHashSet<_> = self
+                .entities
+                .load()
+                .iter()
+                .map(|entity| saved_chunk_pos(entity.as_ref()))
+                .filter(|pos| chunks_set.contains(pos) && !loaded.contains_key(pos))
+                .collect();
+            for pos in missing {
+                loaded.insert(pos, self.level.get_entity_chunk(pos).await);
+            }
+        }
+        // Chunks without an entity file may still have block entities to unload.
+        for pos in chunks_set.iter().filter(|pos| !loaded.contains_key(pos)) {
+            if !self.level.is_chunk_retained(pos) {
+                self.level
+                    .read_chunk_sync(pos, |chunk| self.sync_block_entities_to_chunk(chunk, true));
+            }
+        }
+        loaded
+    }
+
+    fn detach_entities_for_unload(
+        &self,
+        chunks: &FxHashSet<ChunkPos>,
+    ) -> (Vec<Arc<dyn EntityBase>>, Arc<SpawnState>) {
+        let _registration = self
+            .entity_registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entities_to_remove = Vec::new();
+
+        self.entities.rcu(|current_entities| {
+            entities_to_remove.clear();
+            let mut new_entities = (**current_entities).clone();
+            new_entities.retain(|entity| {
+                let pos = saved_chunk_pos(entity.as_ref());
+                if chunks.contains(&pos) {
+                    entities_to_remove.push(entity.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            new_entities
+        });
+
+        for entity in &entities_to_remove {
+            self.regions()
+                .remove_member(entity.get_entity().region_member());
+        }
+        (entities_to_remove, self.spawn_state.load_full())
+    }
+
     pub async fn remove_entities_in_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -7683,7 +7866,7 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let chunks_set: FxHashSet<_> = chunks
+        let mut chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
             .filter(|pos| !active.contains(pos) && !self.level.is_chunk_retained(pos))
@@ -7691,36 +7874,51 @@ impl World {
         if chunks_set.is_empty() {
             return;
         }
-        let (entities_to_remove, spawn_state) = {
-            let _registration = self
-                .entity_registration
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut entities_to_remove = Vec::new();
-
-            self.entities.rcu(|current_entities| {
-                entities_to_remove.clear();
-                let mut new_entities = (**current_entities).clone();
-                new_entities.retain(|entity| {
-                    let pos = saved_chunk_pos(entity.as_ref());
-                    if chunks_set.contains(&pos) {
-                        entities_to_remove.push(entity.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                new_entities
-            });
-
-            for entity in &entities_to_remove {
-                self.regions()
-                    .remove_member(entity.get_entity().region_member());
+        let loaded = self.entity_chunks_for_unload(&chunks_set).await;
+        // Registration can add entities while an unload waits. Leave active
+        // registrations for the next sweep and take a fresh snapshot below.
+        let mut guards = Vec::with_capacity(loaded.len());
+        let mut unloading = FxHashMap::default();
+        for (&pos, chunk) in &loaded {
+            if let Ok(guard) = chunk.activation_lock.try_lock()
+                && self
+                    .level
+                    .read_entity_chunk_sync(&pos, |current| Arc::ptr_eq(current, chunk))
+                    == Some(true)
+            {
+                guards.push(guard);
+                unloading.insert(pos, chunk.clone());
             }
-            (entities_to_remove, self.spawn_state.load_full())
-        };
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), None)
-            .await;
+        }
+        if unloading.is_empty() {
+            return;
+        }
+        if let Err(err) = self.sync_generated_entities(&unloading).await {
+            error!("Failed to save generated entities before unload: {err}");
+            return;
+        }
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        chunks_set.retain(|pos| {
+            unloading.contains_key(pos)
+                && !active.contains(pos)
+                && !self.level.is_chunk_retained(pos)
+        });
+        if chunks_set.is_empty() {
+            return;
+        }
+        let (entities_to_remove, spawn_state) = self.detach_entities_for_unload(&chunks_set);
+        let mut records = entity_records(&entities_to_remove);
+        for pos in &chunks_set {
+            let chunk = &loaded[pos];
+            store_entity_records(chunk, records.remove(pos).unwrap_or_default());
+            chunk.live.store(false, Ordering::Release);
+        }
+        self.forget_saved_spawns(chunks_set.iter());
+        drop(guards);
         drop(save_guard);
 
         for entity in entities_to_remove {
@@ -7740,8 +7938,8 @@ impl World {
         }
 
         for chunk_pos in &chunks_set {
-            // A watcher may have activated the chunk while its entities were being saved.
-            if self.level.is_chunk_watched(chunk_pos) {
+            // A new watcher or ticket may have arrived during the unload.
+            if self.level.is_chunk_retained(chunk_pos) {
                 if let Some(chunk) = self.level.get_entity_chunk_sync(chunk_pos) {
                     self.activate_entity_chunk(&chunk);
                 }
@@ -10737,43 +10935,35 @@ impl World {
                     .collect()
             }
         };
-        // Validate the live set around the registry read, before writing any records.
-        // An entity can move across chunks, so retry the entire scope together.
-        let mut live = live_chunks();
-        let mut retried = false;
-        let entities = loop {
+        // A plugin can request a save from inside activation, so waiting for
+        // the activating chunk here could wait on the caller itself.
+        for attempt in 0..2 {
+            let live = live_chunks();
             let entities = self.entities.load_full();
-            let current = live_chunks();
-            if current.iter().all(|(pos, (chunk, revision))| {
-                live.get(pos).is_some_and(|(saved, saved_revision)| {
-                    Arc::ptr_eq(chunk, saved) && revision == saved_revision
-                })
-            }) {
-                break entities;
+            // A previously dormant chunk may have finished registration
+            // between the two reads, even if none of its entities survived.
+            if live_chunks().keys().any(|pos| !live.contains_key(pos)) {
+                continue;
             }
-            // A full save may be the last one before storage closes. Only
-            // periodic arena saves can defer the snapshot to a later tick.
-            if retried && !save_all_entities {
-                return Err("Entity chunks activated during both save attempts".into());
+            let arena_entities;
+            let selected = if save_all_entities {
+                entities.as_slice()
+            } else {
+                arena_entities = entities
+                    .iter()
+                    .filter(|entity| positions.contains(&saved_chunk_pos(entity.as_ref())))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                arena_entities.as_slice()
+            };
+            if self.save_entities_by_chunk(selected, &live).await? {
+                return Ok(());
             }
-            retried = true;
-            live = current;
-            tokio::task::yield_now().await;
-        };
-
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live.keys().copied(), Some(&live))
-                .await;
-        } else {
-            let arena_entities: Vec<_> = entities
-                .iter()
-                .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
-                .cloned()
-                .collect();
-            self.save_entities_by_chunk(&arena_entities, live.keys().copied(), Some(&live))
-                .await;
+            if attempt == 0 {
+                tokio::task::yield_now().await;
+            }
         }
-        Ok(())
+        Err("Entity chunks changed during both save attempts".into())
     }
 
     async fn snapshot_dragon_fight(
@@ -11387,6 +11577,35 @@ fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
         || entity.get_entity().chunk_pos.load(),
         |vehicle| saved_chunk_pos(vehicle.as_ref()),
     )
+}
+
+fn entity_records(entities: &[Arc<dyn EntityBase>]) -> FxHashMap<ChunkPos, Vec<NbtCompound>> {
+    let mut groups = FxHashMap::<_, Vec<_>>::default();
+    for entity in entities {
+        if entity.get_entity().is_removed() || is_saved_as_passenger(entity.as_ref()) {
+            continue;
+        }
+        let mut nbt = NbtCompound::new();
+        entity.write_nbt(&mut nbt);
+        groups
+            .entry(entity.get_entity().chunk_pos.load())
+            .or_default()
+            .push(nbt);
+    }
+    groups
+}
+
+fn store_entity_records(chunk: &SyncEntityChunk, records: Vec<NbtCompound>) {
+    let live = chunk.live.load(Ordering::Acquire);
+    if !live && records.is_empty() {
+        return;
+    }
+    let mut data = chunk
+        .data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    merge_entity_records(&mut data, live, records);
+    chunk.mark_dirty(true);
 }
 
 /// A live chunk's records were already spawned, so `fresh` replaces them. Otherwise the
@@ -13338,6 +13557,88 @@ mod tests {
         let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
         assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
         reopened.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn moved_spawn_survives_either_chunk_unloading_first()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        for destination_first in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let world = test_world(&folder);
+            let cow: std::sync::Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::COW,
+            ));
+            let source = cow.get_entity().chunk_pos.load();
+            let uuid = cow.get_entity().entity_uuid;
+            let chunk = world.level.get_entity_chunk(source).await;
+            world.activate_entity_chunk(&chunk);
+            world.spawn_entity_non_save(cow.clone());
+            world.record_generated_entities(&chunk, 1, std::slice::from_ref(&cow));
+            // The destination is in another region file. Flushing the source
+            // alone must leave a recoverable record even before shutdown.
+            cow.get_entity().set_pos(Vector3::new(528.5, 64.0, 0.5));
+            let destination = cow.get_entity().chunk_pos.load();
+            if destination_first {
+                world.remove_entities_in_chunks([destination]).await;
+                assert!(world.entities.load().is_empty());
+            }
+            world.remove_entities_in_chunks([source]).await;
+            assert!(chunk.data.lock().unwrap().is_empty());
+            world.level.sync_entity_chunks(&[(source, chunk)]).await?;
+
+            let reopened = test_world(&folder);
+            let saved = reopened.level.get_entity_chunk(destination).await;
+            let loaded = reopened.activate_entity_chunk(&saved).unwrap_or_default();
+            assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
+            reopened.level.shutdown().await;
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn entity_saves_do_not_replace_records_during_activation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let pos = cow.get_entity().chunk_pos.load();
+        let chunk = world.level.get_entity_chunk(pos).await;
+        world.activate_entity_chunk(&chunk);
+        world.spawn_entity_non_save(cow);
+
+        let registration = chunk.activation_lock.lock().await;
+        assert!(world.snapshot_entities(true, &[]).await.is_err());
+        world.remove_entities_in_chunks([pos]).await;
+        assert_eq!(world.entities.load().len(), 1);
+        assert!(chunk.data.lock().unwrap().is_empty());
+        drop(registration);
+
+        world.snapshot_entities(true, &[]).await?;
+        assert_eq!(chunk.data.lock().unwrap().len(), 1);
+        world.remove_entities_in_chunks([pos]).await;
+        assert!(world.entities.load().is_empty());
+        assert_eq!(chunk.data.lock().unwrap().len(), 1);
+        world.level.shutdown().await;
         Ok(())
     }
 

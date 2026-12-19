@@ -1236,25 +1236,35 @@ impl Level {
 
             let fetch_task = async {
                 let mut to_fetch = Vec::new();
+                let mut cached = Vec::new();
                 for pos in chunks {
                     if let Some(chunk) = level.get_entity_chunk_sync(&pos) {
-                        if sender.send((Arc::downgrade(&chunk), false)).await.is_err() {
-                            return;
-                        }
+                        cached.push(Arc::downgrade(&chunk));
                     } else {
                         to_fetch.push(pos);
                     }
                 }
 
-                if !to_fetch.is_empty() {
+                // Start disk reads even when the player has filled the delivery
+                // channel. Cached chunks still reach the player first.
+                let deliver_cached = async {
+                    for chunk in cached {
+                        sender.send((chunk, false)).await?;
+                    }
+                    Ok::<_, mpsc::error::SendError<_>>(())
+                };
+                if to_fetch.is_empty() {
+                    let _ = deliver_cached.await;
+                } else {
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
                         LoadedData<SyncEntityChunk, ChunkReadingError>,
                     >(to_fetch.len());
 
-                    level
-                        .entity_saver
-                        .fetch_chunks(&level.level_folder, &to_fetch, tx)
-                        .await;
+                    let read = level.entity_saver.fetch_chunks(&level.level_folder, &to_fetch, tx);
+                    let (sent, ()) = tokio::join!(deliver_cached, read);
+                    if sent.is_err() {
+                        return;
+                    }
 
                     while let Some(data) = rx.recv().await {
                         match data {
@@ -1457,51 +1467,79 @@ impl Level {
         }
     }
 
-    pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if chunks_to_write.is_empty() {
-            return;
+    pub async fn write_entity_chunks(&self, chunks: Vec<(Vector2<i32>, SyncEntityChunk)>) {
+        if let Err(error) = self.save_entity_chunks(chunks).await {
+            error!("Failed writing entity chunks to disk: {error}");
         }
+    }
 
-        // A successful save can still leave buffered writes in the region file.
-        // Only retire terrain records after the corresponding entity file is synced.
+    /// Save each new batch at its origin before a live snapshot can move its
+    /// records to another region file. The caller holds the activation locks.
+    pub async fn sync_generated_entities<'a>(
+        &self,
+        chunks: impl Iterator<Item = &'a SyncEntityChunk>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let pending = chunks
+            .filter(|chunk| chunk.generation_pending_sync.load(Ordering::Acquire))
+            .map(|chunk| (Vector2::new(chunk.x, chunk.z), chunk.clone()))
+            .collect();
+        self.save_entity_chunks(pending).await
+    }
+
+    /// Flush destination files before the origin drops its copy of a moved entity.
+    pub async fn sync_entity_chunks(
+        &self,
+        chunks: &[(Vector2<i32>, SyncEntityChunk)],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let positions = chunks.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks.to_vec())
+            .await?;
+        self.entity_saver.sync_regions(&positions).await
+    }
+
+    async fn save_entity_chunks(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncEntityChunk)>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if chunks.is_empty() {
+            return Ok(());
+        }
         let mut batches = Vec::new();
         let mut positions = Vec::new();
-        for (pos, chunk) in &chunks_to_write {
+        for (pos, chunk) in &chunks {
             let batch = chunk.applied_generation.load(Ordering::Acquire);
             if batch != 0
-                && self.read_chunk_sync(pos, |terrain| {
-                    terrain
-                        .generation_entities
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .id
-                        == batch
-                }) == Some(true)
+                && (chunk.generation_pending_sync.load(Ordering::Acquire)
+                    || self.read_chunk_sync(pos, |terrain| {
+                        terrain
+                            .generation_entities
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .id
+                            == batch
+                    }) == Some(true))
             {
-                batches.push(batch);
+                batches.push((chunk.clone(), batch));
                 positions.push(*pos);
             }
         }
-        let chunk_saver = self.entity_saver.clone();
-        let level_folder = self.level_folder.clone();
 
-        trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
-            error!("Failed writing entity chunks to disk: {error}");
-            return;
-        }
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await?;
         if !positions.is_empty() {
-            if let Err(error) = chunk_saver.sync_regions(&positions).await {
-                error!("Failed to sync generated entities: {error}");
-                return;
-            }
-            for (pos, batch) in positions.into_iter().zip(batches) {
+            self.entity_saver.sync_regions(&positions).await?;
+            for (pos, (chunk, batch)) in positions.into_iter().zip(batches) {
+                if chunk.applied_generation.load(Ordering::Acquire) == batch {
+                    chunk
+                        .generation_pending_sync
+                        .store(false, Ordering::Release);
+                }
                 self.read_chunk_sync(&pos, |terrain| terrain.clear_generated_entities(batch));
             }
         }
+        Ok(())
     }
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
