@@ -632,8 +632,26 @@ impl ProtoChunk {
             .values()
             .cloned()
             .collect();
-        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
-        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
+        // Drop scheduled work for coordinates the replacement layout no longer owns.
+        // Fluid dispatch runs the fluid currently at the position (no saved-identity check),
+        // so a tick for a clipped block must not outlive the original geometry.
+        let retained_min_y = proto_chunk.bottom_y();
+        let retained_max_y = retained_min_y + i32::from(proto_chunk.height());
+        let in_retained_layout = |pos: BlockPos| {
+            pos.0.y >= retained_min_y && pos.0.y < retained_max_y
+        };
+        proto_chunk.block_ticks = chunk_data
+            .block_ticks
+            .to_vec()
+            .into_iter()
+            .filter(|tick| in_retained_layout(tick.position))
+            .collect();
+        proto_chunk.fluid_ticks = chunk_data
+            .fluid_ticks
+            .to_vec()
+            .into_iter()
+            .filter(|tick| in_retained_layout(tick.position))
+            .collect();
         proto_chunk.custom_data = chunk_data
             .custom_data
             .lock()
