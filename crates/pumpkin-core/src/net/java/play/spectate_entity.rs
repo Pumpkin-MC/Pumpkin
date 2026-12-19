@@ -22,7 +22,7 @@ impl JavaClient {
         let world = player.world();
         // TODO: vanilla setCamera checks world border, 3.0 interaction range and isPickable,
         // acts only on a camera change and keeps the player's own yaw/pitch
-        if let Some(target) = world.get_entity_by_id(target_id) {
+        if let Some(target) = world.get_entity_or_part(target_id) {
             let target_pos = target.get_entity().pos.load();
             let target_yaw = target.get_entity().yaw.load();
             let target_pitch = target.get_entity().pitch.load();

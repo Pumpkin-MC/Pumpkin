@@ -736,6 +736,58 @@ impl WorldGenerator {
         }
     }
 
+    /// Samples a `width x width` grid of biome IDs at `(start_x + x) * step, y, (start_z + z) * step`.
+    pub fn sample_biome_ids_grid(
+        &self,
+        start_x: i32,
+        start_z: i32,
+        step: i32,
+        y: i32,
+        width: usize,
+        out: &mut [u8],
+    ) {
+        use crate::biome::BiomeSupplier;
+        use pumpkin_data::chunk::Biome;
+
+        let fill_vanilla = |noise_gen: &VanillaGenerator, out: &mut [u8]| {
+            let mut sampler =
+                crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                    &noise_gen.base_router.multi_noise,
+                );
+            let biome_y = y >> 2;
+            for z in 0..width {
+                let biome_z = ((start_z + z as i32) * step) >> 2;
+                for x in 0..width {
+                    let biome_x = ((start_x + x as i32) * step) >> 2;
+                    out[z * width + x] = noise_gen
+                        .biome_supplier
+                        .biome(biome_x, biome_y, biome_z, &mut sampler)
+                        .id;
+                }
+            }
+        };
+
+        match self {
+            Self::Noise(noise_gen) => fill_vanilla(noise_gen, out),
+            Self::Hybrid(hybrid) => {
+                if let Some(vanilla) = hybrid.vanilla.as_deref() {
+                    fill_vanilla(vanilla, out);
+                } else {
+                    out.fill(Biome::PLAINS.id);
+                }
+            }
+            Self::Flat(flat_gen) => {
+                let name = flat_gen
+                    .biome
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(&flat_gen.biome);
+                let id = Biome::from_name(name).map_or(Biome::PLAINS.id, |b| b.id);
+                out.fill(id);
+            }
+            Self::Custom(_) => out.fill(Biome::PLAINS.id),
+        }
+    }
+
     /// Runs `f` with what vanilla structures are placed with in this world, or returns `None`
     /// when it places none.
     pub fn with_structure_context<R>(

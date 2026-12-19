@@ -608,14 +608,19 @@ pub fn serialize_java_packet(
                     data.offset.1 as _,
                     data.offset.2 as _,
                 ),
-                max_speed: data.max_speed.try_into().unwrap(),
+                max_speed: pumpkin_util::math::vector3::Vector3::new(
+                    data.max_speed,
+                    data.max_speed,
+                    data.max_speed,
+                ),
+                randomization: Default::default(),
                 particle_count: data.particle_count.try_into().unwrap(),
                 particle_id: VarInt(data.particle_id),
                 data: &data.data,
             };
             let mut buf = Vec::new();
             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
-                .unwrap();
+                .ok()?;
             Some(buf.into())
         }
         ClientboundPacket::CPlayPing(data) => {
@@ -2371,7 +2376,7 @@ impl ToWitClientboundJava for pumpkin_protocol::java::client::play::CParticle<'_
                 self.position.z as _,
             ),
             offset: (self.offset.x as _, self.offset.y as _, self.offset.z as _),
-            max_speed: self.max_speed.try_into().unwrap(),
+            max_speed: self.max_speed.x,
             particle_count: self.particle_count.try_into().unwrap(),
             particle_id: self.particle_id.0.try_into().unwrap(),
             data: self.data.iter().map(|v| *v as _).collect(),
