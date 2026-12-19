@@ -133,7 +133,7 @@ use crate::entity::projectile::trident::TridentEntity;
 use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::projectile::wither_skull::WitherSkullEntity;
 use crate::entity::tnt::TNTEntity;
-use crate::entity::vehicle::boat::BoatEntity;
+use crate::entity::vehicle::boat::AbstractBoat;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase, mob};
 use crate::world::World;
@@ -364,7 +364,7 @@ pub fn from_type(
             || id == EntityType::POPLAR_BOAT.id
             || id == EntityType::POPLAR_CHEST_BOAT.id =>
         {
-            Arc::new(BoatEntity::new(entity))
+            Arc::new(AbstractBoat::new(entity))
         }
         // Fallback Entity
         _ => {
@@ -409,14 +409,40 @@ pub fn load_entity(
     nbt: &NbtCompound,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
+    load_tree(entity_type, position, nbt, world, &mut |_| {})
+}
+
+/// Chunk loading retains every decoded entity even when its carrier rejects the link.
+pub(crate) fn load_saved_entities(
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+) -> Vec<Arc<dyn EntityBase>> {
+    let mut entities = Vec::new();
+    if let Some(kind) = entity_type_from_nbt(nbt) {
+        load_tree(kind, Vector3::default(), nbt, world, &mut |entity| {
+            entities.push(entity.clone());
+        });
+    }
+    entities
+}
+
+fn load_tree(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+    visit: &mut impl FnMut(&Arc<dyn EntityBase>),
+) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
+    visit(&entity);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
-        if let Some(passenger) = passenger.extract_compound().and_then(|passenger| {
-            load_entity_from_nbt(passenger, entity.get_entity().pos.load(), world)
-        }) {
+        if let Some(tag) = passenger.extract_compound()
+            && let Some(kind) = entity_type_from_nbt(tag)
+        {
+            let child = load_tree(kind, entity.get_entity().pos.load(), tag, world, visit);
             entity
                 .get_entity()
-                .add_passenger_silently(entity.clone(), passenger);
+                .add_passenger_silently(entity.clone(), child);
         }
     }
     entity
@@ -450,17 +476,9 @@ pub fn load_static_entity_from_nbt(
 
 #[must_use]
 pub fn self_and_passengers(entity: &Arc<dyn EntityBase>) -> Vec<Arc<dyn EntityBase>> {
-    let mut stack = vec![entity.clone()];
-    let passengers = entity
-        .get_entity()
-        .passengers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    for passenger in &passengers {
-        stack.extend(self_and_passengers(passenger));
-    }
-    stack
+    std::iter::once(entity.clone())
+        .chain(entity.get_entity().get_indirect_passengers())
+        .collect()
 }
 
 #[expect(clippy::too_many_lines)]

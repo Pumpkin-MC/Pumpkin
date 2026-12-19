@@ -64,7 +64,7 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::Player,
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{load_saved_entities, load_static_entity_from_nbt},
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -264,9 +264,9 @@ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &
         {
             continue;
         }
-        if passenger.get_player().is_some() {
+        if let Some(player) = passenger.get_player() {
             // Players already ran their gameplay tick in the player phase.
-            crate::entity::position_rider(vehicle, passenger.as_ref());
+            crate::entity::tick_player_passenger(vehicle, player);
         } else {
             let active = ticking.contains(&rider.entity_id);
             if active {
@@ -408,6 +408,7 @@ pub struct World {
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    pub(crate) riding_link_commits: std::sync::Mutex<()>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
 }
@@ -627,6 +628,7 @@ impl World {
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
+            riding_link_commits: std::sync::Mutex::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
     }
@@ -6010,10 +6012,7 @@ impl World {
         let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
-            let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
-                continue;
-            };
-            for entity in self_and_passengers(&root) {
+            for entity in load_saved_entities(entity_nbt, self) {
                 match entity.get_mob() {
                     Some(mob) => mob.mob_init_data_tracker(),
                     None => entity.init_data_tracker(),
@@ -10833,6 +10832,9 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 }
 
 #[cfg(test)]
+mod vehicle_tests;
+
+#[cfg(test)]
 mod tests {
     use pumpkin_data::{
         Block,
@@ -11311,11 +11313,25 @@ mod tests {
         let player_vehicle: Arc<dyn EntityBase> = player.clone();
         let passenger = from_type(&EntityType::MARKER, position, &world, Uuid::new_v4());
         assert!(world.spawn_entity(passenger.clone()));
+        // A player is not a serializable vehicle. Build the plugin-supplied link
+        // directly to exercise ticking without bypassing admission in gameplay.
         assert!(
-            player
+            !player
                 .get_entity()
-                .add_passenger(player_vehicle.clone(), passenger.clone())
+                .add_passenger_forced(player_vehicle.clone(), passenger.clone())
         );
+        player
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(passenger.clone());
+        *passenger
+            .get_entity()
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::downgrade(&player_vehicle));
 
         server.tick();
         assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);

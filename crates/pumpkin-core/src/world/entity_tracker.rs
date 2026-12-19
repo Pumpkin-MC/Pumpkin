@@ -96,6 +96,7 @@ enum BedrockUpdate {
         vehicle: i64,
         rider: i64,
         replacement_role: Option<u8>,
+        keep_unlinks: bool,
     },
 }
 
@@ -118,12 +119,14 @@ impl BedrockUpdate {
                 vehicle,
                 rider,
                 replacement_role,
+                keep_unlinks,
             } => {
                 id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == vehicle)
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == rider)
-                    && u8::read(&mut payload)
-                        .is_ok_and(|kind| kind != 0 && Some(kind) != replacement_role)
+                    && u8::read(&mut payload).is_ok_and(|kind| {
+                        (kind != 0 || !keep_unlinks) && Some(kind) != replacement_role
+                    })
             }
             // MobEquipment ends in the inventory container ID.
             Self::Hand(container) => {
@@ -1137,11 +1140,85 @@ impl TrackedEntity {
 
     // A dismount only unlinks the departing rider. Reobserve one changed role,
     // after any independent extras from the stale attempt. Never retry cancellation.
-    fn send_rider_role(role: u8, mut send: impl FnMut(u8) -> Option<(u8, bool)>) {
+    fn send_rider_role(role: u8, mut send: impl FnMut(u8) -> Option<(u8, bool)>) -> bool {
         if let Some((current, true)) = send(role)
             && current != role
         {
-            let _ = send(current);
+            return matches!(send(current), Some((latest, true)) if latest != current);
+        }
+        false
+    }
+
+    /// Live links also reach chunk watchers without a tracker pairing. Validate
+    /// the role after packet observers and keep the seat list stable through enqueue.
+    pub(crate) fn send_live_link(
+        client: &crate::net::bedrock::BedrockClient,
+        viewer: i32,
+        vehicle: &Entity,
+        packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
+    ) {
+        let rider = packet.link.rider_unique_id.0;
+        let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
+            link: packet.link.clone(),
+        };
+        let mut revision = None;
+        let stale = Self::send_rider_role(packet.link.link_type, |role| {
+            packet.link.link_type = role;
+            let data = client.serialize_packet(&packet).ok()?;
+            let state = OnceCell::new();
+            client.try_enqueue_packet_data_filtering(
+                data,
+                |primary| {
+                    let passengers = vehicle
+                        .passengers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                    // An unlink is still needed when the rider moved to another vehicle.
+                    let current = Self::rider_role(ids, rider).unwrap_or(0);
+                    state.get_or_init(|| (passengers, current, primary.is_some()));
+                    (current == role).then_some(())
+                },
+                |extra| {
+                    let (_guard, current, _) = state.get()?;
+                    let update = BedrockUpdate::Link {
+                        vehicle: i64::from(vehicle.entity_id),
+                        rider,
+                        replacement_role: Some(*current),
+                        keep_unlinks: false,
+                    };
+                    (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
+                },
+            );
+            let (passengers, current, accepted) = state.into_inner()?;
+            if accepted && current != role && current != 0 && role != 0 {
+                revision = passengers
+                    .iter()
+                    .map(|p| p.get_entity())
+                    .find(|p| i64::from(p.entity_id) == rider)
+                    .map(Entity::riding_revision);
+            }
+            // Only retry a changed seat, never turn an obsolete mount into an
+            // unlink or vice versa. The nested transition publishes its own link.
+            (role != 0 && current != 0).then_some((current, accepted))
+        });
+        if stale
+            && let Some(revision) = revision
+            && let Ok(rider) = i32::try_from(rider)
+        {
+            vehicle
+                .world
+                .load()
+                .entity_tracker
+                .pending_links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(PendingLink {
+                    viewer,
+                    vehicle: vehicle.entity_id,
+                    rider,
+                    revision,
+                });
         }
     }
 
@@ -1198,6 +1275,7 @@ impl TrackedEntity {
                                 Some(BedrockUpdate::Link {
                                     vehicle: i64::from(vehicle.entity_id),
                                     rider,
+                                    keep_unlinks: true,
                                     replacement_role: observed.and_then(|(current, accepted)| {
                                         (!accepted).then_some(current)
                                     }),
@@ -1745,17 +1823,9 @@ impl TrackedEntity {
             self.send_bedrock_if(packet, |_| true);
             return;
         }
-        if !self.has_bedrock_watchers() {
-            return;
+        for viewer in self.bedrock_viewers() {
+            self.send_bedrock_viewer(&viewer, packet, || Some(()));
         }
-        let seen_by = self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let recipients = seen_by
-            .values()
-            .filter_map(|viewer| viewer.player.client.bedrock());
-        World::broadcast_bedrock_grouped(packet, recipients);
     }
 
     fn bedrock_viewers(&self) -> Vec<Arc<TrackingViewer>> {
@@ -1953,7 +2023,16 @@ impl TrackedEntity {
     }
 }
 
+#[derive(Eq, Hash, PartialEq)]
+struct PendingLink {
+    viewer: i32,
+    vehicle: i32,
+    rider: i32,
+    revision: u64,
+}
+
 pub struct EntityTracker {
+    pending_links: Mutex<FxHashSet<PendingLink>>,
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
 }
 
@@ -1968,6 +2047,7 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            pending_links: Mutex::default(),
         }
     }
 
@@ -2110,7 +2190,56 @@ impl EntityTracker {
         }
     }
 
+    // Drain once per tick. Repeated role changes can schedule another pass,
+    // but callbacks never run under the queue lock.
+    fn repair_live_links(&self, world: &World) {
+        let pending = std::mem::take(
+            &mut *self
+                .pending_links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for link in pending {
+            let Some(viewer) = world.get_player_by_id(link.viewer) else {
+                continue;
+            };
+            let Some(client) = viewer.client.bedrock() else {
+                continue;
+            };
+            let Some(carrier) = world.get_entity_by_id(link.vehicle) else {
+                continue;
+            };
+            let vehicle = carrier.get_entity();
+            let chunk = vehicle.chunk_pos.load();
+            if vehicle.is_removed()
+                || !viewer
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk.x, chunk.y)
+            {
+                continue;
+            }
+            let passengers = vehicle
+                .passengers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(seat) = passengers.iter().position(|p| {
+                let entity = p.get_entity();
+                entity.entity_id == link.rider
+                    && entity.riding_revision() == link.revision
+                    && !entity.is_removed()
+            }) else {
+                continue;
+            };
+            drop(passengers);
+            let packet =
+                vehicle.bedrock_passenger_link(link.rider, if seat == 0 { 1 } else { 2 }, false);
+            TrackedEntity::send_live_link(client, link.viewer, vehicle, &packet);
+        }
+    }
+
     pub fn update_all(&self, world: &World) {
+        self.repair_live_links(world);
         let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
@@ -2168,6 +2297,7 @@ impl EntityTracker {
         }
 
         tracked_entities.par_iter().for_each(|tracked| {
+            tracked.entity.get_entity().flush_bedrock_riding_flags();
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
@@ -2207,6 +2337,71 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_metadata_observer_can_remove_its_pairing_before_enqueue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{entity::vehicle::boat::BoatEntity, net::bedrock::nethernet::test_packets};
+        use pumpkin_protocol::{Packet, serial::PacketRead};
+
+        struct Unpair(Arc<TrackedEntity>, Arc<Player>, AtomicBool);
+        impl EventRwHandler<PacketSentEvent> for Unpair {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CSetActorData::PACKET_ID {
+                        // Fail rather than deadlocking the test if dispatch holds the read lock.
+                        assert!(self.0.seen_by.try_write().is_ok());
+                        self.0.remove_player(&self.1);
+                        self.2.store(true, Relaxed);
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let viewer = crate::world::vehicle_tests::bedrock_rider(&server, &world, "Viewer").await?;
+        let client = viewer.client.bedrock().ok_or("Bedrock")?;
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            viewer.get_entity().pos.load(),
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(boat.get_entity().entity_id)
+            .ok_or("boat tracker")?;
+        tracked.add_pairing(&viewer);
+        assert!(tracked.has_bedrock_watchers());
+        let _ = test_packets(client).await;
+        client.set_player(viewer.clone());
+        let observer = Arc::new(Unpair(
+            tracked.clone(),
+            viewer.clone(),
+            AtomicBool::new(false),
+        ));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        boat.get_entity()
+            .send_bedrock_actor_data(&SyncedActorDataList::new());
+        client.clear_player();
+        assert!(observer.2.load(Relaxed));
+        assert!(!tracked.has_bedrock_watchers());
+        for packet in test_packets(client).await {
+            assert_ne!(
+                VarUInt::read(&mut packet.as_ref())?.0 as i32,
+                CSetActorData::PACKET_ID
+            );
+        }
+        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2255,6 +2450,7 @@ mod tests {
             vehicle: 3,
             rider: 2,
             replacement_role: role(&[2]),
+            keep_unlinks: true,
         };
         let id = pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID as u8;
         assert!(update.overlaps(3, &[id, 6, 4, 2]));

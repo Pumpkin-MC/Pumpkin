@@ -87,13 +87,13 @@ impl Player {
                 PlayerToggleSneakEvent::new(player, sneak);
                 'after: {
                     entity.set_sneaking(event.is_sneaking);
-                    if event.is_sneaking {
-                        dismount_if_riding(entity);
+                    if event.is_sneaking && self.client.bedrock().is_some() {
+                        entity.stop_riding();
                     }
                 }
             }}
-        } else if sneak {
-            dismount_if_riding(entity);
+        } else if sneak && self.client.bedrock().is_some() {
+            entity.stop_riding();
         }
     }
 
@@ -548,10 +548,4 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
         pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
         pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
     )
-}
-
-fn dismount_if_riding(entity: &crate::entity::Entity) {
-    if let Some(vehicle) = entity.get_vehicle() {
-        vehicle.get_entity().remove_passenger(entity.entity_id);
-    }
 }
