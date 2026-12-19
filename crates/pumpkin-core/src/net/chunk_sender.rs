@@ -9,10 +9,10 @@ use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_protocol::MultiVersionJavaPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_protocol::ser::NetworkWriteExt;
-use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
@@ -32,6 +32,7 @@ const MAX_ENCODE_ATTEMPTS: u8 = 3;
 /// Ticks a chunk cancelled by `ChunkSend` waits before it is offered again.
 const CANCELLED_RETRY_TICKS: u64 = 20;
 
+#[derive(Clone)]
 pub struct PreparedChunk {
     pub position: Vector2<i32>,
     pub chunk: SyncChunk,
@@ -116,6 +117,7 @@ impl ChunkSendOutcome {
     }
 }
 
+#[derive(Clone)]
 pub struct PreparedBatch {
     pub chunks: Vec<PreparedChunk>,
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
@@ -167,8 +169,14 @@ pub struct ChunkSender {
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
     park_queue: VecDeque<(u64, Vector2<i32>)>,
+    /// Positions claimed by a Java batch currently being encoded off-tick.
+    encoding_chunks: FxHashMap<Vector2<i32>, u64>,
+    /// Identities of Java batches currently being encoded off-tick.
+    encoding_batches: FxHashSet<u64>,
     /// Counts `prepare_batch` calls.
     batch_tick: u64,
+    /// Monotonic across resets, so superseded work can never match again.
+    next_encoding_batch_id: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
     /// Identity of the sender state that owns the in-flight Java batch slots.
@@ -189,7 +197,10 @@ impl ChunkSender {
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
             park_queue: VecDeque::new(),
+            encoding_chunks: FxHashMap::default(),
+            encoding_batches: FxHashSet::default(),
             batch_tick: 0,
+            next_encoding_batch_id: 0,
             next_delivery_token: 0,
             sender_state: Arc::new(()),
             in_flight_batches: 0,
@@ -199,6 +210,13 @@ impl ChunkSender {
         }
     }
 
+    /// Identity of this sender instance, used to reject stale off-tick work after a reset or
+    /// after the UUID is taken over by a new player.
+    #[must_use]
+    pub fn session_token(&self) -> Arc<()> {
+        Arc::clone(&self.sender_state)
+    }
+
     pub fn reset(&mut self) {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
@@ -206,6 +224,8 @@ impl ChunkSender {
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
+        self.encoding_chunks.clear();
+        self.encoding_batches.clear();
         self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
@@ -362,6 +382,7 @@ impl ChunkSender {
         self.parked_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
+        self.encoding_chunks.remove(&pos);
         self.sent_chunks.insert(pos);
     }
 
@@ -397,6 +418,7 @@ impl ChunkSender {
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
         self.parked_chunks.remove(&pos);
+        self.encoding_chunks.remove(&pos);
         if self.sent_chunks.remove(&pos)
             && let ClientPlatform::Java(java_client) = client
             && !java_client.is_closed()
@@ -428,6 +450,9 @@ impl ChunkSender {
                     break;
                 }
 
+                if self.encoding_chunks.contains_key(&pos) {
+                    continue;
+                }
                 if let Some(chunk) = level.loaded_chunks.get(&pos) {
                     ready.push(PreparedChunk {
                         position: pos,
@@ -445,6 +470,7 @@ impl ChunkSender {
 
                 let pos = Vector2::new(center.x + i32::from(dx), center.y + i32::from(dy));
                 if self.pending_chunks.contains(&pos)
+                    && !self.encoding_chunks.contains_key(&pos)
                     && let Some(chunk) = level.loaded_chunks.get(&pos)
                 {
                     ready.push(PreparedChunk {
@@ -459,6 +485,9 @@ impl ChunkSender {
                 for &pos in &self.pending_chunks {
                     if ready.len() >= quota_limit {
                         break;
+                    }
+                    if self.encoding_chunks.contains_key(&pos) {
+                        continue;
                     }
                     if let Some(chunk) = level.loaded_chunks.get(&pos) {
                         ready.push(PreparedChunk {
@@ -484,7 +513,8 @@ impl ChunkSender {
         self.batch_tick += 1;
         self.release_parked();
 
-        if version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
+        if self.in_flight_batches as usize + self.encoding_batches.len()
+            >= self.max_in_flight as usize
         {
             return None;
         }
@@ -511,6 +541,104 @@ impl ChunkSender {
         })
     }
 
+    /// Claims the batch's chunks for off-tick encoding, preventing another batch from selecting
+    /// them while the work is in flight.
+    pub fn begin_encoding(&mut self, batch: &mut PreparedBatch) -> Option<u64> {
+        if self.in_flight_batches as usize + self.encoding_batches.len()
+            >= self.max_in_flight as usize
+        {
+            return None;
+        }
+
+        let batch_id = self.next_encoding_batch_id;
+        self.next_encoding_batch_id = self.next_encoding_batch_id.wrapping_add(1);
+        let pending = &self.pending_chunks;
+        let encoding = &mut self.encoding_chunks;
+        batch.chunks.retain(|candidate| {
+            if !pending.contains(&candidate.position) || encoding.contains_key(&candidate.position)
+            {
+                return false;
+            }
+            encoding.insert(candidate.position, batch_id);
+            true
+        });
+        if batch.chunks.is_empty() {
+            return None;
+        }
+
+        self.encoding_batches.insert(batch_id);
+        Some(batch_id)
+    }
+
+    /// Releases a claimed batch without committing it. Chunks that are still pending are offered
+    /// again to a later batch.
+    pub fn abort_encoding(&mut self, batch_id: u64) {
+        self.encoding_batches.remove(&batch_id);
+        self.encoding_chunks.retain(|_, owner| *owner != batch_id);
+    }
+
+    /// Commits an encoded Java batch after checking that it still owns its claimed chunks.
+    pub fn commit_encoded_batch(
+        &mut self,
+        batch_id: u64,
+        batch: &PreparedBatch,
+        encoded_chunks: &[EncodedChunk],
+        client: &ClientPlatform,
+        current_epoch: u32,
+    ) -> JavaCommit {
+        if !self.encoding_batches.remove(&batch_id) {
+            return JavaCommit::default();
+        }
+
+        let all_chunks_owned = batch
+            .chunks
+            .iter()
+            .all(|candidate| self.encoding_chunks.get(&candidate.position) == Some(&batch_id));
+        let all_encoded_owned = encoded_chunks
+            .iter()
+            .all(|encoded| self.encoding_chunks.get(&encoded.position) == Some(&batch_id));
+
+        let owned = if all_chunks_owned && all_encoded_owned {
+            None
+        } else {
+            let owned_chunks: Vec<PreparedChunk> = batch
+                .chunks
+                .iter()
+                .filter(|candidate| {
+                    self.encoding_chunks.get(&candidate.position) == Some(&batch_id)
+                })
+                .cloned()
+                .collect();
+            let owned_encoded: Vec<EncodedChunk> = encoded_chunks
+                .iter()
+                .filter(|encoded| self.encoding_chunks.get(&encoded.position) == Some(&batch_id))
+                .cloned()
+                .collect();
+            Some((owned_chunks, owned_encoded))
+        };
+        self.encoding_chunks.retain(|_, owner| *owner != batch_id);
+
+        if current_epoch != batch.epoch_snapshot || batch.chunks.is_empty() {
+            return JavaCommit::default();
+        }
+        if let Some((owned_chunks, owned_encoded)) = owned {
+            if owned_chunks.is_empty() {
+                return JavaCommit::default();
+            }
+            let owned_batch = PreparedBatch {
+                chunks: owned_chunks,
+                loaded_chunks: batch.loaded_chunks.clone(),
+                biome_zoom_seed: batch.biome_zoom_seed,
+                has_skylight: batch.has_skylight,
+                epoch_snapshot: batch.epoch_snapshot,
+                target_version: batch.target_version,
+            };
+            self.commit_batch(&owned_batch, &owned_encoded, client, current_epoch)
+        } else {
+            self.commit_batch(batch, encoded_chunks, client, current_epoch)
+        }
+    }
+
     pub fn encode_batch(
         batch: &PreparedBatch,
         cache: &mut FxHashMap<Vector2<i32>, EncodedChunk>,
@@ -520,41 +648,25 @@ impl ChunkSender {
         let encoded_results: Vec<Option<EncodedChunk>> = batch
             .chunks
             .par_iter()
-            .map(|candidate| {
-                let pos = candidate.position;
-                if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.clone());
-                }
+            .map_init(
+                || {
+                    (
+                        Vec::with_capacity(32 * 1024),
+                        Vec::with_capacity(32 * 1024),
+                        Vec::with_capacity(1024),
+                    )
+                },
+                |(chunk_buf, sections_buf, packed_scratch), candidate| {
+                    let pos = candidate.position;
+                    if let Some(cached) = cached_map.get(&pos)
+                        && cached.is_fresh_for(candidate)
+                    {
+                        return Some(cached.clone());
+                    }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
-
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                })
-            })
+                    encode_candidate(candidate, batch, chunk_buf, sections_buf, packed_scratch)
+                },
+            )
             .collect();
 
         let mut output = Vec::with_capacity(encoded_results.len());
@@ -571,47 +683,37 @@ impl ChunkSender {
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
     ) -> Vec<EncodedChunk> {
-        batch
+        let encoded_results: Vec<Option<EncodedChunk>> = batch
             .chunks
             .par_iter()
-            .filter_map(|candidate| {
-                let pos = candidate.position;
-                if let Some(cached) = cache.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.value().clone());
-                }
+            .map_init(
+                || {
+                    (
+                        Vec::with_capacity(32 * 1024),
+                        Vec::with_capacity(32 * 1024),
+                        Vec::with_capacity(1024),
+                    )
+                },
+                |(chunk_buf, sections_buf, packed_scratch), candidate| {
+                    let pos = candidate.position;
+                    if let Some(cached) = cache.get(&pos)
+                        && cached.is_fresh_for(candidate)
+                    {
+                        return Some(cached.value().clone());
+                    }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
+                    encode_candidate(candidate, batch, chunk_buf, sections_buf, packed_scratch)
+                },
+            )
+            .collect();
 
-                let encoded = EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                };
-                cache.insert(pos, encoded.clone());
-                Some(encoded)
-            })
-            .collect()
+        let mut output = Vec::with_capacity(encoded_results.len());
+        for encoded in encoded_results.into_iter().flatten() {
+            cache.insert(encoded.position, encoded.clone());
+            output.push(encoded);
+        }
+
+        output
     }
 
     /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.
@@ -783,6 +885,43 @@ impl ChunkSender {
         self.send_quota -= dispatched_chunks.len() as f32;
         dispatched_chunks
     }
+}
+
+fn encode_candidate(
+    candidate: &PreparedChunk,
+    batch: &PreparedBatch,
+    chunk_buf: &mut Vec<u8>,
+    sections_buf: &mut Vec<u8>,
+    packed_scratch: &mut Vec<i64>,
+) -> Option<EncodedChunk> {
+    let pos = candidate.position;
+    let chunk = &candidate.chunk;
+    chunk_buf.clear();
+    if chunk_buf
+        .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
+        .is_err()
+    {
+        return None;
+    }
+    let biomes = CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
+        .fill_sections();
+    if CChunkData::new(chunk, &biomes, batch.has_skylight)
+        .write_packet_data_with_scratch(
+            &mut *chunk_buf,
+            sections_buf,
+            packed_scratch,
+            &CURRENT_MC_VERSION,
+        )
+        .is_err()
+    {
+        return None;
+    }
+
+    Some(EncodedChunk {
+        position: pos,
+        payload: Bytes::copy_from_slice(chunk_buf),
+        chunk_ref: Arc::downgrade(chunk),
+    })
 }
 
 impl Default for ChunkSender {
@@ -1198,6 +1337,114 @@ mod tests {
 
         assert!(!sender.pending_chunks.contains(&position));
         assert!(sender.parked_chunks.contains_key(&position));
+    }
+
+    #[test]
+    fn encoding_claims_are_exclusive_and_abort_releases_them() {
+        let position = Vector2::new(2, 2);
+        let mut sender = ChunkSender::new();
+        sender.max_in_flight = 10;
+        sender.enqueue_chunk(position);
+
+        let mut first = batch_for(position, 0);
+        let first_id = sender.begin_encoding(&mut first).unwrap();
+        assert!(sender.encoding_chunks.contains_key(&position));
+        assert!(sender.encoding_batches.contains(&first_id));
+
+        let mut blocked = batch_for(position, 0);
+        assert!(sender.begin_encoding(&mut blocked).is_none());
+        assert!(blocked.chunks.is_empty());
+
+        sender.abort_encoding(first_id);
+        assert!(!sender.encoding_chunks.contains_key(&position));
+        assert!(sender.encoding_batches.is_empty());
+
+        let mut retried = batch_for(position, 0);
+        assert!(sender.begin_encoding(&mut retried).is_some());
+    }
+
+    #[test]
+    fn encoding_commit_requires_current_ownership() {
+        let position = Vector2::new(-2, 3);
+        let mut sender = ChunkSender::new();
+        sender.max_in_flight = 10;
+        sender.enqueue_chunk(position);
+
+        let mut batch = batch_for(position, 0);
+        let batch_id = sender.begin_encoding(&mut batch).unwrap();
+        let encoded = vec![EncodedChunk {
+            position,
+            payload: Bytes::from_static(b"chunk"),
+            chunk_ref: Arc::downgrade(&batch.chunks[0].chunk),
+        }];
+        let client = ClientPlatform::simulated_player(false);
+
+        let commit = sender.commit_encoded_batch(batch_id, &batch, &encoded, &client, 0);
+        assert_eq!(commit.sent, vec![position]);
+        assert!(sender.is_chunk_ready(&position));
+        assert!(sender.encoding_chunks.is_empty());
+        assert!(sender.encoding_batches.is_empty());
+    }
+
+    #[test]
+    fn stale_encoding_batch_cannot_claim_or_commit_after_reset() {
+        let position = Vector2::new(4, -4);
+        let mut sender = ChunkSender::new();
+        sender.max_in_flight = 10;
+        sender.enqueue_chunk(position);
+
+        let mut old_batch = batch_for(position, 0);
+        let old_id = sender.begin_encoding(&mut old_batch).unwrap();
+        sender.reset();
+        sender.enqueue_chunk(position);
+
+        let mut new_batch = batch_for(position, 0);
+        let new_id = sender.begin_encoding(&mut new_batch).unwrap();
+        assert_ne!(old_id, new_id);
+
+        let encoded = vec![EncodedChunk {
+            position,
+            payload: Bytes::new(),
+            chunk_ref: Arc::downgrade(&old_batch.chunks[0].chunk),
+        }];
+        let client = ClientPlatform::simulated_player(false);
+        let commit = sender.commit_encoded_batch(old_id, &old_batch, &encoded, &client, 0);
+        assert!(commit.sent.is_empty());
+        assert_eq!(sender.encoding_chunks.get(&position), Some(&new_id));
+        assert!(!sender.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn unloaded_encoding_claim_is_not_committed() {
+        let position = Vector2::new(5, 5);
+        let mut sender = ChunkSender::new();
+        sender.max_in_flight = 10;
+        sender.enqueue_chunk(position);
+
+        let mut batch = batch_for(position, 0);
+        let batch_id = sender.begin_encoding(&mut batch).unwrap();
+        let client = ClientPlatform::simulated_player(false);
+        sender.unload_chunk(&client, position);
+
+        let encoded = vec![EncodedChunk {
+            position,
+            payload: Bytes::new(),
+            chunk_ref: Arc::downgrade(&batch.chunks[0].chunk),
+        }];
+        let commit = sender.commit_encoded_batch(batch_id, &batch, &encoded, &client, 0);
+
+        assert!(commit.sent.is_empty());
+        assert!(!sender.pending_chunks.contains(&position));
+        assert!(!sender.is_chunk_sent(&position));
+        assert!(sender.encoding_chunks.is_empty());
+    }
+
+    #[test]
+    fn reset_changes_session_token() {
+        let mut sender = ChunkSender::new();
+        let before = sender.session_token();
+        sender.reset();
+        assert!(!Arc::ptr_eq(&before, &sender.session_token()));
     }
 
     fn batch_for(position: Vector2<i32>, epoch_snapshot: u32) -> PreparedBatch {

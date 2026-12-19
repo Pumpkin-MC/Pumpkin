@@ -10,7 +10,7 @@ use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
-use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
+use pumpkin_world::chunk::palette::{NetworkPaletteRef, SectionBiomePalette};
 use std::io::Write;
 
 /// Sent by the server to provide the client with the full data for a chunk.
@@ -48,7 +48,22 @@ impl<'a> CChunkData<'a> {
 impl ClientPacket for CChunkData<'_> {
     fn write_packet_data(
         &self,
+        write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        let mut sections_buf = Vec::with_capacity(32 * 1024);
+        let mut packed_scratch = Vec::with_capacity(1024);
+        self.write_packet_data_with_scratch(write, &mut sections_buf, &mut packed_scratch, version)
+    }
+}
+
+impl<'a> CChunkData<'a> {
+    /// Serializes the packet while reusing the section and bit-packing buffers across chunks.
+    pub fn write_packet_data_with_scratch(
+        &self,
         mut write: impl Write,
+        sections_buf: &mut Vec<u8>,
+        packed_scratch: &mut Vec<i64>,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
@@ -75,7 +90,7 @@ impl ClientPacket for CChunkData<'_> {
             }
         }
 
-        let mut sections_buf = Vec::new();
+        sections_buf.clear();
         {
             let block_sections =
                 chunk.section.block_sections.read().map_err(|_| {
@@ -84,12 +99,30 @@ impl ClientPacket for CChunkData<'_> {
             for (section_index, block_palette) in block_sections.iter().enumerate() {
                 sections_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
                 sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
-                write_palette(&mut sections_buf, block_palette.convert_network())?;
+                {
+                    let network = block_palette.convert_network_into(packed_scratch);
+                    write_palette(
+                        sections_buf,
+                        network.bits_per_entry,
+                        network.palette,
+                        network.packed_data,
+                        |state| state.as_u16().into(),
+                    )?;
+                }
 
                 let biomes = self.biomes.get(section_index).ok_or_else(|| {
                     WritingError::Message(format!("no upscaled biomes for section {section_index}"))
                 })?;
-                write_palette(&mut sections_buf, biomes.convert_network())?;
+                {
+                    let network = biomes.convert_network_into(packed_scratch);
+                    write_palette(
+                        sections_buf,
+                        network.bits_per_entry,
+                        network.palette,
+                        network.packed_data,
+                        |biome| biome.into(),
+                    )?;
+                }
             }
         }
         write.write_var_int(&sections_buf.len().try_into().map_err(|_| {
@@ -145,28 +178,32 @@ impl ClientPacket for CChunkData<'_> {
 }
 
 /// One paletted container: bits per entry, palette, then the packed longs without a length.
-fn write_palette<V: Copy + Into<VarInt>>(
+fn write_palette<V: Copy>(
     buf: &mut Vec<u8>,
-    network: NetworkSerialization<V>,
+    bits_per_entry: u8,
+    palette: NetworkPaletteRef<'_, V>,
+    packed_data: &[i64],
+    to_var_int: impl Fn(V) -> VarInt,
 ) -> Result<(), WritingError> {
-    buf.write_u8(network.bits_per_entry)?;
-    match network.palette {
-        NetworkPalette::Single(registry_id) => buf.write_var_int(&registry_id.into())?,
-        NetworkPalette::Indirect(palette) => {
-            buf.write_var_int(&palette.len().try_into().map_err(|_| {
+    buf.push(bits_per_entry);
+    match palette {
+        NetworkPaletteRef::Single(registry_id) => buf.write_var_int(&to_var_int(registry_id))?,
+        NetworkPaletteRef::Indirect(palette) => {
+            buf.write_var_int(&VarInt(palette.len().try_into().map_err(|_| {
                 WritingError::Message(format!(
                     "{} is not representable as a VarInt!",
                     palette.len()
                 ))
-            })?)?;
-            for registry_id in &palette {
-                buf.write_var_int(&(*registry_id).into())?;
+            })?))?;
+            for &registry_id in palette {
+                buf.write_var_int(&to_var_int(registry_id))?;
             }
         }
-        NetworkPalette::Direct => {}
+        NetworkPaletteRef::Direct => {}
     }
-    for packed in &network.packed_data {
-        buf.write_i64_be(*packed)?;
+    buf.reserve(packed_data.len() * size_of::<i64>());
+    for &packed in packed_data {
+        buf.extend_from_slice(&packed.to_be_bytes());
     }
     Ok(())
 }

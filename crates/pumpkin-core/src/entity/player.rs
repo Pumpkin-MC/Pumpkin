@@ -1469,6 +1469,81 @@ impl Player {
         }
     }
 
+    fn commit_encoded_java_batch(
+        &self,
+        world: &Arc<World>,
+        batch_id: u64,
+        batch: &crate::net::chunk_sender::PreparedBatch,
+        encoded: &[crate::net::chunk_sender::EncodedChunk],
+        session: &Arc<()>,
+    ) {
+        let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        let commit = {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&sender.session_token(), session) {
+                return;
+            }
+            sender.commit_encoded_batch(batch_id, batch, encoded, &self.client, current_epoch)
+        };
+        self.pair_entities_in_chunks(world, &commit.sent);
+        self.spawn_java_delivery_task(world, commit);
+    }
+
+    fn abort_java_encoding(&self, batch_id: u64, session: &Arc<()>) {
+        let mut sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if Arc::ptr_eq(&sender.session_token(), session) {
+            sender.abort_encoding(batch_id);
+        }
+    }
+
+    fn spawn_java_delivery_task(&self, world: &Arc<World>, commit: crate::net::JavaCommit) {
+        if commit.awaiting.is_empty() && commit.batch_end.is_none() {
+            return;
+        }
+        // A `PacketSentEvent` handler can still cancel these on the writer.
+        let world = world.clone();
+        let uuid = self.gameprofile.id;
+        self.spawn_task(async move {
+            let mut deliveries = Vec::new();
+            let mut dropped = Vec::new();
+            let mut pending = commit.awaiting.into_iter().peekable();
+            while let Some(awaiting) = pending.next() {
+                let key = (awaiting.position, awaiting.delivery_token);
+                match awaiting.written.await {
+                    Ok(true) => deliveries.push(key),
+                    Ok(false) => {
+                        dropped.push((key.0, key.1, DeliveryFailure::Cancelled));
+                    }
+                    Err(_) => {
+                        dropped.push((key.0, key.1, DeliveryFailure::Deferred));
+                    }
+                }
+                // Settle ready chunks together before waiting on another handler.
+                if pending.peek().is_none_or(|next| next.written.is_empty()) {
+                    let _ = Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped);
+                    deliveries.clear();
+                    dropped.clear();
+                }
+            }
+            if let Some(end) = commit.batch_end
+                && let Some(sender_state) = end.wait_for_unsent().await
+                && let Some(player) = world.get_player_by_uuid(uuid)
+            {
+                player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .release_unsent_batch(&sender_state);
+            }
+        });
+    }
+
     /// Pairs tracked entities in chunks that were just queued for a player.
     fn pair_entities_in_chunks(
         &self,
@@ -3858,61 +3933,45 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
-                        &batch,
-                        &world.encoded_chunk_cache,
-                    );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let commit = self.chunk_sender.try_lock().map_or_else(
-                        |_| crate::net::JavaCommit::default(),
-                        |mut sender| {
-                            sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
-                        },
-                    );
-                    self.pair_entities_in_chunks(&world, &commit.sent);
-                    if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
-                        // A `PacketSentEvent` handler can still cancel these on the writer.
-                        let world = world.clone();
+                    let started = self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+                        sender.cancel_pending(&batch, current_epoch, &cancelled);
+                        let batch_id = sender.begin_encoding(&mut batch)?;
+                        Some((batch_id, batch, sender.session_token()))
+                    });
+
+                    if let Some((batch_id, batch, session)) = started {
+                        let world_task = world.clone();
                         let uuid = self.gameprofile.id;
-                        self.spawn_task(async move {
-                            let mut deliveries = Vec::new();
-                            let mut dropped = Vec::new();
-                            let mut pending = commit.awaiting.into_iter().peekable();
-                            while let Some(awaiting) = pending.next() {
-                                let key = (awaiting.position, awaiting.delivery_token);
-                                match awaiting.written.await {
-                                    Ok(true) => deliveries.push(key),
-                                    Ok(false) => {
-                                        dropped.push((key.0, key.1, DeliveryFailure::Cancelled));
-                                    }
-                                    Err(_) => {
-                                        dropped.push((key.0, key.1, DeliveryFailure::Deferred));
-                                    }
-                                }
-                                // Settle ready chunks together before waiting on another handler.
-                                if pending.peek().is_none_or(|next| next.written.is_empty()) {
-                                    let _ = Self::settle_chunk_delivery(
-                                        &world,
-                                        uuid,
-                                        &deliveries,
-                                        &dropped,
-                                    );
-                                    deliveries.clear();
-                                    dropped.clear();
-                                }
-                            }
-                            if let Some(end) = commit.batch_end
-                                && let Some(sender_state) = end.wait_for_unsent().await
-                                && let Some(player) = world.get_player_by_uuid(uuid)
-                            {
-                                player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch(&sender_state);
+                        let task_session = Arc::clone(&session);
+                        let task = self.spawn_task(async move {
+                            let encode_world = world_task.clone();
+                            let encode_batch = batch.clone();
+                            let encoded = tokio::task::spawn_blocking(move || {
+                                crate::net::ChunkSender::encode_batch_shared(
+                                    &encode_batch,
+                                    &encode_world.encoded_chunk_cache,
+                                )
+                            })
+                            .await;
+
+                            let Some(player) = world_task.get_player_by_uuid(uuid) else {
+                                return;
+                            };
+                            match encoded {
+                                Ok(encoded) => player.commit_encoded_java_batch(
+                                    &world_task,
+                                    batch_id,
+                                    &batch,
+                                    &encoded,
+                                    &task_session,
+                                ),
+                                Err(_) => player.abort_java_encoding(batch_id, &task_session),
                             }
                         });
+                        if task.is_none() {
+                            self.abort_java_encoding(batch_id, &session);
+                        }
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {

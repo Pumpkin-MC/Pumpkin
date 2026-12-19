@@ -2352,21 +2352,17 @@ impl LivingEntity {
         let entity_bb = self.entity.bounding_box.load();
         let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
 
-        let pushable: Vec<Arc<dyn EntityBase>> = world
-            .get_all_at_box(&entity_bb)
-            .into_iter()
-            .filter(|entity| {
-                let entity_ref = entity.get_entity();
-                if entity_ref.entity_id == self.entity.entity_id
-                    || entity.is_spectator()
-                    || !entity.is_pushable()
-                {
-                    return false;
-                }
-                let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
-            })
-            .collect();
+        let pushable = world.get_filtered_at_box(&entity_bb, |entity| {
+            let entity_ref = entity.get_entity();
+            if entity_ref.entity_id == self.entity.entity_id
+                || entity.is_spectator()
+                || !entity.is_pushable()
+            {
+                return false;
+            }
+            let own = own_team.get_or_insert_with(|| dyn_self.get_team());
+            is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+        });
 
         if pushable.is_empty() {
             return;
