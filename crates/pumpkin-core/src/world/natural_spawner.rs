@@ -2,6 +2,7 @@ use crate::block::PathComputationType;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
@@ -911,7 +912,13 @@ pub fn spawn_category_for_position(
                             && mob.check_spawn_obstruction(world.as_ref())
                     });
 
-                    if is_valid_for_mob {
+                    if is_valid_for_mob
+                        && !world.creature_spawn_cancelled(
+                            entity.as_ref(),
+                            CreatureSpawnReason::Natural,
+                            None,
+                        )
+                    {
                         group_data =
                             finalize_spawn(&entity, world, EntitySpawnReason::Natural, group_data);
                         cluster_size += 1;
