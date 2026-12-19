@@ -1,9 +1,11 @@
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::GameMode;
+use rand::RngExt;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 pub const MAX_AIR: i32 = 300;
@@ -63,7 +65,23 @@ impl BreathManager {
         let prev = self.air_supply.load(Ordering::Relaxed);
 
         if in_water {
-            let mut new_air = (prev - AIR_DEPLETION_RATE).max(0);
+            // Vanilla `LivingEntity.updatePlayerIdleAirSupply` (26.4): while submerged the air
+            // supply decreases by one every tick unless a random roll against the entity's
+            // oxygen bonus succeeds. The `oxygen_bonus` attribute is fed by the Respiration
+            // enchantment (vanilla `EnchantmentHelper::runIterationOnItem`; pumpkin applies it
+            // through the equipment attribute pipeline). The same distribution is used for mobs
+            // in `mob_decrease_air_supply`, so players and mobs share the behaviour.
+            let mut new_air = prev;
+            let oxygen_bonus = player
+                .living_entity
+                .get_attribute_value(&Attributes::OXYGEN_BONUS);
+            if prev > 0 {
+                let skip_depletion =
+                    oxygen_bonus > 0.0 && rand::rng().random::<f64>() < 1.0 / (oxygen_bonus + 1.0);
+                if !skip_depletion {
+                    new_air = (prev - AIR_DEPLETION_RATE).max(0);
+                }
+            }
             if new_air != prev {
                 let server = player.world().server.upgrade();
                 if let Some(server) = server {

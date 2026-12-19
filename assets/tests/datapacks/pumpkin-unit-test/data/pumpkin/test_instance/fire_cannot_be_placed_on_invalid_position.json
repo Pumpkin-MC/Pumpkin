@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:fire_cannot_be_placed_on_invalid_position",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

@@ -1012,6 +1012,40 @@ impl LivingEntity {
             push_unique_attribute(touched, item_mod.r#type);
         }
 
+        // Vanilla `LivingEntity.getEquipmentEffectModifiers` also applies the enchantment
+        // attribute effects of the equipped item, each suffixed with its slot (e.g.
+        // `minecraft:enchantment.respiration/feet`), mirroring `EnchantmentAttributeEffect#idForSlot`.
+        crate::enchantment::EnchantmentHelper::run_iteration_on_item(
+            stack,
+            |enchantment, level| {
+                if !enchantment
+                    .slots
+                    .iter()
+                    .any(|modifier_slot| attribute_modifier_slot_matches(modifier_slot, slot))
+                {
+                    return;
+                }
+                for effect in enchantment.effects.attributes {
+                    let operation = match effect.operation {
+                        Operation::AddValue => ModifierOperation::Add,
+                        Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
+                        Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
+                    };
+                    let modifier_id =
+                        format!("{}/{}", effect.id, equipment_slot_serialized_name(slot));
+                    self.update_attribute(effect.attribute, |inst| {
+                        inst.add_or_replace_modifier(Modifier {
+                            id: modifier_id.clone(),
+                            amount: effect.amount.calculate(level) as f64,
+                            operation,
+                        });
+                    });
+                    applied.push((effect.attribute.id, modifier_id));
+                    push_unique_attribute(touched, effect.attribute);
+                }
+            },
+        );
+
         if !applied.is_empty() {
             let mut map = self
                 .equipment_attribute_modifier_ids
@@ -5905,6 +5939,21 @@ fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
     }
 }
 
+/// Vanilla `EquipmentSlot#getSerializedName` for the attribute-modifier id suffix
+/// (`EnchantmentAttributeEffect#idForSlot`).
+fn equipment_slot_serialized_name(slot: &EquipmentSlot) -> &str {
+    match slot {
+        EquipmentSlot::MainHand(data)
+        | EquipmentSlot::OffHand(data)
+        | EquipmentSlot::Feet(data)
+        | EquipmentSlot::Legs(data)
+        | EquipmentSlot::Chest(data)
+        | EquipmentSlot::Head(data)
+        | EquipmentSlot::Body(data)
+        | EquipmentSlot::Saddle(data) => data.name.as_ref(),
+    }
+}
+
 pub(crate) const fn attribute_modifier_slot_matches(
     modifier_slot: &AttributeModifierSlot,
     equipment_slot: &EquipmentSlot,
@@ -7408,6 +7457,54 @@ mod player_wall_tests {
         world.level.shutdown().await;
 
         assert_eq!(after_resistance, [8.0, 6.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn respiration_grants_oxygen_bonus_on_head_slot() -> TestResult {
+        use crate::entity::ai::test_support::world;
+        use crate::entity::mob::bat::BatEntity;
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::data_component_impl::{EnchantmentsImpl, EquipmentSlot};
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+        use std::borrow::Cow;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let bat = BatEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::BAT,
+        ));
+        let living = &bat.mob_entity.living_entity;
+
+        // Vanilla: the respiration enchantment feeds the oxygen_bonus attribute while the item
+        // is worn, adding 1 per level above the first (Linear base 1). A level 3 helmet must
+        // therefore grant oxygen_bonus 3.0.
+        let mut stack = ItemStack::new(1, &Item::GOLDEN_HELMET);
+        stack.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::RESPIRATION, 3)]),
+        });
+        assert!(
+            (living.get_attribute_value(&Attributes::OXYGEN_BONUS) - 0.0).abs() < 1e-6,
+            "oxygen_bonus must start at 0"
+        );
+        bat.mob_entity.set_item_slot(&EquipmentSlot::HEAD, stack);
+        assert!(
+            (living.get_attribute_value(&Attributes::OXYGEN_BONUS) - 3.0).abs() < 1e-6,
+            "respiration III must grant oxygen_bonus 3"
+        );
+        // Unequipping must remove the modifier again (vanilla: the enchantment effect lives
+        // while the item is worn).
+        bat.mob_entity
+            .set_item_slot(&EquipmentSlot::HEAD, ItemStack::EMPTY.clone());
+        assert!(
+            (living.get_attribute_value(&Attributes::OXYGEN_BONUS) - 0.0).abs() < 1e-6,
+            "oxygen_bonus must reset when the helmet is removed"
+        );
+
+        world.level.shutdown().await;
         Ok(())
     }
 }
