@@ -854,6 +854,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
+    /// Packets whose event was fired, and the ones it added. Handled before `inbound_packets`.
+    packets_after_event: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -1204,6 +1206,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            packets_after_event: SegQueue::new(),
         }
     }
 
@@ -3634,7 +3637,7 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
-        if self.inbound_packets.is_empty() {
+        if self.inbound_packets.is_empty() && self.packets_after_event.is_empty() {
             return;
         }
 
@@ -3648,27 +3651,25 @@ impl Player {
             return;
         };
 
-        let mut count = 0;
-
-        while let Some(packet) = self.inbound_packets.pop() {
+        // Extra packets are work like the client's own, and a cancelled one had its event
+        for _ in 0..MAX_PACKETS_PER_TICK {
             if self.client.closed() {
                 break;
             }
-
-            let mut handled = 0;
-            let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
-            for packet in packets_to_handle(packet, extras) {
-                if self.client.closed() {
+            if self.packets_after_event.is_empty() {
+                let Some(packet) = self.inbound_packets.pop() else {
                     break;
+                };
+                let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
+                for packet in packets_to_handle(packet, extras) {
+                    self.packets_after_event.push(packet);
                 }
-                self.handle_play_packet(&player_arc, &server_arc, &packet);
-                handled += 1;
             }
-
-            // Extra packets are work like the client's own, and a cancelled one had its event
-            count += handled.max(1);
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
+            // Handlers of the event may have closed the connection
+            if !self.client.closed()
+                && let Some(packet) = self.packets_after_event.pop()
+            {
+                self.handle_play_packet(&player_arc, &server_arc, &packet);
             }
         }
     }

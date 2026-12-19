@@ -916,4 +916,47 @@ mod view_tests {
         assert!(player.inbound_packets.is_empty());
         Ok(())
     }
+
+    /// What is left of the extra packets comes before the next packet, without another event.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extra_packets_over_the_limit_wait_for_the_next_tick() -> TestResult<()> {
+        const FIRST: u8 = 1;
+        const EXTRA: u8 = 2;
+        const SECOND: u8 = 3;
+        let (_directory, server, _world, player, _peer) = java_player_with_peer().await?;
+        let slot_packet = SSetHeldItem::to_id(CURRENT_MC_VERSION);
+        let events = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let events = events.clone();
+            move |event: &mut PacketReceivedEvent| {
+                if events.fetch_add(1, Ordering::Relaxed) == 0 {
+                    event.extra_packets = vec![(slot_packet, vec![0, EXTRA].into()); 100];
+                }
+            }
+        });
+        let slots = Arc::new(Mutex::new(Vec::new()));
+        listen(&server, {
+            let slots = slots.clone();
+            move |event: &mut PlayerItemHeldEvent| {
+                slots.lock().unwrap().push(event.new_slot);
+            }
+        });
+        for slot in [FIRST, SECOND] {
+            player.inbound_packets.push(RawPacket {
+                id: slot_packet,
+                payload: vec![0, slot].into(),
+            });
+        }
+
+        player.process_inbound_packets();
+        assert_eq!(slots.lock().unwrap().len(), 64);
+        assert_eq!(events.load(Ordering::Relaxed), 1);
+        player.process_inbound_packets();
+        let mut expected = vec![FIRST];
+        expected.extend([EXTRA; 100]);
+        expected.push(SECOND);
+        assert_eq!(*slots.lock().unwrap(), expected);
+        assert_eq!(events.load(Ordering::Relaxed), 2);
+        Ok(())
+    }
 }
