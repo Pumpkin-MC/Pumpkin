@@ -25,7 +25,7 @@ pub enum SchedulerError {
         from: RegionDomainId,
         to: RegionDomainId,
     },
-    #[error("a transfer requires two distinct region owners")]
+    #[error("each region owner in an operation must have a distinct route")]
     DuplicateRegionOwner,
     #[error("region {region:?} has an active operation")]
     RegionBusy { region: RegionDomainId },
