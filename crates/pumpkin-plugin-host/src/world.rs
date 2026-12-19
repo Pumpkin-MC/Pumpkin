@@ -1953,7 +1953,7 @@ impl WorldHandle {
 
     /// Saves all chunk data, block entities, and entities for this world to disk.
     pub async fn save(&self) -> Result<(), String> {
-        self.0.save().await
+        Box::pin(self.0.save()).await
     }
 
     /// Sets a custom chunk generator for this world using a registered generator ID.
