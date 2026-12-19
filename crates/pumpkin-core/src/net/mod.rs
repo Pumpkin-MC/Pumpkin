@@ -311,6 +311,14 @@ impl ClientPlatform {
         }
     }
 
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Self::Java(java) => java.is_closed(),
+            Self::Bedrock(bedrock) => bedrock.is_closed(),
+            Self::SimulatedPlayer(_) => false,
+        }
+    }
+
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,

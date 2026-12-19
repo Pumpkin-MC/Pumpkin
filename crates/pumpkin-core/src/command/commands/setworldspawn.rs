@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::position::BlockPos;
@@ -54,6 +52,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
         let new_position = pos;
         let previous_yaw = current_info.spawn_yaw;
         let previous_pitch = current_info.spawn_pitch;
+        drop(current_info);
         let new_yaw = yaw;
         let new_pitch = pitch;
         let event = SpawnChangeEvent::new(
@@ -69,16 +68,17 @@ impl CommandExecutor for SetWorldSpawnExecutor {
             server_arc.plugin_manager.fire_blocking(&server_arc, event);
         }
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.spawn_dimension = world.dimension.minecraft_name.to_string();
-        new_info.spawn_x = new_position.0.x;
-        new_info.spawn_y = new_position.0.y;
-        new_info.spawn_z = new_position.0.z;
-        new_info.spawn_yaw = new_yaw;
-        new_info.spawn_pitch = new_pitch;
-
-        world.level_info.store(Arc::new(new_info));
+        let spawn_dimension = world.dimension.minecraft_name.to_string();
+        world.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.spawn_dimension.clone_from(&spawn_dimension);
+            new_info.spawn_x = new_position.0.x;
+            new_info.spawn_y = new_position.0.y;
+            new_info.spawn_z = new_position.0.z;
+            new_info.spawn_yaw = new_yaw;
+            new_info.spawn_pitch = new_pitch;
+            new_info
+        });
         // Without this the new spawn point only lives in memory - it looks like it "worked" (the
         // in-session respawn/compass reads the same in-memory value) but silently reverts to the
         // old one on the next restart, since nothing actually reached level.dat.

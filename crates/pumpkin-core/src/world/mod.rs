@@ -63,7 +63,7 @@ use crate::{
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
-        player::Player,
+        player::{Player, RespawnCheckpoint},
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -388,6 +388,8 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    /// Per-position revision bumped when a respawn anchor block state is committed.
+    anchor_revisions: std::sync::Mutex<HashMap<BlockPos, u64>>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -439,6 +441,21 @@ fn detach_before_callbacks(block: &Block) -> bool {
 pub(crate) enum BlockEntityLookup {
     Unloaded,
     Loaded(Option<Arc<dyn BlockEntity>>),
+}
+
+/// Result of the direct center chunk send that must precede a respawn teleport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CenterChunkSend {
+    Sent,
+    Deferred,
+    Cancelled,
+    Failed,
+}
+
+pub(crate) enum FinishRespawn {
+    Complete,
+    Incomplete,
+    Superseded,
 }
 
 impl World {
@@ -613,6 +630,7 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            anchor_revisions: std::sync::Mutex::new(HashMap::new()),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -1658,30 +1676,66 @@ impl World {
     }
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "callers construct a new game rule value"
+    )]
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
-            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+        let server = self.server.upgrade();
+        let game_rule_guard = server.as_ref().map(|server| server.lock_game_rules());
+        let (int_value, bool_value) = match value {
+            GameRuleValue::Int(value) => (Some(value), None),
+            GameRuleValue::Bool(value) => (None, Some(value)),
+        };
+        let immediate_respawn = if *rule == GameRule::ImmediateRespawn {
+            bool_value
+        } else {
+            None
+        };
+        let mut applied = false;
+        self.level_info.rcu(|current_info| {
+            if !current_info.is_game_rule_enabled(rule) {
+                warn!("Tried to set invalid game rule '{rule}'");
+                applied = false;
+                return (**current_info).clone();
+            }
+            let mut new_info = (**current_info).clone();
+            match new_info.game_rules.get_mut(rule) {
+                GameRuleValue::Int(target) => {
+                    let Some(val) = int_value else {
+                        applied = false;
+                        return (**current_info).clone();
+                    };
+                    if rule
+                        .int_bounds()
+                        .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+                    {
+                        warn!("Game rule {rule} value {val} is out of range");
+                        applied = false;
+                        return (**current_info).clone();
+                    }
+                    *target = val;
+                }
+                GameRuleValue::Bool(target) => {
+                    let Some(val) = bool_value else {
+                        applied = false;
+                        return (**current_info).clone();
+                    };
+                    *target = val;
+                }
+            }
+            applied = true;
+            new_info
+        });
+        if !applied {
             return false;
         }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
-                    return false;
-                }
-                *target = val;
-            }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
-            _ => return false,
+        if let Some(enabled) = immediate_respawn
+            && let Some(server) = server.as_ref()
+        {
+            server.on_game_rule_changed(&self.level_info, rule, &GameRuleValue::Bool(enabled));
         }
-        self.level_info.store(Arc::new(new_info));
+        drop(game_rule_guard);
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
@@ -4899,7 +4953,7 @@ impl World {
         base_config: &BasicConfiguration,
         player: &Arc<Player>,
         server: &Arc<Server>,
-    ) {
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -4915,63 +4969,76 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return;
+            return false;
         };
+        player.set_join_started(false);
         let last_death_location = player
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let immediate_respawn = matches!(
+            self.get_game_rule(&GameRule::ImmediateRespawn),
+            GameRuleValue::Bool(true)
+        );
+        let enabled_respawn_screen = !immediate_respawn;
         // Send the login packet for our new player
-        client
-            .send_packet(&CLogin::new(
-                entity_id,
-                base_config.hardcore,
-                &dimensions,
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .max_players
-                    .try_into()
-                    .unwrap_or(u16::MAX.into()),
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .view_distance
-                    .get()
-                    .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
+        let Ok(login_data) = client.serialize_packet(&CLogin::new(
+            entity_id,
+            base_config.hardcore,
+            &dimensions,
+            server
+                .advanced_config
+                .networking
+                .java
+                .max_players
+                .try_into()
+                .unwrap_or(u16::MAX.into()),
+            server
+                .advanced_config
+                .networking
+                .java
+                .view_distance
+                .get()
+                .into(), //  TODO: view distance
+            server
+                .advanced_config
+                .networking
+                .java
+                .simulation_distance
+                .get()
+                .into(), // TODO: sim view dinstance
+            false,
+            enabled_respawn_screen,
+            false,
+            PlayerSpawnData::new(
+                self.dimension.clone(),
+                biome::hash_seed(self.level.seed.0), // seed
+                gamemode as u8,
+                player
+                    .previous_gamemode
+                    .load()
+                    .map_or(-1, |gamemode| gamemode as i8),
                 false,
-                true,
-                false,
-                PlayerSpawnData::new(
-                    self.dimension.clone(),
-                    biome::hash_seed(self.level.seed.0), // seed
-                    gamemode as u8,
-                    player
-                        .previous_gamemode
-                        .load()
-                        .map_or(-1, |gamemode| gamemode as i8),
-                    false,
-                    self.is_flat(),
-                    last_death_location,
-                    VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                    self.sea_level.into(),
-                ),
-                server.advanced_config.networking.java.online_mode,
-                // This should stay true even when reports are disabled.
-                // It prevents the annoying popup when joining the server.
-                true,
-            ))
-            .await;
+                self.is_flat(),
+                last_death_location,
+                VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                self.sea_level.into(),
+            ),
+            server.advanced_config.networking.java.online_mode,
+            // This should stay true even when reports are disabled.
+            // It prevents the annoying popup when joining the server.
+            true,
+        )) else {
+            client.close();
+            return false;
+        };
+        if !client.send_packet_now_data_awaited(login_data).await {
+            client.close();
+            return false;
+        }
+        client.login_sent.store(true, Ordering::Relaxed);
+        player.set_join_started(true);
 
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
@@ -5042,8 +5109,11 @@ impl World {
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
-            return;
+        if matches!(
+            self.send_center_chunk(player).await,
+            CenterChunkSend::Failed
+        ) {
+            return false;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
@@ -5174,6 +5244,10 @@ impl World {
         // Sends initial scoreboard state
         server.initialize_scoreboard(player);
 
+        // The player is now in the server-wide list, so later rule changes reach
+        // them. Catch up on any change that happened while they were joining.
+        Server::sync_immediate_respawn(&player.world().level_info, player, Some(immediate_respawn));
+
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
             (
@@ -5261,7 +5335,9 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        player.mark_save_ready();
         self.announce_player_join(player, server).await;
+        true
     }
 
     fn send_player_equipment(&self, from: &Player) {
@@ -5332,8 +5408,6 @@ impl World {
 
         chunker::update_position(player);
         // Update commands
-
-        player.set_health(20.0);
     }
 
     pub fn explode(
@@ -5485,8 +5559,128 @@ impl World {
         }
     }
 
+    pub(crate) async fn finish_respawn_player_locked(
+        &self,
+        player: &Arc<Player>,
+        checkpoint: &RespawnCheckpoint,
+    ) -> FinishRespawn {
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
+        }
+        self.send_world_info(player);
+        let Some(already_delivered) = player.arm_center_chunk_wait(checkpoint) else {
+            return FinishRespawn::Superseded;
+        };
+        if already_delivered {
+            return self
+                .finish_respawn_after_center_chunk_locked(player, checkpoint)
+                .await;
+        }
+        match self.send_center_chunk(player).await {
+            CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
+            CenterChunkSend::Deferred | CenterChunkSend::Cancelled | CenterChunkSend::Failed => {
+                if player.world().uuid != self.uuid
+                    || !player.owns_respawn_checkpoint(checkpoint.id)
+                {
+                    return FinishRespawn::Superseded;
+                }
+                return FinishRespawn::Incomplete;
+            }
+        }
+        self.finish_respawn_after_center_chunk_locked(player, checkpoint)
+            .await
+    }
+
+    pub(crate) async fn finish_respawn_after_center_chunk_locked(
+        &self,
+        player: &Arc<Player>,
+        checkpoint: &RespawnCheckpoint,
+    ) -> FinishRespawn {
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
+        }
+        let checkpoint = if checkpoint.teleport_target.is_some() {
+            checkpoint.clone()
+        } else {
+            let Some(target) = player.resolve_respawn_teleport_target(
+                checkpoint.position,
+                checkpoint.yaw,
+                checkpoint.pitch,
+                TeleportCause::Unknown,
+            ) else {
+                player.record_respawn_teleport_cancelled(checkpoint.id);
+                return FinishRespawn::Incomplete;
+            };
+            let Some(updated) = player.set_checkpoint_teleport_target(checkpoint.id, target) else {
+                return FinishRespawn::Superseded;
+            };
+            updated
+        };
+        let Some((position, yaw, pitch)) = checkpoint.teleport_target else {
+            return FinishRespawn::Superseded;
+        };
+        let target_chunk = BlockPos::floored_v(position).chunk_position();
+        if target_chunk != checkpoint.destination_chunk {
+            player.retain_respawn_chunk(
+                target_chunk,
+                pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(1),
+            );
+            let Some(already_delivered) =
+                player.arm_center_chunk_wait_for(&checkpoint, target_chunk)
+            else {
+                return FinishRespawn::Superseded;
+            };
+            if !already_delivered {
+                match self.send_center_chunk_for(player, target_chunk).await {
+                    CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
+                    CenterChunkSend::Deferred
+                    | CenterChunkSend::Cancelled
+                    | CenterChunkSend::Failed => {
+                        if player.world().uuid != self.uuid
+                            || !player.owns_respawn_checkpoint(checkpoint.id)
+                        {
+                            return FinishRespawn::Superseded;
+                        }
+                        return FinishRespawn::Incomplete;
+                    }
+                }
+            }
+        }
+        match player.commit_respawn_teleport(self.uuid, checkpoint.id, position, yaw, pitch) {
+            crate::entity::player::RespawnTeleport::Sent => {
+                self.refresh_java_player_for_bedrock(player).await;
+                FinishRespawn::Complete
+            }
+            crate::entity::player::RespawnTeleport::Superseded => FinishRespawn::Superseded,
+            crate::entity::player::RespawnTeleport::Failed => FinishRespawn::Incomplete,
+        }
+    }
+
+    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
+        let Ok(lock) = player.respawn_lock.try_lock() else {
+            player.defer_plugin_respawn();
+            return false;
+        };
+        let generation = player.respawn_death_generation();
+        let completed = self.respawn_player_locked(player, alive, generation).await;
+        player.set_respawn_incomplete(!completed);
+        drop(lock);
+        completed
+    }
+
     #[allow(clippy::too_many_lines)]
-    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+    pub(crate) async fn respawn_player_locked(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+        expected_death_generation: u64,
+    ) -> bool {
+        if player.respawn_death_generation() != expected_death_generation {
+            return false;
+        }
+        player.clear_respawn_recovery();
+        player.start_respawn_chunk_tracking();
+        let attempt_death_generation = expected_death_generation;
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5513,270 +5707,351 @@ impl World {
             )
         };
 
-        // Get respawn position and dimension
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
-        {
-            (
-                respawn.position,
-                respawn.yaw,
-                respawn.pitch,
-                respawn.dimension,
-            )
-        } else {
-            // No valid respawn point - send notification if player had one set
-            if player
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
-            {
-                player
-                    .send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0))
-                    .await;
-                let mut guard = player
-                    .respawn_point
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(point) = guard.as_ref()
-                    && !point.force
-                {
-                    *guard = None;
-                }
-            }
+        let mut skip_anchor = false;
+        let mut suppress_change_world_event = false;
+        loop {
+            // Get respawn position and dimension
+            let (position, yaw, pitch, respawn_dimension, anchor_charge) =
+                if !skip_anchor && let Some(respawn) = player.calculate_respawn_point().await {
+                    (
+                        respawn.position,
+                        respawn.yaw,
+                        respawn.pitch,
+                        respawn.dimension,
+                        respawn.anchor_charge,
+                    )
+                } else {
+                    // No valid respawn point - send notification if player had one set
+                    if player
+                        .respawn_point
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some()
+                    {
+                        player
+                            .send_client_packet(&CGameEvent::new(
+                                GameEvent::NoRespawnBlockAvailable,
+                                0.0,
+                            ))
+                            .await;
+                        let mut guard = player
+                            .respawn_point
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(point) = guard.as_ref()
+                            && !point.force
+                        {
+                            *guard = None;
+                        }
+                    }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
+                    // FIXME: This spawn position calculation is incorrect. Should use vanilla's
+                    // proper spawn position calculation (see #1381). The y-level calculation
+                    // needs to account for spawn radius and find a safe spawn position.
+                    let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
+                    default_world
+                        .level
+                        .get_or_fetch_chunk(chunk_pos, |_| ())
+                        .await;
+                    let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
 
-            (
-                Vector3::new(
-                    f64::from(spawn_x) + 0.5,
-                    f64::from(pos_y),
-                    f64::from(spawn_z) + 0.5,
-                ),
-                spawn_yaw,
-                spawn_pitch,
-                default_world.dimension.clone(),
-            )
-        };
+                    (
+                        Vector3::new(
+                            f64::from(spawn_x) + 0.5,
+                            f64::from(pos_y),
+                            f64::from(spawn_z) + 0.5,
+                        ),
+                        spawn_yaw,
+                        spawn_pitch,
+                        default_world.dimension.clone(),
+                        None,
+                    )
+                };
 
-        let mut spawn_loc_event = crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent::new(
+            let mut spawn_loc_event = crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent::new(
             player.clone(),
             position,
         );
-        if let Some(ref s) = server {
-            spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
-        }
-        let position = spawn_loc_event.spawn_pos;
-
-        // Candidate destination world for a cross-dimension respawn.
-        let candidate_world = if respawn_dimension == self.dimension {
-            None
-        } else {
-            server.as_ref().map_or_else(
-                || {
-                    warn!("Could not get server for cross-dimension respawn");
-                    None
-                },
-                |s| {
-                    let worlds = s.worlds.load();
-                    worlds
-                        .iter()
-                        .find(|w| w.dimension == respawn_dimension)
-                        .cloned()
-                },
-            )
-        };
-
-        // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
-        // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
-        let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
             if let Some(ref s) = server {
-                let mut event = PlayerChangeWorldEvent {
-                    player: player.clone(),
-                    previous_world: self.clone(),
-                    new_world: new_world.clone(),
-                    position,
-                    yaw,
-                    pitch,
-                    cancelled: false,
-                };
-                event = s.plugin_manager.fire(s, event).await;
+                spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
+            }
+            let position = spawn_loc_event.spawn_pos;
 
-                if event.cancelled {
-                    (None, position, yaw, pitch)
-                } else {
-                    let destination = event.new_world;
-                    let position = event.position;
-                    let yaw = event.yaw;
-                    let pitch = event.pitch;
-
-                    // Skip the transfer if redirected back to the current world.
-                    if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
-                            return;
-                        }
-                        debug!(
-                            "Cross-dimension respawn: {} -> {}",
-                            self.dimension.minecraft_name, destination.dimension.minecraft_name
-                        );
-
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        if self.remove_player(player, false).await.is_none() {
-                            return;
-                        }
-                        player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
-                    }
-
-                    (Some(destination), position, yaw, pitch)
-                }
+            // Candidate destination world for a cross-dimension respawn.
+            let candidate_world = if respawn_dimension == self.dimension {
+                None
             } else {
-                warn!("Server dropped during cross-dimension respawn");
-                (None, position, yaw, pitch)
-            }
-        } else {
-            if respawn_dimension != self.dimension {
-                warn!(
-                    "Target world {:?} not found, using world spawn in {:?}",
-                    respawn_dimension, self.dimension
-                );
-            }
-            (None, position, yaw, pitch)
-        };
+                server.as_ref().map_or_else(
+                    || {
+                        warn!("Could not get server for cross-dimension respawn");
+                        None
+                    },
+                    |s| {
+                        let worlds = s.worlds.load();
+                        worlds
+                            .iter()
+                            .find(|w| w.dimension == respawn_dimension)
+                            .cloned()
+                    },
+                )
+            };
 
-        // Cancelled or unresolved cross-dimension respawns fall back to the current
-        // world's spawn below; otherwise the resolved values from the event apply.
-        let (target_world, position, yaw, pitch) = resolved_world.as_ref().map_or_else(
-            || (self.clone(), position, yaw, pitch),
-            |new_world| (new_world.clone(), position, yaw, pitch),
-        );
-
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
-            return;
-        }
-
-        // Notify plugins that the player has respawned (non-cancellable).
-        if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
+            let mut transfer_cancelled = false;
+            // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
+            // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
+            let (resolved_world, position, yaw, pitch) = if suppress_change_world_event {
+                suppress_change_world_event = false;
+                (candidate_world.clone(), position, yaw, pitch)
+            } else if let Some(new_world) = candidate_world {
+                if let Some(ref s) = server {
+                    let mut event = PlayerChangeWorldEvent {
+                        player: player.clone(),
+                        previous_world: self.clone(),
+                        new_world: new_world.clone(),
                         position,
                         yaw,
                         pitch,
-                        alive,
+                        cancelled: false,
+                    };
+                    event = s.plugin_manager.fire(s, event).await;
+
+                    if event.cancelled {
+                        transfer_cancelled = true;
+                        (None, position, yaw, pitch)
+                    } else {
+                        let destination = event.new_world;
+                        let position = event.position;
+                        let yaw = event.yaw;
+                        let pitch = event.pitch;
+                        (Some(destination), position, yaw, pitch)
+                    }
+                } else {
+                    warn!("Server dropped during cross-dimension respawn");
+                    (None, position, yaw, pitch)
+                }
+            } else {
+                if respawn_dimension != self.dimension {
+                    warn!(
+                        "Target world {:?} not found, using world spawn in {:?}",
+                        respawn_dimension, self.dimension
+                    );
+                }
+                (None, position, yaw, pitch)
+            };
+
+            // Cancelled or unresolved cross-dimension respawns fall back to the current
+            // world's spawn below; otherwise the resolved values from the event apply.
+            let (target_world, mut position, mut yaw, mut pitch) =
+                resolved_world.as_ref().map_or_else(
+                    || (self.clone(), position, yaw, pitch),
+                    |new_world| (new_world.clone(), position, yaw, pitch),
+                );
+
+            if transfer_cancelled && anchor_charge.is_some() {
+                skip_anchor = true;
+                suppress_change_world_event = true;
+                continue;
+            }
+
+            if !target_world.can_enter_chunk(player, position).await {
+                return false;
+            }
+            if player.respawn_death_generation() != attempt_death_generation {
+                return false;
+            }
+            if let Some(charge) = anchor_charge
+                && !player.consume_respawn_anchor_charge(&charge)
+            {
+                if !skip_anchor {
+                    skip_anchor = true;
+                    continue;
+                }
+                return false;
+            }
+            if target_world.uuid != self.uuid {
+                debug!(
+                    "Cross-dimension respawn: {} -> {}",
+                    self.dimension.minecraft_name, target_world.dimension.minecraft_name
+                );
+                // Detach from the old world before publishing into the new one, so no
+                // observer sees the player in a world whose chunk manager doesn't match.
+                if self.remove_player(player, false).await.is_none() {
+                    return false;
+                }
+                player.unload_watched_chunks(self).await;
+                player.change_world_chunks(&self.level, &target_world);
+                player.publish_world(target_world.clone());
+                target_world.players.rcu(|current_list| {
+                    let mut new_list = (**current_list).clone();
+                    new_list.push(player.clone());
+                    new_list
+                });
+                target_world.update_sleeping_player_list();
+            }
+
+            let mut attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+            // Notify plugins that the player has respawned (non-cancellable).
+            if let Some(server) = self.server.upgrade() {
+                server
+                    .plugin_manager
+                    .fire(
+                        &server,
+                        PlayerRespawnEvent::new(
+                            player.clone(),
+                            self.clone(),
+                            target_world.clone(),
+                            position,
+                            yaw,
+                            pitch,
+                            alive,
+                        ),
+                    )
+                    .await;
+            }
+            if player.respawn_death_generation() != attempt_death_generation {
+                return false;
+            }
+            if !Arc::ptr_eq(&player.world(), &target_world) {
+                return false;
+            }
+            if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
+                if target_world.uuid == self.uuid {
+                    return false;
+                }
+                position = player.get_entity().pos.load();
+                yaw = player.get_entity().yaw.load();
+                pitch = player.get_entity().pitch.load();
+                attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+            }
+
+            let (mut chunk_epoch, center_chunk_floor) = player.center_chunk_delivery_snapshot();
+            // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
+            player
+                .send_client_packet(&CRespawn::new(
+                    PlayerSpawnData::new(
+                        target_world.dimension.clone(),
+                        biome::hash_seed(target_world.level.seed.0),
+                        player.gamemode.load() as u8,
+                        player.gamemode.load() as i8,
+                        false,
+                        target_world.is_flat(),
+                        last_death_location,
+                        VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                        target_world.sea_level.into(),
                     ),
+                    data_kept,
+                ))
+                .await;
+
+            if !Arc::ptr_eq(&target_world.level_info, &self.level_info) {
+                Server::sync_immediate_respawn(&target_world.level_info, player, None);
+            }
+
+            // Inform the client of the default spawn position so the client doesn't
+            // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
+            // This must be sent after the CRespawn packet for proper client positioning.
+            let spawn_block_pos = BlockPos(Vector3::new(
+                position.x.round() as i32,
+                position.y.round() as i32,
+                position.z.round() as i32,
+            ));
+            let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
+            player
+                .send_packet_now_editioned(
+                    &CPlayerSpawnPosition::new(
+                        spawn_block_pos,
+                        yaw,
+                        pitch,
+                        target_world.dimension.minecraft_name.to_string(),
+                    ),
+                    &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
+                        spawn_position_type:
+                            pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
+                        block_position: spawn_block_pos,
+                        dimension_type: bedrock_dimension.into(),
+                        spawn_block_pos,
+                    },
                 )
                 .await;
+            if player.respawn_death_generation() != attempt_death_generation {
+                return false;
+            }
+            if !Arc::ptr_eq(&player.world(), &target_world) {
+                return false;
+            }
+            if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
+                if target_world.uuid == self.uuid {
+                    return false;
+                }
+                position = player.get_entity().pos.load();
+                yaw = player.get_entity().yaw.load();
+                pitch = player.get_entity().pitch.load();
+                attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+                chunk_epoch = attempt_chunk_epoch;
+            }
+
+            // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
+            player.set_client_loaded(false);
+            if !keep_inventory {
+                player.set_experience(0, 0.0, 0);
+                player.inventory.clear();
+            }
+
+            player.get_entity().set_pos(position);
+            player.get_entity().set_rotation(yaw, pitch);
+            player.get_entity().last_pos.store(position);
+            // Restore health last so pickups only resume at the respawn position.
+            player.living_entity.reset_state();
+            player.set_health(20.0);
+
+            player.send_permission_lvl_update();
+
+            player.hunger_manager.restart();
+
+            // TODO: difficulty, exp bar, status effect
+
+            // Registered after positioning; a same-dimension respawn keeps its client entities.
+            if target_world.uuid == self.uuid {
+                // Clients never remove a dead entity themselves, so viewers would keep the corpse.
+                target_world
+                    .entity_tracker
+                    .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
+            } else {
+                target_world.add_arriving_player(player);
+                target_world
+                    .entity_tracker
+                    .repair_respawned_player(player, &target_world);
+            }
+            if player.respawn_death_generation() != attempt_death_generation
+                || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
+                || !Arc::ptr_eq(&player.world(), &target_world)
+            {
+                player.clear_respawn_recovery();
+                return false;
+            }
+            let Some(checkpoint) = player.set_respawn_checkpoint(
+                attempt_death_generation,
+                target_world.clone(),
+                position,
+                yaw,
+                pitch,
+                (chunk_epoch, center_chunk_floor),
+            ) else {
+                player.clear_respawn_recovery();
+                return false;
+            };
+            return match target_world
+                .finish_respawn_player_locked(player, &checkpoint)
+                .await
+            {
+                FinishRespawn::Complete => true,
+                FinishRespawn::Superseded => {
+                    player.clear_respawn_recovery();
+                    true
+                }
+                FinishRespawn::Incomplete => false,
+            };
         }
-
-        // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
-        player
-            .send_client_packet(&CRespawn::new(
-                PlayerSpawnData::new(
-                    target_world.dimension.clone(),
-                    biome::hash_seed(target_world.level.seed.0),
-                    player.gamemode.load() as u8,
-                    player.gamemode.load() as i8,
-                    false,
-                    target_world.is_flat(),
-                    last_death_location,
-                    VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                    target_world.sea_level.into(),
-                ),
-                data_kept,
-            ))
-            .await;
-
-        // Inform the client of the default spawn position so the client doesn't
-        // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
-        // This must be sent after the CRespawn packet for proper client positioning.
-        let spawn_block_pos = BlockPos(Vector3::new(
-            position.x.round() as i32,
-            position.y.round() as i32,
-            position.z.round() as i32,
-        ));
-        let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
-        player
-            .send_packet_now_editioned(
-                &CPlayerSpawnPosition::new(
-                    spawn_block_pos,
-                    yaw,
-                    pitch,
-                    target_world.dimension.minecraft_name.to_string(),
-                ),
-                &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
-                    spawn_position_type:
-                        pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
-                    block_position: spawn_block_pos,
-                    dimension_type: bedrock_dimension.into(),
-                    spawn_block_pos,
-                },
-            )
-            .await;
-
-        // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
-        player.set_client_loaded(false);
-        if !keep_inventory {
-            player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
-        }
-
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
-        // Restore health last so pickups only resume at the respawn position.
-        player.living_entity.reset_state();
-
-        player.send_permission_lvl_update();
-
-        player.hunger_manager.restart();
-
-        // TODO: difficulty, exp bar, status effect
-
-        // Registered after positioning; a same-dimension respawn keeps its client entities.
-        if target_world.uuid == self.uuid {
-            // Clients never remove a dead entity themselves, so viewers would keep the corpse.
-            target_world
-                .entity_tracker
-                .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
-        } else {
-            target_world.add_arriving_player(player);
-            target_world
-                .entity_tracker
-                .repair_respawned_player(player, &target_world);
-        }
-
-        // Load chunks and send world info FIRST (before teleport packet)
-        target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
-            return;
-        }
-
-        // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
-
-        target_world.refresh_java_player_for_bedrock(player).await;
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
@@ -6509,11 +6784,19 @@ impl World {
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) -> bool {
+    pub async fn send_center_chunk(&self, player: &Player) -> CenterChunkSend {
+        self.send_center_chunk_for(player, player.get_entity().chunk_pos.load())
+            .await
+    }
+
+    pub(crate) async fn send_center_chunk_for(
+        &self,
+        player: &Player,
+        center_chunk: Vector2<i32>,
+    ) -> CenterChunkSend {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return true;
+            return CenterChunkSend::Sent;
         };
-        let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
         let Some(chunk) = self
             .level
@@ -6524,16 +6807,13 @@ impl World {
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
             );
-            return false;
+            return CenterChunkSend::Failed;
         };
-        // A cancelled or deferred center send keeps the chunk pending. The batch path
-        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
+        let outcome = java_client.send_chunks(&[chunk]).await;
+        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+            return CenterChunkSend::Deferred;
+        }
+        if outcome.sent.contains(&center_chunk) {
             let mut sender = player
                 .chunk_sender
                 .lock()
@@ -6543,8 +6823,30 @@ impl World {
             if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
                 sender.mark_sent_out_of_band(center_chunk);
             }
+            return CenterChunkSend::Sent;
         }
-        true
+        let failure = outcome.failure(center_chunk);
+        if failure == crate::net::DeliveryFailure::Unencodable {
+            java_client.try_kick(&TextComponent::text(
+                "Could not encode the destination chunk.",
+            ));
+            return CenterChunkSend::Failed;
+        }
+        // Keep the centre chunk pending so the batch sender owns the retry.
+        {
+            let mut sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+                sender.enqueue_chunk(center_chunk);
+            }
+        }
+        match failure {
+            crate::net::DeliveryFailure::Cancelled => CenterChunkSend::Cancelled,
+            crate::net::DeliveryFailure::Deferred => CenterChunkSend::Deferred,
+            crate::net::DeliveryFailure::Unencodable => CenterChunkSend::Failed,
+        }
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
@@ -6560,6 +6862,20 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
+        self.remove_player_inner(player, fire_event, fire_event)
+            .await
+    }
+
+    pub async fn remove_player_without_leave(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
+        self.remove_player_inner(player, false, true).await
+    }
+
+    async fn remove_player_inner(
+        &self,
+        player: &Arc<Player>,
+        fire_event: bool,
+        remove_from_list: bool,
+    ) -> Option<Arc<Player>> {
         let mut removed_player = Self::take_from_list(&self.players, player);
         // Out of the level already, so only the tab list entry goes.
         let left_credits = removed_player.is_none() && self.leave_credits(player);
@@ -6574,8 +6890,10 @@ impl World {
             );
         }
         if let Some(ref player) = removed_player {
-            if fire_event {
+            if remove_from_list {
                 self.broadcast_player_list_removal(player);
+            }
+            if fire_event {
                 let uuid = player.gameprofile.id;
                 let msg_comp = TextComponent::translate_cross(
                     translation::java::MULTIPLAYER_PLAYER_LEFT,
@@ -7294,12 +7612,36 @@ impl World {
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        self.set_block_state_if_committed(position, block_state_id, flags, condition, |_| {})
+    }
+
+    /// Like [`Self::set_block_state_if`], invoking `on_commit` with the new anchor
+    /// revision after the state write succeeds and before neighbor callbacks can unwind.
+    pub fn set_block_state_if_committed(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId) -> bool,
+        on_commit: impl FnOnce(Option<u64>),
+    ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
         let replaced_block_state_id =
-            self.write_block_state_if(position, block_state_id, condition)?;
+            self.write_block_state_if_with(position, block_state_id, condition, |revision| {
+                on_commit(revision);
+            })?;
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+    }
+
+    pub fn anchor_revision(&self, position: &BlockPos) -> u64 {
+        self.anchor_revisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(position)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Writes the state into the loaded chunk
@@ -7312,6 +7654,16 @@ impl World {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
 
+    fn write_block_state_if_with(
+        &self,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        condition: impl Fn(BlockStateId) -> bool,
+        on_write: impl FnOnce(Option<u64>),
+    ) -> Option<BlockChange> {
+        self.write_block_state_checked_with(position, block_state_id, condition, |_| true, on_write)
+    }
+
     fn write_block_state_checked(
         &self,
         position: &BlockPos,
@@ -7319,6 +7671,24 @@ impl World {
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
+        self.write_block_state_checked_with(
+            position,
+            block_state_id,
+            condition,
+            matches_heart,
+            |_| {},
+        )
+    }
+
+    fn write_block_state_checked_with(
+        &self,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        condition: impl Fn(BlockStateId) -> bool,
+        matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
+        on_write: impl FnOnce(Option<u64>),
+    ) -> Option<BlockChange> {
+        let on_write = std::cell::RefCell::new(Some(on_write));
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
@@ -7367,6 +7737,28 @@ impl World {
                 // Mark chunk dirty if it isn't already
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
+                }
+                let anchor_revision = if replaced_block_state_id == block_state_id {
+                    None
+                } else {
+                    let old_block = Block::from_state_id(replaced_block_state_id);
+                    let new_block = Block::from_state_id(block_state_id);
+                    let old_is_anchor = old_block == &Block::RESPAWN_ANCHOR;
+                    let new_is_anchor = new_block == &Block::RESPAWN_ANCHOR;
+                    (old_is_anchor || new_is_anchor).then(|| {
+                        let mut revisions = self
+                            .anchor_revisions
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let revision = revisions.entry(*position).or_default();
+                        if old_is_anchor != new_is_anchor {
+                            *revision = revision.wrapping_add(1);
+                        }
+                        *revision
+                    })
+                };
+                if let Some(on_write) = on_write.borrow_mut().take() {
+                    on_write(anchor_revision);
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,

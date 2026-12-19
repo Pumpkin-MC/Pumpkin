@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -50,14 +48,16 @@ impl CommandExecutor for SetIntExecutor {
         let key = TextComponent::text(self.0.to_string());
         let arg_value = IntegerArgumentType::get(context, "value")? as i64;
 
-        let current_info = context.server().level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        context.server().level_info.store(Arc::new(new_info));
+        let server = context.server();
+        let game_rule_guard = server.lock_game_rules();
+        server.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
+        drop(game_rule_guard);
 
         let value_component = TextComponent::text(arg_value.to_string());
         context.source.send_feedback(
@@ -80,17 +80,19 @@ impl CommandExecutor for SetBoolExecutor {
         let key = TextComponent::text(self.0.to_string());
         let arg_value = BoolArgumentType::get(context, "value")?;
 
-        let current_info = context.server().level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        context.server().level_info.store(Arc::new(new_info));
+        let server = context.server();
+        let game_rule_guard = server.lock_game_rules();
+        server.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
+        server.on_game_rule_changed(&server.level_info, &self.0, &GameRuleValue::Bool(arg_value));
+        drop(game_rule_guard);
 
         if self.0 == GameRule::SpectatorsGenerateChunks {
-            let server = context.server();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if player.is_spectator() {

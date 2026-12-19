@@ -727,15 +727,17 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         location: WitWorldSpawnLocation,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let current_info = world_ref.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
-        new_info.spawn_x = location.pos.x;
-        new_info.spawn_y = location.pos.y;
-        new_info.spawn_z = location.pos.z;
-        new_info.spawn_yaw = location.yaw;
-        new_info.spawn_pitch = location.pitch;
-        world_ref.level_info.store(Arc::new(new_info));
+        let spawn_dimension = world_ref.dimension.minecraft_name.to_string();
+        world_ref.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.spawn_dimension.clone_from(&spawn_dimension);
+            new_info.spawn_x = location.pos.x;
+            new_info.spawn_y = location.pos.y;
+            new_info.spawn_z = location.pos.z;
+            new_info.spawn_yaw = location.yaw;
+            new_info.spawn_pitch = location.pitch;
+            new_info
+        });
         Ok(())
     }
 

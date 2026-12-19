@@ -152,6 +152,9 @@ pub fn update_position(player: &Arc<Player>) {
             sender.enqueue_chunk(*pos);
         }
     }
+    for pos in &unloading_chunks {
+        player.forget_center_chunk_delivery(*pos);
+    }
     player.watched_section.store(new_cylindrical);
 
     // Make sure the watched section and the chunk watcher updates are async atomic. We want to

@@ -99,12 +99,13 @@ mod tests {
 mod view_tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use std::time::Duration;
+    use tokio::sync::Notify;
 
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
@@ -148,6 +149,7 @@ mod view_tests {
                 },
             },
             server::packet::PacketSentEvent,
+            world::chunk_send::ChunkSend,
         },
         server::Server,
         world::{World, chunker},
@@ -327,6 +329,28 @@ mod view_tests {
     impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
         fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
             Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    struct PanicOnceChunkSend {
+        entered: Notify,
+        resume: Notify,
+        panicked: AtomicBool,
+    }
+
+    impl EventRwHandler<ChunkSend> for PanicOnceChunkSend {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut ChunkSend,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if !self.panicked.swap(true, Ordering::SeqCst) {
+                    self.entered.notify_one();
+                    self.resume.notified().await;
+                    panic!("chunk send handler panicked");
+                }
+            })
         }
     }
 
@@ -852,6 +876,63 @@ mod view_tests {
         confirm(&player, last_id, newer)?;
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert_eq!(player.get_entity().pos.load(), newer);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_respawn_is_serviced_after_the_active_attempt_unwinds() -> TestResult<()> {
+        let (_directory, server, world, player, _peer) =
+            java_player_in(&Dimension::OVERWORLD).await?;
+        let center = Vector2::new(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+        player.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+        player.living_entity.set_health(0.0);
+        let handler = Arc::new(PanicOnceChunkSend {
+            entered: Notify::new(),
+            resume: Notify::new(),
+            panicked: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        perform_respawn(&player)?;
+        let deadline = Duration::from_secs(30);
+        tokio::time::timeout(deadline, handler.entered.notified()).await?;
+        perform_respawn(&player)?;
+        let (in_progress, pending, pending_death, death_generation) = {
+            let state = player.respawn_state.lock().unwrap();
+            (
+                state.in_progress,
+                state.pending,
+                state.pending_death,
+                state.death_generation,
+            )
+        };
+        assert!(in_progress);
+        assert!(pending);
+        assert_eq!(pending_death, death_generation);
+        handler.resume.notify_one();
+
+        tokio::time::timeout(deadline, async {
+            loop {
+                let done = {
+                    let state = player.respawn_state.lock().unwrap();
+                    !state.in_progress && !state.incomplete && !state.pending
+                };
+                if done {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(player.living_entity.health.load() > 0.0);
+        assert!(player.respawn_checkpoint().is_none());
+        server.shutdown().await;
         Ok(())
     }
 }

@@ -151,7 +151,7 @@ impl PortalType {
                             if let Some(dimension) = respawn_dimension
                                 && server.get_loaded_world(&dimension).is_some()
                             {
-                                if let Some(respawn) = player.calculate_respawn_point(false).await
+                                if let Some(respawn) = player.calculate_respawn_point().await
                                     && let Some(respawn_world) =
                                         server.get_loaded_world(&respawn.dimension)
                                 {

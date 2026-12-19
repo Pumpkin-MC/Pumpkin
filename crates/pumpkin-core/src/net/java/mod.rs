@@ -2,7 +2,7 @@ use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPl
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
@@ -174,6 +174,8 @@ pub struct JavaClient {
     pub server_address: String,
     /// The current connection state of the client (e.g., Handshaking, Status, Play).
     pub connection_state: AtomicCell<ConnectionState>,
+    /// Whether the play login packet has been queued to this client.
+    pub login_sent: AtomicBool,
     /// The client's IP address. Direct field (lock-free).
     pub address: SocketAddr,
     /// The client's brand or modpack information. Lock-free `ArcSwap`.
@@ -250,6 +252,7 @@ impl JavaClient {
             server_address: pending.server_address,
             address: pending.address,
             connection_state: pending.connection_state,
+            login_sent: AtomicBool::new(false),
             close_token: pending.close_token,
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
@@ -1033,6 +1036,22 @@ impl JavaClient {
             self.writer_in_transform.load(Ordering::Acquire),
         )
         .await
+    }
+
+    /// Enqueues a packet and waits for the writer even while another packet's transform
+    /// is active. Callers must not invoke this from the writer's own handler.
+    pub async fn send_packet_now_data_awaited(&self, packet: Bytes) -> bool {
+        const LOGIN_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+        tokio::time::timeout(
+            LOGIN_WRITE_TIMEOUT,
+            self.send_and_wait(packet, OutgoingPacket::high_priority, false),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            debug!("Timed out waiting for the writer to accept a login packet");
+            self.close();
+            false
+        })
     }
 
     /// Enqueue and wait for the writer's completion, `Framed` or `Flushed` per `make`.
