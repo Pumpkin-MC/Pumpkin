@@ -1,6 +1,8 @@
+use crate::data::datapack::resource_snapshot::ResourceSnapshot as AdvancementDefinitions;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
-use pumpkin_data::Advancement;
+use arc_swap::ArcSwap;
+use pumpkin_data::advancement_definition::AdvancementDefinition;
 use pumpkin_util::identifier::Identifier;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
@@ -14,11 +16,20 @@ pub struct AdvancementManager {
     pub advancement_path: PathBuf,
     pub enabled: bool,
     pub save_enabled: bool,
+    pub definitions: Arc<ArcSwap<AdvancementDefinitions>>,
 }
 
 impl AdvancementManager {
     /// Creates a new instance of `AdvancementManager` using the player data path.
-    pub fn new(player_data_path: impl Into<PathBuf>, enabled: bool, save_enabled: bool) -> Self {
+    pub fn new(
+        player_data_path: impl Into<PathBuf>,
+        enabled: bool,
+        save_enabled: bool,
+    ) -> Result<Self, String> {
+        let definitions = crate::data::datapack::advancement_resources::prepare(
+            std::path::Path::new("."),
+            &["vanilla".to_owned()],
+        )?;
         let path = player_data_path.into().join("advancements");
         if !path.exists()
             && let Err(e) = create_dir_all(&path)
@@ -28,18 +39,29 @@ impl AdvancementManager {
                 path.display()
             );
         }
-        Self {
+        Ok(Self {
             advancement_path: path,
             enabled,
             save_enabled: enabled && save_enabled,
-        }
+            definitions: Arc::new(ArcSwap::from(definitions)),
+        })
     }
 
     /// Retrieves the list of all available advancements in the game.
     #[must_use]
     #[inline]
     pub fn get_advancements(&self) -> Vec<Identifier> {
-        Advancement::get_identifier_list().to_vec()
+        self.definitions
+            .load()
+            .definitions
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn get(&self, id: &Identifier) -> Option<Arc<AdvancementDefinition>> {
+        self.definitions.load().definitions.get(id).cloned()
     }
 
     /// Creates and returns a new instance of `PlayerAdvancement` with the configured path.
@@ -99,7 +121,7 @@ mod tests {
     #[test]
     fn advancement_manager_new() {
         let path = PathBuf::from("test_data");
-        let manager = AdvancementManager::new(path, true, true);
+        let manager = AdvancementManager::new(path, true, true).unwrap();
         assert_eq!(
             manager.advancement_path,
             PathBuf::from("test_data/advancements")
@@ -109,7 +131,7 @@ mod tests {
     #[test]
     fn get_advancement_path() {
         let path = PathBuf::from("world/playerdata");
-        let manager = AdvancementManager::new(path, true, true);
+        let manager = AdvancementManager::new(path, true, true).unwrap();
         let advancement_path = manager.advancement_path;
         assert!(advancement_path.ends_with("advancements"));
     }

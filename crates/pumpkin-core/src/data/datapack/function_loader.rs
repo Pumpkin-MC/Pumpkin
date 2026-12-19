@@ -14,7 +14,7 @@ pub fn load_test_functions<S: std::hash::BuildHasher>(
     functions.len() - before
 }
 
-fn parse_function_content(content: &str) -> Vec<String> {
+pub(super) fn parse_function_content(content: &str) -> Vec<String> {
     content
         .lines()
         .map(str::trim)

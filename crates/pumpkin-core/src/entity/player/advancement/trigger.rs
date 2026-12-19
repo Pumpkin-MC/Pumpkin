@@ -1,6 +1,8 @@
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
-use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+use crate::entity::player::advancement::predicate::{
+    self, CriterionConditions, LiveEntityPredicate,
+};
 use pumpkin_data::damage::DamageType;
 use pumpkin_util::math::position::BlockPos;
 
@@ -199,8 +201,8 @@ impl Player {
 
             let mut matched = Vec::new();
             for listener in listeners {
-                if predicate_matcher(&listener.conditions) {
-                    matched.push((listener.advancement, listener.criterion));
+                if listener.conditions.is_supported() && predicate_matcher(&listener.conditions) {
+                    matched.push((listener.advancement.clone(), listener.criterion.clone()));
                 }
             }
 
@@ -214,7 +216,7 @@ impl Player {
 
             let mut awards = Vec::with_capacity(matched.len());
             for (advancement, criterion) in matched {
-                let award = adv.award(advancement, criterion);
+                let award = adv.award_definition(&advancement, &criterion);
                 if award.completed {
                     awards.push((player.clone(), advancement, award));
                 }
@@ -224,7 +226,7 @@ impl Player {
 
         drop(adv);
         for (player, advancement, award) in to_finish {
-            PlayerAdvancement::finish_award(&player, advancement, award);
+            PlayerAdvancement::finish_definition_award(&player, &advancement, award);
         }
     }
 
@@ -243,7 +245,6 @@ impl Player {
                         source.is_some_and(|source| expected_source.matches_entity(source, origin))
                     })
             }
-            CriterionConditions::Custom { .. } => true,
             _ => false,
         });
     }
@@ -332,7 +333,6 @@ impl Player {
                         damage_type,
                         direct_entity_type,
                     ),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -386,7 +386,6 @@ impl Player {
                     CriterionConditions::InventoryChanged(pred) => {
                         pred.matches(&inventory_items, slots_full, slots_empty, slots_occupied)
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -436,7 +435,6 @@ impl Player {
                         stepping_block,
                         feet_item.as_deref(),
                     ),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -453,7 +451,6 @@ impl Player {
             AdvancementTrigger::EnterDimension { dimension } => {
                 self.trigger_criterion_event("minecraft:changed_dimension", |cond| match cond {
                     CriterionConditions::ChangedDimension(pred) => pred.matches(None, &dimension),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -465,7 +462,6 @@ impl Player {
             AdvancementTrigger::ConsumeItem { item_id } => {
                 self.trigger_criterion_event("minecraft:consume_item", |cond| match cond {
                     CriterionConditions::ConsumeItem(pred) => pred.matches(&item_id, 1, &[]),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -473,7 +469,6 @@ impl Player {
             AdvancementTrigger::PlacedBlock { block_id } => {
                 self.trigger_criterion_event("minecraft:placed_block", |cond| match cond {
                     CriterionConditions::PlacedBlock(pred) => pred.matches(&block_id, None),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -483,7 +478,6 @@ impl Player {
                     CriterionConditions::EnterBlock(pred) => {
                         pred.matches(pumpkin_data::tag::RegistryKey::Block, &block_id)
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -491,7 +485,6 @@ impl Player {
             AdvancementTrigger::FishedItem { item_id } => {
                 self.trigger_criterion_event("minecraft:fishing_rod_hooked", |cond| match cond {
                     CriterionConditions::FishingRodHooked(pred) => pred.matches(&item_id, 1, &[]),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -499,7 +492,6 @@ impl Player {
             AdvancementTrigger::DeflectedDamage => {
                 self.trigger_criterion_event("minecraft:entity_hurt_player", |cond| match cond {
                     CriterionConditions::EntityHurtPlayer(pred) => pred.matches(true, true, None),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -511,7 +503,6 @@ impl Player {
             AdvancementTrigger::BredAnimal { parent_type } => {
                 self.trigger_criterion_event("minecraft:bred_animals", |cond| match cond {
                     CriterionConditions::BredAnimals(pred) => pred.matches(&parent_type),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -533,7 +524,6 @@ impl Player {
                         Some(100.0),
                         Some("minecraft:player"),
                     ),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -553,7 +543,6 @@ impl Player {
                         Some(damage),
                         direct_entity_type.as_deref(),
                     ),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -561,7 +550,6 @@ impl Player {
             AdvancementTrigger::Bullseye => {
                 self.trigger_criterion_event("minecraft:target_hit", |cond| match cond {
                     CriterionConditions::TargetHit(pred) => pred.matches(15, Some(30.0)),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -581,7 +569,6 @@ impl Player {
                         CriterionConditions::AllayDropItemOnBlock(pred) => {
                             pred.matches(&block_id, &item_id, None, None, None)
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     },
                 );
@@ -593,7 +580,6 @@ impl Player {
                         CriterionConditions::ThrownItemPickedUpByPlayer(pred) => {
                             pred.matches(&thrower_type, None, None)
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     }
                 });
@@ -614,7 +600,6 @@ impl Player {
                         smokey,
                         biome.as_deref(),
                     ),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -622,7 +607,6 @@ impl Player {
             AdvancementTrigger::TameAnimal { entity_type } => {
                 self.trigger_criterion_event("minecraft:tame_animal", |cond| match cond {
                     CriterionConditions::TameAnimal(pred) => pred.matches(&entity_type, None, None),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -630,7 +614,6 @@ impl Player {
             AdvancementTrigger::FilledBucket { item_id } => {
                 self.trigger_criterion_event("minecraft:filled_bucket", |cond| match cond {
                     CriterionConditions::FilledBucket(pred) => pred.matches(&item_id, 1, &[]),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -658,7 +641,6 @@ impl Player {
                         }
                         true
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -666,7 +648,6 @@ impl Player {
             AdvancementTrigger::ConstructBeacon { level } => {
                 self.trigger_criterion_event("minecraft:construct_beacon", |cond| match cond {
                     CriterionConditions::ConstructBeacon(pred) => pred.matches(level),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -676,7 +657,6 @@ impl Player {
                     CriterionConditions::SlideDownBlock(pred) => {
                         pred.matches(pumpkin_data::tag::RegistryKey::Block, &block_id)
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -684,7 +664,6 @@ impl Player {
             AdvancementTrigger::RecipeCrafted { recipe_id } => {
                 self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
                     CriterionConditions::RecipeCrafted(pred) => pred.matches(&recipe_id),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -692,7 +671,6 @@ impl Player {
             AdvancementTrigger::RecipeUnlocked { recipe_id } => {
                 self.trigger_criterion_event("minecraft:recipe_unlocked", |cond| match cond {
                     CriterionConditions::RecipeUnlocked(pred) => pred.matches(&recipe_id),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -703,7 +681,6 @@ impl Player {
                         CriterionConditions::PlayerGeneratesContainerLoot(lt) => {
                             predicate::matches_id(lt, &loot_table_id)
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     }
                 });
@@ -743,7 +720,6 @@ impl Player {
                             }
                             true
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     },
                 );
@@ -754,8 +730,7 @@ impl Player {
                     CriterionConditions::Levitation {
                         distance_y: Some(bounds),
                     } => bounds.matches(distance_y),
-                    CriterionConditions::Levitation { distance_y: None }
-                    | CriterionConditions::Custom { .. } => true,
+                    CriterionConditions::Levitation { distance_y: None } => true,
                     _ => false,
                 });
             }
@@ -772,7 +747,6 @@ impl Player {
                     CriterionConditions::FallFromHeight { distance_y: None } => {
                         from_y >= 319.0 && to_y <= -59.0
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -794,7 +768,6 @@ impl Player {
                     } => cause_entity
                         .as_ref()
                         .is_none_or(|c| predicate::matches_id(c, &cause)),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -808,8 +781,7 @@ impl Player {
                     } => bounds.matches(distance_horizontal),
                     CriterionConditions::NetherTravel {
                         distance_horizontal: None,
-                    }
-                    | CriterionConditions::Custom { .. } => true,
+                    } => true,
                     _ => false,
                 });
             }
@@ -845,7 +817,6 @@ impl Player {
                         }
                         true
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -853,7 +824,6 @@ impl Player {
             AdvancementTrigger::ShotCrossbow { item_id } => {
                 self.trigger_criterion_event("minecraft:shot_crossbow", |cond| match cond {
                     CriterionConditions::ShotCrossbow(pred) => pred.matches(&item_id, 1, &[]),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -876,7 +846,6 @@ impl Player {
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
                             && req_bees.is_none_or(|r| num_bees_inside >= r)
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -886,7 +855,6 @@ impl Player {
                     CriterionConditions::ChanneledLightning { victim_type: req } => req
                         .as_ref()
                         .is_none_or(|r| predicate::matches_id(r, &victim_type)),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -922,7 +890,6 @@ impl Player {
                         }
                         true
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -962,7 +929,6 @@ impl Player {
                             }
                             true
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     }
                 });
@@ -999,7 +965,6 @@ impl Player {
                             }
                             true
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     }
                 });
@@ -1018,7 +983,6 @@ impl Player {
                                 .is_none_or(|e| e.matches(&entity_type, None, None))
                                 && item.as_ref().is_none_or(|i| i.matches(&item_id, 1, &[]))
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     },
                 );
@@ -1032,8 +996,7 @@ impl Player {
                     CriterionConditions::StartedRiding(Some(pred)) => {
                         pred.matches_riding(vehicle_type.as_deref(), passenger_type.as_deref())
                     }
-                    CriterionConditions::StartedRiding(None)
-                    | CriterionConditions::Custom { .. } => true,
+                    CriterionConditions::StartedRiding(None) => true,
                     _ => false,
                 });
             }
@@ -1043,7 +1006,6 @@ impl Player {
                     CriterionConditions::SummonedEntity(pred) => {
                         pred.matches(&entity_type, None, None)
                     }
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -1055,7 +1017,6 @@ impl Player {
                         CriterionConditions::CrafterRecipeCrafted(r) => {
                             predicate::matches_id(r, &recipe_id)
                         }
-                        CriterionConditions::Custom { .. } => true,
                         _ => false,
                     },
                 );
@@ -1064,7 +1025,6 @@ impl Player {
             AdvancementTrigger::SpearMobs { count } => {
                 self.trigger_criterion_event("minecraft:spear_mobs", |cond| match cond {
                     CriterionConditions::SpearMobs { count: req } => req.is_none_or(|r| count >= r),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -1072,7 +1032,6 @@ impl Player {
             AdvancementTrigger::UsedTotem { item_id } => {
                 self.trigger_criterion_event("minecraft:used_totem", |cond| match cond {
                     CriterionConditions::UsedTotem(pred) => pred.matches(&item_id, 1, &[]),
-                    CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
             }
@@ -1137,6 +1096,76 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
             pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
         );
     }
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tick_does_not_ignore_player_conditions_across_rebinds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        data::datapack::{
+            definition_codec::DefinitionCodecContext, resource_snapshot::ResourceSnapshot,
+        },
+        entity::ai::test_support,
+    };
+    use pumpkin_data::{advancement_definition::AdvancementDefinitions, dimension::Dimension};
+    use std::sync::Arc;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Conditions")?;
+    let context = DefinitionCodecContext::new()?;
+    let id = pumpkin_util::identifier::Identifier::vanilla_static("test");
+    let definition = Arc::new(context.decode_advancement(id.clone(),
+        r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick","conditions":{"player":{"type":"random_chance","chance":0}}}}}"#)?);
+    let shares_conditions = {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(ResourceSnapshot::from(
+            AdvancementDefinitions::new([(id.clone(), definition.clone())].into()),
+        )));
+        let listener = state.active_listeners["minecraft:tick"]
+            .iter()
+            .find(|listener| listener.criterion.as_ref() == "b")
+            .ok_or("missing listener")?;
+        Arc::ptr_eq(&listener.conditions, definition.criteria["b"].conditions())
+    };
+    assert!(shares_conditions);
+    player.trigger_advancement(AdvancementTrigger::Tick);
+    let progress_preserved = {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let progress = &state.progress.map[&id];
+        assert!(progress.is_criterion_done("a"));
+        assert!(!progress.is_criterion_done("b"));
+        let replacement = Arc::new(context.decode_advancement(
+            id.clone(),
+            r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick"}}}"#,
+        )?);
+        state.rebind(Arc::new(ResourceSnapshot::from(
+            AdvancementDefinitions::new([(id.clone(), replacement)].into()),
+        )));
+        state.progress.map[&id].is_criterion_done("a")
+    };
+    assert!(progress_preserved);
+    player.trigger_advancement(AdvancementTrigger::Tick);
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map[&id]
+            .is_done()
+    );
     server.stop();
     server.shutdown().await;
     Ok(())

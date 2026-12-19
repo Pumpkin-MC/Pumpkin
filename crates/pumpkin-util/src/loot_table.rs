@@ -352,6 +352,7 @@ pub enum DynamicLootEntryKind {
     Dynamic(String),
     Empty,
     Tag { name: String, expand: bool },
+    Items { names: Vec<String>, expand: bool },
     Alternatives(Vec<DynamicLootEntry>),
     Group(Vec<DynamicLootEntry>),
     Sequence(Vec<DynamicLootEntry>),

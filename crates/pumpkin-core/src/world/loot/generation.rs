@@ -48,11 +48,23 @@ enum Kind<'a> {
     Dynamic(&'a str),
     Empty,
     Tag(&'a str, bool),
+    Items(&'a [String], bool),
     Alternatives(Entries<'a>),
     Group(Entries<'a>),
     Sequence(Entries<'a>),
     Table(&'a str),
     InlineTable(Table<'a>),
+}
+
+impl Kind<'_> {
+    fn items(&self) -> impl Iterator<Item = &str> {
+        let (tag, items): (&[&str], &[String]) = match self {
+            Self::Tag(name, _) => (Item::get_tag_values(name).unwrap_or_default(), &[]),
+            Self::Items(items, _) => (&[], items),
+            _ => (&[], &[]),
+        };
+        tag.iter().copied().chain(items.iter().map(String::as_str))
+    }
 }
 
 impl<'a> Table<'a> {
@@ -136,6 +148,7 @@ impl<'a> Entry<'a> {
                 DynamicLootEntryKind::Dynamic(name) => Kind::Dynamic(name),
                 DynamicLootEntryKind::Empty => Kind::Empty,
                 DynamicLootEntryKind::Tag { name, expand } => Kind::Tag(name, *expand),
+                DynamicLootEntryKind::Items { names, expand } => Kind::Items(names, *expand),
                 DynamicLootEntryKind::Alternatives(entries) => {
                     Kind::Alternatives(Entries::Dynamic(entries))
                 }
@@ -216,6 +229,16 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
+    let snapshot = params
+        .world
+        .and_then(|world| world.server.upgrade())
+        .filter(|_| params.loot_tables.is_none())
+        .map(|server| server.datapack_manager.advancement_definitions.load_full());
+    let bound = snapshot.as_ref().map(|snapshot| LootContextParameters {
+        loot_tables: Some(&snapshot.loot_tables),
+        ..params.clone()
+    });
+    let params = bound.as_ref().unwrap_or(params);
     let has_silk_touch = params
         .tool
         .as_ref()
@@ -419,8 +442,8 @@ impl Generator<'_, '_> {
             }
             return result;
         }
-        if let Kind::Tag(name, true) = entry.kind() {
-            for name in Item::get_tag_values(name).unwrap_or_default() {
+        if matches!(entry.kind(), Kind::Tag(_, true) | Kind::Items(_, true)) {
+            for name in entry.kind().items() {
                 if let Some(item) = Item::from_registry_key(name.trim_start_matches("minecraft:")) {
                     output.push(Candidate {
                         entry,
@@ -504,8 +527,8 @@ impl Generator<'_, '_> {
                     }
                 }
             }
-            Kind::Tag(name, _) => {
-                for name in Item::get_tag_values(name).unwrap_or_default() {
+            Kind::Tag(_, _) | Kind::Items(_, _) => {
+                for name in candidate.entry.kind().items() {
                     if let Some(item) =
                         Item::from_registry_key(name.trim_start_matches("minecraft:"))
                     {
@@ -521,26 +544,35 @@ impl Generator<'_, '_> {
                     }
                 }
             }
-            Kind::Table(key) => {
-                let handle = self
-                    .params
-                    .world
-                    .map_or_else(|| get_loot_table(key), |world| world.get_loot_table(key));
-                if let Some(handle) = handle {
-                    match &handle {
-                        LootTableHandle::Static(table) => {
-                            self.table(Table::Static(table), functions, output);
-                        }
-                        LootTableHandle::Dynamic(table) => {
-                            self.table(Table::Dynamic(table), functions, output);
-                        }
-                    }
-                } else {
-                    tracing::warn!("Unknown loot table {key}");
-                }
-            }
+            Kind::Table(key) => self.named_table(key, functions, output),
             Kind::InlineTable(table) => self.table(table, functions, output),
             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
+        }
+    }
+    fn named_table(&mut self, key: &str, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
+        if let Some(tables) = self.params.loot_tables {
+            if let Some(table) = tables.get(key) {
+                self.table(Table::Dynamic(table), functions, output);
+            } else {
+                tracing::warn!("Unknown loot table {key}");
+            }
+            return;
+        }
+        let handle = self
+            .params
+            .world
+            .map_or_else(|| get_loot_table(key), |world| world.get_loot_table(key));
+        if let Some(handle) = handle {
+            match &handle {
+                LootTableHandle::Static(table) => {
+                    self.table(Table::Static(table), functions, output);
+                }
+                LootTableHandle::Dynamic(table) | LootTableHandle::Snapshot { table, .. } => {
+                    self.table(Table::Dynamic(table), functions, output);
+                }
+            }
+        } else {
+            tracing::warn!("Unknown loot table {key}");
         }
     }
     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {

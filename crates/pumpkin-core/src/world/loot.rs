@@ -20,6 +20,9 @@ mod predicates;
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
     pub world: Option<&'a World>,
+    /// Pins named table lookups to the generation that supplied the root table.
+    pub loot_tables:
+        Option<&'a std::collections::HashMap<String, std::sync::Arc<DynamicLootTable>>>,
     pub explosion_radius: Option<f32>,
     pub block_state: Option<&'static BlockState>,
     pub killed_by_player: Option<bool>,
@@ -419,6 +422,10 @@ pub fn generate_dynamic_loot_with_context(
 pub enum LootTableHandle {
     Static(&'static LootTable),
     Dynamic(std::sync::Arc<DynamicLootTable>),
+    Snapshot {
+        table: std::sync::Arc<DynamicLootTable>,
+        tables: std::sync::Arc<std::collections::HashMap<String, std::sync::Arc<DynamicLootTable>>>,
+    },
 }
 
 impl From<&'static LootTable> for LootTableHandle {
@@ -478,18 +485,18 @@ pub fn evaluate_predicate(predicate_name: &str, params: &LootContextParameters<'
     }
     let _guard = PredicateGuard(full_key.clone());
 
-    if let Some(world) = params.world
-        && let Some(server) = world.server.upgrade()
-        && let Some(val) = server
-            .datapack_manager
-            .get_predicate(&full_key)
-            .or_else(|| server.datapack_manager.get_predicate(predicate_name))
-    {
-        return evaluate_predicate_value(&val, params);
-    }
-    pumpkin_data::loot_table::get_loot_predicate(&full_key)
-        .or_else(|| pumpkin_data::loot_table::get_loot_predicate(predicate_name))
-        .is_some_and(|val| evaluate_predicate_value(val, params))
+    let snapshot = params
+        .world
+        .and_then(|world| world.server.upgrade())
+        .map(|server| server.datapack_manager.advancement_definitions.load_full());
+    let value = snapshot.as_ref().map_or_else(
+        || {
+            pumpkin_data::loot_table::get_loot_predicate(&full_key)
+                .or_else(|| pumpkin_data::loot_table::get_loot_predicate(predicate_name))
+        },
+        |snapshot| snapshot.json("minecraft:predicate", &full_key),
+    );
+    value.is_some_and(|value| evaluate_predicate_in_snapshot(value, params, snapshot.as_deref()))
 }
 
 #[must_use]
@@ -497,16 +504,29 @@ pub fn evaluate_predicate_value(
     value: &serde_json::Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    let snapshot = params
+        .world
+        .and_then(|world| world.server.upgrade())
+        .map(|server| server.datapack_manager.advancement_definitions.load_full());
+    evaluate_predicate_in_snapshot(value, params, snapshot.as_deref())
+}
+
+fn evaluate_predicate_in_snapshot(
+    value: &serde_json::Value,
+    params: &LootContextParameters<'_>,
+    snapshot: Option<&crate::data::datapack::resource_snapshot::ResourceSnapshot>,
+) -> bool {
     pumpkin_util::loot_table::parser::parse_condition_with_predicates(value, &|name| {
-        pumpkin_data::loot_table::get_loot_predicate(name).cloned()
+        snapshot.map_or_else(
+            || pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
+            |snapshot| snapshot.json("minecraft:predicate", name).cloned(),
+        )
     })
     .map_or_else(
         || {
-            if value.is_object() && params.this_entity.is_some() {
-                predicates::matches_entity(LootEntityTarget::This, value, params)
-            } else {
-                false
-            }
+            value.is_object()
+                && params.this_entity.is_some()
+                && predicates::matches_entity(LootEntityTarget::This, value, params)
         },
         |cond| {
             let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -543,6 +563,13 @@ pub fn generate_loot_from_handle(
     match handle {
         LootTableHandle::Static(table) => generate_loot_with_context(table, seed, params),
         LootTableHandle::Dynamic(table) => generate_dynamic_loot_with_context(table, seed, params),
+        LootTableHandle::Snapshot { table, tables } => {
+            let bound = LootContextParameters {
+                loot_tables: Some(tables),
+                ..params.clone()
+            };
+            generate_dynamic_loot_with_context(table, seed, &bound)
+        }
     }
 }
 

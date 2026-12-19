@@ -1,6 +1,7 @@
-pub mod advancement_loader;
+pub(crate) mod advancement_resources;
 pub mod context_provider_loader;
 pub mod damage_type_loader;
+pub(crate) mod definition_codec;
 mod dimension_type;
 pub mod dynamic_registry_loader;
 pub mod dynamic_registry_manager;
@@ -9,6 +10,7 @@ pub mod item_modifier_loader;
 pub mod loot_table_loader;
 pub mod predicate_loader;
 pub mod recipe_loader;
+pub mod resource_snapshot;
 pub mod slot_source_loader;
 pub mod structure_loader;
 pub mod tag_loader;
@@ -19,7 +21,6 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pumpkin_world::world_info::{
@@ -33,7 +34,6 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
@@ -41,7 +41,6 @@ use crate::server::Server;
 use crate::server::recipe::RecipeManager;
 use crate::world::loot::LootTableHandle;
 
-use self::context_provider_loader::ContextProviderRegistry;
 use self::damage_type_loader::{DamageTypeDefinition, DamageTypeEntry, DamageTypeRegistry};
 use self::test_loader::{
     TestInstance, TestInstanceRegistry, load_test_instances_from_dir, to_registry_entry,
@@ -88,21 +87,12 @@ pub enum DatapackEnablePosition {
 
 pub struct DatapackManager {
     loaded_packs: RwLock<Vec<LoadedDatapack>>,
-    functions: RwLock<HashMap<String, Arc<[String]>>>,
-    function_tags: RwLock<HashMap<String, Vec<String>>>,
     test_instances: RwLock<TestInstanceRegistry>,
-    context_int_providers: RwLock<ContextProviderRegistry>,
-    context_float_providers: RwLock<ContextProviderRegistry>,
     damage_types: RwLock<DamageTypeRegistry>,
-    loot_tables: RwLock<HashMap<String, Arc<DynamicLootTable>>>,
     dynamic_registries: RwLock<HashMap<String, HashMap<String, RegistryEntryData>>>,
     pub dynamic_registry_manager: Arc<dynamic_registry_manager::DynamicRegistryManager>,
     trade_registry: RwLock<TradeRegistry>,
-    advancements: RwLock<HashMap<String, advancement_loader::DynamicAdvancementDefinition>>,
-    predicates: RwLock<HashMap<String, serde_json::Value>>,
-    item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
-    slot_sources: RwLock<HashMap<String, serde_json::Value>>,
-    tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
+    pub(crate) advancement_definitions: Arc<arc_swap::ArcSwap<resource_snapshot::ResourceSnapshot>>,
 }
 
 fn share_function_bodies(
@@ -223,13 +213,8 @@ impl DatapackManager {
     pub fn new() -> Self {
         Self {
             loaded_packs: RwLock::new(Vec::new()),
-            functions: RwLock::new(HashMap::new()),
-            function_tags: RwLock::new(HashMap::new()),
             test_instances: RwLock::new(HashMap::new()),
-            context_int_providers: RwLock::new(HashMap::new()),
-            context_float_providers: RwLock::new(HashMap::new()),
             damage_types: RwLock::new(HashMap::new()),
-            loot_tables: RwLock::new(HashMap::new()),
             dynamic_registries: RwLock::new(HashMap::new()),
             dynamic_registry_manager: Arc::new(
                 dynamic_registry_manager::DynamicRegistryManager::new(
@@ -237,11 +222,9 @@ impl DatapackManager {
                 ),
             ),
             trade_registry: RwLock::new(TradeRegistry::new()),
-            advancements: RwLock::new(HashMap::new()),
-            predicates: RwLock::new(HashMap::new()),
-            item_modifiers: RwLock::new(HashMap::new()),
-            slot_sources: RwLock::new(HashMap::new()),
-            tags: RwLock::new(HashMap::new()),
+            advancement_definitions: Arc::new(arc_swap::ArcSwap::from_pointee(
+                resource_snapshot::ResourceSnapshot::default(),
+            )),
         }
     }
 
@@ -250,8 +233,8 @@ impl DatapackManager {
         world_path: &Path,
         enabled_packs: &[String],
         recipe_manager: &RecipeManager,
-    ) {
-        self.load_all_with_dimensions(world_path, enabled_packs, recipe_manager, None);
+    ) -> Result<(), String> {
+        self.load_all_with_dimensions(world_path, enabled_packs, recipe_manager, None)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -260,39 +243,24 @@ impl DatapackManager {
         world_path: &Path,
         enabled_packs: &[String],
         recipe_manager: &RecipeManager,
-        dimension_definitions: Option<&mut HashMap<String, serde_json::Value>>,
-    ) {
+        mut dimension_definitions: Option<&mut HashMap<String, serde_json::Value>>,
+    ) -> Result<(), String> {
+        let advancements = advancement_resources::prepare_for_runtime(
+            world_path,
+            enabled_packs,
+            &self.dynamic_registry_manager,
+        )?;
         let datapacks_dir = world_path.join("datapacks");
         structure_loader::clear_dynamic_worldgen_data();
         let mut loaded_packs_vec = Vec::new();
-        let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
-        let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
-        let function_count = function_loader::load_test_functions(&mut all_functions);
-        if function_count > 0 {
-            info!("Loaded {function_count} function(s)");
-        }
-        let mut all_function_tags: HashMap<String, Vec<String>> = HashMap::new();
         let mut all_test_instances: TestInstanceRegistry = HashMap::new();
-        let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
-        let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
         let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
-        let mut all_loot_tables: HashMap<String, Arc<DynamicLootTable>> = HashMap::new();
 
         // Embedded test instances are compile-time constants and always load,
         // so on-disk packs can override them by id.
         let embedded_count = test_loader::load_embedded_test_instances(&mut all_test_instances);
         if embedded_count > 0 {
             info!("Loaded {embedded_count} embedded test instance(s)");
-        }
-        let (embedded_ints, embedded_floats) =
-            context_provider_loader::load_embedded_context_providers(
-                &mut all_context_int_providers,
-                &mut all_context_float_providers,
-            );
-        if embedded_ints > 0 || embedded_floats > 0 {
-            info!(
-                "Loaded {embedded_ints} int and {embedded_floats} float embedded context provider(s)"
-            );
         }
         let mut all_dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>> =
             HashMap::new();
@@ -305,33 +273,12 @@ impl DatapackManager {
             info!("Loaded {environment_count} environment(s)");
         }
         let mut all_trade_registry = TradeRegistry::new();
-        let mut all_advancements: HashMap<
-            String,
-            advancement_loader::DynamicAdvancementDefinition,
-        > = HashMap::new();
-        let mut all_predicates: HashMap<String, serde_json::Value> = HashMap::new();
-        let mut all_item_modifiers: HashMap<String, serde_json::Value> = HashMap::new();
-        let mut all_slot_sources: HashMap<String, serde_json::Value> = HashMap::new();
-        let mut all_tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>> =
-            HashMap::new();
-
         let mut acc = PackContentAccumulators {
-            recipes: &mut all_recipes,
-            functions: &mut all_functions,
-            function_tags: &mut all_function_tags,
             test_instances: &mut all_test_instances,
             damage_types: &mut all_damage_type_defs,
-            context_int_providers: &mut all_context_int_providers,
-            context_float_providers: &mut all_context_float_providers,
-            loot_tables: &mut all_loot_tables,
             dynamic_registries: &mut all_dynamic_registries,
-            dimension_definitions,
+            dimension_definitions: dimension_definitions.as_deref_mut(),
             trade_registry: &mut all_trade_registry,
-            advancements: &mut all_advancements,
-            predicates: &mut all_predicates,
-            item_modifiers: &mut all_item_modifiers,
-            slot_sources: &mut all_slot_sources,
-            tags: &mut all_tags,
         };
 
         load_enabled_packs(
@@ -341,34 +288,55 @@ impl DatapackManager {
             &mut loaded_packs_vec,
         );
 
+        for pack in &mut loaded_packs_vec {
+            if let Some((recipes, functions)) = advancements.pack_counts.get(&pack.id) {
+                pack.recipe_count = *recipes;
+                pack.function_count = *functions;
+            }
+        }
+        info!(
+            "Loaded {} advancement(s), {} recipe(s), {} function(s), {} loot table(s)",
+            advancements.definitions.len(),
+            advancements.recipes.len(),
+            advancements.functions.len(),
+            advancements.loot_tables.len()
+        );
+
+        all_dynamic_registries.clear();
+        test_loader::load_test_environments(
+            all_dynamic_registries
+                .entry("minecraft:test_environment".to_owned())
+                .or_default(),
+        );
+        if let Some(dimensions) = dimension_definitions.as_deref_mut() {
+            dimensions.clear();
+        }
+        for ((registry, id), value) in advancements.json.iter() {
+            if !dynamic_registry_loader::DYNAMIC_REGISTRIES
+                .iter()
+                .any(|(kind, _)| *kind == registry)
+            {
+                continue;
+            }
+            all_dynamic_registries
+                .entry(registry.clone())
+                .or_default()
+                .insert(
+                    id.to_string(),
+                    RegistryEntryData {
+                        entry_id: id.to_string(),
+                        data: Some(dynamic_registry_loader::json_to_registry_nbt_bytes(value)),
+                    },
+                );
+            if registry == "minecraft:dimension"
+                && let Some(dimensions) = dimension_definitions.as_deref_mut()
+            {
+                dimensions.insert(id.to_string(), value.clone());
+            }
+        }
+
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        recipe_manager.set_recipes(all_recipes);
-        *self
-            .loaded_packs
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_packs_vec;
-        let all_functions = share_function_bodies(all_functions);
-        *self
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_functions;
-        *self
-            .function_tags
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
-        *self
-            .test_instances
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_test_instances;
-        *self
-            .context_int_providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_int_providers;
-        *self
-            .context_float_providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
         // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
         // damage types and the other synced registries keep their startup contents, so the raw
         // IDs clients, chunks and plugins hold stay valid.
@@ -378,9 +346,8 @@ impl DatapackManager {
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
-            all_dynamic_registries,
-            |registries| {
+        self.dynamic_registry_manager
+            .apply_custom_registries(all_dynamic_registries, |registries| {
                 register_command_damage_types(&damage_type_registry);
                 *self
                     .damage_types
@@ -390,173 +357,116 @@ impl DatapackManager {
                     .dynamic_registries
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = registries;
-            },
-        ) {
-            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
-        }
+            })
+            .map_err(|error| format!("Failed to load dynamic registries: {error:?}"))?;
         *self
-            .loot_tables
+            .loaded_packs
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_packs_vec;
+        *self
+            .test_instances
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_test_instances;
 
         *self
             .trade_registry
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_trade_registry;
-        *self
-            .advancements
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_advancements;
-        *self
-            .predicates
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_predicates;
-        *self
-            .item_modifiers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_item_modifiers;
-        *self
-            .slot_sources
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_slot_sources;
-        *self
-            .tags
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
+        recipe_manager.bind_resources(self.advancement_definitions.clone());
+        self.advancement_definitions.store(advancements);
+        Ok(())
     }
 
     #[must_use]
     pub fn get_predicate(&self, id: &str) -> Option<serde_json::Value> {
-        let guard = self
-            .predicates
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let full_id = if id.contains(':') {
-            id.to_string()
-        } else {
-            format!("minecraft:{id}")
-        };
-        guard
-            .get(&full_id)
-            .or_else(|| guard.get(id))
+        self.advancement_definitions
+            .load()
+            .json("minecraft:predicate", id)
             .cloned()
-            .or_else(|| {
-                pumpkin_data::loot_table::get_loot_predicate(&full_id)
-                    .or_else(|| pumpkin_data::loot_table::get_loot_predicate(id))
-                    .cloned()
-            })
     }
 
     #[must_use]
     pub fn get_predicate_ids(&self) -> Vec<String> {
-        let guard = self
-            .predicates
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = guard.keys().cloned().collect();
-        names.sort_unstable();
-        names
+        self.advancement_definitions
+            .load()
+            .ids("minecraft:predicate")
     }
 
     #[must_use]
     pub fn get_item_modifier(&self, id: &str) -> Option<serde_json::Value> {
-        let guard = self
-            .item_modifiers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let full_id = if id.contains(':') {
-            id.to_string()
-        } else {
-            format!("minecraft:{id}")
-        };
-        guard.get(&full_id).or_else(|| guard.get(id)).cloned()
+        self.advancement_definitions
+            .load()
+            .json("minecraft:item_modifier", id)
+            .cloned()
     }
 
     #[must_use]
     pub fn get_item_modifier_ids(&self) -> Vec<String> {
-        let guard = self
-            .item_modifiers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = guard.keys().cloned().collect();
-        names.sort_unstable();
-        names
+        self.advancement_definitions
+            .load()
+            .ids("minecraft:item_modifier")
     }
 
     #[must_use]
     pub fn get_slot_source(&self, id: &str) -> Option<serde_json::Value> {
-        let guard = self
-            .slot_sources
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let full_id = if id.contains(':') {
-            id.to_string()
-        } else {
-            format!("minecraft:{id}")
-        };
-        guard.get(&full_id).or_else(|| guard.get(id)).cloned()
+        self.advancement_definitions
+            .load()
+            .json("minecraft:slot_source", id)
+            .cloned()
     }
 
     #[must_use]
     pub fn get_slot_source_ids(&self) -> Vec<String> {
-        let guard = self
-            .slot_sources
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = guard.keys().cloned().collect();
-        names.sort_unstable();
-        names
+        self.advancement_definitions
+            .load()
+            .ids("minecraft:slot_source")
     }
 
     #[must_use]
     pub fn get_tag_values(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cat_map = guard.get(category)?;
-        let full_id = if tag_id.contains(':') {
-            tag_id.to_string()
-        } else {
-            format!("minecraft:{tag_id}")
-        };
-        cat_map
-            .get(&full_id)
-            .or_else(|| cat_map.get(tag_id))
-            .map(|e| e.values.clone())
+        self.advancement_definitions
+            .load()
+            .tag(category, tag_id)
+            .map(|values| values.iter().map(ToString::to_string).collect())
     }
 
     #[must_use]
     pub fn get_tags_for_category(&self, category: &str) -> HashMap<String, Vec<String>> {
-        let guard = self
+        let snapshot = self.advancement_definitions.load();
+        let category = category.strip_prefix("minecraft:").unwrap_or(category);
+        snapshot
             .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(category).map_or_else(HashMap::new, |cat_map| {
-            cat_map
-                .iter()
-                .map(|(k, v)| (k.clone(), v.values.clone()))
-                .collect()
-        })
+            .iter()
+            .filter(|((registry, _), _)| {
+                registry.strip_prefix("minecraft:").unwrap_or(registry) == category
+            })
+            .map(|((_, id), entries)| {
+                (
+                    id.to_string(),
+                    entries.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect()
     }
 
     pub fn get_advancement(
         &self,
         id: &str,
-    ) -> Option<advancement_loader::DynamicAdvancementDefinition> {
-        self.advancements
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
+    ) -> Option<Arc<pumpkin_data::advancement_definition::AdvancementDefinition>> {
+        let id = pumpkin_util::identifier::Identifier::parse(id).ok()?;
+        self.advancement_definitions
+            .load()
+            .definitions
+            .get(&id)
             .cloned()
     }
 
     pub fn get_advancement_ids(&self) -> Vec<String> {
-        self.advancements
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.advancement_definitions
+            .load()
+            .definitions
             .keys()
-            .cloned()
+            .map(ToString::to_string)
             .collect()
     }
 
@@ -568,11 +478,11 @@ impl DatapackManager {
     }
 
     pub fn get_functions(&self) -> HashMap<String, Vec<String>> {
-        self.functions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.advancement_definitions
+            .load()
+            .functions
             .iter()
-            .map(|(name, lines)| (name.clone(), lines.to_vec()))
+            .map(|(id, lines)| (id.clone(), lines.to_vec()))
             .collect()
     }
 
@@ -596,103 +506,135 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_context_int_provider(&self, id: &str) -> Option<NbtTag> {
-        self.context_int_providers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
+        let id = pumpkin_util::identifier::Identifier::parse(id).ok()?;
+        self.advancement_definitions
+            .load()
+            .context_int_providers
+            .get(&id.to_string())
             .cloned()
     }
 
     #[must_use]
     pub fn get_context_float_provider(&self, id: &str) -> Option<NbtTag> {
-        self.context_float_providers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
+        let id = pumpkin_util::identifier::Identifier::parse(id).ok()?;
+        self.advancement_definitions
+            .load()
+            .context_float_providers
+            .get(&id.to_string())
             .cloned()
     }
 
     #[must_use]
     pub fn get_context_int_provider_names(&self) -> Vec<String> {
-        let providers = self
+        let mut names: Vec<_> = self
+            .advancement_definitions
+            .load()
             .context_int_providers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = providers.keys().cloned().collect();
+            .keys()
+            .cloned()
+            .collect();
         names.sort_unstable();
         names
     }
 
     #[must_use]
     pub fn get_context_float_provider_names(&self) -> Vec<String> {
-        let providers = self
+        let mut names: Vec<_> = self
+            .advancement_definitions
+            .load()
             .context_float_providers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = providers.keys().cloned().collect();
+            .keys()
+            .cloned()
+            .collect();
         names.sort_unstable();
         names
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Preserves the existing public ownership contract"
+    )]
     pub fn insert_context_int_provider(&self, id: String, tag: NbtTag) {
-        self.context_int_providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, tag);
+        let Ok(id) = pumpkin_util::identifier::Identifier::parse(&id) else {
+            return;
+        };
+        self.advancement_definitions.rcu(|old| {
+            let mut next = (**old).clone();
+            Arc::make_mut(&mut next.context_int_providers).insert(id.to_string(), tag.clone());
+            next.insert_runtime_entry("minecraft:context_int_provider", id.clone());
+            next
+        });
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Preserves the existing public ownership contract"
+    )]
     pub fn insert_context_float_provider(&self, id: String, tag: NbtTag) {
-        self.context_float_providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, tag);
+        let Ok(id) = pumpkin_util::identifier::Identifier::parse(&id) else {
+            return;
+        };
+        self.advancement_definitions.rcu(|old| {
+            let mut next = (**old).clone();
+            Arc::make_mut(&mut next.context_float_providers).insert(id.to_string(), tag.clone());
+            next.insert_runtime_entry("minecraft:context_float_provider", id.clone());
+            next
+        });
     }
 
     #[must_use]
     pub fn get_loot_table(&self, key: &str) -> Option<LootTableHandle> {
-        let full_key = if key.contains(':') {
-            key.to_string()
-        } else {
-            format!("minecraft:{key}")
-        };
-
-        let guard = self
+        let snapshot = self.advancement_definitions.load();
+        let id = pumpkin_util::identifier::Identifier::parse(key).ok()?;
+        snapshot
             .loot_tables
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(table) = guard.get(&full_key).or_else(|| guard.get(key)) {
-            return Some(LootTableHandle::Dynamic(table.clone()));
-        }
-
-        pumpkin_data::loot_table::get_loot_table(key)
-            .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
-            .map(LootTableHandle::Static)
+            .get(&id.to_string())
+            .cloned()
+            .map(|table| LootTableHandle::Snapshot {
+                table,
+                tables: snapshot.loot_tables.clone(),
+            })
     }
 
     #[must_use]
     pub fn get_loot_table_names(&self) -> Vec<String> {
-        let guard = self
+        let mut names: Vec<_> = self
+            .advancement_definitions
+            .load()
             .loot_tables
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = guard.keys().cloned().collect();
+            .keys()
+            .cloned()
+            .collect();
         names.sort_unstable();
         names
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Preserves the existing public ownership contract"
+    )]
     pub fn insert_loot_table(&self, key: String, table: Arc<DynamicLootTable>) {
-        self.loot_tables
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, table);
+        let Ok(id) = pumpkin_util::identifier::Identifier::parse(&key) else {
+            return;
+        };
+        self.advancement_definitions.rcu(|old| {
+            let mut next = (**old).clone();
+            Arc::make_mut(&mut next.loot_tables).insert(id.to_string(), table.clone());
+            next.insert_runtime_entry("minecraft:loot_table", id.clone());
+            next
+        });
     }
 
     pub fn remove_loot_table(&self, key: &str) {
-        self.loot_tables
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(key);
+        let Ok(id) = pumpkin_util::identifier::Identifier::parse(key) else {
+            return;
+        };
+        self.advancement_definitions.rcu(|old| {
+            let mut next = (**old).clone();
+            Arc::make_mut(&mut next.loot_tables).remove(&id.to_string());
+            next.remove_runtime_entry("minecraft:loot_table", &id);
+            next
+        });
     }
 
     #[must_use]
@@ -943,49 +885,18 @@ impl DatapackManager {
 
     #[must_use]
     pub fn is_in_tag(&self, category: &str, tag_id: &str, entry_id: &str) -> bool {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        if let Some(cat_tags) = guard.get(category) {
-            let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-            let full_tag = if tag_id.contains(':') {
-                tag_id.to_string()
-            } else {
-                format!("minecraft:{tag_id}")
-            };
-            if let Some(tag_entry) = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id)) {
-                let full_entry = if entry_id.contains(':') {
-                    entry_id.to_string()
-                } else {
-                    format!("minecraft:{entry_id}")
-                };
-                return tag_entry
-                    .values
-                    .iter()
-                    .any(|v| v == &full_entry || v == entry_id);
-            }
-        }
-        false
+        self.advancement_definitions
+            .load()
+            .tag(category, tag_id)
+            .is_some_and(|values| {
+                pumpkin_util::identifier::Identifier::parse(entry_id)
+                    .is_ok_and(|id| values.contains(&id))
+            })
     }
 
     #[must_use]
     pub fn get_tag_entries(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        let cat_tags = guard.get(category)?;
-        let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-        let full_tag = if tag_id.contains(':') {
-            tag_id.to_string()
-        } else {
-            format!("minecraft:{tag_id}")
-        };
-        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id))?;
-        Some(tag_entry.values.clone())
+        self.get_tag_values(category, tag_id)
     }
 
     #[must_use]
@@ -1355,20 +1266,13 @@ impl DatapackManager {
     }
 
     pub fn get_function_names(&self) -> Vec<String> {
-        let fns = self
+        let snapshot = self.advancement_definitions.load();
+        snapshot
             .functions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tags = self
-            .function_tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names = Vec::with_capacity(fns.len() + tags.len());
-        names.extend(fns.keys().cloned());
-        for tag in tags.keys() {
-            names.push(format!("#{tag}"));
-        }
-        names
+            .keys()
+            .cloned()
+            .chain(snapshot.function_tags.keys().map(|id| format!("#{id}")))
+            .collect()
     }
 
     /// Runs every line of a function or function tag; also the single place chains are bounded.
@@ -1395,40 +1299,24 @@ impl DatapackManager {
         name: &str,
         mut visit: impl FnMut(&str),
     ) -> Result<usize, FunctionRunError> {
-        let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
-            let tags = self
-                .function_tags
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(fns) = tags.get(tag_name) else {
-                return Err(FunctionRunError::Unknown(format!(
-                    "Unknown function tag: #{tag_name}"
-                )));
+        let snapshot = self.advancement_definitions.load_full();
+        let is_tag = name.starts_with('#');
+        let ids =
+            if let Some(tag) = name.strip_prefix('#') {
+                snapshot.function_tags.get(tag).cloned().ok_or_else(|| {
+                    FunctionRunError::Unknown(format!("Unknown function tag: #{tag}"))
+                })?
+            } else {
+                vec![name.to_owned()]
             };
-            (fns.clone(), true)
-        } else {
-            (vec![name.to_string()], false)
-        };
-
-        let functions = {
-            let all_fns = self
-                .functions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut functions = Vec::with_capacity(functions_to_run.len());
-            for fn_id in functions_to_run {
-                let Some(lines) = all_fns.get(&fn_id) else {
-                    if !is_tag {
-                        return Err(FunctionRunError::Unknown(format!(
-                            "Unknown function: {fn_id}"
-                        )));
-                    }
-                    continue;
-                };
-                functions.push(Arc::clone(lines));
+        let mut functions = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(lines) = snapshot.functions.get(&id) {
+                functions.push(lines.clone());
+            } else if !is_tag {
+                return Err(FunctionRunError::Unknown(format!("Unknown function: {id}")));
             }
-            functions
-        };
+        }
 
         let mut total_executed = 0;
         for lines in functions {
@@ -1493,12 +1381,8 @@ impl DatapackManager {
                 .map(|name| (*name).to_owned())
                 .collect();
 
-        // Zip packs stay in `level.dat` for vanilla, but Pumpkin can't load them.
-        let world_path = server.basic_config.get_world_path();
         for pack in &server.level_info.load().data_packs.enabled {
-            if !is_world_archive_pack(&world_path, pack)
-                && !packs.iter().any(|existing| existing == pack)
-            {
+            if !packs.iter().any(|existing| existing == pack) {
                 packs.push(pack.clone());
             }
         }
@@ -1673,6 +1557,7 @@ impl DatapackManager {
             return Err(no_flags_error(&resolved_name, &missing));
         }
 
+        let previous_packs = server.level_info.load().data_packs.clone();
         let target = resolved_name;
         match position {
             DatapackEnablePosition::First => {
@@ -1743,11 +1628,17 @@ impl DatapackManager {
             }
         }
 
+        if let Err(error) = server.reload_datapacks(server) {
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs = previous_packs.clone();
+                new_info
+            });
+            return Err(error);
+        }
         if let Err(err) = server.save_world_info() {
             tracing::error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
         Ok(())
     }
 
@@ -1778,6 +1669,7 @@ impl DatapackManager {
             return Err(no_flags_error(&target_pack, &missing));
         }
 
+        let previous_packs = server.level_info.load().data_packs.clone();
         let target = target_pack;
         server.level_info.rcu(|level_info| {
             let mut new_info = (**level_info).clone();
@@ -1788,17 +1680,22 @@ impl DatapackManager {
             new_info
         });
 
+        if let Err(error) = server.reload_datapacks(server) {
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs = previous_packs.clone();
+                new_info
+            });
+            return Err(error);
+        }
         if let Err(err) = server.save_world_info() {
             tracing::error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
         Ok(())
     }
 
     pub fn reload(server: &Arc<Server>) -> Result<(), String> {
-        server.reload_datapacks(server);
-        Ok(())
+        server.reload_datapacks(server)
     }
 
     pub fn execute_function_from_console(
@@ -1907,33 +1804,17 @@ fn register_command_damage_types(registry: &DamageTypeRegistry) {
 }
 
 struct PackContentAccumulators<'a> {
-    recipes: &'a mut Vec<DynamicRecipe>,
-    functions: &'a mut HashMap<String, Vec<String>>,
-    function_tags: &'a mut HashMap<String, Vec<String>>,
     test_instances: &'a mut TestInstanceRegistry,
     damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
-    context_int_providers: &'a mut ContextProviderRegistry,
-    context_float_providers: &'a mut ContextProviderRegistry,
-    loot_tables: &'a mut HashMap<String, Arc<DynamicLootTable>>,
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<&'a mut HashMap<String, serde_json::Value>>,
     trade_registry: &'a mut TradeRegistry,
-    advancements: &'a mut HashMap<String, advancement_loader::DynamicAdvancementDefinition>,
-    predicates: &'a mut HashMap<String, serde_json::Value>,
-    item_modifiers: &'a mut HashMap<String, serde_json::Value>,
-    slot_sources: &'a mut HashMap<String, serde_json::Value>,
-    tags: &'a mut HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>,
 }
 
 #[derive(Default, Clone, Copy)]
 struct PackContentCounts {
-    recipes: usize,
-    functions: usize,
     test_instances: usize,
     damage_types: usize,
-    int_providers: usize,
-    float_providers: usize,
-    loot_tables: usize,
     structures: usize,
     template_pools: usize,
     processor_lists: usize,
@@ -1941,11 +1822,6 @@ struct PackContentCounts {
     trade_sets: usize,
     trades: usize,
     trade_tags: usize,
-    advancements: usize,
-    predicates: usize,
-    item_modifiers: usize,
-    slot_sources: usize,
-    tags: usize,
 }
 
 /// The bundled copies of the vanilla jar's `data/minecraft/datapacks`, which hold the feature
@@ -1997,14 +1873,12 @@ fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
                 entry.path(),
             )
         })
-        .filter(|(name, path)| !name.starts_with('.') && path.is_dir())
+        .filter(|(_, path)| path.is_dir() || path.extension().is_some_and(|ext| ext == "zip"))
         .collect()
 }
 
 /// Loads the enabled world and feature packs in `DataPacks.Enabled` order, so a later pack
 /// overrides an earlier one like in vanilla `MultiPackResourceManager`.
-// TODO: recipes don't follow that yet: every pack's recipes are appended and lookups take the
-// first match, so an earlier pack wins a duplicate recipe id.
 fn load_enabled_packs(
     datapacks_dir: &Path,
     enabled_packs: &[String],
@@ -2037,23 +1911,15 @@ fn load_enabled_packs(
         let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
         let counts = load_pack_contents(&pack_path, acc);
         info!(
-            "Loaded {kind} '{name}': {} recipe(s), {} function(s), {} test instance(s), {} damage type(s), {} int provider(s), {} float provider(s), {} loot table(s), {} structure(s), {} template pool(s), {} processor list(s), {} dynamic registry entry/entries, {} trade set(s), {} trade(s), {} advancement(s), {} predicate(s), {} tag(s)",
-            counts.recipes,
-            counts.functions,
+            "Loaded {kind} '{name}': {} test instance(s), {} damage type(s), {} structure(s), {} template pool(s), {} processor list(s), {} dynamic registry entry/entries, {} trade set(s), {} trade(s)",
             counts.test_instances,
             counts.damage_types,
-            counts.int_providers,
-            counts.float_providers,
-            counts.loot_tables,
             counts.structures,
             counts.template_pools,
             counts.processor_lists,
             counts.dynamic_registries,
             counts.trade_sets,
             counts.trades,
-            counts.advancements,
-            counts.predicates,
-            counts.tags,
         );
         loaded_packs_vec.push(LoadedDatapack {
             id: id.clone(),
@@ -2061,15 +1927,14 @@ fn load_enabled_packs(
             description,
             pack_format,
             root_path: pack_path,
-            recipe_count: counts.recipes,
-            function_count: counts.functions,
+            recipe_count: 0,
+            function_count: 0,
             known_packs,
         });
     }
 }
 
-/// Loads recipes, functions, function tags, test instances, damage types, context number providers,
-/// and loot tables from a single datapack directory, returning per-pack counts as [`PackContentCounts`].
+/// Loads the remaining directory-based startup resources and their per-pack counts.
 #[allow(clippy::too_many_lines)]
 fn load_pack_contents(
     pack_path: &Path,
@@ -2088,39 +1953,6 @@ fn load_pack_contents(
             }
             let namespace = ns_entry.file_name().to_string_lossy().to_string();
 
-            // Load recipes
-            for recipe_sub in ["recipe", "recipes"] {
-                let recipe_dir = ns_path.join(recipe_sub);
-                if recipe_dir.is_dir() {
-                    load_recipes_from_dir(
-                        &namespace,
-                        &recipe_dir,
-                        acc.recipes,
-                        &mut counts.recipes,
-                    );
-                }
-            }
-
-            // Load functions
-            for fn_sub in ["function", "functions"] {
-                let fn_dir = ns_path.join(fn_sub);
-                if fn_dir.is_dir() {
-                    let before = acc.functions.len();
-                    function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
-                    counts.functions += acc.functions.len() - before;
-                }
-            }
-
-            // Load tags
-            let tags_dir = ns_path.join("tags");
-            if tags_dir.is_dir() {
-                function_loader::load_function_tags_from_dir(
-                    &namespace,
-                    &tags_dir,
-                    acc.function_tags,
-                );
-                counts.tags += tag_loader::load_tags_from_dir(&namespace, &tags_dir, acc.tags);
-            }
             // Load game test instances
             let test_instance_dir = ns_path.join("test_instance");
             if test_instance_dir.is_dir() {
@@ -2139,92 +1971,6 @@ fn load_pack_contents(
                         &namespace,
                         &dt_dir,
                         acc.damage_types,
-                    );
-                }
-            }
-
-            // Load context int providers
-            for int_sub in ["context_int_provider", "context_int_providers"] {
-                let provider_dir = ns_path.join(int_sub);
-                if provider_dir.is_dir() {
-                    counts.int_providers +=
-                        context_provider_loader::load_context_providers_from_dir(
-                            &namespace,
-                            &provider_dir,
-                            acc.context_int_providers,
-                        );
-                }
-            }
-
-            // Load context float providers
-            for float_sub in ["context_float_provider", "context_float_providers"] {
-                let provider_dir = ns_path.join(float_sub);
-                if provider_dir.is_dir() {
-                    counts.float_providers +=
-                        context_provider_loader::load_context_providers_from_dir(
-                            &namespace,
-                            &provider_dir,
-                            acc.context_float_providers,
-                        );
-                }
-            }
-
-            // Load loot tables
-            for lt_sub in ["loot_table", "loot_tables"] {
-                let lt_dir = ns_path.join(lt_sub);
-                if lt_dir.is_dir() {
-                    counts.loot_tables += loot_table_loader::load_loot_tables_from_dir(
-                        &namespace,
-                        &lt_dir,
-                        acc.loot_tables,
-                    );
-                }
-            }
-
-            // Load advancements
-            for adv_sub in ["advancement", "advancements"] {
-                let adv_dir = ns_path.join(adv_sub);
-                if adv_dir.is_dir() {
-                    counts.advancements += advancement_loader::load_advancements_from_dir(
-                        &namespace,
-                        &adv_dir,
-                        acc.advancements,
-                    );
-                }
-            }
-
-            // Load predicates
-            for pred_sub in ["predicate", "predicates"] {
-                let pred_dir = ns_path.join(pred_sub);
-                if pred_dir.is_dir() {
-                    counts.predicates += predicate_loader::load_predicates_from_dir(
-                        &namespace,
-                        &pred_dir,
-                        acc.predicates,
-                    );
-                }
-            }
-
-            // Load item modifiers
-            for im_sub in ["item_modifier", "item_modifiers"] {
-                let im_dir = ns_path.join(im_sub);
-                if im_dir.is_dir() {
-                    counts.item_modifiers += item_modifier_loader::load_item_modifiers_from_dir(
-                        &namespace,
-                        &im_dir,
-                        acc.item_modifiers,
-                    );
-                }
-            }
-
-            // Load slot sources
-            for ss_sub in ["slot_source", "slot_sources"] {
-                let ss_dir = ns_path.join(ss_sub);
-                if ss_dir.is_dir() {
-                    counts.slot_sources += slot_source_loader::load_slot_sources_from_dir(
-                        &namespace,
-                        &ss_dir,
-                        acc.slot_sources,
                     );
                 }
             }
@@ -2405,9 +2151,7 @@ fn missing_flags<S: AsRef<str>>(requested: &[&'static str], allowed: &[S]) -> Ve
         .collect()
 }
 
-/// Vanilla zip packs are `file/<name>.zip`. Pumpkin keeps them in `level.dat` but doesn't load
-/// them.
-// TODO: read and load zip data packs like vanilla `FilePackResources`.
+/// Vanilla zip packs are named `file/<name>.zip`.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "vanilla `PackDetector` matches `.zip` case-sensitively"
@@ -2635,17 +2379,13 @@ const MAX_PACK_MCMETA_BYTES: u64 = 1024 * 1024;
 
 /// The flags a `pack.mcmeta` requests; no `features` section requests none.
 fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError> {
-    let file = match fs::File::open(pack_path.join("pack.mcmeta")) {
-        Ok(file) => file,
+    let mut content = match advancement_resources::read_metadata(pack_path) {
+        Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(PackMetaError::Missing);
         }
         Err(error) => return Err(PackMetaError::Invalid(error.to_string())),
     };
-    let mut content = String::new();
-    file.take(MAX_PACK_MCMETA_BYTES + 1)
-        .read_to_string(&mut content)
-        .map_err(|error| PackMetaError::Invalid(error.to_string()))?;
     if content.len() as u64 > MAX_PACK_MCMETA_BYTES {
         return Err(PackMetaError::Invalid(format!(
             "pack.mcmeta is larger than {MAX_PACK_MCMETA_BYTES} bytes"
@@ -2706,8 +2446,7 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
 }
 
 fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
-    let mcmeta_path = pack_path.join("pack.mcmeta");
-    if let Ok(content) = read_json_file(mcmeta_path)
+    if let Ok(content) = advancement_resources::read_metadata(pack_path)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
     {
         let pack = val.get("pack");
@@ -2772,57 +2511,31 @@ fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
     (String::new(), 61, Vec::new())
 }
 
-fn load_recipes_recursive(
-    namespace: &str,
-    base_dir: &Path,
-    current_dir: &Path,
-    all_recipes: &mut Vec<DynamicRecipe>,
-    count: &mut usize,
-) {
-    let Ok(entries) = fs::read_dir(current_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            load_recipes_recursive(namespace, base_dir, &path, all_recipes, count);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            let Ok(relative_path) = path.strip_prefix(base_dir) else {
-                continue;
-            };
-
-            let recipe_name = relative_path
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/");
-
-            if let Ok(content) = read_json_file(&path)
-                && let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content)
-            {
-                all_recipes.push(recipe);
-                *count += 1;
-            }
-        }
-    }
-}
-
-fn load_recipes_from_dir(
-    namespace: &str,
-    dir: &Path,
-    all_recipes: &mut Vec<DynamicRecipe>,
-    count: &mut usize,
-) {
-    load_recipes_recursive(namespace, dir, dir, all_recipes, count);
-}
 #[cfg(test)]
 mod tests {
     use super::{
         DatapackManager, FunctionChainGuard, FunctionRunError, MAX_FUNCTION_CHAIN_COMMANDS,
         MAX_FUNCTION_CHAIN_DEPTH, enable_legacy_pack_features,
     };
+    use std::sync::Arc;
+
+    impl DatapackManager {
+        fn insert_test_function(&self, id: String, lines: Arc<[String]>) {
+            self.advancement_definitions.rcu(move |old| {
+                let mut next = (**old).clone();
+                Arc::make_mut(&mut next.functions).insert(id.clone(), lines.clone());
+                next
+            });
+        }
+
+        fn insert_test_function_tag(&self, id: String, entries: Vec<String>) {
+            self.advancement_definitions.rcu(move |old| {
+                let mut next = (**old).clone();
+                Arc::make_mut(&mut next.function_tags).insert(id.clone(), entries.clone());
+                next
+            });
+        }
+    }
 
     #[test]
     fn function_chain_depth_is_bounded_instead_of_recursing_forever() {
@@ -2859,14 +2572,10 @@ mod tests {
     fn function_chain_commands_are_budgeted_per_chain() {
         // An exhausted budget stops the chain; the next chain starts fresh.
         let manager = DatapackManager::new();
-        manager
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                "test:wide".to_string(),
-                vec!["say hi".to_string(); MAX_FUNCTION_CHAIN_COMMANDS + 10].into(),
-            );
+        manager.insert_test_function(
+            "test:wide".to_string(),
+            vec!["say hi".to_string(); MAX_FUNCTION_CHAIN_COMMANDS + 10].into(),
+        );
 
         {
             let _guard = FunctionChainGuard::enter().expect("chain must start");
@@ -2913,23 +2622,18 @@ mod tests {
     #[test]
     fn function_dispatch_releases_the_functions_lock() {
         let manager = DatapackManager::new();
-        manager
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                "test:reentrant".to_string(),
-                vec!["first command".to_string(), "second command".to_string()].into(),
-            );
+        manager.insert_test_function(
+            "test:reentrant".to_string(),
+            vec!["first command".to_string(), "second command".to_string()].into(),
+        );
 
         let mut visited = Vec::new();
         let executed = manager
             .visit_function_lines("test:reentrant", |line| {
-                let functions = manager
-                    .functions
-                    .try_write()
-                    .expect("function dispatch must not hold the functions read lock");
-                drop(functions);
+                manager.insert_test_function(
+                    "test:reentrant".to_owned(),
+                    vec!["replacement".to_owned()].into(),
+                );
                 visited.push(line.to_string());
             })
             .expect("execute function lines");
@@ -2941,22 +2645,14 @@ mod tests {
     #[test]
     fn function_resolution_preserves_unknown_errors_and_skips_missing_tag_entries() {
         let manager = DatapackManager::new();
-        manager
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                "test:known".to_string(),
-                vec!["known command".to_string()].into(),
-            );
-        manager
-            .function_tags
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                "test:mixed".to_string(),
-                vec!["test:missing".to_string(), "test:known".to_string()],
-            );
+        manager.insert_test_function(
+            "test:known".to_string(),
+            vec!["known command".to_string()].into(),
+        );
+        manager.insert_test_function_tag(
+            "test:mixed".to_string(),
+            vec!["test:missing".to_string(), "test:known".to_string()],
+        );
 
         let mut visited = Vec::new();
         let executed = manager
@@ -3048,6 +2744,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_predicates_use_active_resources_and_respect_filters() {
+        use crate::world::loot::{LootContextParameters, evaluate_predicate};
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path()).await;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let params = LootContextParameters {
+            world: Some(&world),
+            tool: Some(ItemStack::new(1, &Item::SHEARS)),
+            is_raining: Some(true),
+            ..Default::default()
+        };
+        assert!(evaluate_predicate("minecraft:tool/can_shear", &params));
+        let base = dir.path().join("datapacks/base_predicates");
+        std::fs::create_dir_all(base.join("data/minecraft/predicate/tool")).unwrap();
+        std::fs::write(
+            base.join("pack.mcmeta"),
+            r#"{"pack":{"description":"test","min_format":129,"max_format":129}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("data/minecraft/predicate/tool/can_shear.json"),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/datapack/data/minecraft/predicate/tool/can_shear.json"
+            )),
+        )
+        .unwrap();
+        let pack = dir.path().join("datapacks/predicates");
+        std::fs::create_dir_all(pack.join("data/example/predicate")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":"test","min_format":129,"max_format":129},"filter":{"block":[{"namespace":"minecraft","path":"predicate/tool/can_shear.json"}]}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/example/predicate/base.json"),
+            r#"{"type":"weather_check","raining":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("data/example/predicate/nested.json"),
+            r#"{"type":"all_of","terms":["example:base"]}"#,
+        )
+        .unwrap();
+        server
+            .datapack_manager
+            .load_all(
+                dir.path(),
+                &[
+                    "file/base_predicates".to_owned(),
+                    "file/predicates".to_owned(),
+                ],
+                &server.recipe_manager,
+            )
+            .unwrap();
+        assert!(!evaluate_predicate("minecraft:tool/can_shear", &params));
+        assert!(evaluate_predicate("example:nested", &params));
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn overworld_uses_the_datapack_generator_until_the_pack_is_removed() {
         use pumpkin_data::{Block, chunk::Biome, dimension::Dimension};
         use pumpkin_util::math::vector2::Vector2;
@@ -3120,10 +2874,7 @@ mod tests {
         lines.push("function test:fanout".to_string());
         server
             .datapack_manager
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert("test:fanout".to_string(), lines.into());
+            .insert_test_function("test:fanout".to_string(), lines.into());
 
         let source = crate::command::CommandSender::Console.into_source(&server);
         let error = server
@@ -3138,15 +2889,10 @@ mod tests {
         let world_dir = tempfile::tempdir().expect("tempdir");
         let server = test_server(world_dir.path()).await;
 
-        server
-            .datapack_manager
-            .functions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                "test:self".to_string(),
-                vec!["function test:self".to_string()].into(),
-            );
+        server.datapack_manager.insert_test_function(
+            "test:self".to_string(),
+            vec!["function test:self".to_string()].into(),
+        );
 
         let source = crate::command::CommandSender::Console.into_source(&server);
         let error = server
@@ -3391,40 +3137,17 @@ mod tests {
             )
             .unwrap();
         }
-
-        let mut recipes = Vec::new();
-        let mut functions = std::collections::HashMap::new();
-        let mut function_tags = std::collections::HashMap::new();
         let mut test_instances = std::collections::HashMap::new();
         let mut damage_types = std::collections::HashMap::new();
-        let mut context_int_providers = std::collections::HashMap::new();
-        let mut context_float_providers = std::collections::HashMap::new();
-        let mut loot_tables = std::collections::HashMap::new();
         let mut dynamic_registries = std::collections::HashMap::new();
         let mut dimensions = std::collections::HashMap::new();
         let mut trade_registry = super::TradeRegistry::new();
-        let mut advancements = std::collections::HashMap::new();
-        let mut predicates = std::collections::HashMap::new();
-        let mut item_modifiers = std::collections::HashMap::new();
-        let mut slot_sources = std::collections::HashMap::new();
-        let mut tags = std::collections::HashMap::new();
         let mut acc = super::PackContentAccumulators {
-            recipes: &mut recipes,
-            functions: &mut functions,
-            function_tags: &mut function_tags,
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
-            context_int_providers: &mut context_int_providers,
-            context_float_providers: &mut context_float_providers,
-            loot_tables: &mut loot_tables,
             dynamic_registries: &mut dynamic_registries,
             dimension_definitions: Some(&mut dimensions),
             trade_registry: &mut trade_registry,
-            advancements: &mut advancements,
-            predicates: &mut predicates,
-            item_modifiers: &mut item_modifiers,
-            slot_sources: &mut slot_sources,
-            tags: &mut tags,
         };
         let mut loaded = Vec::new();
         let enabled = ["file/b".to_owned(), "file/a".to_owned()];
@@ -3432,7 +3155,8 @@ mod tests {
 
         let ids: Vec<&str> = loaded.iter().map(|pack| pack.id.as_str()).collect();
         assert_eq!(ids, ["file/b", "file/a"]);
-        assert_eq!(functions["test:f"], ["say a"]);
+        let resources = super::advancement_resources::prepare(world.path(), &enabled).unwrap();
+        assert_eq!(resources.functions["test:f"].as_ref(), ["say a"]);
         assert_eq!(
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
             Some(true)
@@ -3453,13 +3177,15 @@ mod tests {
 
         let manager = DatapackManager::new();
         let recipes = super::RecipeManager::new();
-        manager.load_all(world.path(), &[], &recipes);
+        manager.load_all(world.path(), &[], &recipes).unwrap();
         let registry = "minecraft:worldgen/biome";
         let plugin_id = manager
             .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
             .unwrap();
 
-        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+        manager
+            .load_all(world.path(), &["file/biomes".to_owned()], &recipes)
+            .unwrap();
 
         assert_eq!(
             manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
@@ -3485,51 +3211,38 @@ mod tests {
         if !datapack_path.join("data/minecraft").is_dir() {
             return;
         }
-
-        let mut recipes = Vec::new();
-        let mut functions = std::collections::HashMap::new();
-        let mut function_tags = std::collections::HashMap::new();
         let mut test_instances = std::collections::HashMap::new();
         let mut damage_types = std::collections::HashMap::new();
-        let mut context_int_providers = std::collections::HashMap::new();
-        let mut context_float_providers = std::collections::HashMap::new();
-        let mut loot_tables = std::collections::HashMap::new();
         let mut dynamic_registries = std::collections::HashMap::new();
         let mut trade_registry = super::TradeRegistry::new();
-        let mut advancements = std::collections::HashMap::new();
-        let mut predicates = std::collections::HashMap::new();
-        let mut item_modifiers = std::collections::HashMap::new();
-        let mut slot_sources = std::collections::HashMap::new();
-        let mut tags = std::collections::HashMap::new();
 
         let mut acc = super::PackContentAccumulators {
-            recipes: &mut recipes,
-            functions: &mut functions,
-            function_tags: &mut function_tags,
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
-            context_int_providers: &mut context_int_providers,
-            context_float_providers: &mut context_float_providers,
-            loot_tables: &mut loot_tables,
             dynamic_registries: &mut dynamic_registries,
             dimension_definitions: None,
             trade_registry: &mut trade_registry,
-            advancements: &mut advancements,
-            predicates: &mut predicates,
-            item_modifiers: &mut item_modifiers,
-            slot_sources: &mut slot_sources,
-            tags: &mut tags,
         };
 
         let counts = super::load_pack_contents(&datapack_path, &mut acc);
-        assert_eq!(counts.recipes, 2107, "all vanilla recipes must load");
+        let advancements = super::advancement_resources::prepare(
+            std::path::Path::new("."),
+            &["vanilla".to_owned()],
+        )
+        .unwrap();
         assert_eq!(
-            counts.loot_tables, 1473,
+            advancements.recipes.len(),
+            2107,
+            "all vanilla recipes must load"
+        );
+        assert_eq!(
+            advancements.loot_tables.len(),
+            1473,
             "all vanilla loot tables must load"
         );
         assert_eq!(
-            counts.advancements, 1919,
-            "all vanilla advancements must load"
+            advancements.definitions.len(),
+            pumpkin_data::advancement_definition::VANILLA_ADVANCEMENTS.len()
         );
         assert_eq!(counts.structures, 1511, "all vanilla structures must load");
         assert_eq!(
@@ -3545,11 +3258,13 @@ mod tests {
             "all vanilla damage types must load"
         );
         assert_eq!(
-            counts.int_providers, 26,
+            advancements.context_int_providers.len(),
+            26,
             "all vanilla int providers must load"
         );
         assert_eq!(
-            counts.float_providers, 4,
+            advancements.context_float_providers.len(),
+            4,
             "all vanilla float providers must load"
         );
         assert_eq!(
@@ -3560,8 +3275,15 @@ mod tests {
             counts.dynamic_registries >= 2080,
             "all vanilla dynamic registry entries must load"
         );
-        assert!(counts.tags >= 1406, "all vanilla tags must load");
-        assert_eq!(counts.predicates, 3, "all vanilla predicates must load");
+        assert!(
+            advancements.tags.len() >= 1406,
+            "all vanilla tags must load"
+        );
+        assert_eq!(
+            advancements.ids("minecraft:predicate").len(),
+            3,
+            "all vanilla predicates must load"
+        );
     }
 
     #[test]
@@ -3571,39 +3293,17 @@ mod tests {
             .find(|pack| pack.id == "trade_rebalance")
             .and_then(|pack| pack.path)
         {
-            let mut recipes = Vec::new();
-            let mut functions = std::collections::HashMap::new();
-            let mut function_tags = std::collections::HashMap::new();
             let mut test_instances = std::collections::HashMap::new();
             let mut damage_types = std::collections::HashMap::new();
-            let mut context_int_providers = std::collections::HashMap::new();
-            let mut context_float_providers = std::collections::HashMap::new();
-            let mut loot_tables = std::collections::HashMap::new();
             let mut dynamic_registries = std::collections::HashMap::new();
             let mut trade_registry = super::TradeRegistry::new();
-            let mut advancements = std::collections::HashMap::new();
-            let mut predicates = std::collections::HashMap::new();
-            let mut item_modifiers = std::collections::HashMap::new();
-            let mut slot_sources = std::collections::HashMap::new();
-            let mut tags = std::collections::HashMap::new();
 
             let mut acc = super::PackContentAccumulators {
-                recipes: &mut recipes,
-                functions: &mut functions,
-                function_tags: &mut function_tags,
                 test_instances: &mut test_instances,
                 damage_types: &mut damage_types,
-                context_int_providers: &mut context_int_providers,
-                context_float_providers: &mut context_float_providers,
-                loot_tables: &mut loot_tables,
                 dynamic_registries: &mut dynamic_registries,
                 dimension_definitions: None,
                 trade_registry: &mut trade_registry,
-                advancements: &mut advancements,
-                predicates: &mut predicates,
-                item_modifiers: &mut item_modifiers,
-                slot_sources: &mut slot_sources,
-                tags: &mut tags,
             };
 
             let counts = super::load_pack_contents(&pack_path, &mut acc);
@@ -3612,9 +3312,16 @@ mod tests {
                 counts.trade_tags > 0,
                 "trade rebalance must load trade tags"
             );
+            let resources = super::advancement_resources::prepare(
+                std::path::Path::new("."),
+                &["vanilla".to_owned(), "trade_rebalance".to_owned()],
+            )
+            .unwrap();
             assert!(
-                counts.loot_tables > 0,
-                "trade rebalance must load loot tables"
+                resources
+                    .loot_tables
+                    .contains_key("minecraft:entities/villager"),
+                "trade rebalance must load its villager loot table"
             );
         }
     }

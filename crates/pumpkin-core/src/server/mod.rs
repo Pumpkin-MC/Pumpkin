@@ -307,11 +307,14 @@ impl Server {
             Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
-        let advancement_manager = Arc::new(AdvancementManager::new(
-            players_dir.clone(),
-            advanced_config.advancement.enabled,
-            advanced_config.advancement.save_advancements,
-        ));
+        let advancement_manager = Arc::new(
+            AdvancementManager::new(
+                players_dir.clone(),
+                advanced_config.advancement.enabled,
+                advanced_config.advancement.save_advancements,
+            )
+            .map_err(WorldInfoError::DeserializationError)?,
+        );
         let white_list = AtomicBool::new(basic_config.white_list);
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
@@ -370,7 +373,11 @@ impl Server {
             permission_manager,
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
-            datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_manager: Arc::new({
+                let mut manager = crate::data::datapack::DatapackManager::new();
+                manager.advancement_definitions = advancement_manager.definitions.clone();
+                manager
+            }),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -483,12 +490,15 @@ impl Server {
 
         let level_data = server.level_info.load_full();
         let mut dimension_definitions = std::collections::HashMap::new();
-        server.datapack_manager.load_all_with_dimensions(
-            &world_path,
-            &level_data.data_packs.enabled,
-            &server.recipe_manager,
-            Some(&mut dimension_definitions),
-        );
+        server
+            .datapack_manager
+            .load_all_with_dimensions(
+                &world_path,
+                &level_data.data_packs.enabled,
+                &server.recipe_manager,
+                Some(&mut dimension_definitions),
+            )
+            .map_err(WorldInfoError::DeserializationError)?;
         let dimensions = DatapackManager::resolve_dimensions(
             level_data.world_gen_settings.dimensions.clone(),
             dimension_definitions,
@@ -969,19 +979,25 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
-    pub fn reload_datapacks(&self, server: &Arc<Self>) {
+    pub fn reload_datapacks(&self, server: &Arc<Self>) -> Result<(), String> {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
-
-        let source = crate::command::CommandSender::Console.into_source(server);
-        let _ = self
-            .datapack_manager
-            .execute_function(server, &source, "#minecraft:load");
+            .load_all(&world_path, &enabled_packs, &self.recipe_manager)?;
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
         for player in self.get_all_players() {
+            let packet = {
+                let mut advancements = player
+                    .advancements
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                advancements.rebind(self.advancement_manager.definitions.load_full());
+                advancements.take_dirty_packet(true)
+            };
+            if let Some(packet) = packet {
+                player.try_send_client_packet(&packet);
+            }
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
@@ -992,6 +1008,12 @@ impl Server {
                 }
             }
         }
+        let source = crate::command::CommandSender::Console.into_source(server);
+        let _ = self
+            .datapack_manager
+            .execute_function(server, &source, "#minecraft:load");
+
+        Ok(())
     }
 
     #[must_use]

@@ -177,17 +177,27 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             "alternatives" => EntryKind::Alternatives(children()?),
             "group" => EntryKind::Group(children()?),
             "sequence" => EntryKind::Sequence(children()?),
-            "tag" => EntryKind::Tag {
-                name: value
-                    .get("items")
-                    .or_else(|| value.get("name"))?
-                    .as_str()?
-                    .to_owned(),
-                expand: value
+            "tag" => {
+                let items = value.get("items").or_else(|| value.get("name"))?;
+                let expand = value
                     .get("expand")
                     .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            },
+                    .unwrap_or(false);
+                if let Some(names) = items.as_array() {
+                    EntryKind::Items {
+                        names: names
+                            .iter()
+                            .map(|name| name.as_str().map(str::to_owned))
+                            .collect::<Option<_>>()?,
+                        expand,
+                    }
+                } else {
+                    EntryKind::Tag {
+                        name: items.as_str()?.to_owned(),
+                        expand,
+                    }
+                }
+            }
             "loot_table" => {
                 let table = value.get("value").or_else(|| value.get("name"))?;
                 if let Some(name) = table.as_str() {

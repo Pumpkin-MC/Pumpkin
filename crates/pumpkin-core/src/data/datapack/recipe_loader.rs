@@ -67,19 +67,16 @@ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
                     .map(|item| OwnedRecipeIngredient::Simple(normalize_id(item)))
             }),
         Value::Array(arr) => {
-            let mut ids = Vec::new();
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    ids.push(normalize_id(s));
-                } else if let Some(obj_item) = item.get("item").and_then(Value::as_str) {
-                    ids.push(normalize_id(obj_item));
-                }
-            }
-            if ids.is_empty() {
-                None
-            } else {
-                Some(OwnedRecipeIngredient::OneOf(ids))
-            }
+            // A resolved named tag may be empty; the codec rejects literal empty ingredients.
+            let ids = arr
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .or_else(|| item.get("item").and_then(Value::as_str))
+                        .map(normalize_id)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(OwnedRecipeIngredient::OneOf(ids))
         }
         _ => None,
     }

@@ -275,6 +275,7 @@ impl CommandExecutor for DatapackEnableExecutor {
 
         let target = resolved_name.clone();
         let pos = self.0;
+        let previous_packs = server.level_info.load().data_packs.clone();
         server.level_info.rcu(|level_info| {
             let mut new_info = (**level_info).clone();
             new_info.data_packs.disabled.retain(|p| p != &target);
@@ -290,11 +291,17 @@ impl CommandExecutor for DatapackEnableExecutor {
             new_info
         });
 
+        if let Err(error) = server.reload_datapacks(server) {
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs = previous_packs.clone();
+                new_info
+            });
+            return Err(super::reload::reload_error(error));
+        }
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -351,6 +358,7 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
         let target = target_pack.clone();
         let existing = existing_pack;
         let before_or_after = self.0;
+        let previous_packs = server.level_info.load().data_packs.clone();
         server.level_info.rcu(|level_info| {
             let mut new_info = (**level_info).clone();
             new_info.data_packs.disabled.retain(|p| p != &target);
@@ -376,11 +384,17 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
             new_info
         });
 
+        if let Err(error) = server.reload_datapacks(server) {
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs = previous_packs.clone();
+                new_info
+            });
+            return Err(super::reload::reload_error(error));
+        }
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -424,6 +438,7 @@ impl CommandExecutor for DatapackDisableExecutor {
         check_flags(server, &target_pack, false)?;
 
         let target = target_pack.clone();
+        let previous_packs = server.level_info.load().data_packs.clone();
         server.level_info.rcu(|level_info| {
             let mut new_info = (**level_info).clone();
             new_info.data_packs.enabled.retain(|p| p != &target);
@@ -433,11 +448,17 @@ impl CommandExecutor for DatapackDisableExecutor {
             new_info
         });
 
+        if let Err(error) = server.reload_datapacks(server) {
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs = previous_packs.clone();
+                new_info
+            });
+            return Err(super::reload::reload_error(error));
+        }
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(

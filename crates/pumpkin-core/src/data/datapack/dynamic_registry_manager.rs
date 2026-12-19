@@ -152,6 +152,11 @@ impl DynamicRegistryManager {
         }
     }
 
+    pub(super) fn is_frozen(&self) -> bool {
+        self.sent_to_client.load(Ordering::SeqCst)
+            || self.has_runtime_entries.load(Ordering::Relaxed)
+    }
+
     /// Merges custom datapack entries into the dynamic registries.
     /// Existing entries update in-place preserving their network ID;
     /// new entries are appended sequentially; new registries are registered.

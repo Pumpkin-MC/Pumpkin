@@ -25,6 +25,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "../../../crates/pumpkin-data/build/vanilla_cache.rs"]
+mod vanilla_cache;
+
 mod advancement;
 mod attributes;
 mod banner_pattern;
@@ -136,10 +139,10 @@ pub fn main() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     std::env::set_current_dir(manifest_dir).expect("Failed to set current dir to manifest dir");
 
-    let mc_data_dir = std::path::Path::new("../../assets/datapack/data/minecraft");
-    if !mc_data_dir.is_dir() {
+    let datapack_dir = std::path::Path::new("../../assets/datapack");
+    if !vanilla_cache::is_valid(datapack_dir) {
         println!(
-            "Vanilla datapack missing. Triggering pumpkin-data build script to download it..."
+            "Vanilla datapack cache invalid. Triggering pumpkin-data to verify and refresh it..."
         );
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let status = Command::new(cargo)
@@ -149,6 +152,10 @@ pub fn main() {
         assert!(
             status.success(),
             "Failed to download and extract vanilla datapack"
+        );
+        assert!(
+            vanilla_cache::is_valid(datapack_dir),
+            "Vanilla datapack cache is invalid"
         );
     }
 

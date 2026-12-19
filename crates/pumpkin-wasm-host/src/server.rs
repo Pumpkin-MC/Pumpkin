@@ -366,14 +366,19 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         _rep: Resource<Server>,
         id: String,
     ) -> wasmtime::Result<Option<pumpkin::plugin::advancement::AdvancementInfo>> {
-        let Some(advancement) = crate::advancement::find_advancement(&id) else {
+        let Some(advancement) =
+            crate::advancement::find_advancement(self.require_server()?.as_ref(), &id)
+        else {
             return Ok(None);
         };
-        crate::advancement::to_wasm_advancement_info(self, advancement).map(Some)
+        crate::advancement::to_wasm_advancement_info(self, &advancement).map(Some)
     }
 
     fn get_all_advancement_ids(&mut self, _rep: Resource<Server>) -> wasmtime::Result<Vec<String>> {
-        let ids = pumpkin_data::Advancement::get_identifier_list()
+        let ids = self
+            .require_server()?
+            .advancement_manager
+            .get_advancements()
             .iter()
             .map(ToString::to_string)
             .collect();

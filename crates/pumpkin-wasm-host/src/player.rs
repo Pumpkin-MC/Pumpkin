@@ -2733,18 +2733,20 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<Option<pumpkin::plugin::advancement::AdvancementProgress>> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(player, &advancement_id)
+        else {
             return Ok(None);
         };
         let guard = player.advancements.lock_ignore_poison();
-        let progress = guard.progress.map.get(advancement).map_or_else(
+        let progress = guard.progress.map.get(&advancement.id).map_or_else(
             || pumpkin::plugin::advancement::AdvancementProgress {
                 advancement_id: advancement.id.to_string(),
                 done: false,
                 awarded_criteria: Vec::new(),
                 remaining_criteria: advancement
                     .criteria
-                    .iter()
+                    .keys()
                     .map(ToString::to_string)
                     .collect(),
             },
@@ -2771,11 +2773,13 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(player, &advancement_id)
+        else {
             return Ok(false);
         };
         let mut guard = player.advancements.lock_ignore_poison();
-        let revoked = guard.revoke(advancement, &criterion);
+        let revoked = guard.revoke_definition(&advancement, &criterion);
         if revoked {
             guard.flush_dirty(player, true);
         }
@@ -2788,18 +2792,20 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(player, &advancement_id)
+        else {
             return Ok(false);
         };
         let mut guard = player.advancements.lock_ignore_poison();
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
+        let progress = guard.progress.get_mut_or_start_progress(&advancement);
         if !progress.has_progress() {
             return Ok(false);
         }
         let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
         let mut any_revoked = false;
         for criterion in completed {
-            if guard.revoke(advancement, &criterion) {
+            if guard.revoke_definition(&advancement, &criterion) {
                 any_revoked = true;
             }
         }
@@ -2815,12 +2821,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(player, &advancement_id)
+        else {
             return Ok(false);
         };
         let guard = player.advancements.lock_ignore_poison();
         let done =
-            guard.progress.map.get(advancement).is_some_and(
+            guard.progress.map.get(&advancement.id).is_some_and(
                 pumpkin_core::entity::player::advancement::AdvancementProgress::is_done,
             );
         Ok(done)
@@ -2837,7 +2845,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
             .map
             .iter()
             .filter(|(_, p)| p.is_done())
-            .map(|(adv, _)| adv.id.to_string())
+            .map(|(adv, _)| adv.to_string())
             .collect();
         Ok(list)
     }
@@ -2848,7 +2856,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<Option<String>> {
         let player = self.get(&player)?;
         let guard = player.advancements.lock_ignore_poison();
-        Ok(guard.last_selected_tab.map(|adv| adv.id.to_string()))
+        Ok(guard.last_selected_tab.as_ref().map(ToString::to_string))
     }
 
     fn set_selected_advancement_tab(
@@ -2859,7 +2867,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let player = self.get(&player)?;
         let target_adv = tab_id
             .as_deref()
-            .and_then(crate::advancement::find_advancement);
+            .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
         let mut guard = player.advancements.lock_ignore_poison();
         guard.set_selected_tab(target_adv);
         Ok(())
@@ -3929,17 +3937,19 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(&player, &advancement_id)
+        else {
             return Ok(false);
         };
 
         run_blocking(accessor, move || {
             let result = {
                 let mut guard = player.advancements.lock_ignore_poison();
-                guard.award(advancement, &criterion)
+                guard.award_definition(&advancement, &criterion)
             };
 
-            PlayerAdvancement::finish_award(&player, advancement, result);
+            PlayerAdvancement::finish_definition_award(&player, &advancement, result);
             if result.awarded() {
                 let mut guard = player.advancements.lock_ignore_poison();
                 guard.flush_dirty(&player, true);
@@ -3955,26 +3965,28 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let Some(advancement) =
+            crate::advancement::find_player_advancement(&player, &advancement_id)
+        else {
             return Ok(false);
         };
 
         run_blocking(accessor, move || {
             let result = {
                 let mut guard = player.advancements.lock_ignore_poison();
-                let progress = guard.progress.get_mut_or_start_progress(advancement);
+                let progress = guard.progress.get_mut_or_start_progress(&advancement);
                 if progress.is_done() {
                     return false;
                 }
                 let remaining: Vec<Arc<str>> = progress.get_remaining_criteria().collect();
                 let mut result = AdvancementAward::default();
                 for criterion in remaining {
-                    result = result.combine(guard.award(advancement, &criterion));
+                    result = result.combine(guard.award_definition(&advancement, &criterion));
                 }
                 result
             };
 
-            PlayerAdvancement::finish_award(&player, advancement, result);
+            PlayerAdvancement::finish_definition_award(&player, &advancement, result);
             if result.awarded() {
                 let mut guard = player.advancements.lock_ignore_poison();
                 guard.flush_dirty(&player, true);

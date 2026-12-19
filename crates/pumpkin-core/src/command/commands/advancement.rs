@@ -13,8 +13,10 @@ use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
-use pumpkin_data::advancement_data::AdvancementNode;
-use pumpkin_data::{ADVANCEMENT_TREE, Advancement, translation};
+use pumpkin_data::advancement_definition::{
+    AdvancementDefinition as Advancement, AdvancementDefinitions,
+};
+use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -96,7 +98,7 @@ impl Action {
     fn perform_single_inner(
         self,
         guard: &mut PlayerAdvancement,
-        advancement: &'static Advancement,
+        advancement: &Arc<Advancement>,
     ) -> (bool, AdvancementAward) {
         let progress = guard.progress.get_mut_or_start_progress(advancement);
         match self {
@@ -107,7 +109,7 @@ impl Action {
                 let criteria: Vec<Arc<str>> = progress.get_remaining_criteria().collect();
                 let mut result = AdvancementAward::default();
                 for criterion in criteria {
-                    result = result.combine(guard.award(advancement, &criterion));
+                    result = result.combine(guard.award_definition(advancement, &criterion));
                 }
                 (true, result)
             }
@@ -117,14 +119,14 @@ impl Action {
                 }
                 let criteria: Vec<Arc<str>> = progress.get_completed_criteria().collect();
                 for criterion in criteria {
-                    guard.revoke(advancement, &criterion);
+                    guard.revoke_definition(advancement, &criterion);
                 }
                 (true, AdvancementAward::default())
             }
         }
     }
 
-    fn perform_single(self, player: &Arc<Player>, advancement: &'static Advancement) -> bool {
+    fn perform_single(self, player: &Arc<Player>, advancement: &Arc<Advancement>) -> bool {
         let (performed, result) = {
             let mut guard = player
                 .advancements
@@ -134,7 +136,7 @@ impl Action {
         };
 
         if matches!(self, Self::Grant) {
-            PlayerAdvancement::finish_award(player, advancement, result);
+            PlayerAdvancement::finish_definition_award(player, advancement, result);
         }
         performed
     }
@@ -158,7 +160,7 @@ impl Action {
     fn perform(
         self,
         player: &Arc<Player>,
-        advancements: &[&'static Advancement],
+        advancements: &[Arc<Advancement>],
         show_advancement: bool,
     ) -> i32 {
         if !show_advancement {
@@ -185,7 +187,7 @@ impl Action {
     fn perform_criterion(
         self,
         player: &Arc<Player>,
-        advancement: &'static Advancement,
+        advancement: &Arc<Advancement>,
         criterion: &str,
     ) -> bool {
         let (performed, result) = {
@@ -195,18 +197,18 @@ impl Action {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match self {
                 Self::Grant => {
-                    let result = guard.award(advancement, criterion);
+                    let result = guard.award_definition(advancement, criterion);
                     (result.awarded(), result)
                 }
                 Self::Revoke => (
-                    guard.revoke(advancement, criterion),
+                    guard.revoke_definition(advancement, criterion),
                     AdvancementAward::default(),
                 ),
             }
         };
 
         if matches!(self, Self::Grant) {
-            PlayerAdvancement::finish_award(player, advancement, result);
+            PlayerAdvancement::finish_definition_award(player, advancement, result);
         }
         performed
     }
@@ -265,36 +267,38 @@ impl Mode {
 ///
 /// A vector of references to advancements matching the specified mode. If the target advancement
 /// is not found in the tree, a vector containing only the target is returned.
-fn get_advancements(target: &Advancement, mode: Mode) -> Vec<&Advancement> {
-    let tree = &ADVANCEMENT_TREE;
-    let target_node = tree.get_node_from_id(&target.id);
-    target_node.map_or_else(
-        || vec![target],
-        |target_node| {
-            let mut advancements = Vec::new();
-            if mode.parents() {
-                let mut parent = target_node.parent;
-                while let Some(parent_id) = parent {
-                    let current_node = &tree.nodes_vector[parent_id];
-                    advancements.push(current_node.value);
-                    parent = current_node.parent;
+fn get_advancements(
+    tree: &AdvancementDefinitions,
+    target: Arc<Advancement>,
+    mode: Mode,
+) -> Vec<Arc<Advancement>> {
+    let mut result = Vec::new();
+    if let Some(node) = tree.nodes.get(&target.id) {
+        if mode.parents() {
+            let mut parent = node.parent.as_ref();
+            while let Some(id) = parent {
+                if let Some(definition) = tree.definitions.get(id) {
+                    result.push(definition.clone());
+                }
+                parent = tree.nodes.get(id).and_then(|node| node.parent.as_ref());
+            }
+        }
+        result.push(target.clone());
+        if mode.children() {
+            let mut pending: Vec<_> = node.children.iter().rev().collect();
+            while let Some(id) = pending.pop() {
+                if let Some(definition) = tree.definitions.get(id) {
+                    result.push(definition.clone());
+                }
+                if let Some(node) = tree.nodes.get(id) {
+                    pending.extend(node.children.iter().rev());
                 }
             }
-            advancements.push(target);
-            if mode.children() {
-                add_children(target_node, &mut advancements);
-            }
-            advancements
-        },
-    )
-}
-
-fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
-    for child in &parent.children {
-        let node = &ADVANCEMENT_TREE.nodes_vector[*child];
-        output.push(node.value);
-        add_children(node, output);
+        }
+    } else {
+        result.push(target);
     }
+    result
 }
 
 #[inline]
@@ -302,7 +306,7 @@ fn perform_and_show(
     context: &CommandSource,
     players: &[Arc<Player>],
     action: Action,
-    advancements: &[&'static Advancement],
+    advancements: &[Arc<Advancement>],
 ) -> Result<i32, CommandSyntaxError> {
     perform(context, players, action, advancements, true)
 }
@@ -335,7 +339,7 @@ fn perform(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancements: &[&'static Advancement],
+    advancements: &[Arc<Advancement>],
     show_advancement: bool,
 ) -> Result<i32, CommandSyntaxError> {
     let mut advancement_count = 0;
@@ -348,7 +352,7 @@ fn perform(
         advancement_count += changed;
     }
     if advancement_count == 0 {
-        return if let [first_advancement] = advancements[..] {
+        return if let [first_advancement] = advancements {
             if let [first_player] = targets {
                 Err(match action {
                     Action::Grant => &ERROR_GRANT_ONE_TO_ONE,
@@ -388,7 +392,7 @@ fn perform(
             ]))
         };
     }
-    let translate = if let [first_advancement] = advancements[..] {
+    let translate = if let [first_advancement] = advancements {
         if let [first_player] = targets {
             TextComponent::translate(
                 format!("{}.one.to.one.success", action.get_key()),
@@ -448,10 +452,10 @@ pub fn perform_criterion(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancement: &'static Advancement,
+    advancement: &Arc<Advancement>,
     criterion: &str,
 ) -> Result<i32, CommandSyntaxError> {
-    if !advancement.criteria.contains(&criterion) {
+    if !advancement.criteria.contains_key(criterion) {
         return Err(
             ERROR_CRITERION_NOT_FOUND.create_without_context_args_slice(&[
                 advancement.name(),
@@ -525,7 +529,7 @@ impl CommandExecutor for OnlyAdvancementCriterionExecutor {
             &context.source,
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
-            ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?,
+            &ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?,
             StringArgumentType::get(context, ARG_CRITERION)?,
         )
     }
@@ -546,6 +550,7 @@ impl CommandExecutor for AdvancementExecutor {
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
             &get_advancements(
+                &context.server().advancement_manager.definitions.load(),
                 ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?,
                 mode,
             ),
@@ -564,10 +569,14 @@ impl SuggestionProvider for CriterionSuggestionProvider {
     ) -> SuggestionProviderResult {
         let suggestion = ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)
             .ok()
-            .map(|adv| adv.criteria)
+            .map(|adv| {
+                adv.criteria
+                    .keys()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
             .into_iter()
-            .flatten()
-            .map(ToString::to_string);
+            .flatten();
         builder.filter_and_suggest_iter(suggestion).build()
     }
 }
@@ -586,7 +595,15 @@ impl CommandExecutor for EveryAdvancementExecutor {
             &context.source,
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
-            &Advancement::get_advancements_list(),
+            &context
+                .server()
+                .advancement_manager
+                .definitions
+                .load()
+                .definitions
+                .values()
+                .cloned()
+                .collect::<Vec<_>>(),
             show_advancement,
         )
     }

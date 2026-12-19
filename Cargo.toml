@@ -159,6 +159,7 @@ strip = false
 debug = false
 
 [workspace.dependencies]
+regex = "1.13"
 tokio = { version = "1.54", default-features = false }
 syn = { version = "3.0", default-features = false, features = [
     "full",

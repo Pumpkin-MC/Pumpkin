@@ -4028,10 +4028,10 @@ impl Player {
             self.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::Location,
             );
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
-            );
         }
+        self.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
+        );
         if let Ok(mut adv) = self.advancements.try_lock() {
             adv.flush_dirty(self, true);
         }
@@ -8609,13 +8609,13 @@ impl Player {
 
     pub fn has_advancement(
         &self,
-        advancement: &'static pumpkin_data::advancement::Advancement,
+        advancement: &impl pumpkin_data::advancement_definition::AdvancementReference,
     ) -> bool {
         self.advancements.try_lock().is_ok_and(|advancements| {
             advancements
                 .progress
                 .map
-                .get(advancement)
+                .get(advancement.identifier())
                 .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
         })
     }
