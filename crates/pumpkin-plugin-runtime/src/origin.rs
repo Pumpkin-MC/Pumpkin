@@ -19,11 +19,18 @@ pub struct InvocationContext {
     pub region: Option<RegionContext>,
 }
 
+tokio::task_local! {
+    pub(crate) static INVOCATION_ID: u64;
+}
+
 #[derive(Clone)]
 pub enum TaskOrigin {
     /// Runs without a region context, so it cannot inherit a previous call's region access.
     Unscoped,
-    Invocation(InvocationContext),
+    Invocation {
+        id: u64,
+        region: Option<RegionContext>,
+    },
 }
 
 #[derive(Default)]
@@ -68,21 +75,22 @@ impl InvocationOrigins {
 
 impl TaskGroupHook for InvocationOrigins {
     fn handle_start(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        let region = RegionContext::current();
-        // A subtask can outlive even a call with no region. Track its origin
-        // from the first group so it cannot inherit the next caller's access.
+        // Nested calls share a chain. Only the invocation that started this
+        // group can supply its region and packet writer when the guest resumes.
         self.0.enabled.store(true, Ordering::Release);
-        let context =
-            ReentryContext::current().map(|reentry| InvocationContext { reentry, region });
+        let origin = INVOCATION_ID
+            .try_with(|&id| TaskOrigin::Invocation {
+                id,
+                // One invocation can start concurrent calls in different regions.
+                region: RegionContext::current(),
+            })
+            .unwrap_or(TaskOrigin::Unscoped);
         self.0
             .contexts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .groups
-            .insert(
-                id,
-                context.map_or(TaskOrigin::Unscoped, TaskOrigin::Invocation),
-            );
+            .insert(id, origin);
         Ok(())
     }
 

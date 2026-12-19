@@ -24,7 +24,7 @@ use crate::{
     RuntimeSpawner,
     chain::{ReentryContext, RootAdmissionGuard, scope, sync_scope},
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
-    origin::{InvocationContext, InvocationOrigins, TaskOrigin},
+    origin::{INVOCATION_ID, InvocationContext, InvocationOrigins, TaskOrigin},
     policy::{ReentryPolicy, StorePolicy},
 };
 
@@ -325,8 +325,12 @@ where
         let output = RegionContext::scope_optional(
             region,
             scope(context, async move {
-                let _active_context = reentry.enter_active_context(context, active_region);
-                call(make_scope(failure_for_scope)).await
+                let invocation = reentry.enter_active_context(context, active_region);
+                INVOCATION_ID
+                    .scope(invocation.id, async move {
+                        call(make_scope(failure_for_scope)).await
+                    })
+                    .await
             }),
         )
         .await;
@@ -542,22 +546,22 @@ impl ReentryState {
     }
 
     fn current_call_context(&self) -> Option<InvocationContext> {
-        if let Some(region) = RegionContext::current()
-            && let Some(reentry) =
-                ReentryContext::current().filter(|context| self.has_active_context(*context))
-        {
-            return Some(InvocationContext {
-                reentry,
-                region: Some(region),
-            });
-        }
         self.context_for_origin(self.origins.current())
     }
 
     fn context_for_origin(&self, grouped: Option<TaskOrigin>) -> Option<InvocationContext> {
-        if let Some(TaskOrigin::Invocation(context)) = grouped {
-            // Guest subtasks can outlive the invocation that created their group.
-            return self.has_active_context(context.reentry).then_some(context);
+        if let Some(TaskOrigin::Invocation { id, region }) = grouped {
+            // A guest subtask can outlive its call while the parent is still running.
+            return self
+                .active_contexts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(active, _)| *active == id)
+                .map(|(_, context)| InvocationContext {
+                    reentry: context.reentry,
+                    region,
+                });
         }
         if let Some(reentry) =
             ReentryContext::current().filter(|context| self.has_active_context(*context))
@@ -1446,7 +1450,7 @@ mod tests {
 
     #[test]
     fn expired_guest_group_cannot_inherit_a_new_root_call() {
-        use super::{InvocationContext, ReentryContext, ReentryState, TaskOrigin};
+        use super::{ReentryContext, ReentryState, TaskOrigin};
         let state = std::sync::Arc::new(ReentryState::new());
         let reentry = ReentryContext {
             admission_id: 1,
@@ -1454,14 +1458,12 @@ mod tests {
             depth: 0,
             packet_writer: None,
         };
-        let group = || {
-            Some(TaskOrigin::Invocation(InvocationContext {
-                reentry,
-                region: None,
-            }))
-        };
         let root = state.enter_active_context(reentry, None);
-        assert!(state.context_for_origin(group()).is_some());
+        let group = Some(TaskOrigin::Invocation {
+            id: root.id,
+            region: None,
+        });
+        assert!(state.context_for_origin(group.clone()).is_some());
         drop(root);
         let _other = state.enter_active_context(
             ReentryContext {
@@ -1470,7 +1472,49 @@ mod tests {
             },
             None,
         );
-        assert!(state.context_for_origin(group()).is_none());
+        assert!(state.context_for_origin(group).is_none());
+    }
+
+    #[test]
+    fn expired_subtask_cannot_borrow_its_parent_or_a_sibling_invocation() {
+        use super::{ReentryContext, ReentryState, TaskOrigin};
+        let state = std::sync::Arc::new(ReentryState::new());
+        let reentry = ReentryContext {
+            admission_id: 1,
+            chain_id: 1,
+            depth: 0,
+            packet_writer: None,
+        };
+        let parent = state.enter_active_context(reentry, None);
+        let child = ReentryContext {
+            packet_writer: Some(42),
+            ..reentry.child().expect("first nested call")
+        };
+        let nested = state.enter_active_context(child, None);
+        let group = Some(TaskOrigin::Invocation {
+            id: nested.id,
+            region: None,
+        });
+        assert_eq!(
+            state
+                .context_for_origin(group.clone())
+                .expect("nested invocation")
+                .reentry,
+            child
+        );
+        drop(nested);
+        let _sibling = state.enter_active_context(child, None);
+        assert!(state.context_for_origin(group).is_none());
+        assert_eq!(
+            state
+                .context_for_origin(Some(TaskOrigin::Invocation {
+                    id: parent.id,
+                    region: None
+                }))
+                .expect("parent invocation")
+                .reentry,
+            reentry,
+        );
     }
 
     #[test]
