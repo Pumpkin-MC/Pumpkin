@@ -596,6 +596,8 @@ impl ProtoChunk {
             .collect();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
+        // Without these, worldgen liquids never get their first fluid tick.
+        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -1581,18 +1583,28 @@ impl ProtoChunk {
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
+                    let (block_state, schedule_fluid_update) = noise_sampler
+                        .sample_block_state_with_fluid_update(
                             ore_random_deriver,
                             &Vector3::new(block_x, block_y, block_z),
                             densities.density[index],
                             densities.vein_sample(index).as_ref(),
                             surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                        );
+                    let block_state = block_state.unwrap_or(generator.default_block);
                     // Noise is the first stage to place blocks, so air is already there.
                     if block_state.id != BlockStateId::AIR {
                         self.set_block_state(block_x, block_y, block_z, block_state);
+                        // Vanilla post-processes aquifer fluids that may flow.
+                        if schedule_fluid_update && block_state.is_liquid() {
+                            super::carver::schedule_fluid_tick_for_state(
+                                self,
+                                block_x,
+                                block_y,
+                                block_z,
+                                block_state,
+                            );
+                        }
                     }
                 }
             }
@@ -1948,7 +1960,56 @@ impl ProtoChunk {
             }
         }
 
+        Self::schedule_open_liquid_ticks(
+            cache,
+            center_x,
+            center_z,
+            i32::from(generation_min_y),
+            i32::from(generation_height),
+        );
+
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
+    }
+
+    /// Schedules a first fluid tick for center-chunk liquids that touch air beside or below.
+    fn schedule_open_liquid_ticks<T: GenerationCache>(
+        cache: &mut T,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        height: i32,
+    ) {
+        const OPEN_SIDES: [(i32, i32, i32); 5] =
+            [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)];
+
+        let start_x = chunk_pos::start_block_x(chunk_x);
+        let start_z = chunk_pos::start_block_z(chunk_z);
+        for x in start_x..start_x + 16 {
+            for z in start_z..start_z + 16 {
+                for y in min_y..min_y + height {
+                    let id = GenerationCache::get_block_state(cache, &Vector3::new(x, y, z));
+                    if !BlockState::from_id(id).is_liquid() {
+                        continue;
+                    }
+                    let open = OPEN_SIDES.iter().any(|(dx, dy, dz)| {
+                        let neighbour = GenerationCache::get_block_state(
+                            cache,
+                            &Vector3::new(x + dx, y + dy, z + dz),
+                        );
+                        BlockState::from_id(neighbour).is_air()
+                    });
+                    if !open {
+                        continue;
+                    }
+                    let (fluid, _) = Fluid::fluid_state_of(id);
+                    if fluid.id != Fluid::EMPTY.id {
+                        cache
+                            .get_center_chunk_mut()
+                            .schedule_fluid_tick(x, y, z, fluid);
+                    }
+                }
+            }
+        }
     }
 
     fn generate_structure_step<T: GenerationCache>(
