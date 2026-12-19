@@ -1,6 +1,9 @@
 //! Coordinates access to chunks, entities and players that tick together.
 //!
 //! The world groups nearby chunks into regions and assigns each a [`RegionOwner`].
+//! Most gameplay needs just one owner. An interaction that crosses a boundary,
+//! such as moving a player between regions, can reserve both regions for the
+//! duration of the operation. Other regions remain free to tick.
 //!
 //! # Operations and callbacks
 //!
@@ -52,6 +55,7 @@ use crate::{
 };
 
 mod dependency;
+mod transfer;
 use dependency::RegionDependency;
 
 const MAXIMUM_REGION_DEPTH: u8 = 64;
@@ -405,6 +409,20 @@ impl RegionContext {
         Ok(guard)
     }
 
+    fn group(operations: &[RegionOperation]) -> Result<Self, SchedulerError> {
+        let (first, rest) = operations
+            .split_first()
+            .ok_or(SchedulerError::EmptyRegionGroup)?;
+        let mut context = first.context.clone();
+        if !rest.is_empty() {
+            Arc::make_mut(&mut context.inner).owners = rest
+                .iter()
+                .map(|operation| operation.context.clone())
+                .collect();
+        }
+        Ok(context)
+    }
+
     /// Makes a region already reserved by this operation current for `work`.
     ///
     /// For example, a transfer can select the destination while adding the
@@ -679,7 +697,9 @@ impl Drop for BytePermit {
 /// Reserves a region for one operation and its callbacks at a time.
 ///
 /// The world looks up the owner for the chunk or entity an operation will
-/// access. Clones share the same state and reservation.
+/// access. Clones share the same state and reservation. If an operation
+/// needs several regions, pass their owners to [`run_group`](Self::run_group)
+/// before making any changes.
 ///
 /// # Choosing an operation
 ///
@@ -1085,6 +1105,126 @@ impl<S: Send + 'static> RegionOwner<S> {
                 result
             })
             .await?
+    }
+
+    /// Reserves all the regions an asynchronous operation can access.
+    ///
+    /// Supply each owner once. The scheduler acquires them in a consistent
+    /// order and checks nested requests for cycles. Use
+    /// [`RegionContext::with_region`] to select an owner within the group.
+    /// The callback starts only after the entire group is available.
+    pub async fn run_group<T, F, Fut>(mut owners: Vec<Self>, work: F) -> Result<T, SchedulerError>
+    where
+        F: FnOnce(RegionContext) -> Fut,
+        Fut: Future<Output = Result<T, SchedulerError>>,
+    {
+        if owners.len() == 1 {
+            return owners[0].run(owners[0].route, work).await;
+        }
+        let operations = Self::acquire_owners(&mut owners).await?;
+        let context = RegionContext::group(&operations)?;
+        let _invocation = context.retain()?;
+        context
+            .clone()
+            .scope(async move { work(context).await })
+            .await
+    }
+
+    async fn acquire_owners(owners: &mut [Self]) -> Result<Vec<RegionOperation>, SchedulerError> {
+        if owners.is_empty() {
+            return Err(SchedulerError::EmptyRegionGroup);
+        }
+        owners.sort_unstable_by_key(|owner| Arc::as_ptr(&owner.identity));
+        if owners
+            .windows(2)
+            .any(|pair| Arc::ptr_eq(&pair[0].identity, &pair[1].identity))
+        {
+            return Err(SchedulerError::DuplicateRegionOwner);
+        }
+        // Most groups can start immediately. Only subscribe to every owner's
+        // shutdown signal if we have to wait for one of them.
+        let acquire = Self::acquire_group(owners).fuse();
+        futures::pin_mut!(acquire);
+        if let Poll::Ready(result) = futures::poll!(acquire.as_mut()) {
+            return result;
+        }
+        let stopped =
+            futures::future::select_all(owners.iter().map(|owner| owner.stopped.clone())).fuse();
+        futures::pin_mut!(stopped);
+        futures::select_biased! {
+            _ = stopped => Err(SchedulerError::Stopped),
+            result = acquire => result,
+        }
+    }
+
+    /// Reserves a group of regions before sending a job to a CPU worker.
+    ///
+    /// As with [`run_on`](Self::run_on), cancelling the caller after submission
+    /// leaves the reservations with the job until the worker finishes.
+    pub async fn run_group_on<T, F>(
+        mut owners: Vec<Self>,
+        executor: &CpuExecutor,
+        work: F,
+    ) -> Result<T, SchedulerError>
+    where
+        T: Send + 'static,
+        F: FnOnce(RegionContext) -> Result<T, SchedulerError> + Send + 'static,
+    {
+        if owners.len() == 1 {
+            return owners[0].run_on(owners[0].route, executor, work).await;
+        }
+        let operations = Self::acquire_owners(&mut owners).await?;
+        let context = RegionContext::group(&operations)?;
+        let invocation = context.retain()?;
+        executor
+            .run(move || {
+                let _invocation = invocation;
+                let result = context.execute(|| work(context.clone()));
+                drop(operations);
+                result
+            })
+            .await?
+    }
+
+    async fn acquire_group(owners: &[Self]) -> Result<Vec<RegionOperation>, SchedulerError> {
+        let origin = RegionContext::current();
+        let mut operations: Vec<RegionOperation> = Vec::with_capacity(owners.len());
+        for owner in owners {
+            let operation = if origin
+                .as_ref()
+                .and_then(|context| context.for_owner(&owner.identity))
+                .is_some()
+            {
+                owner.acquire_operation(owner.route).await?
+            } else {
+                // Callbacks in a group execute one at a time, even when they
+                // select different members of the group.
+                let execution = origin
+                    .as_ref()
+                    .or_else(|| operations.first().map(|op| &op.context))
+                    .map(|context| &context.inner.execution);
+                // Only a blocked request can create a wait cycle. If the first poll
+                // would block, record the dependency before awaiting the same request.
+                let mut acquire = std::pin::pin!(owner.begin_operation(execution));
+                let mut operation = match futures::poll!(acquire.as_mut()) {
+                    Poll::Ready(result) => result?,
+                    Poll::Pending if origin.is_none() && operations.is_empty() => acquire.await?,
+                    Poll::Pending => {
+                        let held = origin.iter().chain(operations.iter().map(|op| &op.context));
+                        let _waiting = RegionDependency::for_contexts(held, owner)?;
+                        acquire.await?
+                    }
+                };
+                operation.context.set_parent(origin.clone())?;
+                operation.dependency = origin
+                    .as_ref()
+                    .map(|origin| RegionDependency::new(origin, owner))
+                    .transpose()?;
+                operation
+            };
+            operations.push(operation);
+        }
+        Ok(operations)
     }
 
     async fn acquire_operation(
