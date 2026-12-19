@@ -5953,6 +5953,10 @@ impl Player {
                 {
                     return false;
                 }
+                // Waking can move the player and send a position correction.
+                if portal.as_ref().is_some_and(|ride| entity.riding_revision() != ride.revision) {
+                    return false;
+                }
                 // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
@@ -9562,13 +9566,16 @@ impl EntityBase for Player {
         if Arc::ptr_eq(&world, &self.world()) {
             // A listener can board even a previously unmounted player during teleport or wake-up.
             let entity = self.get_entity();
-            let revision = entity.riding_revision();
+            let current = entity.portal_ride_guard(cause);
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            if !current() {
+                return None;
+            }
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
             }
-            if entity.riding_revision() != revision {
+            if !current() {
                 return None;
             }
             self.send_teleport(position, yaw, pitch);

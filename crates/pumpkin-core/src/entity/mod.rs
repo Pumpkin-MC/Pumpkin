@@ -4471,24 +4471,34 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) {
+        let carrier_current = entity.portal_ride_guard(cause);
         let passengers = entity.passengers_with_revisions();
         for (passenger, revision) in passengers {
             let passenger_entity = passenger.get_entity();
+            if !carrier_current() {
+                return;
+            }
             if passenger_entity.riding_revision() != revision {
                 continue;
             }
             let passenger_old_position = passenger_entity.pos.load();
-            let Some(passenger_position) = passenger.teleport_with_cause(
+            let moved = passenger.teleport_with_cause(
                 position + (passenger_old_position - old_position),
                 yaw_delta.map(|delta| passenger_entity.yaw.load() + delta),
                 pitch_delta.map(|delta| passenger_entity.pitch.load() + delta),
                 world.clone(),
                 cause,
-            ) else {
+            );
+            // Changing an ancestor supersedes the whole branch. It does not
+            // cancel the child's ride or detach it from its current carrier.
+            if !carrier_current() {
+                return;
+            }
+            let Some(passenger_position) = moved else {
                 // Both the teleport and the exit listeners can replace this attachment.
                 let id = passenger_entity.entity_id;
-                entity.remove_passenger_internal(id, false, Some(revision));
-                if passenger_entity.riding_revision() == revision {
+                entity.remove_passenger_internal(id, false, Some(revision), &carrier_current);
+                if carrier_current() && passenger_entity.riding_revision() == revision {
                     entity.detach_passenger_if_current(id, Some(revision));
                 }
                 continue;
@@ -5647,9 +5657,44 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let position = self.fire_teleport_event(position)?;
+        let position = self.teleport_event_destination(position, cause)?;
         self.teleport_and_return(position, yaw, pitch, world, cause)?;
         Some(position)
+    }
+
+    // A portal computes passenger offsets from the entire original ride.
+    // Independent moves such as /tp remain valid when a listener dismounts the target.
+    fn portal_ride_guard(&self, cause: TeleportCause) -> impl Fn() -> bool + '_ {
+        let portal = matches!(
+            cause,
+            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
+        );
+        let revision = self.riding_revision();
+        let ancestors = portal.then(|| {
+            self.vehicle_chain()
+                .map(|carrier| {
+                    let revision = carrier.get_entity().riding_revision();
+                    (carrier, revision)
+                })
+                .collect::<Vec<_>>()
+        });
+        move || {
+            ancestors.as_ref().is_none_or(|chain| {
+                self.riding_revision() == revision
+                    && chain.iter().all(|(carrier, expected)| {
+                        carrier.get_entity().riding_revision() == *expected
+                    })
+            })
+        }
+    }
+
+    fn teleport_event_destination(
+        &self,
+        position: Vector3<f64>,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let current = self.portal_ride_guard(cause);
+        self.fire_teleport_event(position).filter(|_| current())
     }
 
     /// Fires `EntityTeleportEvent` for a move to `position`. Returns the position the
@@ -5658,14 +5703,11 @@ impl Entity {
         if let Some(server) = self.world.load().server.upgrade()
             && server.plugin_manager.has_handlers::<EntityTeleportEvent>()
         {
-            // A cross-world passenger is already detached when its event runs.
-            // A listener can put it on a new vehicle in the source world.
-            let revision = self.riding_revision();
             let event = server.plugin_manager.fire_blocking(
                 &server,
                 EntityTeleportEvent::new(self.entity_id, self.pos.load(), position),
             );
-            if event.cancelled || self.riding_revision() != revision {
+            if event.cancelled {
                 return None;
             }
             if !event.to_position.is_finite() {
@@ -6990,7 +7032,7 @@ impl Entity {
         !self.has_vehicle()
     }
 
-    fn riding_revision(&self) -> u64 {
+    pub(crate) fn riding_revision(&self) -> u64 {
         self.riding_revision.load(Ordering::Acquire)
     }
 
@@ -7796,7 +7838,7 @@ impl Entity {
         revision
     }
 
-    fn bedrock_passenger_link(
+    pub(crate) fn bedrock_passenger_link(
         &self,
         passenger_id: i32,
         link_type: u8,
@@ -7854,7 +7896,12 @@ impl Entity {
         World::broadcast_java_players(&packet, watchers.clone());
         for player in direct.into_iter().chain(watchers.map(Arc::as_ref)) {
             if let Some(client) = player.client.bedrock() {
-                crate::world::entity_tracker::TrackedEntity::send_live_link(client, self, link);
+                crate::world::entity_tracker::TrackedEntity::send_live_link(
+                    client,
+                    player.entity_id(),
+                    self,
+                    link,
+                );
             }
         }
     }
@@ -7887,18 +7934,18 @@ impl Entity {
             if !still_current() {
                 return false;
             }
-            self.remove_passenger_internal(id, true, Some(revision));
+            self.remove_passenger_internal(id, true, Some(revision), &|| true);
         }
         still_current()
     }
 
     pub fn remove_passenger(&self, passenger_id: i32) -> bool {
-        self.remove_passenger_internal(passenger_id, true, None)
+        self.remove_passenger_internal(passenger_id, true, None, &|| true)
     }
 
     /// Removes a passenger without repositioning it, because it is about to be teleported.
     pub fn remove_passenger_before_teleport(&self, passenger_id: i32) -> bool {
-        self.remove_passenger_internal(passenger_id, false, None)
+        self.remove_passenger_internal(passenger_id, false, None, &|| true)
     }
 
     fn allow_dismount(&self, rider: &Self) -> bool {
@@ -7949,6 +7996,7 @@ impl Entity {
         passenger_id: i32,
         reposition: bool,
         expected_revision: Option<u64>,
+        carrier_current: &dyn Fn() -> bool,
     ) -> bool {
         let previous_attachment = self
             .passengers
@@ -7985,6 +8033,10 @@ impl Entity {
                 .riding_link_commits
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A dismount or exit callback can move the carrier without changing the rider.
+            if !carrier_current() {
+                return false;
+            }
             let mut passengers = self
                 .passengers
                 .lock()
