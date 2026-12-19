@@ -238,7 +238,7 @@ impl Player {
             return ClientMoveOutcome::Applied;
         }
 
-        if self.sleeping_since.load().is_some()
+        if self.is_sleeping()
             && let Some(pos) = target
             && (pos - last_pos).length_squared() > 1.0
         {
