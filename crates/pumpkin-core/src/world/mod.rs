@@ -6418,7 +6418,7 @@ impl World {
             },
             PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
             PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency.load(Ordering::Relaxed))),
+            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
             PlayerAction::UpdateDisplayName(tab_list_name.as_ref()),
             PlayerAction::UpdateListOrder(VarInt(player.tab_list_order.load(Ordering::Relaxed))),
             PlayerAction::UpdateHat(true),
@@ -6629,9 +6629,7 @@ impl World {
                 actions.extend([
                     PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
                     PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-                    PlayerAction::UpdateLatency(VarInt(
-                        player.tab_list_latency.load(Ordering::Relaxed),
-                    )),
+                    PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
                     PlayerAction::UpdateDisplayName(display_name.as_ref()),
                     PlayerAction::UpdateListOrder(VarInt(
                         player.tab_list_order.load(Ordering::Relaxed),

@@ -1912,4 +1912,37 @@ mod tests {
         server.shutdown().await;
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keep_alive_updates_ping_and_tab_latency_and_ignores_unrequested_zero()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::java::server::play::SKeepAlive;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "KeepAlivePing")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+
+        // Initial `keep_alive_id` is 0 with `wait_for_keep_alive == false`; an unrequested reply
+        // must not mutate ping.
+        client.handle_keep_alive(&player, &SKeepAlive { keep_alive_id: 0 });
+        assert_eq!(player.ping.load(Ordering::Relaxed), 0);
+        assert_eq!(player.tab_list_latency(), 0);
+
+        client.pending_keep_alives.lock().unwrap().push((
+            42,
+            Instant::now()
+                .checked_sub(Duration::from_millis(80))
+                .ok_or("clock underflow")?,
+        ));
+        client.handle_keep_alive(&player, &SKeepAlive { keep_alive_id: 42 });
+
+        let ping = player.ping.load(Ordering::Relaxed);
+        assert!(ping >= 20, "expected smoothed EMA >= 20ms, got {ping}");
+        assert_eq!(player.tab_list_latency(), i32::try_from(ping)?);
+
+        server.shutdown().await;
+        Ok(())
+    }
 }

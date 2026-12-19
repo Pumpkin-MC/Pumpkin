@@ -35,8 +35,11 @@ use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
+use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::java::client::play::{
+    CChangeDifficulty, CPlayerInfoUpdate, CTabList, PlayerAction, PlayerInfoFlags,
+};
 use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -104,6 +107,9 @@ impl Default for SimulatedPlayerOptions {
         }
     }
 }
+
+/// Vanilla `PlayerList.SEND_PLAYER_INFO_INTERVAL`: counter threshold (`> 600`, so every 601 ticks).
+const SEND_PLAYER_INFO_INTERVAL: i32 = 600;
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
@@ -187,6 +193,8 @@ pub struct Server {
     pub aggregated_tick_times_nanos: AtomicI64,
     /// Total number of ticks processed by the server
     pub tick_count: AtomicI32,
+    /// Ticks since the last periodic tab-list latency broadcast (`PlayerList.sendAllPlayerInfoIn`).
+    send_all_player_info_in: AtomicI32,
     /// Owns the server-wide tick profiling session used by `/debug`.
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
     /// The metrics recording session driven by `/perf`
@@ -423,6 +431,7 @@ impl Server {
             tick_times_nanos: std::sync::Mutex::new([0; 100]),
             aggregated_tick_times_nanos: AtomicI64::new(0),
             tick_count: AtomicI32::new(0),
+            send_all_player_info_in: AtomicI32::new(0),
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
@@ -1968,9 +1977,46 @@ impl Server {
                 self.sync_game_time();
                 self.tick_players_and_network();
             }
+            self.tick_player_list();
             self.flush_pending_block_updates();
             Self::resume_player_flushes(&suspended);
         });
+    }
+
+    fn tick_player_list(&self) {
+        let ticks = self.send_all_player_info_in.fetch_add(1, Ordering::Relaxed) + 1;
+        if ticks > SEND_PLAYER_INFO_INTERVAL {
+            self.send_all_player_info_in.store(0, Ordering::Relaxed);
+            self.broadcast_tab_list_latencies();
+        }
+    }
+
+    /// Vanilla `PlayerList.tick`: broadcasts `UPDATE_LATENCY` across the shared tab list.
+    fn broadcast_tab_list_latencies(&self) {
+        let players = self.player_list();
+        if !players.iter().any(|player| player.client.java().is_some()) {
+            return;
+        }
+        let actions: Vec<[PlayerAction<'_>; 1]> = players
+            .iter()
+            .map(|player| {
+                [PlayerAction::UpdateLatency(VarInt(
+                    player.tab_list_latency(),
+                ))]
+            })
+            .collect();
+        let entries: Vec<pumpkin_protocol::java::client::play::Player<'_>> = players
+            .iter()
+            .zip(actions.iter())
+            .map(
+                |(player, actions)| pumpkin_protocol::java::client::play::Player {
+                    uuid: player.gameprofile.id,
+                    actions,
+                },
+            )
+            .collect();
+        let packet = CPlayerInfoUpdate::new(PlayerInfoFlags::UPDATE_LATENCY.bits(), &entries);
+        World::broadcast_java_players(&packet, players.iter());
     }
 
     fn flush_pending_block_updates(&self) {
@@ -2620,5 +2666,97 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_tick_broadcasts_tab_list_latencies_after_interval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, read_java_packets_through_marker, server,
+        };
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket,
+            java::{
+                client::play::{CKeepAlive, CPlayerInfoUpdate, PlayerInfoFlags},
+                packet_decoder::TCPNetworkDecoder,
+                server::play::SKeepAlive,
+            },
+            ser::NetworkReadExt,
+        };
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        use tokio::io::BufReader;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (p1, peer1) = java_sound_recipient(&server, &world, "TabPingOne")?;
+        let (p2, _peer2) = java_sound_recipient(&server, &world, "TabPingTwo")?;
+
+        let client1 = p1.client.java().ok_or("expected Java client")?;
+        client1.pending_keep_alives.lock().unwrap().push((
+            7,
+            Instant::now()
+                .checked_sub(Duration::from_millis(120))
+                .ok_or("clock underflow")?,
+        ));
+        client1.handle_keep_alive(&p1, &SKeepAlive { keep_alive_id: 7 });
+        let expected_p1_latency = p1.tab_list_latency();
+        assert!(expected_p1_latency >= 30);
+
+        p2.set_tab_list_latency(456);
+        // Subsequent ping samples must not clobber an explicit plugin override.
+        p2.ping.store(99, Ordering::Relaxed);
+
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer1));
+        let send_marker = |marker: i64| -> Result<(), Box<dyn std::error::Error>> {
+            let bytes = client1.serialize_packet(&CKeepAlive::new(marker))?;
+            assert!(client1.try_enqueue_packet_data_unobserved(bytes));
+            Ok(())
+        };
+
+        // Drain initial packets before starting the 600-tick threshold check.
+        send_marker(1)?;
+        read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+
+        let info_update_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        for _ in 0..super::SEND_PLAYER_INFO_INTERVAL {
+            server.tick();
+        }
+        send_marker(2)?;
+        let before_threshold =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 2).await?;
+        assert!(
+            before_threshold.iter().all(|pkt| pkt.id != info_update_id),
+            "should not broadcast UPDATE_LATENCY before tick 601"
+        );
+
+        server.tick();
+        send_marker(3)?;
+        let at_threshold =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 3).await?;
+        let pkt = at_threshold
+            .iter()
+            .find(|pkt| pkt.id == info_update_id)
+            .ok_or("expected CPlayerInfoUpdate on tick 601")?;
+
+        let mut payload = pkt.payload.as_ref();
+        assert_eq!(payload.get_u8()?, PlayerInfoFlags::UPDATE_LATENCY.bits());
+        let count = payload.get_var_int()?.0;
+        assert_eq!(count, 2);
+
+        let mut decoded = HashMap::new();
+        for _ in 0..count {
+            let uuid = payload.get_uuid()?;
+            let latency = payload.get_var_int()?.0;
+            decoded.insert(uuid, latency);
+        }
+        assert!(payload.is_empty());
+        assert_eq!(decoded.get(&p1.gameprofile.id), Some(&expected_p1_latency));
+        assert_eq!(decoded.get(&p2.gameprofile.id), Some(&456));
+
+        server.shutdown().await;
+        Ok(())
     }
 }
