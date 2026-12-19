@@ -22,6 +22,7 @@ mod v5116_move_noise_biomes;
 mod v5122_blending_data;
 mod v5123_fluid_rename;
 mod v5125_default_component_sound_remainder;
+mod v5138_clear_level_chunk_heightmaps;
 
 pub struct DataFixEntry {
     pub version: i32,
@@ -106,5 +107,9 @@ pub const FIXES: &[DataFixEntry] = &[
     DataFixEntry {
         version: 5125,
         apply: v5125_default_component_sound_remainder::apply,
+    },
+    DataFixEntry {
+        version: 5138,
+        apply: v5138_clear_level_chunk_heightmaps::apply,
     },
 ];

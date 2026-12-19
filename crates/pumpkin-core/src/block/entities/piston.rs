@@ -492,6 +492,12 @@ impl BlockEntity for PistonBlockEntity {
         Some(nbt)
     }
 
+    /// The client animates moving blocks from the piston block event, and an update packet
+    /// would restart that animation.
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
