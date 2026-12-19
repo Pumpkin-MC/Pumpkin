@@ -389,16 +389,7 @@ impl PumpkinServer {
             }
         }
 
-        // Ticker
-        {
-            let ticker_server = server.clone();
-            std::thread::Builder::new()
-                .name("Server-Ticker".into())
-                .spawn(move || {
-                    Ticker::run(&ticker_server);
-                })
-                .map_err(ServerSetupError::TickerSpawn)?;
-        };
+        Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 

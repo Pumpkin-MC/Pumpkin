@@ -1890,6 +1890,9 @@ impl MobEntity {
 }
 
 pub trait Mob: EntityBase + Send + Sync {
+    /// Client-created hitboxes that only participate in spatial queries and interactions.
+    fn collect_sub_entities(&self, _parts: &mut Vec<Weak<dyn EntityBase>>) {}
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
@@ -2531,6 +2534,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_ai_step(&self) {}
 
+    /// Return true when the mob replaces the entire living entity AI step.
+    fn override_ai_step(&self) -> bool {
+        false
+    }
+
+    fn mob_can_hit(&self) -> bool {
+        true
+    }
+
+    fn mob_kill(&self, caller: &dyn EntityBase) {
+        caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
+    }
+
     fn ticks_navigation(&self) -> bool {
         true
     }
@@ -2854,6 +2870,22 @@ pub trait Mob: EntityBase + Send + Sync {
         crate::entity::push_entity(self, entity);
     }
 
+    // Only the blanket EntityBase implementation calls these hooks. Keep
+    // them off the Mob trait object used by native plugins.
+    fn mob_ignore_explosion(&self, _explosion: &crate::world::Explosion<'_>, _world: &World) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    fn mob_dampens_vibrations(&self) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2874,6 +2906,11 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Some bosses advance a separate timer during base tick, before the AI step.
+    fn uses_default_death_timer(&self) -> bool {
+        true
     }
 
     /// Returns true when the mob handles its own death animation and removal.
@@ -3874,8 +3911,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
     }
 
+    fn kill(&self, caller: &dyn EntityBase) {
+        self.mob_kill(caller);
+    }
+
     fn can_hit(&self) -> bool {
-        true
+        self.mob_can_hit()
     }
 
     fn deflection(&self, projectile: &dyn EntityBase) -> ProjectileDeflection {
@@ -3884,6 +3925,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn projectile_receives_side_effects_on_hit(&self, was_hurt: bool) -> bool {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
+    }
+
+    fn ignore_explosion(&self, explosion: &crate::world::Explosion<'_>, world: &World) -> bool {
+        self.mob_ignore_explosion(explosion, world)
+    }
+
+    fn dampens_vibrations(&self) -> bool {
+        self.mob_dampens_vibrations()
     }
 
     fn is_invulnerable_to(
