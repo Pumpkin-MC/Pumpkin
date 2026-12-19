@@ -47,6 +47,7 @@ use std::{
 use futures::StreamExt;
 use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
 use pumpkin_world::{
+    chunk_system::ChunkPos,
     level::TickData,
     region::{DeferredRegions, RegionTickTime},
 };
@@ -965,6 +966,35 @@ impl TickPlan {
         Some(jobs)
     }
 
+    fn add_block_entity_regions(
+        &self,
+        world: &World,
+        loaded: &[ChunkPos],
+        jobs: &mut FxHashMap<RegionRoute, RegionTickPlan>,
+    ) -> Option<()> {
+        // Worlds can retain many more block entities than fit inside the
+        // simulation distance. Start with the smaller set.
+        if loaded.len() < world.block_entities.len() {
+            for &pos in loaded {
+                if self.entities.active_chunks.includes(pos)
+                    && world.block_entities.contains_key(&pos)
+                {
+                    jobs.entry(self.regions.chunk_routes.region_at(pos)?)
+                        .or_default();
+                }
+            }
+        } else if !world.block_entities.is_empty() {
+            for entry in &world.block_entities {
+                let pos = *entry.key();
+                if self.entities.active_chunks.contains(pos) {
+                    jobs.entry(self.regions.chunk_routes.region_at(pos)?)
+                        .or_default();
+                }
+            }
+        }
+        Some(())
+    }
+
     /// Groups work that needs access to the same regions.
     ///
     /// Returns `None` if the world cannot determine a complete set of regions
@@ -998,7 +1028,7 @@ impl TickPlan {
         let regions = &self.regions;
         // Build the shared list before workers start. Each worker checks
         // for chunks that finished loading during the entity turns.
-        regions.block_entity_chunks(world, &self.entities);
+        let chunks = regions.block_entity_chunks(world, &self.entities);
         if players.is_empty()
             && links.is_empty()
             && deferred.is_empty()
@@ -1026,15 +1056,7 @@ impl TickPlan {
             }
             jobs.entry(route).or_default().tracking_group = Some(index);
         }
-        if !world.block_entities.is_empty() {
-            for entry in &world.block_entities {
-                let pos = *entry.key();
-                if self.entities.active_chunks.contains(pos) {
-                    jobs.entry(regions.chunk_routes.region_at(pos)?)
-                        .or_default();
-                }
-            }
-        }
+        self.add_block_entity_regions(world, &chunks.loaded, &mut jobs)?;
         let mut groups = EntityTickGroups::with_capacity(jobs.len());
         if links.is_empty() {
             for (route, work) in jobs {
