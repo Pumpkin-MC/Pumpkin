@@ -1107,6 +1107,8 @@ impl World {
             if self
                 .level
                 .spawn_task(async move {
+                    // TODO: a refused chunk is read and logged again every tick, see
+                    // `request_entity_chunk`.
                     let chunk = world.level.get_entity_chunk(pos).await;
                     let still_forced = world
                         .forced_chunks
@@ -2623,6 +2625,40 @@ impl World {
             .collect()
     }
 
+    /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
+    /// around them, where block events already start pistons.
+    // TODO: vanilla `shouldTickBlocksAt` ticks every block entity in the ring, also ones not
+    // restored from the chunk yet, and only once the chunk's entities are loaded.
+    fn ticking_block_entities(
+        &self,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+    ) -> Vec<Arc<dyn BlockEntity>> {
+        let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
+        if self.block_entities.len() < active_chunks.len() {
+            for chunk_block_entities in &self.block_entities {
+                if active_chunks.contains(chunk_block_entities.key()) {
+                    block_entities.extend(chunk_block_entities.values().cloned());
+                }
+            }
+        } else {
+            for chunk_pos in active_chunks {
+                if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
+                    block_entities.extend(chunk_block_entities.values().cloned());
+                }
+            }
+        }
+        let in_ring = |chunk| {
+            !active_chunks.contains(&chunk) && Level::in_block_ticking_range(chunk, active_chunks)
+        };
+        block_entities.extend(
+            self.moving_blocks
+                .in_chunks(in_ring)
+                .iter()
+                .filter_map(|pos| self.get_live_block_entity(pos)),
+        );
+        block_entities
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
@@ -2859,20 +2895,7 @@ impl World {
         }
         self.entity_tracker.update_all(self);
 
-        let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        if self.block_entities.len() < active_chunks.len() {
-            for chunk_block_entities in &self.block_entities {
-                if active_chunks.contains(chunk_block_entities.key()) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
-                }
-            }
-        } else {
-            for chunk_pos in active_chunks.iter() {
-                if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
-                }
-            }
-        }
+        let block_entities = self.ticking_block_entities(&active_chunks);
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
@@ -3333,7 +3356,8 @@ impl World {
                 break;
             };
             // TODO: vanilla unloads chunks only between ticks. Here the chunk worker can unload
-            // a chunk after its ticks were drained; the tick then reads air and is lost.
+            // a chunk after its ticks were drained; the tick then reads air and is lost. The
+            // same goes for the fluid ticks below.
             let block = self.get_block(&pos);
             if block.id != scheduled_block.id {
                 continue;
@@ -6016,7 +6040,11 @@ impl World {
         if self
             .level
             .spawn_task(async move {
-                let chunk = world.level.get_entity_chunk(pos).await;
+                // A refused chunk stays pending: like a failed read in vanilla, it isn't tried
+                // again and its scheduled ticks wait.
+                let Some(chunk) = world.level.load_entity_chunk(pos).await else {
+                    return;
+                };
                 if world.level.is_chunk_loaded(&pos) {
                     world.activate_entity_chunk(&chunk);
                 }
@@ -12133,22 +12161,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn block_events_run_in_the_block_ticking_ring() -> Result<(), Box<dyn std::error::Error>>
-    {
-        use pumpkin_world::chunk::ChunkData;
+    async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{FacingExt, block_properties::StickyPistonLikeProperties};
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        // Vanilla `runBlockEvents`: `shouldTickBlocksAt` reaches one chunk past entity ticking.
+        // Vanilla `shouldTickBlocksAt` reaches one chunk past entity ticking, for block events
+        // and block entities.
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        *world.active_chunks.write().map_err(|_| "active chunks")? =
+        let active: Arc<rustc_hash::FxHashSet<_>> =
             Arc::new(std::iter::once(Vector2::new(0, 0)).collect());
-        let (ring, beyond) = (BlockPos::new(17, 64, 1), BlockPos::new(33, 64, 1));
+        *world.active_chunks.write().map_err(|_| "active chunks")? = active.clone();
+        let state = Block::PISTON.default_state.id;
+        let facing = StickyPistonLikeProperties::from_state_id(state)
+            .facing
+            .to_block_direction();
+        let (ring, beyond) = (BlockPos::new(24, 64, 8), BlockPos::new(40, 64, 8));
         for pos in [ring, beyond] {
             let chunk = pos.chunk_position();
             world
                 .level
                 .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
-            world.add_synced_block_event(pos, &Block::NOTE_BLOCK, 0, 0);
+            world.set_block_state(&pos, state, BlockFlags::empty());
+            let power = pos.offset(facing.opposite().to_offset());
+            world.set_block_state(
+                &power,
+                Block::REDSTONE_BLOCK.default_state.id,
+                BlockFlags::empty(),
+            );
+            world.add_synced_block_event(pos, &Block::PISTON, 0, facing.to_index());
         }
         world.flush_synced_block_events();
         let waiting: Vec<_> = world
@@ -12159,6 +12200,14 @@ mod tests {
             .map(|event| event.pos)
             .collect();
         assert_eq!(waiting, [beyond]);
+
+        let head = ring.offset(facing.to_offset());
+        assert_eq!(world.get_block(&head), &Block::MOVING_PISTON);
+        for _ in 0..3 {
+            let ticking = world.ticking_block_entities(&active);
+            world.moving_blocks.tick(&world, ticking.iter().collect());
+        }
+        assert_eq!(world.get_block(&head), &Block::PISTON_HEAD);
         world.level.shutdown().await;
         Ok(())
     }

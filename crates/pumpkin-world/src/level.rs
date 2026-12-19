@@ -104,6 +104,9 @@ pub struct Level {
     scheduled_chunks: Mutex<FxHashSet<Vector2<i32>>>,
     /// Entity chunks loaded or unloaded since the last level tick started.
     entity_tick_updates: Mutex<FxHashSet<Vector2<i32>>>,
+    /// Chunks whose entities were live at the start of this level tick. Not stored in the
+    /// entity chunk, which a cleanup task can evict mid-tick.
+    entity_ready_chunks: Mutex<FxHashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
     chunk_watchers: Arc<DashMap<Vector2<i32>, usize, FxBuildHasher>>,
@@ -433,6 +436,7 @@ impl Level {
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: Mutex::default(),
             entity_tick_updates: Mutex::default(),
+            entity_ready_chunks: Mutex::default(),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::default(),
             tasks: TaskTracker::new(),
@@ -492,7 +496,6 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
-                    ticks_ready: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
                 })
             })
@@ -880,6 +883,7 @@ impl Level {
         merge: &mut ChunkTickMerge<&'static T>,
     ) {
         let now = self.tick_clock.load(Ordering::Relaxed);
+        let entity_ready = self.lock_entity_ready_chunks();
         for &pos in chunks {
             let Some(chunk) = self.loaded_chunks.get(&pos) else {
                 continue;
@@ -887,7 +891,7 @@ impl Level {
             let queue = queue(chunk.value(), now);
             if !Self::in_block_ticking_range(pos, active_chunks) {
                 queue.advance_clock(now);
-            } else if self.are_entities_live(pos) {
+            } else if entity_ready.contains(&pos) {
                 let start = out.len();
                 queue.step_tick(now, out);
                 merge.push_run(start, out.len());
@@ -909,10 +913,10 @@ impl Level {
     }
 
     /// Vanilla `areEntitiesLoaded`, as of the start of this level tick.
-    fn are_entities_live(&self, pos: Vector2<i32>) -> bool {
-        self.loaded_entity_chunks
-            .get(&pos)
-            .is_some_and(|chunk| chunk.ticks_ready.load(Ordering::Acquire))
+    fn lock_entity_ready_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
+        self.entity_ready_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The chunk's entities were loaded or unloaded. Scheduled ticks see it from the next
@@ -935,9 +939,14 @@ impl Level {
             &mut ticks.entity_tick_updates,
         );
         for pos in ticks.entity_tick_updates.drain() {
-            if let Some(chunk) = self.loaded_entity_chunks.get(&pos) {
-                let live = chunk.live.load(Ordering::Acquire);
-                chunk.ticks_ready.store(live, Ordering::Release);
+            let live = self
+                .read_entity_chunk_sync(&pos, |chunk| chunk.live.load(Ordering::Acquire))
+                .unwrap_or(false);
+            let mut ready = self.lock_entity_ready_chunks();
+            if live {
+                ready.insert(pos);
+            } else {
+                ready.remove(&pos);
             }
         }
     }
@@ -1211,26 +1220,32 @@ impl Level {
     }
 
     pub async fn get_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncEntityChunk {
+        self.load_entity_chunk(pos).await.unwrap_or_else(|| {
+            // Return an uncached empty chunk so callers cannot save over the stored chunk.
+            Arc::new(ChunkEntityData {
+                x: pos.x,
+                z: pos.y,
+                data: std::sync::Mutex::new(Vec::new()),
+                live: AtomicBool::new(false),
+                dirty: AtomicBool::new(false),
+            })
+        })
+    }
+
+    /// Loads or creates the entity chunk. `None` if the stored chunk was refused.
+    pub async fn load_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncEntityChunk> {
         if let Some(chunk) = self.loaded_entity_chunks.get(&pos) {
-            return chunk.clone();
+            return Some(chunk.clone());
         }
 
-        match self.load_single_entity_chunk(pos).await {
+        let chunk = match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
             Err(err) if err.is_unsupported_version() => {
                 error!(
                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                     pos.x, pos.y
                 );
-                // Return an uncached empty chunk so callers cannot save over the stored chunk.
-                Arc::new(ChunkEntityData {
-                    x: pos.x,
-                    z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    ticks_ready: AtomicBool::new(false),
-                    dirty: AtomicBool::new(false),
-                })
+                return None;
             }
             Err(err) => {
                 if !matches!(err, ChunkReadingError::ChunkNotExist) {
@@ -1254,13 +1269,13 @@ impl Level {
                             z: pos.y,
                             data: std::sync::Mutex::new(Vec::new()),
                             live: AtomicBool::new(false),
-                            ticks_ready: AtomicBool::new(false),
                             dirty: AtomicBool::new(false),
                         }),
                     )
                 })
             }
-        }
+        };
+        Some(chunk)
     }
 
     #[must_use]
@@ -1816,7 +1831,6 @@ mod tests {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
-                    ticks_ready: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
                 })
             })
@@ -2010,6 +2024,63 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert_eq!((ticks.block_ticks.len(), ticks.fluid_ticks.len()), (1, 1));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn refused_entity_chunk_is_not_cached() {
+        use crate::chunk::{
+            format::{anvil::WORLD_DATA_VERSION, pump::PumpFile},
+            io::RegionFile,
+        };
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[]);
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let entities = &level.level_folder.entities_folder;
+        std::fs::create_dir_all(entities).unwrap();
+        let mut region = PumpFile::open(&entities.join(PumpFile::file_name(pos)), pos).unwrap();
+        region.stage_chunk(0, PumpFile::encode_chunk(bytes, &()).unwrap());
+        region.flush(true).unwrap();
+        drop(region);
+
+        assert!(level.load_entity_chunk(pos).await.is_none());
+        assert!(
+            level
+                .get_entity_chunk(pos)
+                .await
+                .data
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(level.get_entity_chunk_sync(&pos).is_none());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn evicted_entity_chunk_stays_ready_until_the_tick_ends() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        let water = BlockPos::new(2, 64, 1);
+        let mut ticks = TickData::default();
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+        level.get_tick_data(&mut ticks, &active, 0);
+        // A cleanup task evicts the chunk between the block and the fluid phase.
+        set_entities_live(&level, pos, false);
+        level.loaded_entity_chunks.remove(&pos);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+
+        level.schedule_fluid_tick(&Fluid::WATER, water, 1, TickPriority::Normal);
+        tick_level(&level, &mut ticks, &active);
+        assert!(ticks.fluid_ticks.is_empty());
+        assert_eq!(ticks.chunks_waiting_for_entities, [pos]);
         level.shutdown().await;
     }
 

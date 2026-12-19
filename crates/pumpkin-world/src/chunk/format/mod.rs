@@ -2063,7 +2063,6 @@ impl ChunkEntityData {
             z: position.y,
             data: std::sync::Mutex::new(entities),
             live: AtomicBool::new(false),
-            ticks_ready: AtomicBool::new(false),
             dirty: AtomicBool::new(upgraded),
         })
     }

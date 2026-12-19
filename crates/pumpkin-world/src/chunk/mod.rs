@@ -197,9 +197,6 @@ pub struct ChunkEntityData {
     /// Whether the live entity list is authoritative. Activation consumes `data`, and
     /// unloading restores the saved records and clears this flag.
     pub live: AtomicBool,
-    /// Whether scheduled ticks see the entities as loaded. Only the level tick writes it, at
-    /// its start (`Level::queue_entity_tick_update`), so it holds for every phase of a tick.
-    pub ticks_ready: AtomicBool,
 
     pub dirty: AtomicBool,
 }

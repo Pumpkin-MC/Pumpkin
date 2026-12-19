@@ -800,7 +800,6 @@ mod tests {
             z: 0,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
-            ticks_ready: AtomicBool::new(false),
             dirty: AtomicBool::new(true),
         }
     }
@@ -998,7 +997,6 @@ mod tests {
             z: pos.y,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
-            ticks_ready: AtomicBool::new(false),
             dirty: AtomicBool::new(true),
         });
         manager
