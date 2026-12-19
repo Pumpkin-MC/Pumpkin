@@ -1248,7 +1248,7 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: super::RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
-            min_y: min_y,
+            min_y,
         };
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),

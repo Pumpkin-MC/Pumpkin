@@ -480,8 +480,8 @@ impl ChunkHeightmaps {
             ChunkHeightmapType::MotionBlocking,
             ChunkHeightmapType::MotionBlockingNoLeaves,
         ] {
-            for x in 0..16_i32 {
-                for z in 0..16_i32 {
+            for x in 0..16i32 {
+                for z in 0..16i32 {
                     if self.get(heightmap, x, z, min_y) != other.get(heightmap, x, z, min_y) {
                         return false;
                     }
@@ -491,11 +491,12 @@ impl ChunkHeightmaps {
         true
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn update_all<F>(
         &mut self,
-        x: i32,
-        y: i32,
-        z: i32,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
         block_state: &BlockState,
         min_y: i32,
         dimension_height: u32,
@@ -512,9 +513,9 @@ impl ChunkHeightmaps {
         ] {
             changed |= self.update(
                 heightmap,
-                x,
-                y,
-                z,
+                local_x,
+                local_y,
+                local_z,
                 block_state,
                 min_y,
                 dimension_height,
