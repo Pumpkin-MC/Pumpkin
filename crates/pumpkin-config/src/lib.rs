@@ -634,6 +634,25 @@ mod tests {
     }
 
     #[test]
+    fn regional_ticks_accept_both_keys_and_default_to_disabled() {
+        for (field, expected) in [
+            ("region_tick_scheduler = true", true),
+            ("region_tick_preparation = true", true),
+            ("region_tick_preparation = false", false),
+            ("", false),
+        ] {
+            let source = format!("[world]\n{field}\n");
+            let (config, _, diagnostics) =
+                parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_eq!(
+                config.advanced.world.region_tick_scheduler, expected,
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
     fn valid_configuration_has_no_diagnostics() {
         let source = "default_gamemode = \"Creative\"\nforce_gamemode = true\n";
         let (config, changed, diagnostics) =

@@ -388,7 +388,7 @@ impl World {
             && crate::block::blocks::snow::can_place_at(self, pos)
     }
 
-    fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
+    pub(in crate::world) fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
         let rand_value = rng().random::<i32>() >> 2;
         let random_pos = BlockPos(Vector3::new(
             (chunk_pos.x << 4) + (rand_value & 15),

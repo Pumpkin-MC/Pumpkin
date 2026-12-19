@@ -70,8 +70,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
-    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup,
+    TickPackets, Transform, Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -160,6 +160,36 @@ fn finish_outgoing_event(
     Transformed { packet, extras }
 }
 
+/// Regions can still be broadcasting after the server has flushed the tick.
+pub(crate) struct PacketBatch(Vec<Arc<ClientPlatform>>);
+
+impl PacketBatch {
+    pub(crate) fn new<'a>(players: impl Iterator<Item = &'a Player>) -> Self {
+        let mut batch = Self(Vec::with_capacity(players.size_hint().0));
+        for player in players {
+            if let Some(java) = player.client.java() {
+                java.tick_packets.lock().holds += 1;
+                batch.0.push(player.client.clone());
+            }
+        }
+        batch
+    }
+}
+
+impl Drop for PacketBatch {
+    fn drop(&mut self) {
+        for client in &self.0 {
+            if let Some(java) = client.java() {
+                let mut buffer = java.tick_packets.lock();
+                buffer.holds -= 1;
+                if buffer.holds == 0 && java.tick_packets.flush_holds.load(Ordering::Acquire) == 0 {
+                    buffer.submit(java);
+                }
+            }
+        }
+    }
+}
+
 #[repr(C)]
 pub struct JavaClient {
     pub id: u64,
@@ -237,7 +267,7 @@ pub struct JavaClient {
     /// Consecutive ticks the player has been floating a non-flying vehicle.
     pub above_ground_vehicle_tick_count: AtomicI32,
     /// The source and destination can both suspend a player's writer during a transfer.
-    flush_holds: Arc<AtomicUsize>,
+    tick_packets: Arc<TickPackets>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
 }
@@ -295,14 +325,16 @@ impl JavaClient {
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
-            flush_holds: Arc::new(AtomicUsize::new(0)),
+            tick_packets: Arc::default(),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
     pub fn suspend_flushing(&self) {
-        self.flush_holds.fetch_add(1, Ordering::Release);
+        self.tick_packets
+            .flush_holds
+            .fetch_add(1, Ordering::Release);
     }
 
     pub fn reset_flying_ticks(&self) {
@@ -316,11 +348,11 @@ impl JavaClient {
 
     /// Flushes when the last tick using this connection finishes.
     pub fn resume_flushing(&self) {
-        let previous = self
-            .flush_holds
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |holds| {
-                holds.checked_sub(1)
-            });
+        let previous = self.tick_packets.flush_holds.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |holds| holds.checked_sub(1),
+        );
         if previous == Ok(1) {
             self.flush_channel();
         }
@@ -328,12 +360,7 @@ impl JavaClient {
 
     /// Flushes Channel even while suspended.
     pub fn flush_channel(&self) {
-        if self
-            .outgoing_packet_queue_send
-            .send(OutgoingPacket::Flush)
-            .is_err()
-            && !self.close_token.is_cancelled()
-        {
+        if !self.send_ordered(OutgoingPacket::Flush, false) && !self.close_token.is_cancelled() {
             warn!(
                 "Failed to queue flush for client {}: channel closed",
                 self.id
@@ -877,6 +904,10 @@ impl JavaClient {
         )
     }
 
+    pub(crate) fn try_enqueue_position_sync(&self, data: Bytes) -> Enqueued {
+        self.try_enqueue_tracked(data, None)
+    }
+
     fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
@@ -958,7 +989,7 @@ impl JavaClient {
 
     /// `false` once the writer is gone. Then the connection is closed.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
-        if self.outgoing_packet_queue_send.send(packet).is_ok() {
+        if self.send_ordered(packet, true) {
             return true;
         }
         decrement_pending_bytes(&self.pending_bytes, packet_len);
@@ -1007,11 +1038,10 @@ impl JavaClient {
             let packet_len = data.len();
             let _ = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
             // The writer drains and flushes it after `close()`
-            if self
-                .outgoing_packet_queue_send
-                .send(OutgoingPacket::normal(data).with_transform(transform))
-                .is_err()
-            {
+            if !self.send_ordered(
+                OutgoingPacket::normal(data).with_transform(transform),
+                false,
+            ) {
                 decrement_pending_bytes(&self.pending_bytes, packet_len);
                 // Expected: the writer task is already gone.
                 debug!(
@@ -1170,14 +1200,14 @@ impl JavaClient {
             return;
         };
         let id = self.id;
-        let flush_holds = self.flush_holds.clone();
+        let tick_packets = self.tick_packets.clone();
         let in_transform = self.writer_in_transform.clone();
         self.spawn_task(async move {
             run_outgoing_packet_writer(
                 packet_receiver,
                 writer,
                 close_token,
-                flush_holds,
+                tick_packets,
                 pending_bytes,
                 id,
                 in_transform,
@@ -1751,9 +1781,38 @@ mod tests {
         client.suspend_flushing();
         client.suspend_flushing();
         client.resume_flushing();
-        assert_eq!(client.flush_holds.load(Ordering::Acquire), 1);
+        assert_eq!(client.tick_packets.flush_holds.load(Ordering::Acquire), 1);
         client.resume_flushing();
-        assert_eq!(client.flush_holds.load(Ordering::Acquire), 0);
+        assert_eq!(client.tick_packets.flush_holds.load(Ordering::Acquire), 0);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_region_packets_flush_when_the_last_region_finishes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = java_sound_recipient(&server, &world, "RegionBatch")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        wait_for_java_packets(&player, &mut peer).await?;
+        client.suspend_flushing();
+        let first = PacketBatch::new(std::iter::once(player.as_ref()));
+        let second = PacketBatch::new(std::iter::once(player.as_ref()));
+        assert!(client.try_enqueue_raw_packet_direct(5, &[1]));
+        client.resume_flushing();
+        assert!(client.try_enqueue_raw_packet_direct(5, &[2]));
+        drop(first);
+        let mut reader = TCPNetworkDecoder::new(peer);
+        let deadline = Duration::from_secs(3);
+        let before = timeout(deadline, reader.get_raw_packet()).await??;
+        assert_eq!(before.payload.as_ref(), &[1]);
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 2);
+        drop(second);
+        let after = timeout(deadline, reader.get_raw_packet()).await??;
+        assert_eq!(after.payload.as_ref(), &[2]);
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
         server.shutdown().await;
         Ok(())
     }

@@ -107,7 +107,7 @@ use std::{
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::tick::{MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickPriority};
+use crate::tick::{OrderedTick, ScheduledTick, TickPriority};
 
 /// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`. See the module docs for the
 /// whole flow. Buffers keep their capacity when they drain.
@@ -166,9 +166,10 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         now: i64,
         next_best: Option<(TickPriority, i64)>,
         out: &mut Vec<OrderedTick<&'a T>>,
+        limit: usize,
     ) -> Option<(TickPriority, i64)> {
         let mut inner = self.lock();
-        while out.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+        while out.len() < limit {
             let Reverse(head) = inner.queue.peek()?;
             if head.trigger_tick > now {
                 break;
@@ -253,7 +254,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         let now = self.next_tick();
         let saved = self.saved_and_pending();
         if self.due_head(now).is_some() {
-            self.drain_due(now, None, out);
+            self.drain_due(now, None, out, crate::tick::MAX_SCHEDULED_TICKS_PER_TICK);
         }
         (self.has_ticks(), saved)
     }
@@ -363,7 +364,12 @@ mod tests {
     fn step(scheduler: &ChunkTickScheduler<&'static u8>, now: i64) -> Vec<i32> {
         let mut out = Vec::new();
         scheduler.due_head(now);
-        scheduler.drain_due(now, None, &mut out);
+        scheduler.drain_due(
+            now,
+            None,
+            &mut out,
+            crate::tick::MAX_SCHEDULED_TICKS_PER_TICK,
+        );
         out.iter().map(|t| t.position.0.x).collect()
     }
 
@@ -385,7 +391,12 @@ mod tests {
         let scheduler = ChunkTickScheduler::default();
         scheduler.schedule_tick(&tick(1, 2, &A), 10, 1);
         let mut due = Vec::new();
-        scheduler.drain_due(12, None, &mut due);
+        scheduler.drain_due(
+            12,
+            None,
+            &mut due,
+            crate::tick::MAX_SCHEDULED_TICKS_PER_TICK,
+        );
         scheduler.schedule_tick(&tick(1, 8, &A), 12, 2);
         scheduler.restore_due(&due[0]);
         assert_eq!(step(&scheduler, 13), [1]);

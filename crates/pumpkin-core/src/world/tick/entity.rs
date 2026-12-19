@@ -40,9 +40,11 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use arc_swap::ArcSwapOption;
 use pumpkin_data::entity::EntityType;
 use pumpkin_scheduler::{RegionContext, RegionRoute, RegionScheduler, SchedulerError};
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::{chunk_system::ChunkPos, region::RegionChunkRoutes};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -102,6 +104,13 @@ pub(super) struct RegionTurns {
     pub(super) indices: Vec<usize>,
 }
 
+/// Chunks to check for block entities after tracking, in tick order.
+/// Keep positions here because a callback can replace a block entity.
+pub(super) struct BlockEntityChunks {
+    pub(super) loaded: Arc<[ChunkPos]>,
+    pub(super) by_route: FxHashMap<RegionRoute, Vec<ChunkPos>>,
+}
+
 /// Groups active entities by their current region.
 ///
 /// A target or a vehicle can change without changing the entity list,
@@ -111,10 +120,50 @@ pub(in crate::world) struct EntityRegions {
     pub(super) revision: u64,
     entities: Weak<Vec<Arc<dyn EntityBase>>>,
     active: Vec<usize>,
+    pub(super) chunk_routes: RegionChunkRoutes,
+    chunks: ArcSwapOption<BlockEntityChunks>,
     pub(super) groups: Vec<RegionTurns>,
+    pub(super) by_route: FxHashMap<RegionRoute, usize>,
 }
 
 impl EntityRegions {
+    /// A retry can finish the remaining islands under different owners.
+    /// The original groups include the islands that completed before the retry.
+    pub(super) fn order_spawns(&self, world: &World, plan: &EntityTicks, routes: &[RegionRoute]) {
+        plan.order_spawns(world, |index| {
+            routes.iter().any(|route| {
+                self.by_route
+                    .get(route)
+                    .is_some_and(|&group| self.groups[group].indices.binary_search(&index).is_ok())
+            })
+        });
+    }
+
+    /// Each worker asks for the loaded chunks after its entity callbacks.
+    /// A load invalidates the grouping even if the region boundaries stayed
+    /// the same. Workers with the same list can reuse the result.
+    pub(super) fn block_entity_chunks(
+        &self,
+        world: &World,
+        plan: &EntityTicks,
+    ) -> Arc<BlockEntityChunks> {
+        let loaded = world.level.loaded_active_chunks(&plan.active_chunks.area);
+        if let Some(saved) = self.chunks.load().as_ref()
+            && Arc::ptr_eq(&saved.loaded, &loaded)
+        {
+            return saved.clone();
+        }
+        let mut by_route = FxHashMap::default();
+        for &chunk in loaded.iter() {
+            if let Some(route) = self.chunk_routes.region_at(chunk) {
+                by_route.entry(route).or_insert_with(Vec::new).push(chunk);
+            }
+        }
+        let chunks = Arc::new(BlockEntityChunks { loaded, by_route });
+        self.chunks.store(Some(chunks.clone()));
+        chunks
+    }
+
     /// Finds or builds the grouping for `plan`.
     ///
     /// Returns `None` if a required region is unavailable or the map changes
@@ -152,13 +201,21 @@ impl EntityRegions {
                 })
             })
             .collect::<Option<_>>()?;
+        let chunk_routes = directory.chunk_routes();
         if directory.revision() != revision {
             return None;
         }
         let saved = Arc::new(Self {
+            chunk_routes,
+            chunks: ArcSwapOption::empty(),
             revision,
             entities: Arc::downgrade(&plan.entities),
             active: active.collect(),
+            by_route: groups
+                .iter()
+                .enumerate()
+                .map(|(i, group)| (group.scheduler.route(), i))
+                .collect(),
             groups,
         });
         *cache = Some(saved.clone());
@@ -695,6 +752,68 @@ mod tests {
         assert!(should_split_region(250, 500, 8));
         assert!(!should_split_region(125, 500, 8));
         assert!(should_split_region(125, 500, 16));
+    }
+
+    #[tokio::test]
+    async fn each_turn_orders_its_spawns_before_the_other_regions_finish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(8, 8), Vector2::new(256, 8)];
+        let add = |pos: Vector2<i32>| {
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(f64::from(pos.x * 16 + 1), 64.0, 136.0),
+                &EntityType::COW,
+            ));
+            let id = cow.get_entity().entity_id;
+            assert!(world.add_entity_silent(cow));
+            id
+        };
+        for pos in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+            add(pos);
+            add(pos);
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let routes = chunks.map(|pos| world.regions().region_at(pos).unwrap());
+        assert_ne!(routes[0], routes[1]);
+        let tick = || world.prepare_entity_ticks(&server, &[], chunks.into_iter().collect());
+        let first = tick();
+        let groups = EntityRegions::get(&world, &first).unwrap();
+        let spawn = |plan: &EntityTicks, index| {
+            let _scope = EntityTickScope;
+            plan.set_order(index);
+            add(plan.entity(index).get_entity().chunk_pos.load())
+        };
+        let spawned = || {
+            world.entities.load()[4..]
+                .iter()
+                .map(|entity| entity.get_entity().entity_id)
+                .collect::<Vec<_>>()
+        };
+
+        // The islands finish in reverse order. The other region is still mid-turn.
+        let a2 = spawn(&first, 1);
+        let b2 = spawn(&first, 3);
+        let a1 = spawn(&first, 0);
+        groups.order_spawns(&world, &first, &routes[..1]);
+        assert_eq!(spawned(), [a1, b2, a2]);
+
+        let second = tick();
+        let c2 = spawn(&second, 1);
+        let b1 = spawn(&first, 2);
+        groups.order_spawns(&world, &first, &routes[1..]);
+        assert_eq!(spawned(), [a1, b1, a2, c2, b2]);
+        let c1 = spawn(&second, 0);
+        second.order_spawns(&world, |_| true);
+        assert_eq!(spawned(), [a1, b1, a2, c1, b2, c2]);
+        server.shutdown().await;
+        Ok(())
     }
 
     struct IslandProbe {

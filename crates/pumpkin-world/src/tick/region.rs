@@ -868,22 +868,24 @@ impl ScheduledQueues {
         ticks: &mut TickData,
     ) {
         self.blocks
-            .merge(&mut ticks.block_ticks, |index, next, out| {
+            .merge(&mut ticks.block_ticks, |index, next, out, limit| {
                 let entry = &self.chunks[index];
                 let live = loaded.get(&entry.position)?;
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                live.block_ticks.drain_due(entry.block_time, next, out)
+                live.block_ticks
+                    .drain_due(entry.block_time, next, out, limit)
             });
         self.fluids
-            .merge(&mut ticks.fluid_ticks, |index, next, out| {
+            .merge(&mut ticks.fluid_ticks, |index, next, out, limit| {
                 let entry = &self.chunks[index];
                 let live = loaded.get(&entry.position)?;
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                live.fluid_ticks.drain_due(entry.fluid_time, next, out)
+                live.fluid_ticks
+                    .drain_due(entry.fluid_time, next, out, limit)
             });
         for entry in self.chunks {
             if entry.chunk.block_ticks.has_ticks() || entry.chunk.fluid_ticks.has_ticks() {
