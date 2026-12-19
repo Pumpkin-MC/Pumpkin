@@ -371,7 +371,7 @@ impl Frame {
 /// callback still reaches the server.
 #[derive(Default)]
 pub(in crate::world) struct RegionalTicks {
-    pub(super) closed: bool,
+    pub(in crate::world) closed: bool,
     frames: Vec<Frame>,
     // A patrol can target a player in any region. Wait for all regions to
     // finish, then replay the spawner ticks in order. The count groups
@@ -427,7 +427,7 @@ impl RegionalTicks {
     /// when the call started. A failed task does not stop the others from
     /// finishing.
     // ASYNC: A manual tick, freeze or shutdown must wait for outstanding callbacks.
-    pub(super) async fn reap(&mut self, wait: bool) -> TickResult {
+    pub(in crate::world) async fn reap(&mut self, wait: bool) -> TickResult {
         let mut failure = None;
         let mut i = 0;
         while i < self.frames.len() {

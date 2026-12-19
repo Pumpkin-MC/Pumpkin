@@ -1486,15 +1486,28 @@ impl World {
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
+        if let Err(error) = self.regional_ticks.lock().await.close().await {
+            error!("Regional tick failed during shutdown: {error}");
+        }
         let result = self.save_for_shutdown().await;
         self.close_storage().await;
         result
     }
 
-    pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
-        if let Err(error) = self.regional_ticks.lock().await.close().await {
-            error!("Regional tick failed during shutdown: {error}");
-        }
+    pub(crate) async fn save_for_unload(&self) -> Result<(), String> {
+        // Hold off the next tick while saving. A failed or cancelled unload
+        // leaves the world on the server, so it must still be able to tick.
+        let mut ticks = self
+            .regional_ticks
+            .try_lock()
+            .map_err(|_| "Cannot unload a world during its tick")?;
+        ticks.reap(true).await.map_err(|err| err.to_string())?;
+        self.save_for_shutdown().await?;
+        ticks.closed = true;
+        Ok(())
+    }
+
+    async fn save_for_shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         self.write_dimension_data(true).await

@@ -1919,6 +1919,9 @@ mod tests {
         assert!(server.unload_world("arena").await.is_err());
         assert!(!world.level.cancel_token.is_cancelled());
         drop(update);
+        let age = world.get_world_age();
+        world.tick(&server).await?;
+        assert_eq!(world.get_world_age(), age + 1);
         server.unload_world("arena").await?;
         server.shutdown().await;
         Ok(())
