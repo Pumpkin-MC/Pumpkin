@@ -16,10 +16,15 @@ pub struct ChunkTickScheduler<T> {
 struct ChunkTickSchedulerInner<T> {
     tick_queue: [Vec<OrderedTick<T>>; MAX_TICK_DELAY],
     queued_ticks: FxHashSet<(BlockPos, T)>,
+    dispatching: Vec<OrderedTick<T>>,
 }
 
 impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     pub fn step_tick(&self) -> Vec<OrderedTick<&'a T>> {
+        self.collect_due(false)
+    }
+
+    pub(crate) fn collect_due(&self, retain_for_save: bool) -> Vec<OrderedTick<&'a T>> {
         // Atomic update for the offset
         let current_offset = self.offset.fetch_add(1, Ordering::SeqCst) % MAX_TICK_DELAY;
         let next_offset = (current_offset + 1) % MAX_TICK_DELAY;
@@ -41,11 +46,27 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                     .queued_ticks
                     .remove(&(next_tick.position, next_tick.value));
             }
-            if inner.queued_ticks.is_empty() {
+            if retain_for_save {
+                inner.dispatching.clone_from(&res);
+            } else if inner.queued_ticks.is_empty() {
                 *inner_guard = None;
             }
         }
         res
+    }
+
+    pub(crate) fn finish_dispatch(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(inner) = guard.as_mut() {
+            if inner.queued_ticks.is_empty() {
+                *guard = None;
+            } else {
+                inner.dispatching.clear();
+            }
+        }
     }
 
     pub fn schedule_tick(&self, tick: &ScheduledTick<&'a T>, sub_tick_order: u64) {
@@ -58,6 +79,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             Box::new(ChunkTickSchedulerInner {
                 tick_queue: std::array::from_fn(|_| Vec::new()),
                 queued_ticks: FxHashSet::default(),
+                dispatching: Vec::new(),
             })
         });
 
@@ -107,7 +129,8 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         inner
             .queued_ticks
             .retain(|(position, _)| !contains(position));
-        let became_empty = inner.queued_ticks.is_empty();
+        inner.dispatching.retain(|tick| !contains(&tick.position));
+        let became_empty = inner.queued_ticks.is_empty() && inner.dispatching.is_empty();
 
         if became_empty {
             *inner_guard = None;
@@ -134,6 +157,19 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         };
 
         let mut res = Vec::new();
+
+        // A callback may already have scheduled its successor. Preserve that
+        // delay instead of serializing two ticks for the same position and type.
+        for tick in &inner.dispatching {
+            if !inner.queued_ticks.contains(&(tick.position, tick.value)) {
+                res.push(ScheduledTick {
+                    delay: 1,
+                    priority: tick.priority,
+                    position: tick.position,
+                    value: tick.value,
+                });
+            }
+        }
 
         for i in 0..MAX_TICK_DELAY {
             let index = (offset + i) % MAX_TICK_DELAY;
@@ -165,6 +201,7 @@ impl<'a, T: std::hash::Hash + Eq + 'static> FromIterator<ScheduledTick<&'a T>>
                 Box::new(ChunkTickSchedulerInner {
                     tick_queue: std::array::from_fn(|_| Vec::new()),
                     queued_ticks: FxHashSet::default(),
+                    dispatching: Vec::new(),
                 })
             });
             inner.queued_ticks.reserve(lower);
