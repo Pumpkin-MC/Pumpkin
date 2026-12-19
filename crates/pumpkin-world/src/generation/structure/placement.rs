@@ -778,6 +778,8 @@ mod tests {
                         pumpkin_data::structures::StructureKeys::AncientCity,
                         0,
                         0,
+                        -64,
+                        384,
                         || {
                             computations.fetch_add(1, Ordering::Relaxed);
                             std::thread::sleep(Duration::from_millis(20));
@@ -792,6 +794,8 @@ mod tests {
             pumpkin_data::structures::StructureKeys::AncientCity,
             0,
             0,
+            -64,
+            384,
             || {
                 computations.fetch_add(1, Ordering::Relaxed);
                 None
@@ -869,22 +873,25 @@ mod tests {
     fn structure_start_cache_separates_generation_height_contexts() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let first_context = super::StructureStartCache::default();
-        let second_context = super::StructureStartCache::default();
+        let cache = GlobalStructureCache::new();
         let computations = AtomicUsize::new(0);
-        first_context.get_or_compute(
+        cache.get_or_compute_structure_start(
             pumpkin_data::structures::StructureKeys::AncientCity,
             0,
             0,
+            0,
+            384,
             || {
                 computations.fetch_add(1, Ordering::Relaxed);
                 None
             },
         );
-        second_context.get_or_compute(
+        cache.get_or_compute_structure_start(
             pumpkin_data::structures::StructureKeys::AncientCity,
             0,
             0,
+            0,
+            320,
             || {
                 computations.fetch_add(1, Ordering::Relaxed);
                 None

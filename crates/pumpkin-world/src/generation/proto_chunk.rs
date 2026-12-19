@@ -461,13 +461,11 @@ impl ProtoChunk {
                         (height, bottom_y, sea_level)
                     },
                     |noise_gen| {
-                        let shape = &noise_gen.settings.shape;
-                        let trimmed_min_y = i32::from(shape.min_y).max(bottom_y);
-                        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
-                        let dimension_top_y = bottom_y + i32::from(height);
-                        let trimmed_top_y = shape_top_y.min(dimension_top_y);
-                        let trimmed_height = (trimmed_top_y - trimmed_min_y).max(0) as u16;
-                        (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
+                        let shape = noise_gen
+                            .settings
+                            .shape
+                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                        (shape.height, shape.min_y, noise_gen.settings.sea_level)
                     },
                 )
             }
@@ -634,11 +632,6 @@ impl ProtoChunk {
             .collect();
         proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
         proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
-        let retained_bottom_y = proto_chunk.bottom_y();
-        let retained_top_y = retained_bottom_y + i32::from(proto_chunk.height());
-        proto_chunk.fluid_ticks.retain(|tick| {
-            (retained_bottom_y..retained_top_y).contains(&tick.position.0.y)
-        });
         proto_chunk.custom_data = chunk_data
             .custom_data
             .lock()
@@ -697,7 +690,8 @@ impl ProtoChunk {
         proto_chunk.has_structure_data =
             !layout_changed || saved_stage < StagedChunkEnum::Features;
 
-        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features)
+        if let Some(generator) = &generator::WorldGenerator::get_global_generator()
+            && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features)
                 .contains(&saved_stage)
         {
             // Structure starts and references are currently transient proto-chunk data.

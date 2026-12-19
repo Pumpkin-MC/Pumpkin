@@ -162,8 +162,6 @@ pub struct ChunkData {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub dirty: AtomicBool,
     pub inhabited_time: AtomicU64,
-    pub block_entity_snapshot_revision: AtomicU64,
-    pub sky_light_height_cache: std::sync::atomic::AtomicU32,
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
@@ -992,8 +990,6 @@ impl ChunkData {
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            block_entity_snapshot_revision: AtomicU64::new(0),
-            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
