@@ -354,6 +354,20 @@ pub fn contains(registry: RegistryKey, tag: &str, id: u16) -> Option<bool> {
     find(registry, tag, |members| members.id_slice().contains(&id))
 }
 
+/// Whether data packs changed `tag` (its full name), by adding, editing or dropping it.
+#[must_use]
+pub fn is_changed(registry: RegistryKey, tag: &str) -> bool {
+    with_loaded(|loaded| {
+        loaded.is_some_and(|loaded| match get_latest_map(registry).get(tag) {
+            Some(built_in) => !matches!(built_in.members(Some(loaded)), Some(Members::BuiltIn(..))),
+            None => loaded
+                .added
+                .get(&registry)
+                .is_some_and(|added| added.contains_key(tag)),
+        })
+    })
+}
+
 /// The tags of one load: a reload does not change them.
 pub struct Snapshot(Option<Arc<Loaded>>);
 
@@ -441,6 +455,15 @@ mod tests {
             values(RegistryKey::Instrument, "regular_goat_horns")
                 .is_some_and(|names| names.iter().eq(["changed"]))
         );
+        for (registry, tag, changed) in [
+            (RegistryKey::Instrument, regular.name(), true),
+            (RegistryKey::Instrument, screaming.name(), true),
+            (RegistryKey::Instrument, "test:added", true),
+            (RegistryKey::Instrument, "test:missing", false),
+            (RegistryKey::Item, "minecraft:planks", false),
+        ] {
+            assert_eq!(is_changed(registry, tag), changed, "{tag}");
+        }
         let before_reload = snapshot();
         let names: Vec<&str> = before_reload
             .all(RegistryKey::Instrument)

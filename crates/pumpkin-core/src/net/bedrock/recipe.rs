@@ -1,4 +1,7 @@
+use pumpkin_data::bedrock_recipe::{STONECUTTER_RECIPES, StonecutterRecipe};
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
+use pumpkin_data::loaded_tags;
+use pumpkin_data::tag::RegistryKey;
 use pumpkin_protocol::{
     bedrock::{
         client::{
@@ -75,35 +78,40 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
     recipes
 }
 
+/// The stonecutter recipes among `recipes`, for [`stonecutter_output_for_recipe_id`].
+pub fn stonecutter_recipes(recipes: &[BedrockRecipe]) -> Box<[StonecutterRecipe]> {
+    recipes
+        .iter()
+        .filter_map(|recipe| match recipe {
+            BedrockRecipe::Shapeless(recipe) if recipe.block == "stonecutter" => {
+                let output = recipe.output.first()?;
+                Some(StonecutterRecipe {
+                    network_id: recipe.recipe_network_id.0,
+                    output_item_id: i16::try_from(output.id.0).ok()?,
+                    output_aux_value: output.aux_value.0,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value)`.
-// TODO: a data pack reload can renumber the dynamic recipes, but Bedrock clients only get them
-// on join; send them again and keep the old ids until then.
+/// `sent` are the dynamic recipes the client got: a reload numbers them anew.
+// TODO: send the recipes again on a reload; until then Bedrock clients keep those from joining.
 pub fn stonecutter_output_for_recipe_id(
-    recipe_manager: Option<&crate::server::RecipeManager>,
+    sent: &[StonecutterRecipe],
     recipe_id: u32,
 ) -> Option<(i16, u32)> {
-    let static_recipes = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES;
-    if let Ok(index) = static_recipes.binary_search_by_key(&recipe_id, |entry| entry.network_id) {
-        let entry = static_recipes[index];
-        return Some((entry.output_item_id, entry.output_aux_value));
-    }
-
-    if recipe_id >= pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID
-        && let Some(manager) = recipe_manager
-    {
-        for recipe in crafting_data(manager) {
-            if let BedrockRecipe::Shapeless(shapeless) = recipe
-                && shapeless.block == "stonecutter"
-                && shapeless.recipe_network_id.0 == recipe_id
-                && let Some(out) = shapeless.output.first()
-                && let Ok(item_id) = i16::try_from(out.id.0)
-            {
-                return Some((item_id, out.aux_value.0));
-            }
-        }
-    }
-
-    None
+    [&STONECUTTER_RECIPES[..], sent]
+        .into_iter()
+        .find_map(|recipes| {
+            let index = recipes
+                .binary_search_by_key(&recipe_id, |recipe| recipe.network_id)
+                .ok()?;
+            recipes.get(index)
+        })
+        .map(|recipe| (recipe.output_item_id, recipe.output_aux_value))
 }
 
 fn item_descriptor(identifier: &str) -> Option<ItemDescriptorCount> {
@@ -176,11 +184,14 @@ fn owned_ingredient_options(ingredient: &OwnedRecipeIngredient) -> Vec<ItemDescr
         }
         OwnedRecipeIngredient::Tagged(tag) => {
             let tag = tag.strip_prefix('#').unwrap_or(tag);
-            if NATIVE_BEDROCK_TAGS.contains(&tag) {
+            // Bedrock's own tags do not follow a data pack.
+            if NATIVE_BEDROCK_TAGS.contains(&tag)
+                && !loaded_tags::is_changed(RegistryKey::Item, tag)
+            {
                 return vec![ItemDescriptorCount::tag(tag.to_string())];
             }
 
-            pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Item, tag)
+            loaded_tags::ids(RegistryKey::Item, tag)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|&id| Item::from_id(id))
@@ -365,13 +376,16 @@ fn append_dynamic_cooking_recipe(
 mod tests {
     use pumpkin_protocol::{
         bedrock::client::{ItemDescriptorCount, RecipeItemDescriptor},
-        codec::recipe::OwnedRecipeIngredient,
+        codec::recipe::{
+            DynamicRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
+        },
     };
 
     use super::{
-        MAX_INGREDIENT_VARIANTS, ingredient_variants, owned_ingredient_options,
-        stonecutter_output_for_recipe_id,
+        MAX_INGREDIENT_VARIANTS, STONECUTTER_RECIPES, crafting_data, ingredient_variants,
+        owned_ingredient_options, stonecutter_output_for_recipe_id, stonecutter_recipes,
     };
+    use crate::server::RecipeManager;
 
     fn item(identifier: &str) -> ItemDescriptorCount {
         ItemDescriptorCount::item(identifier.to_string(), 0)
@@ -477,13 +491,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_stonecutter_recipe_keeps_its_output() {
+        let recipe = |ingredient: &str, output: &str| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:{output}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::OneOf(
+                    ingredient.split(' ').map(Into::into).collect(),
+                ),
+                result: OwnedRecipeResult {
+                    item_id: output.to_owned(),
+                    count: 1,
+                },
+            })
+        };
+        let recipes = |first: &str| {
+            let manager = RecipeManager::new();
+            manager.set_recipes(vec![recipe(first, "stone"), recipe("dirt", "bricks")]);
+            stonecutter_recipes(&crafting_data(&manager))
+        };
+
+        let sent = recipes("sand gravel");
+        let reloaded = recipes("sand");
+        let (Some(bricks), Some(renumbered)) = (sent.last(), reloaded.last()) else {
+            panic!("both loads have a bricks recipe");
+        };
+
+        assert_ne!(bricks.network_id, renumbered.network_id);
+        assert_eq!(
+            stonecutter_output_for_recipe_id(&sent, bricks.network_id),
+            Some((bricks.output_item_id, bricks.output_aux_value))
+        );
+    }
+
+    #[test]
     fn static_stonecutter_recipe_id_resolves_to_bedrock_output() {
-        let first = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES[0];
-        let resolved = stonecutter_output_for_recipe_id(None, first.network_id);
+        let first = STONECUTTER_RECIPES[0];
+        let resolved = stonecutter_output_for_recipe_id(&[], first.network_id);
         assert_eq!(
             resolved,
             Some((first.output_item_id, first.output_aux_value))
         );
-        assert_eq!(stonecutter_output_for_recipe_id(None, 0), None);
+        assert_eq!(stonecutter_output_for_recipe_id(&[], 0), None);
     }
 }

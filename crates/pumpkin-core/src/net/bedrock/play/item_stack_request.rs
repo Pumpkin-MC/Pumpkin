@@ -476,10 +476,9 @@ impl BedrockClient {
                                     break;
                                 }
                                 let available = handler.get_available_recipes(&input_stack);
-                                let server = player.world().server.upgrade();
                                 let recipe_idx =
                                     crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                                        server.as_deref().map(|s| s.recipe_manager.as_ref()),
+                                        self.stonecutter_recipes.get().map_or(&[], |sent| sent),
                                         recipe_id.0,
                                     )
                                     .and_then(|(out_id, out_aux)| {
