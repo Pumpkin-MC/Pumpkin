@@ -1721,10 +1721,14 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        let cylindrical = {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sender.reset();
-        }
+            self.watched_section.load()
+        };
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
         // Given enough time, all of these chunks will be in memory.
@@ -3730,6 +3734,9 @@ impl Player {
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        if self.client.spawn_pending() {
+            return;
+        }
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
@@ -5668,7 +5675,18 @@ impl Player {
     }
 
     pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
-        let radial_chunks = self.watched_section.load().all_chunks_within();
+        let radial_chunks = {
+            let _sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.watched_section
+                .swap(Cylindrical::new(
+                    Vector2::new(0, 0),
+                    NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
+                ))
+                .all_chunks_within()
+        };
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
         let mut entity_chunks_to_clean = chunks_to_clean.clone();
@@ -5683,11 +5701,6 @@ impl Player {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
                 .await;
         }
-
-        self.watched_section.store(Cylindrical::new(
-            Vector2::new(0, 0),
-            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-        ));
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -5997,6 +6010,7 @@ impl Player {
                 if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
+                let transfer = self.client.java().map(|client| client.world_transfers.token());
                 new_world.players.rcu(|current_list| {
                     let mut new_list = (**current_list).clone();
                     new_list.push(player.clone());
@@ -6077,6 +6091,7 @@ impl Player {
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
+                drop(transfer);
 
                 self.send_abilities_update();
 
@@ -6741,6 +6756,9 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        if self.client.spawn_pending() {
+            return false;
+        }
         if self
             .abilities
             .lock()
@@ -9655,7 +9673,9 @@ impl EntityBase for Player {
 
     fn is_pushable(&self) -> bool {
         // Creative players get pushed too.
-        !self.is_spectator() && self.living_entity.can_be_pushed(self.on_climbable())
+        !self.client.spawn_pending()
+            && !self.is_spectator()
+            && self.living_entity.can_be_pushed(self.on_climbable())
     }
 
     fn get_name(&self) -> TextComponent {

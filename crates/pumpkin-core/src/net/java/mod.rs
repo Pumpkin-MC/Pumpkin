@@ -7,6 +7,7 @@ use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
+use futures::{StreamExt, stream};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
@@ -180,6 +181,9 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    pub(crate) spawn_pending: AtomicBool,
+    pub(crate) join_event: AtomicCell<JoinEventState>,
+    pub(crate) world_transfers: TaskTracker,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -234,6 +238,13 @@ pub struct JavaClient {
     writer_in_transform: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinEventState {
+    Pending,
+    Finished,
+    Announced,
+}
+
 impl JavaClient {
     #[must_use]
     pub fn from_pending(
@@ -251,6 +262,9 @@ impl JavaClient {
             address: pending.address,
             connection_state: pending.connection_state,
             close_token: pending.close_token,
+            spawn_pending: AtomicBool::new(false),
+            join_event: AtomicCell::new(JoinEventState::Pending),
+            world_transfers: TaskTracker::new(),
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
             outgoing_packet_queue_send: send,
@@ -325,7 +339,58 @@ impl JavaClient {
         self.player.store(Arc::new(Some(player)));
     }
 
+    async fn read_player_packet(
+        &self,
+        reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
+        server: &Server,
+    ) -> Option<RawPacket> {
+        let packet = self.get_packet_with_reader(reader).await?;
+        self.last_packet_time.store(Instant::now());
+
+        if !self.packet_limiter.check_packet() {
+            warn!(
+                "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
+                self.id,
+                self.gameprofile.name,
+                self.packet_limiter.max_rate()
+            );
+            self.kick(TextComponent::text(
+                server
+                    .advanced_config
+                    .networking
+                    .java
+                    .packet_limiter
+                    .kick_message
+                    .clone(),
+            ))
+            .await;
+            return None;
+        }
+        Some(packet)
+    }
+
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        self.progress_with_spawn(player, server, std::future::ready(true))
+            .await;
+    }
+
+    fn keep_alive_timed_out(&self, timeout: std::time::Duration) -> bool {
+        let pending = self
+            .pending_keep_alives
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.iter().any(|(_, sent)| sent.elapsed() > timeout)
+            || (self.wait_for_keep_alive.load(Ordering::Relaxed)
+                && self.last_keep_alive_time.load().elapsed() > timeout)
+            || self.last_packet_time.load().elapsed() > timeout
+    }
+
+    pub(crate) async fn progress_with_spawn(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        spawn: impl Future<Output = bool>,
+    ) {
         let Some(mut network_reader) = self
             .network_reader
             .lock()
@@ -341,24 +406,41 @@ impl JavaClient {
         let timeout_duration =
             std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
 
-        // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
-        keep_alive_interval.tick().await;
+        // Keep a partial frame alive across spawn completion and keep-alive ticks.
+        let packets = stream::unfold(&mut network_reader, |reader| async move {
+            self.read_player_packet(reader, server)
+                .await
+                .map(|packet| (packet, reader))
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let spawn_timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(packets, spawn, spawn_timeout);
+        let mut joining = true;
+        let mut buffered = Vec::new();
+        let mut buffered_bytes = 0;
 
         loop {
             tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
+                biased;
+                () = server.stop_token.cancelled(), if joining => break,
+                () = &mut spawn_timeout, if joining => {
+                    self.try_kick(&pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT));
+                    break;
+                }
+                spawned = &mut spawn, if joining => {
+                    if !spawned || self.is_closed() || server.stop_token.is_cancelled() {
+                        return;
+                    }
+                    joining = false;
+                    self.spawn_pending.store(false, Ordering::Release);
+                    self.last_packet_time.store(Instant::now());
+                    for packet in std::mem::take(&mut buffered) {
+                        player.inbound_packets.push(packet);
+                    }
+                    keep_alive_interval.reset();
+                }
+                _ = keep_alive_interval.tick(), if !joining => {
+                    if self.keep_alive_timed_out(timeout_duration) {
                         self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
                         break;
                     }
@@ -392,34 +474,45 @@ impl JavaClient {
                 }
 
                 // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
+                packet_opt = packets.next() => {
                     let Some(packet) = packet_opt else {
                         break;
                     };
-                    self.last_packet_time.store(Instant::now());
-
-                    if !self.packet_limiter.check_packet() {
-                        warn!(
-                            "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
-                            self.id,
-                            self.gameprofile.name,
-                            self.packet_limiter.max_rate()
-                        );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
-                        break;
+                    if joining {
+                        buffered_bytes += size_of::<RawPacket>() + packet.payload.len();
+                        if buffered_bytes > pumpkin_protocol::MAX_PACKET_DATA_SIZE {
+                            warn!("Client {} exceeded the join packet buffer", self.id);
+                            break;
+                        }
+                        buffered.push(packet);
+                    } else {
+                        player.inbound_packets.push(packet);
                     }
-
-                    player.inbound_packets.push(packet);
                 }
+            }
+        }
+
+        if joining {
+            drop(buffered);
+            self.close();
+            self.drain_spawn(spawn, deadline).await;
+        }
+    }
+
+    async fn drain_spawn(
+        &self,
+        mut spawn: std::pin::Pin<&mut impl Future<Output = bool>>,
+        deadline: tokio::time::Instant,
+    ) {
+        // Let a running handler finish, without retaining a stalled join indefinitely.
+        let grace = deadline.min(tokio::time::Instant::now() + DISCONNECT_FLUSH_TIMEOUT);
+        if tokio::time::timeout_at(grace, &mut spawn).await.is_err() {
+            // Finish only the part of a transfer that changes world membership.
+            self.world_transfers.close();
+            tokio::select! {
+                biased;
+                () = self.world_transfers.wait() => {}
+                _ = spawn => {}
             }
         }
     }
