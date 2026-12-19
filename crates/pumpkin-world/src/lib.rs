@@ -17,6 +17,7 @@ pub mod block;
 pub mod chunk;
 pub mod chunk_system;
 pub mod clip;
+pub mod coordination;
 pub mod cylindrical_chunk_iterator;
 pub mod data;
 pub mod dimension;
