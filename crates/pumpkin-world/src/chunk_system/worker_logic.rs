@@ -201,7 +201,7 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                LoadedData::Error((pos, err)) if err.is_unsupported_chunk_version() => {
                     if send
                         .send((
                             pos,
@@ -533,7 +533,13 @@ mod tests {
                 .heightmap
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(ChunkHeightmapType::WorldSurface, 8, 8, min_y),
+                .get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    8,
+                    8,
+                    min_y,
+                    (loaded.section.count * 16) as u32,
+                ),
             ROOF_Y
         );
         assert!(

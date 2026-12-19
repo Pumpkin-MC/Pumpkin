@@ -52,7 +52,7 @@ pub struct GlobalStructureCache {
     /// A jigsaw structure's placement is fully determined by its start chunk and the
     /// world seed, so it is computed once here instead of being recomputed for every
     /// surrounding chunk whose structure references overlap it.
-    structure_starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    structure_starts: OnceLock<DashMap<(StructureKeys, i32, i32, i32, u16), CachedStructureStart>>,
 }
 
 struct StrongholdJob {
@@ -203,10 +203,12 @@ impl GlobalStructureCache {
         key: StructureKeys,
         chunk_x: i32,
         chunk_z: i32,
+        min_y: i32,
+        height: u16,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
         let cache = self.structure_starts.get_or_init(DashMap::new);
-        let cache_key = (key, chunk_x, chunk_z);
+        let cache_key = (key, chunk_x, chunk_z, min_y, height);
         let start = cache.get(&cache_key).map_or_else(
             || cache.entry(cache_key).or_default().value().clone(),
             |cached| cached.value().clone(),
@@ -730,6 +732,8 @@ mod tests {
                         pumpkin_data::structures::StructureKeys::AncientCity,
                         0,
                         0,
+                        -64,
+                        384,
                         || {
                             computations.fetch_add(1, Ordering::Relaxed);
                             std::thread::sleep(Duration::from_millis(20));
@@ -744,6 +748,8 @@ mod tests {
             pumpkin_data::structures::StructureKeys::AncientCity,
             0,
             0,
+            -64,
+            384,
             || {
                 computations.fetch_add(1, Ordering::Relaxed);
                 None
@@ -816,4 +822,55 @@ mod tests {
             &cache,
         ));
     }
+
+    #[test]
+    fn structure_start_cache_separates_generation_height_contexts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = GlobalStructureCache::new();
+        let computations = AtomicUsize::new(0);
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+            0,
+            384,
+            || {
+                computations.fetch_add(1, Ordering::Relaxed);
+                None
+            },
+        );
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+            0,
+            320,
+            || {
+                computations.fetch_add(1, Ordering::Relaxed);
+                None
+            },
+        );
+        assert_eq!(computations.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn structure_generation_height_context_clips_shape_top() {
+        let (min_y, height) = super::structure_generation_height_context(-64, 384, 0, 384);
+        assert_eq!((min_y, height), (0, 320));
+    }
+}
+
+#[must_use]
+pub fn structure_generation_height_context(
+    shape_min_y: i32,
+    shape_height: u16,
+    container_min_y: i32,
+    container_height: u16,
+) -> (i32, u16) {
+    let min_y = shape_min_y.max(container_min_y);
+    let shape_top_y = shape_min_y.saturating_add(i32::from(shape_height));
+    let container_top_y = container_min_y.saturating_add(i32::from(container_height));
+    let height = (shape_top_y.min(container_top_y) - min_y).max(0) as u16;
+    (min_y, height)
 }

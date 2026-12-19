@@ -1930,15 +1930,19 @@ impl ProtoChunk {
         let chunk_z = self.z;
         let min_y = self.generation_bottom_y().max(self.bottom_y());
         let height = self.generation_height().min(self.height());
-        let position =
-            global_cache.get_or_compute_structure_start(entry.structure, chunk_x, chunk_z, || {
+        let position = global_cache.get_or_compute_structure_start(
+            entry.structure,
+            chunk_x,
+            chunk_z,
+            min_y,
+            height,
+            || {
                 let hs = height_sampler.get_or_insert_with(|| {
                     crate::generation::structure::height_sampler::NoiseHeightSampler::new(generator)
                 });
                 let mns = multi_noise_sampler.get_or_insert_with(|| {
                     MultiNoiseSampler::generate(&generator.base_router.multi_noise)
                 });
-                let structure = Structure::get(&entry.structure);
                 let context = StructureGeneratorContext {
                     seed: generator.random_config.seed as i64,
                     chunk_x,
@@ -1956,12 +1960,13 @@ impl ProtoChunk {
                 };
                 lazily_generate_structure(
                     &entry.structure,
-                    structure,
+                    Structure::get(&entry.structure),
                     context,
                     &generator.biome_supplier,
                     mns,
                 )
-            });
+            },
+        );
 
         if let Some(pos) = position {
             self.structure_starts
@@ -2077,10 +2082,20 @@ impl ProtoChunk {
                     // world seed, so cache it: otherwise every surrounding chunk whose
                     // references overlap it would re-run the (expensive) jigsaw
                     // expansion. `context` is only built on a cache miss.
+                    let shape = &settings.shape;
+                    let (gen_min_y, gen_height) =
+                        crate::generation::structure::placement::structure_generation_height_context(
+                            i32::from(shape.min_y),
+                            shape.height,
+                            chunk_min_y,
+                            chunk_height,
+                        );
                     let start_data = global_cache.get_or_compute_structure_start(
                         entry.structure,
                         candidate_chunk_x,
                         candidate_chunk_z,
+                        gen_min_y,
+                        gen_height,
                         || {
                             let hs = height_sampler.get_or_insert_with(|| {
                                 crate::generation::structure::height_sampler::NoiseHeightSampler::new(
@@ -2090,11 +2105,6 @@ impl ProtoChunk {
                             let mns = multi_noise_sampler.get_or_insert_with(|| {
                                 MultiNoiseSampler::generate(&noise_router.multi_noise)
                             });
-                            let shape = &settings.shape;
-                            let gen_min_y = i32::from(shape.min_y).max(chunk_min_y);
-                            let gen_top_y = (i32::from(shape.min_y) + i32::from(shape.height))
-                                .min(chunk_min_y + i32::from(chunk_height));
-                            let gen_height = (gen_top_y - gen_min_y).max(0) as u16;
                             let context = StructureGeneratorContext {
                                 seed,
                                 chunk_x: candidate_chunk_x,

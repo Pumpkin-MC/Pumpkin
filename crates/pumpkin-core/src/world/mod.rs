@@ -486,6 +486,34 @@ impl World {
     ) -> i32 {
         let chunk_pos = Vector2::new(x >> 4, z >> 4);
         self.level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let heightmap = chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let min_y = chunk.section.min_y;
+                heightmap.get_with_height(
+                    height_map,
+                    x,
+                    z,
+                    min_y,
+                    (chunk.section.count * 16) as u32,
+                )
+            })
+            .get_or_fetch_chunk(chunk_pos, |chunk| {
+                let heightmap = chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let min_y = chunk.section.min_y;
+                heightmap.get_with_height(
+                    height_map,
+                    x,
+                    z,
+                    min_y,
+                    (chunk.section.count * 16) as u32,
+                )
+            })
             .get_or_fetch_chunk(chunk_pos, |chunk| {
                 chunk
                     .heightmap

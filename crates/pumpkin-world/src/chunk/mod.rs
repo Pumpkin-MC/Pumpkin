@@ -1153,36 +1153,48 @@ impl ChunkData {
         x: usize,
         z: usize,
     ) {
-        let start_height = (start_sub_chunk as i32) * 16 + self.section.min_y + 15;
         let mut has_found = [false, false, false];
+        let sections = self
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        for y in (self.section.min_y..=start_height).rev() {
-            let Some(state_id) = self.section.get_block_absolute_y(x, y, z) else {
+        for section_index in (0..=start_sub_chunk).rev() {
+            let Some(section) = sections.get(section_index) else {
                 continue;
             };
-            let block_state = BlockState::from_id(state_id);
-
-            for hm_type in [
-                ChunkHeightmapType::WorldSurface,
-                ChunkHeightmapType::MotionBlocking,
-                ChunkHeightmapType::MotionBlockingNoLeaves,
-            ] {
-                let idx = hm_type as usize;
-                if !has_found[idx] && hm_type.is_opaque(block_state) {
-                    heightmaps.set_with_height(
-                        hm_type,
-                        x as i32,
-                        z as i32,
-                        y,
-                        self.section.min_y,
-                        (self.section.count * 16) as u32,
-                    );
-                    has_found[idx] = true;
-                }
+            if section.has_only_air() {
+                continue;
             }
 
-            if has_found.iter().all(|&found| found) {
-                return;
+            for sub_y in (0..BlockPalette::SIZE).rev() {
+                let y = self.section.min_y + section_index as i32 * 16 + sub_y as i32;
+                let state_id = section.get(x, sub_y, z);
+                let block_state = BlockState::from_id(state_id);
+
+                for hm_type in [
+                    ChunkHeightmapType::WorldSurface,
+                    ChunkHeightmapType::MotionBlocking,
+                    ChunkHeightmapType::MotionBlockingNoLeaves,
+                ] {
+                    let idx = hm_type as usize;
+                    if !has_found[idx] && hm_type.is_opaque(block_state) {
+                        heightmaps.set_with_height(
+                            hm_type,
+                            x as i32,
+                            z as i32,
+                            y,
+                            self.section.min_y,
+                            (self.section.count * 16) as u32,
+                        );
+                        has_found[idx] = true;
+                    }
+                }
+
+                if has_found.iter().all(|&found| found) {
+                    return;
+                }
             }
         }
 
@@ -1222,6 +1234,8 @@ pub enum ChunkParsingError {
     ChunkNotGenerated,
     #[error("Unsupported world data version: {0}")]
     UnsupportedDataVersion(i32),
+    #[error("Unsupported Pump chunk format version: {0}")]
+    UnsupportedPumpChunkVersion(u8),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1319,8 +1333,14 @@ mod tests {
             chunk.set_block_absolute_y(3, y, 7, block.default_state.id);
             let heightmap = chunk.heightmap.lock().unwrap();
             for kind in heightmap_types {
-                assert_eq!(heightmap.get(kind, 3, 7, min_y), expected_height);
-                assert_eq!(heightmap.get(kind, 3, y & 15, min_y), min_y - 1);
+                assert_eq!(
+                    heightmap.get_with_height(kind, 3, 7, min_y, 384),
+                    expected_height
+                );
+                assert_eq!(
+                    heightmap.get_with_height(kind, 3, y & 15, min_y, 384),
+                    min_y - 1
+                );
             }
         }
     }
@@ -1390,6 +1410,27 @@ impl ChunkReadingError {
         matches!(
             self,
             Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+        )
+    }
+
+    #[must_use]
+    pub fn is_unsupported_chunk_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+                    | ChunkParsingError::UnsupportedPumpChunkVersion(_)
+            )
+        )
+    }
+}
+
+impl ChunkParsingError {
+    #[must_use]
+    pub fn is_unsupported_chunk_version(&self) -> bool {
+        matches!(
+            self,
+            Self::UnsupportedDataVersion(_) | Self::UnsupportedPumpChunkVersion(_)
         )
     }
 }

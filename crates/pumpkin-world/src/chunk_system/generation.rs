@@ -260,8 +260,20 @@ mod tests {
                     ChunkHeightmapType::MotionBlockingNoLeaves,
                 ] {
                     assert_eq!(
-                        generated.get(heightmap_type, x, z, chunk.section.min_y),
-                        recalculated.get(heightmap_type, x, z, chunk.section.min_y),
+                        generated.get_with_height(
+                            heightmap_type,
+                            x,
+                            z,
+                            chunk.section.min_y,
+                            (chunk.section.count * 16) as u32,
+                        ),
+                        recalculated.get_with_height(
+                            heightmap_type,
+                            x,
+                            z,
+                            chunk.section.min_y,
+                            (chunk.section.count * 16) as u32,
+                        ),
                     );
                 }
             }

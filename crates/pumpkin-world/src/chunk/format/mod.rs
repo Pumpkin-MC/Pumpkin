@@ -903,7 +903,7 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 2;
+        const PUMP_CHUNK_VERSION: u8 = 3;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
@@ -1106,10 +1106,8 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1 | 2) {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                "Unsupported pump chunk version {version}"
-            )));
+        if !matches!(version, 1 | 2 | 3) {
+            return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
         }
 
         let data_version = buf.get_i32();
@@ -2100,18 +2098,26 @@ mod tests {
             _ => LightContainer::Empty(15),
         });
         let before = sky_levels(&chunk);
-        let v2_bytes = chunk.internal_to_pump_bytes();
-        assert_eq!(v2_bytes[4], 2);
-
-        let mut v1_bytes = v2_bytes.to_vec();
-        v1_bytes[4] = 1;
+        let v3_bytes = chunk.internal_to_pump_bytes();
+        assert_eq!(v3_bytes[4], 3);
         let reloaded =
-            ChunkData::internal_from_pump_bytes(&v1_bytes, Vector2::new(0, 0)).expect("reads v1");
+            ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).expect("reads v3");
         assert_eq!(sky_levels(&reloaded), before);
 
-        let mut v3_bytes = v2_bytes.to_vec();
-        v3_bytes[4] = 3;
-        assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
+        for version in [1, 2] {
+            let mut legacy_bytes = v3_bytes.to_vec();
+            legacy_bytes[4] = version;
+            let reloaded = ChunkData::internal_from_pump_bytes(&legacy_bytes, Vector2::new(0, 0))
+                .expect("reads legacy Pump format");
+            assert_eq!(sky_levels(&reloaded), before);
+        }
+
+        let mut future_bytes = v3_bytes.to_vec();
+        future_bytes[4] = 4;
+        assert!(matches!(
+            ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)),
+            Err(ChunkParsingError::UnsupportedPumpChunkVersion(4))
+        ));
     }
 
     #[test]

@@ -209,37 +209,48 @@ fn search_structure_starts(
                     }
 
                     let start_at = |key| {
-                        global_cache.get_or_compute_structure_start(key, chunk_x, chunk_z, || {
-                            let settings = noise_generator.settings;
-                            let mut height_sampler = NoiseHeightSampler::new(noise_generator);
-                            let mut biome_sampler = MultiNoiseSampler::generate(
-                                &noise_generator.base_router.multi_noise,
+                        let settings = noise_generator.settings;
+                        let shape = &settings.shape;
+                        let (locate_min_y, locate_height) =
+                            crate::generation::structure::placement::structure_generation_height_context(
+                                i32::from(shape.min_y),
+                                shape.height,
+                                noise_generator.dimension.min_y,
+                                noise_generator.dimension.height as u16,
                             );
-                            let biome_supplier: &dyn BiomeSupplier =
-                                &noise_generator.biome_supplier;
-                            let context = StructureGeneratorContext {
-                                seed: world_seed,
-                                chunk_x,
-                                chunk_z,
-                                random: create_chunk_random(world_seed, chunk_x, chunk_z),
-                                sea_level: settings.sea_level,
-                                min_y: (settings.shape.min_y as i32)
-                                    .max(noise_generator.dimension.min_y),
-                                height: settings
-                                    .shape
-                                    .height
-                                    .min(noise_generator.dimension.height as u16),
-                                height_sampler: Some(&mut height_sampler),
-                                structure_key: Some(key),
-                            };
-                            lazily_generate_structure(
-                                &key,
-                                Structure::get(&key),
-                                context,
-                                biome_supplier,
-                                &mut biome_sampler,
-                            )
-                        })
+                        global_cache.get_or_compute_structure_start(
+                            key,
+                            chunk_x,
+                            chunk_z,
+                            locate_min_y,
+                            locate_height,
+                            || {
+                                let mut height_sampler = NoiseHeightSampler::new(noise_generator);
+                                let mut biome_sampler = MultiNoiseSampler::generate(
+                                    &noise_generator.base_router.multi_noise,
+                                );
+                                let biome_supplier: &dyn BiomeSupplier =
+                                    &noise_generator.biome_supplier;
+                                let context = StructureGeneratorContext {
+                                    seed: world_seed,
+                                    chunk_x,
+                                    chunk_z,
+                                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
+                                    sea_level: settings.sea_level,
+                                    min_y: locate_min_y,
+                                    height: locate_height,
+                                    height_sampler: Some(&mut height_sampler),
+                                    structure_key: Some(key),
+                                };
+                                lazily_generate_structure(
+                                    &key,
+                                    Structure::get(&key),
+                                    context,
+                                    biome_supplier,
+                                    &mut biome_sampler,
+                                )
+                            },
+                        )
                     };
                     // Like vanilla's `StructureCheck`, look further only where a target can
                     // start at all, so most candidates cost one build as before.
