@@ -1,6 +1,4 @@
-use pumpkin_macros::PacketRead;
-
-use crate::serial::PacketWrite;
+use crate::serial::{PacketRead, PacketWrite};
 
 /// Operating system or client platform identifier reported by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite, PacketRead)]
