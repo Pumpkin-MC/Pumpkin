@@ -709,13 +709,27 @@ fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> 
 }
 
 impl ChunkData {
-    #[allow(clippy::too_many_lines)]
     pub fn internal_from_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
     ) -> Result<Self, ChunkParsingError> {
+        let mut chunk = Self::from_bytes_offline(chunk_data, position)?;
+        chunk.restore_block_biomes()?;
+        Ok(chunk)
+    }
+
+    /// Reads a chunk the way the converters need it: the `PumpkinBlockBiomes` tag stays among
+    /// the preserved tags, unread. They run before plugins register their biomes, so they can't
+    /// resolve the names in the tag, and they carry it along like any other preserved tag.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn from_bytes_offline(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+    ) -> Result<Self, ChunkParsingError> {
         if chunk_data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
-            return Self::internal_from_pump_bytes(chunk_data, position);
+            return Self::decode_pump(chunk_data, position, |_, name| {
+                crate::biome::custom::id(name)
+            });
         }
 
         let is_named = chunk_data.len() >= 3
@@ -906,20 +920,10 @@ impl ChunkData {
             }
         }
 
-        // A build that doesn't know per-block biomes converts a pump chunk to this format with
-        // its noise biomes in the sections and the `PumpkinBlockBiomes` tag at the root.
-        let mut preserved_tags = preserved_root_tags(&root_tag);
-        let carried_block_biomes = take_block_biomes(
-            &mut preserved_tags,
-            &biome_palettes,
-            i32::from(min_y_section),
-        )?;
-
         // A section with one biome is saved the same way in both layouts, so only a mixed
         // section tells which one the chunk uses.
         let block_biome_sections = (has_block_biomes && !has_noise_only_section)
-            .then(|| block_biome_palettes.into_boxed_slice())
-            .or(carried_block_biomes);
+            .then(|| block_biome_palettes.into_boxed_slice());
 
         restore_open_sky(&mut sky_lights);
 
@@ -1054,9 +1058,37 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(preserved_tags),
+            preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         })
+    }
+
+    /// Takes the `PumpkinBlockBiomes` tag out of the preserved tags and uses the per-block
+    /// biomes it holds, unless the chunk was saved with per-block biomes in its sections.
+    ///
+    /// A build that doesn't know per-block biomes saves a chunk with its noise biomes in the
+    /// sections and carries the tag along, in a pump chunk and at the root of an Anvil chunk.
+    fn restore_block_biomes(&mut self) -> Result<(), ChunkParsingError> {
+        let min_section_y = section_coords::block_to_section(self.section.min_y);
+        let carried = take_block_biomes(
+            self.preserved_tags
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            self.section
+                .biome_sections
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            min_section_y,
+        )?;
+        let block_biomes = self
+            .section
+            .block_biome_sections
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if block_biomes.is_none() {
+            *block_biomes = carried;
+        }
+        Ok(())
     }
 
     pub fn internal_to_bytes(&self) -> Bytes {
@@ -1581,29 +1613,8 @@ impl ChunkData {
         let mut chunk = Self::decode_pump(chunk_data, position, |_, name| {
             crate::biome::custom::id(name)
         })?;
-
-        // Done here and not in `decode_pump`, which the converters also call. They run before
-        // plugins register their biomes, so they can't resolve the names in the tag, and they
-        // carry it along untouched like any other preserved tag.
-        let min_section_y = section_coords::block_to_section(chunk.section.min_y);
-        let block_biomes = take_block_biomes(
-            chunk
-                .preserved_tags
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            chunk
-                .section
-                .biome_sections
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            min_section_y,
-        )?;
-        *chunk
-            .section
-            .block_biome_sections
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = block_biomes;
-
+        // Done here and not in `decode_pump`, which the converters also call.
+        chunk.restore_block_biomes()?;
         Ok(chunk)
     }
 
@@ -2823,6 +2834,62 @@ mod tests {
             section.get_block_biome(8, section.min_y, 0),
             Some(Biome::DESERT.id)
         );
+    }
+
+    /// Swaps one string for another everywhere in a tag.
+    fn rename_string(tag: &mut pumpkin_nbt::tag::NbtTag, from: &str, to: &str) {
+        use pumpkin_nbt::tag::NbtTag;
+
+        match tag {
+            NbtTag::String(name) if &**name == from => *name = to.into(),
+            NbtTag::List(list) => {
+                for tag in list {
+                    rename_string(tag, from, to);
+                }
+            }
+            NbtTag::Compound(compound) => {
+                for tag in compound.child_tags.values_mut() {
+                    rename_string(tag, from, to);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The converters run before plugins register their biomes, so they carry a tag that names
+    /// one of those along without reading it. The server itself still refuses the chunk until
+    /// the biome is registered, so the label is never replaced.
+    #[test]
+    fn offline_readers_carry_a_block_biome_tag_they_cannot_resolve() {
+        let name = "pumpkin_test:not_registered";
+        let position = Vector2::new(0, 0);
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let older = loaded_by_an_older_build(&pump);
+        // Forest is on two blocks that no noise cell samples, so only the tag names it.
+        let mut preserved = older.preserved_tags.lock().unwrap();
+        let tag = preserved.child_tags.get_mut(BLOCK_BIOMES_TAG).unwrap();
+        rename_string(tag, "minecraft:forest", name);
+        drop(preserved);
+
+        for saved in [
+            older.to_pump_bytes().expect("chunk serializes"),
+            older.to_bytes().expect("chunk serializes"),
+        ] {
+            let offline = ChunkData::from_bytes_offline(&saved, position).expect("offline read");
+            assert!(offline.preserved_tags.lock().unwrap().has(BLOCK_BIOMES_TAG));
+
+            for converted in [
+                offline.to_pump_bytes().expect("chunk serializes"),
+                offline.to_bytes().expect("chunk serializes"),
+            ] {
+                assert!(matches!(
+                    ChunkData::from_bytes(&converted, position),
+                    Err(ChunkReadingError::ParsingError(
+                        ChunkParsingError::MissingCustomBiome(missing)
+                    )) if &*missing == name
+                ));
+            }
+        }
     }
 
     /// Pumpkin's own chunks store one biome per 4x4x4 cell, 64 a section.
