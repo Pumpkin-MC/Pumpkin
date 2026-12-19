@@ -1582,10 +1582,17 @@ impl GenerationSchedule {
                     });
                 }
             }
-            if level.should_save.swap(false, Relaxed) {
+            let save_requested = level.should_save.swap(false, Relaxed);
+            let shutting_down = level.shut_down_chunk_system.load(Relaxed);
+            if (save_requested || shutting_down)
+                && let Some(hook) = level.chunk_save_hook()
+            {
+                hook.before_world_save();
+            }
+            if save_requested {
                 self.save_all_chunk(false, level);
             }
-            if level.shut_down_chunk_system.load(Relaxed) {
+            if shutting_down {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
