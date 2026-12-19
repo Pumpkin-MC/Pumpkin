@@ -5636,12 +5636,17 @@ impl World {
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
+                        // A disconnect that started while the change-of-world events ran
+                        // must not be re-published into the destination: the sweep in
+                        // `Player::remove` already took the player out of every world.
+                        if !player.is_disconnecting_simulated() {
+                            destination.players.rcu(|current_list| {
+                                let mut new_list = (**current_list).clone();
+                                new_list.push(player.clone());
+                                new_list
+                            });
+                            destination.update_sleeping_player_list();
+                        }
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -6793,11 +6798,16 @@ impl World {
         if !self.leave_credits(player) {
             return false;
         }
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        // A disconnect that started while the credits ran must not be re-published into
+        // the level: the sweep in `Player::remove` already took the player out of every
+        // world.
+        if !player.is_disconnecting_simulated() {
+            self.players.rcu(|current_list| {
+                let mut new_list = (**current_list).clone();
+                new_list.push(player.clone());
+                new_list
+            });
+        }
         self.add_arriving_player(player);
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);

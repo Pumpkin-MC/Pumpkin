@@ -247,7 +247,11 @@ mod view_tests {
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             client.set_player(player.clone());
         }
-        world.add_player(&player)?;
+        // Go through the production admission path so the server-wide online list is
+        // populated, exactly as a real login would.
+        if !server.admit_player(&world, &player) {
+            return Err("Player admission failed".into());
+        }
         Ok((player, peer))
     }
 
@@ -520,9 +524,12 @@ mod view_tests {
         });
 
         enter_exit_portal(&server, &player);
+        // Mirror the production disconnect: the world drops the player, then the
+        // server unregisters it (see the connection task in `lib.rs`).
         assert!(end.remove_player(&player, true).await.is_some());
         assert_eq!(left.load(Ordering::Relaxed), 1);
         assert!(end.players_in_credits.load().is_empty());
+        server.remove_player(&player);
         assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
         Ok(())
     }
