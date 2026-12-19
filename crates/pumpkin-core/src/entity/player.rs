@@ -2513,7 +2513,15 @@ impl Player {
             return;
         }
 
-        if Block::from_state_id(state.id).hardness <= 0.0 {
+        let block = Block::from_state_id(state.id);
+        // `ShearsItem.mineBlock` skips the zero destroy speed check of `Item.mineBlock` and
+        // exempts only fire.
+        let exempt = if self.inventory().held_item().item == &pumpkin_data::item::Item::SHEARS {
+            block.has_tag(&tag::Block::MINECRAFT_FIRE)
+        } else {
+            block.hardness <= 0.0
+        };
+        if exempt {
             return;
         }
 

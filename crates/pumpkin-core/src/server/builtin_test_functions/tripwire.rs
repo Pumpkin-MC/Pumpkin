@@ -1,9 +1,16 @@
 use pumpkin_data::{
     Block,
     block_properties::{HorizontalFacing, TripwireHookLikeProperties, TripwireLikeProperties},
+    item::Item,
+    item_stack::ItemStack,
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::{
+    GameMode, Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
+
+use crate::server::server_test_manager::server_world;
 
 pub(super) async fn test_tripwire_entity_collision(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 4, 5).await?;
@@ -55,5 +62,39 @@ pub(super) async fn test_tripwire_entity_collision(test: GameTestContext) -> Gam
             "Expected tripwire and both tripwire hooks to become powered on entity collision",
         )
     })?;
+    Ok(())
+}
+
+pub(super) async fn test_tripwire_shears_durability(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+
+    let wire = BlockPos::new(2, 1, 2);
+    let shearer = test
+        .spawn_simulated_player("Shearer", Vector3::new(1.5, 1.0, 3.5), GameMode::Survival)
+        .await?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(shearer.entity_id())
+        .ok_or_else(|| test.fail("Shearer is missing"))?;
+    let position = test.absolute_pos(&wire);
+
+    for (gamemode, expected_damage) in [(GameMode::Survival, 1), (GameMode::Creative, 0)] {
+        shearer.set_gamemode(gamemode)?;
+        shearer.set_held_item(Hand::Right, ItemStack::new(1, &Item::SHEARS))?;
+        test.set_block_default(&wire, &Block::TRIPWIRE).await?;
+        test.assert_true(
+            player.break_block(&world, &position),
+            "Breaking the tripwire failed",
+        )?;
+        let damage = shearer.held_item(Hand::Right).get_damage();
+        test.assert_true(
+            damage == expected_damage,
+            format!(
+                "{gamemode:?}: shears damage is {damage} after breaking tripwire, expected {expected_damage}"
+            ),
+        )?;
+    }
+    test.succeed();
     Ok(())
 }
