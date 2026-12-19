@@ -23,7 +23,7 @@ use std::{
 
 use futures::channel::oneshot;
 
-use crate::SchedulerError;
+use crate::{RegionContext, SchedulerError};
 
 const MIN_BACKGROUND_WORKERS: usize = 2;
 
@@ -172,7 +172,13 @@ static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new()
 /// [`run_single_threaded`](Self::run_single_threaded) so generation can use
 /// the remaining CPU time.
 ///
+/// # Region access and cancellation
+///
 /// Queued jobs retain their inputs. The caller must bound the memory they hold.
+/// A job inherits the caller's [`RegionContext`], but copying the context does
+/// not keep a region reserved. A job that accesses live state must keep its
+/// reservation until the worker finishes, even if the caller is cancelled.
+/// Use [`RegionOwner::run_on`](crate::RegionOwner::run_on) for that case.
 #[derive(Clone)]
 pub struct CpuExecutor {
     pools: Arc<WorkerPools>,
@@ -230,8 +236,9 @@ impl CpuExecutor {
     }
 
     fn enqueue(&self, job: impl FnOnce() + Send + 'static, single_threaded: bool) {
+        let region = RegionContext::current();
         let job = Job {
-            work: Box::new(job),
+            work: Box::new(move || RegionContext::with_optional(region, job)),
             single_threaded,
         };
         let mut queues = self
@@ -252,7 +259,7 @@ impl CpuExecutor {
             CpuWorkClass::Simulation => &self.pools.simulation,
             CpuWorkClass::Compute | CpuWorkClass::Generation => &self.pools.background,
         };
-        pool.spawn_broadcast(move |_| job());
+        pool.spawn_broadcast(move |_| RegionContext::with_optional(None, &job));
     }
 
     /// Queues a job and waits for its result without blocking the calling worker.
@@ -307,6 +314,7 @@ impl CpuExecutor {
     /// Panics if called on an executor other than [`CpuWorkClass::Simulation`].
     pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
         assert_eq!(self.class, CpuWorkClass::Simulation);
+        let region = RegionContext::current();
         let pools = &self.pools;
         let track_job = pools.simulation.current_thread_index().is_none();
         pools.simulation.install(move || {
@@ -323,7 +331,7 @@ impl CpuExecutor {
                     single_threaded: false,
                 }
             });
-            job()
+            RegionContext::with_optional(region, job)
         })
     }
 
@@ -343,6 +351,55 @@ impl CpuExecutor {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test]
+    async fn cpu_jobs_keep_the_operation_context_without_leaking_it_to_later_jobs() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute};
+        let pools = CpuExecutor::build(1).unwrap();
+        let background = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let simulation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Simulation,
+        };
+        let route = RegionRoute {
+            id: RegionDomainId::new(42),
+            generation: 1,
+        };
+        let owner = RegionOwner::new(route, 0u32);
+        let session = owner.begin(route).await.unwrap();
+        let context = session.context();
+        let target = owner.clone();
+        context
+            .clone()
+            .scope(background.run(move || {
+                target
+                    .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                        *state += 1;
+                    })
+                    .unwrap();
+            }))
+            .await
+            .unwrap();
+        context.with(|| {
+            simulation.install(|| {
+                owner
+                    .step_in(&RegionContext::current().unwrap(), None, |state, _| {
+                        *state += 1;
+                    })
+                    .unwrap();
+            });
+        });
+        assert_eq!(session.step(None, |state, _| *state).unwrap(), 2);
+        background
+            .run(|| assert!(RegionContext::current().is_none()))
+            .await
+            .unwrap();
+        simulation.install(|| assert!(RegionContext::current().is_none()));
+        assert!(RegionContext::current().is_none());
+    }
 
     #[tokio::test]
     async fn single_threaded_simulation_leaves_capacity_for_generation() {
