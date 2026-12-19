@@ -150,7 +150,7 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
-    /// Held while the enabled packs are loaded and sent out.
+    /// Held while the enabled packs are loaded and sent out, or read for a joining client.
     datapack_reload: std::sync::Mutex<()>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
@@ -1046,6 +1046,24 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
     }
 
     /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).

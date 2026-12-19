@@ -5,12 +5,11 @@ impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
     pub async fn handle_known_packs(&mut self, server: &Server) {
-        let synced = server.datapack_manager.get_all_synced_registries();
+        let (synced, tags) = server.synced_registries_and_tags();
         for reg in &synced {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
                 .await;
         }
-        let tags = pumpkin_data::loaded_tags::snapshot();
         self.send_packet_now(&CUpdateTags::new(&tags)).await;
         self.send_packet_now(&CFinishConfig).await;
     }

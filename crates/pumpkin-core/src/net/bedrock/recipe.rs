@@ -72,6 +72,8 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value)`.
+// TODO: a data pack reload can renumber the dynamic recipes, but Bedrock clients only get them
+// on join; send them again and keep the old ids until then.
 pub fn stonecutter_output_for_recipe_id(
     recipe_manager: Option<&crate::server::RecipeManager>,
     recipe_id: u32,
