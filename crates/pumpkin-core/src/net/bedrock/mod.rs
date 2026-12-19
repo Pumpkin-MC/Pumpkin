@@ -1540,9 +1540,12 @@ impl BedrockClient {
     }
 
     async fn run_sub_client_session(self: Arc<Self>, server: Arc<Server>, packet: RawPacket) {
-        // Play starts after a single packet, so only the first one counts
+        // Play starts after a single packet, so only the first one counts. Network settings
+        // requests are ignored, as in `handle_login_sequence`.
         let (packet, extras) = self.translate_incoming_login(&server, packet).await;
-        let Some(packet) = packets_to_handle(packet, extras).next() else {
+        let Some(packet) = packets_to_handle(packet, extras)
+            .find(|packet| packet.id != SRequestNetworkSettings::PACKET_ID)
+        else {
             self.close().await;
             self.await_tasks().await;
             return;
@@ -2047,12 +2050,14 @@ mod tests {
         }
     }
 
-    /// Extra packets are in the server's format, so they must not change the client's.
-    #[tokio::test]
-    async fn extra_login_packets_disconnect_but_do_not_negotiate()
-    -> Result<(), Box<dyn std::error::Error>> {
-        const OLDER_PROTOCOL: u32 = CURRENT_BEDROCK_MC_PROTOCOL - 1;
-        let folder = tempfile::tempdir()?;
+    const OLDER_PROTOCOL: u32 = CURRENT_BEDROCK_MC_PROTOCOL - 1;
+
+    /// A server whose plugin replaces login packets with a network settings request and `packets`,
+    /// and a client on an older protocol.
+    async fn replaced_login(
+        folder: &tempfile::TempDir,
+        packets: &[i32],
+    ) -> Result<(Arc<Server>, Arc<BedrockClient>), Box<dyn std::error::Error>> {
         let basic = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
             allow_nether: false,
@@ -2070,13 +2075,10 @@ mod tests {
         )
         .await?;
         let settings = CURRENT_BEDROCK_MC_PROTOCOL.to_be_bytes().to_vec();
+        let mut replacement = vec![(SRequestNetworkSettings::PACKET_ID, settings.into())];
+        replacement.extend(packets.iter().map(|id| (*id, Bytes::new())));
         server.plugin_manager.register_blocking(
-            Arc::new(Replace(vec![
-                (SRequestNetworkSettings::PACKET_ID, settings.into()),
-                (SDisconnect::PACKET_ID, Bytes::new()),
-                // Unreadable, so it would be answered with a kick
-                (SLogin::PACKET_ID, Bytes::new()),
-            ])),
+            Arc::new(Replace(replacement)),
             EventPriority::Normal,
             None,
         );
@@ -2085,21 +2087,24 @@ mod tests {
         client
             .protocol_version
             .store(OLDER_PROTOCOL, Ordering::Relaxed);
+        Ok((server, client))
+    }
+
+    /// Runs `login` to its end and returns what the client was sent meanwhile.
+    async fn run_login<T>(
+        client: &BedrockClient,
+        login: impl Future<Output = T>,
+    ) -> Result<(T, Vec<Bytes>), Box<dyn std::error::Error>> {
         let mut queue = client
             .outgoing_packet_queue_recv
             .lock()
             .await
             .take()
             .ok_or("an outgoing queue")?;
-        let received = RawPacket {
-            id: SLogin::PACKET_ID,
-            payload: Bytes::new(),
-        };
-        client.incoming_game_packet_send.send(received).await?;
         // Dropping a packet lets the login go on as if it was written
         let mut sent = Vec::new();
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let mut login = std::pin::pin!(client.handle_login_sequence(&server));
+            let mut login = std::pin::pin!(login);
             loop {
                 tokio::select! {
                     result = &mut login => return result,
@@ -2111,6 +2116,23 @@ mod tests {
         while let Ok(packet) = queue.try_recv() {
             sent.push(packet.data);
         }
+        Ok((result, sent))
+    }
+
+    /// Extra packets are in the server's format, so they must not change the client's.
+    #[tokio::test]
+    async fn extra_login_packets_disconnect_but_do_not_negotiate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        // The login is unreadable, so it would be answered with a kick
+        let (server, client) =
+            replaced_login(&folder, &[SDisconnect::PACKET_ID, SLogin::PACKET_ID]).await?;
+        let received = RawPacket {
+            id: SLogin::PACKET_ID,
+            payload: Bytes::new(),
+        };
+        client.incoming_game_packet_send.send(received).await?;
+        let (result, sent) = run_login(&client, client.handle_login_sequence(&server)).await?;
 
         assert!(matches!(result, PacketHandlerResult::Stop));
         assert!(client.is_closed());
@@ -2119,6 +2141,30 @@ mod tests {
             OLDER_PROTOCOL
         );
         assert!(sent.is_empty());
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_client_login_ignores_network_settings_before_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (server, client) = replaced_login(&folder, &[SSubClientLogin::PACKET_ID]).await?;
+        let received = RawPacket {
+            id: SSubClientLogin::PACKET_ID,
+            payload: Bytes::new(),
+        };
+        let login = client
+            .clone()
+            .run_sub_client_session(server.clone(), received);
+        let ((), sent) = run_login(&client, login).await?;
+
+        assert!(client.is_closed());
+        // Unreadable, so the login was reached if it was answered with a kick
+        assert_eq!(sent.len(), 1);
 
         for world in server.worlds.load().iter() {
             world.level.shutdown().await;
