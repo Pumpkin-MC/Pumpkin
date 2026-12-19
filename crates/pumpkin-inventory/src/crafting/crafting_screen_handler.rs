@@ -1843,6 +1843,30 @@ mod tests {
     }
 
     #[test]
+    fn throwing_one_from_the_result_slot_crafts_once() {
+        let (mut handler, _, player) = test_handler();
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+
+        handler.on_slot_click(0, 0, SlotActionType::Throw, &player);
+
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item.id, Item::OAK_PLANKS.id);
+        assert_eq!(drops[0].item_count, 4);
+        drop(drops);
+        let remaining_log = grid_stack(&handler, 1);
+        assert_eq!(remaining_log.item.id, Item::OAK_LOG.id);
+        assert_eq!(remaining_log.item_count, 1);
+        let next_result = grid_stack(&handler, 0);
+        assert_eq!(next_result.item.id, Item::OAK_PLANKS.id);
+        assert_eq!(next_result.item_count, 4);
+    }
+
+    #[test]
     fn quick_move_partial_fit_writes_remainder_back() {
         let (mut handler, player_inventory, player) = test_handler();
 
