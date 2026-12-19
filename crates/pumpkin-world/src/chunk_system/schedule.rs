@@ -557,10 +557,35 @@ impl GenerationSchedule {
         None
     }
 
-    /// Remove a node and its outgoing edges without treating dependents as satisfied.
-    /// Unlike [`Self::drop_node`], this does not decrement in-degree or queue successors.
-    fn cancel_node(&mut self, node: NodeKey) {
+    /// Collect `root` and every node reachable through outgoing dependency edges.
+    fn collect_dependent_nodes(&self, root: NodeKey) -> Vec<NodeKey> {
+        let mut ordered = Vec::new();
+        let mut stack = vec![root];
+        let mut seen = HashSetType::default();
+        while let Some(key) = stack.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(node) = self.graph.nodes.get(key) else {
+                continue;
+            };
+            ordered.push(key);
+            let mut edge = node.edge;
+            while !edge.is_null() {
+                let Some(link) = self.graph.edges.get(edge) else {
+                    break;
+                };
+                stack.push(link.to);
+                edge = link.next;
+            }
+        }
+        ordered
+    }
+
+    /// Remove a node and its outgoing edges without queueing dependents as complete.
+    fn remove_node_keep_edges_unsatisfied(&mut self, node: NodeKey) {
         self.blocked_stages.remove(&node);
+        self.waiting_for_chunks.remove(&node);
         let Some(old) = self.graph.nodes.remove(node) else {
             return;
         };
@@ -573,33 +598,69 @@ impl GenerationSchedule {
 
     /// Fail listeners and cancel a generation task that can never become ready because a
     /// dependency chunk was refused (unsupported version). Preserves the refused chunk's
-    /// stored data. Cancels this stage and later stages on the same chunk so a failed
-    /// prerequisite cannot release edges and let successors run.
+    /// stored data. Propagates dependency failure to successor generation stages so they
+    /// neither run nor remain stuck on a stale `in_degree`. Empty (disk-read) tasks are
+    /// left in place so pending IO can still satisfy requests.
     fn fail_task_for_refused_dependency(
         &mut self,
         node_key: NodeKey,
         error: &str,
     ) {
-        let Some(node) = self.graph.nodes.get(node_key) else {
+        if !self.graph.nodes.contains_key(node_key) {
             self.waiting_for_chunks.remove(&node_key);
             return;
-        };
-        let pos = node.pos;
-        let stage = node.stage;
-        self.waiting_for_chunks.remove(&node_key);
-        self.listener.fail_single_chunk_listeners(pos, error);
-        if let Some(holder) = self.chunk_map.get_mut(&pos) {
-            for i in (stage as usize)..holder.tasks.len() {
-                let task = holder.tasks[i];
-                if task.is_null() {
-                    continue;
-                }
-                holder.tasks[i] = NodeKey::null();
-                self.waiting_for_chunks.remove(&task);
-                self.cancel_node(task);
+        }
+
+        let dependents = self.collect_dependent_nodes(node_key);
+        let mut failed_positions = HashSetType::default();
+        let mut to_remove = Vec::new();
+        let mut disk_reads_to_release = Vec::new();
+
+        for key in dependents {
+            let Some(node) = self.graph.nodes.get(key) else {
+                continue;
+            };
+            // Pending disk reads can still load stored data; only release the edge.
+            if node.stage == StagedChunkEnum::Empty && key != node_key {
+                disk_reads_to_release.push(key);
+                continue;
             }
-        } else {
-            self.cancel_node(node_key);
+            failed_positions.insert(node.pos);
+            to_remove.push((key, node.pos, node.stage));
+        }
+
+        for pos in &failed_positions {
+            self.listener.fail_single_chunk_listeners(*pos, error);
+        }
+
+        for (key, pos, stage) in to_remove {
+            if let Some(holder) = self.chunk_map.get_mut(&pos)
+                && holder.tasks[stage as usize] == key
+            {
+                holder.tasks[stage as usize] = NodeKey::null();
+            }
+            self.remove_node_keep_edges_unsatisfied(key);
+        }
+
+        // Detach Empty successors from the cancelled prerequisite without failing them.
+        for key in disk_reads_to_release {
+            if let Some(node) = self.graph.nodes.get_mut(key) {
+                debug_assert!(node.in_degree >= 1);
+                node.in_degree = node.in_degree.saturating_sub(1);
+                if node.in_degree == 0
+                    && !node.in_queue
+                    && !self.blocked_stages.contains_key(&key)
+                {
+                    node.in_queue = true;
+                    let priority = Self::calc_priority(
+                        &self.last_level,
+                        &self.last_high_priority,
+                        node.pos,
+                        node.stage,
+                    );
+                    self.queue.push(TaskHeapNode(priority, key));
+                }
+            }
         }
     }
 
