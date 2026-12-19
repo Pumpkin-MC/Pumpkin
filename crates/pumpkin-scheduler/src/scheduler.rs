@@ -1,8 +1,18 @@
+//! Configuration and queue statistics shared by the domain schedulers.
+//!
+//! The capacity limit bounds the number of outstanding tasks. The poll budget
+//! limits how many times the driver polls tasks before yielding to the runtime.
+//! Neither limit interrupts a task in the middle of a poll.
+
 use std::{num::NonZeroUsize, time::Duration};
 
 use crate::{SchedulerError, TaskHandle, TaskRequest};
 
-/// Bounds all admitted work, including tasks waiting on external futures.
+/// Sets the capacity and polling limits for a task queue.
+///
+/// A pending task still counts towards `maximum_tasks`. After `turns_per_poll`
+/// task polls, the driver yields to the runtime. A poll that takes at least
+/// `slow_turn_threshold` is logged and counted in [`SchedulerSnapshot::slow_turns`].
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
     maximum_tasks: NonZeroUsize,
@@ -43,8 +53,10 @@ pub enum SchedulerState {
     Stopped,
 }
 
-/// Counts of admitted tasks. A running task is excluded from ready even if
-/// it has already scheduled its next turn by waking itself
+/// The number of ready, running and pending tasks in one queue.
+///
+/// A task that wakes itself during a poll counts as running until the poll
+/// returns. The slow poll count accumulates over the lifetime of the queue.
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerSnapshot {
     pub(crate) ready: usize,
@@ -72,7 +84,9 @@ impl SchedulerSnapshot {
     }
 }
 
-/// Object-safe submission surface for tasks returning no value
+/// Common interface for inspecting queues and submitting tasks that return `()`.
+///
+/// Use the concrete scheduler's `submit` method when the caller needs a typed result.
 pub trait SchedulerService: Send + Sync + 'static {
     fn config(&self) -> SchedulerConfig;
     fn state(&self) -> SchedulerState;
