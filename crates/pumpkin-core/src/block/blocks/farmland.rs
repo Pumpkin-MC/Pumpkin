@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnLandedUponArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PathComputationType, RandomTickArgs,
+    OnScheduledTickArgs, PathComputationType, RandomTickArgs, push_entities_up,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::FarmlandLikeProperties;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
@@ -24,12 +25,19 @@ pub struct FarmlandBlock;
 
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if !can_place_at(args.world.as_ref(), args.position) {
-            args.world.set_block_state(
+            let dirt = Block::DIRT.default_state;
+            push_entities_up(
+                args.world,
+                args.world.get_block_state(args.position),
+                dirt,
                 args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
+            );
+            args.world
+                .set_block_state(args.position, dirt.id, BlockFlags::NOTIFY_ALL);
+            args.world.emit_game_event(
+                GameEvent::BlockChange.name(),
+                args.position.to_centered_f64(),
             );
         }
     }
@@ -76,10 +84,16 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample && dim.width * dim.width * dim.height > 0.512 {
-                    args.world.set_block_state(
-                        &pos,
-                        Block::DIRT.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
+                    let dirt = Block::DIRT.default_state;
+                    push_entities_up(args.world, args.world.get_block_state(&pos), dirt, &pos);
+                    args.world
+                        .set_block_state(&pos, dirt.id, BlockFlags::NOTIFY_ALL);
+                    args.world.emit_game_event_with_context(
+                        GameEvent::BlockChange.name(),
+                        pos.to_centered_f64(),
+                        &crate::world::game_event::GameEventContext {
+                            source_entity: Some(args.entity),
+                        },
                     );
                 }
             }
@@ -120,11 +134,19 @@ impl BlockBehaviour for FarmlandBlock {
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
             {
-                //TODO push entities up
-                args.world.set_block_state(
+                // Vanilla `FarmlandBlock.turnToBaseBlock` raises entities before the block change.
+                let dirt = Block::DIRT.default_state;
+                push_entities_up(
+                    args.world,
+                    args.world.get_block_state(args.position),
+                    dirt,
                     args.position,
-                    Block::DIRT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
+                );
+                args.world
+                    .set_block_state(args.position, dirt.id, BlockFlags::NOTIFY_ALL);
+                args.world.emit_game_event(
+                    GameEvent::BlockChange.name(),
+                    args.position.to_centered_f64(),
                 );
             }
         } else {

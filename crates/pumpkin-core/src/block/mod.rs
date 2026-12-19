@@ -802,8 +802,6 @@ pub fn push_entities_up(
             })
             .map(|shape| shape.max.y - raised.min.y)
             .fold(-1.0f64, f64::max);
-        let target = entity.get_entity().pos.load() + Vector3::new(0.0, 1.0 + offset, 0.0);
-        let entity_world = entity.get_entity().world.load_full();
-        entity.teleport(target, None, None, entity_world);
+        entity.teleport_relative(0.0, 1.0 + offset, 0.0);
     }
 }

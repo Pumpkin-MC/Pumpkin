@@ -549,6 +549,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().pos.load()
     }
 
+    /// Vanilla `Entity.teleportRelative`: move by a delta without a cancellable teleport.
+    fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        let entity = self.get_entity();
+        let target = entity.pos.load() + Vector3::new(dx, dy, dz);
+        let world = entity.world.load_full();
+        self.teleport(target, None, None, world);
+    }
+
     /// Vanilla `Entity.canUsePortal(false)`: whether this entity may enter a portal.
     fn can_use_portal(&self) -> bool {
         let entity = self.get_entity();
