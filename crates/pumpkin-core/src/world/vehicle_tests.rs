@@ -2573,7 +2573,13 @@ async fn passenger_remounted_by_a_sibling_stays_in_the_source_world() -> TestRes
     check_portal_seat(PortalRider::Sibling).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn command_teleport_keeps_a_replacement_seat() -> TestResult {
+    check_portal_seat(PortalRider::Command).await
+}
+
 enum PortalRider {
+    Command,
     Passenger,
     OnFoot,
     ChangingWorld,
@@ -2654,19 +2660,26 @@ async fn check_portal_seat(case: PortalRider) -> TestResult {
     server
         .plugin_manager
         .register_blocking(listener.clone(), EventPriority::Normal, None);
-    Entity::complete_portal_teleport(
-        &world,
-        &entrant,
-        TeleportCause::NetherPortal,
-        TeleportTransition {
-            new_world: destination.clone(),
-            position: CENTER.add_raw(4.0, 0.0, 0.0),
-            yaw: None,
-            pitch: None,
-            relative_rotation: false,
-            missing_respawn_block: false,
-        },
-    );
+    let target = CENTER.add_raw(4.0, 0.0, 0.0);
+    if matches!(case, PortalRider::Command) {
+        let result =
+            pig.teleport_with_cause(target, None, None, world.clone(), TeleportCause::Command);
+        assert!(result.is_none());
+    } else {
+        Entity::complete_portal_teleport(
+            &world,
+            &entrant,
+            TeleportCause::NetherPortal,
+            TeleportTransition {
+                new_world: destination.clone(),
+                position: target,
+                yaw: None,
+                pitch: None,
+                relative_rotation: false,
+                missing_respawn_block: false,
+            },
+        );
+    }
     if matches!(case, PortalRider::ChangingWorld | PortalRider::Sibling) {
         assert!(
             destination
@@ -2801,7 +2814,20 @@ async fn dimension_portal_remount_precedes_wake() -> TestResult {
     check_player_portal_seat(true, PortalRemount::Sleeping).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_command_teleport_keeps_a_new_seat() -> TestResult {
+    check_player_teleport_seat(false, PortalRemount::Allowed, true).await
+}
+
 async fn check_player_portal_seat(change_world: bool, remount: PortalRemount) -> TestResult {
+    check_player_teleport_seat(change_world, remount, false).await
+}
+
+async fn check_player_teleport_seat(
+    change_world: bool,
+    remount: PortalRemount,
+    command: bool,
+) -> TestResult {
     use crate::{
         plugin::api::events::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
         world::portal::TeleportTransition,
@@ -2831,23 +2857,37 @@ async fn check_player_portal_seat(change_world: bool, remount: PortalRemount) ->
     server
         .plugin_manager
         .register_blocking::<PlayerTeleportEvent, _>(listener.clone(), EventPriority::Normal, None);
-    Entity::complete_portal_teleport(
-        world,
-        &(rider.clone() as Arc<dyn EntityBase>),
-        TeleportCause::NetherPortal,
-        TeleportTransition {
-            new_world: if change_world {
-                nether.clone()
-            } else {
-                world.clone()
+    if command {
+        assert!(
+            rider
+                .teleport_with_cause(
+                    CENTER.add_raw(4.0, 0.0, 0.0),
+                    None,
+                    None,
+                    world.clone(),
+                    TeleportCause::Command
+                )
+                .is_none()
+        );
+    } else {
+        Entity::complete_portal_teleport(
+            world,
+            &(rider.clone() as Arc<dyn EntityBase>),
+            TeleportCause::NetherPortal,
+            TeleportTransition {
+                new_world: if change_world {
+                    nether.clone()
+                } else {
+                    world.clone()
+                },
+                position: CENTER.add_raw(4.0, 0.0, 0.0),
+                yaw: None,
+                pitch: None,
+                relative_rotation: false,
+                missing_respawn_block: false,
             },
-            position: CENTER.add_raw(4.0, 0.0, 0.0),
-            yaw: None,
-            pitch: None,
-            relative_rotation: false,
-            missing_respawn_block: false,
-        },
-    );
+        );
+    }
     if change_world {
         // Stop the persistent socket writer and wait for the already scheduled transfer.
         let client = rider.client.java().ok_or("java client")?;
@@ -3021,15 +3061,41 @@ async fn command_teleport_survives_an_approved_dismount() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_repairs_a_twice_superseded_live_link() -> TestResult {
-    check_link_retry(false).await
+    check_link_retry(LinkRetry::Repair).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_respects_cancellation_of_a_stale_link_retry() -> TestResult {
-    check_link_retry(true).await
+    check_link_retry(LinkRetry::Cancel).await
 }
 
-async fn check_link_retry(cancel_retry: bool) -> TestResult {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_link_repair_skips_a_viewer_leaving_range_during_send() -> TestResult {
+    check_link_retry(LinkRetry::LeaveRange).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkRetry {
+    Repair,
+    Cancel,
+    LeaveRange,
+}
+
+async fn link_watcher(
+    server: &Arc<Server>,
+    world: &Arc<World>,
+) -> TestResult<Arc<crate::entity::player::Player>> {
+    let viewer = bedrock_rider(server, world, "Watcher").await?;
+    viewer
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            std::num::NonZeroU8::new(4).ok_or("view")?,
+        ));
+    Ok(viewer)
+}
+
+async fn check_link_retry(action: LinkRetry) -> TestResult {
     use crate::{entity::player::Player, plugin::server::packet::PacketSentEvent};
     use pumpkin_protocol::{
         Packet, bedrock::client::CSetActorLink, codec::var_long::VarLong, serial::PacketRead,
@@ -3041,7 +3107,7 @@ async fn check_link_retry(cancel_retry: bool) -> TestResult {
         rear: i64,
         player: Arc<Player>,
         attempts: AtomicUsize,
-        cancel_retry: bool,
+        action: LinkRetry,
     }
     impl EventRwHandler<PacketSentEvent> for Shuffle {
         fn handle<'a>(
@@ -3062,12 +3128,17 @@ async fn check_link_retry(cancel_retry: bool) -> TestResult {
                 match self.attempts.fetch_add(1, Ordering::Relaxed) {
                     0 => self.boat.get_entity().remove_passenger_sync(self.front),
                     1 => {
-                        event.cancelled = self.cancel_retry;
+                        event.cancelled = self.action == LinkRetry::Cancel;
                         assert!(Entity::start_riding(
                             self.player.clone(),
                             self.boat.clone(),
                             true
                         ));
+                    }
+                    2 if self.action == LinkRetry::LeaveRange => {
+                        let mut watched = self.player.watched_section.load();
+                        watched.center = Vector2::new(100, 100);
+                        self.player.watched_section.store(watched);
                     }
                     _ => {}
                 }
@@ -3076,13 +3147,7 @@ async fn check_link_retry(cancel_retry: bool) -> TestResult {
     }
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
-    let viewer = bedrock_rider(&server, &world, "Watcher").await?;
-    viewer
-        .watched_section
-        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
-            Vector2::new(0, 0),
-            std::num::NonZeroU8::new(4).ok_or("view")?,
-        ));
+    let viewer = link_watcher(&server, &world).await?;
     let client = viewer.client.bedrock().ok_or("bedrock")?;
     client.set_player(viewer.clone());
     let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
@@ -3101,7 +3166,7 @@ async fn check_link_retry(cancel_retry: bool) -> TestResult {
         rear: id,
         player: viewer.clone(),
         attempts: AtomicUsize::new(0),
-        cancel_retry,
+        action,
     });
     server
         .plugin_manager
@@ -3116,11 +3181,12 @@ async fn check_link_retry(cancel_retry: bool) -> TestResult {
         .into_iter()
         .filter(rear_link)
         .collect::<Vec<_>>();
-    if cancel_retry {
-        assert!(links.is_empty());
-        assert_eq!(listener.attempts.load(Ordering::Relaxed), 2);
-    } else {
+    let expected_attempts = if action == LinkRetry::Cancel { 2 } else { 3 };
+    assert_eq!(listener.attempts.load(Ordering::Relaxed), expected_attempts);
+    if action == LinkRetry::Repair {
         assert_eq!(links, [(i64::from(boat.get_entity().entity_id), id, 2)]);
+    } else {
+        assert!(links.is_empty());
     }
     world.entity_tracker.update_all(&world);
     assert!(!bedrock_links(&viewer).await?.iter().any(rear_link));

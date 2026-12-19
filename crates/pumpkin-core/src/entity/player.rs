@@ -9566,7 +9566,7 @@ impl EntityBase for Player {
         if Arc::ptr_eq(&world, &self.world()) {
             // A listener can board even a previously unmounted player during teleport or wake-up.
             let entity = self.get_entity();
-            let current = entity.portal_ride_guard(cause);
+            let current = entity.teleport_ride_guard(cause);
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
             if !current() {
                 return None;

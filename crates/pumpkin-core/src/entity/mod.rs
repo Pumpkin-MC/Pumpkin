@@ -4471,7 +4471,7 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) {
-        let carrier_current = entity.portal_ride_guard(cause);
+        let carrier_current = entity.teleport_ride_guard(cause);
         let passengers = entity.passengers_with_revisions();
         for (passenger, revision) in passengers {
             let passenger_entity = passenger.get_entity();
@@ -4498,9 +4498,7 @@ impl Entity {
                 // Both the teleport and the exit listeners can replace this attachment.
                 let id = passenger_entity.entity_id;
                 entity.remove_passenger_internal(id, false, Some(revision), &carrier_current);
-                if carrier_current() && passenger_entity.riding_revision() == revision {
-                    entity.detach_passenger_if_current(id, Some(revision));
-                }
+                entity.detach_passenger_if_current(id, Some(revision), &carrier_current);
                 continue;
             };
             if passenger_entity.riding_revision() == revision && passenger.get_player().is_none() {
@@ -5663,8 +5661,8 @@ impl Entity {
     }
 
     // A portal computes passenger offsets from the entire original ride.
-    // Independent moves such as /tp remain valid when a listener dismounts the target.
-    fn portal_ride_guard(&self, cause: TeleportCause) -> impl Fn() -> bool + '_ {
+    // Independent moves survive a dismount but yield to a new seat.
+    fn teleport_ride_guard(&self, cause: TeleportCause) -> impl Fn() -> bool + '_ {
         let portal = matches!(
             cause,
             TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
@@ -5679,12 +5677,14 @@ impl Entity {
                 .collect::<Vec<_>>()
         });
         move || {
-            ancestors.as_ref().is_none_or(|chain| {
-                self.riding_revision() == revision
-                    && chain.iter().all(|(carrier, expected)| {
-                        carrier.get_entity().riding_revision() == *expected
-                    })
-            })
+            let Some(chain) = &ancestors else {
+                // A dismount allows an independent move, a new seat supersedes it.
+                return self.riding_revision() == revision || !self.has_vehicle();
+            };
+            self.riding_revision() == revision
+                && chain
+                    .iter()
+                    .all(|(carrier, expected)| carrier.get_entity().riding_revision() == *expected)
         }
     }
 
@@ -5693,7 +5693,7 @@ impl Entity {
         position: Vector3<f64>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let current = self.portal_ride_guard(cause);
+        let current = self.teleport_ride_guard(cause);
         self.fire_teleport_event(position).filter(|_| current())
     }
 
@@ -5871,9 +5871,11 @@ impl Entity {
         // Only our own detach may advance the original revision.
         let mut old_passengers = self.passengers_with_revisions();
         old_passengers.retain_mut(|(passenger, revision)| {
-            let Some(detached) =
-                self.detach_passenger_if_current(passenger.get_entity().entity_id, Some(*revision))
-            else {
+            let Some(detached) = self.detach_passenger_if_current(
+                passenger.get_entity().entity_id,
+                Some(*revision),
+                &|| true,
+            ) else {
                 return false;
             };
             *revision = detached;
@@ -7768,19 +7770,23 @@ impl Entity {
     }
 
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
-        self.detach_passenger_if_current(passenger_id, None);
+        self.detach_passenger_if_current(passenger_id, None, &|| true);
     }
 
     fn detach_passenger_if_current(
         &self,
         passenger_id: i32,
         expected_revision: Option<u64>,
+        carrier_current: &dyn Fn() -> bool,
     ) -> Option<u64> {
         let world = self.world.load_full();
         let commit = world
             .riding_link_commits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !carrier_current() {
+            return None;
+        }
         let mut passengers = self
             .passengers
             .lock()
@@ -7901,6 +7907,7 @@ impl Entity {
                     player.entity_id(),
                     self,
                     link,
+                    || true,
                 );
             }
         }
@@ -8916,6 +8923,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_detach_checks_the_carrier_under_the_commit_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let child = Arc::new(Entity::new(world.clone(), pos, &EntityType::CHICKEN));
+        let pig = Arc::new(Entity::new(world.clone(), pos, &EntityType::PIG));
+        pig.add_passenger_silently(pig.clone(), child.clone());
+        let revision = child.riding_revision();
+        assert!(pig.has_passenger(child.entity_id));
+        let result = pig.detach_passenger_if_current(child.entity_id, Some(revision), &|| {
+            assert!(world.riding_link_commits.try_lock().is_err());
+            false
+        });
+        assert!(result.is_none());
+        assert!(pig.has_passenger(child.entity_id));
+        assert_eq!(child.riding_revision(), revision);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn silent_detach_rearms_an_interrupted_riding_flags_flush()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -8927,7 +8956,7 @@ mod tests {
         let revision = rider.riding_revision();
         assert!(rider.has_vehicle());
         // The tracker consumed the retry and sampled the revision just before detach.
-        boat.detach_passenger_if_current(rider.entity_id, Some(revision));
+        boat.detach_passenger_if_current(rider.entity_id, Some(revision), &|| true);
         assert!(!rider.has_vehicle());
         assert_ne!(rider.riding_revision(), revision);
         // Consume the detach update so it cannot mask a missing retry on revision mismatch.

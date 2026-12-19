@@ -1156,6 +1156,7 @@ impl TrackedEntity {
         viewer: i32,
         vehicle: &Entity,
         packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
+        eligible: impl Fn() -> bool,
     ) {
         let rider = packet.link.rider_unique_id.0;
         let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
@@ -1169,6 +1170,9 @@ impl TrackedEntity {
             client.try_enqueue_packet_data_filtering(
                 data,
                 |primary| {
+                    if !eligible() {
+                        return None;
+                    }
                     let passengers = vehicle
                         .passengers
                         .lock()
@@ -1180,11 +1184,11 @@ impl TrackedEntity {
                     (current == role).then_some(())
                 },
                 |extra| {
-                    let (_guard, current, _) = state.get()?;
+                    let current = state.get().map(|(_, current, _)| *current);
                     let update = BedrockUpdate::Link {
                         vehicle: i64::from(vehicle.entity_id),
                         rider,
-                        replacement_role: Some(*current),
+                        replacement_role: current,
                         keep_unlinks: false,
                     };
                     (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
@@ -2210,13 +2214,19 @@ impl EntityTracker {
                 continue;
             };
             let vehicle = carrier.get_entity();
-            let chunk = vehicle.chunk_pos.load();
-            if vehicle.is_removed()
-                || !viewer
-                    .watched_section
-                    .load()
-                    .is_within_distance(chunk.x, chunk.y)
-            {
+            let eligible = || {
+                let chunk = vehicle.chunk_pos.load();
+                !vehicle.is_removed()
+                    && std::ptr::eq(viewer.world().as_ref(), world)
+                    && world
+                        .get_player_by_id(link.viewer)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &viewer))
+                    && viewer
+                        .watched_section
+                        .load()
+                        .is_within_distance(chunk.x, chunk.y)
+            };
+            if !eligible() {
                 continue;
             }
             let passengers = vehicle
@@ -2234,7 +2244,7 @@ impl EntityTracker {
             drop(passengers);
             let packet =
                 vehicle.bedrock_passenger_link(link.rider, if seat == 0 { 1 } else { 2 }, false);
-            TrackedEntity::send_live_link(client, link.viewer, vehicle, &packet);
+            TrackedEntity::send_live_link(client, link.viewer, vehicle, &packet, eligible);
         }
     }
 
