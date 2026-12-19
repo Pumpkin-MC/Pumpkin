@@ -19,6 +19,23 @@ pub fn serialize_java_packet(
     version: JavaMinecraftVersion,
 ) -> Option<Bytes> {
     match packet {
+        ClientboundPacket::ConfigCConfigAddResourcePack(data) => {
+            let uuid_uuid = uuid::Uuid::from_u64_pair(data.uuid.high, data.uuid.low);
+            let p = pumpkin_protocol::java::client::config::CConfigAddResourcePack {
+                uuid: &uuid_uuid,
+                url: &data.url,
+                hash: &data.hash,
+                forced: data.forced.try_into().unwrap(),
+                prompt_message: data
+                    .prompt_message
+                    .as_ref()
+                    .map(|v| pumpkin_util::text::TextComponent::text(v.clone())),
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
         ClientboundPacket::ConfigCCodeOfConduct(data) => {
             let p = pumpkin_protocol::java::client::config::CCodeOfConduct {
                 code_of_conduct: &data.code_of_conduct,
@@ -155,6 +172,23 @@ pub fn serialize_java_packet(
                         parsed_impulse[2],
                     ),
                 ),
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
+        ClientboundPacket::CAddResourcePack(data) => {
+            let uuid_uuid = uuid::Uuid::from_u64_pair(data.uuid.high, data.uuid.low);
+            let p = pumpkin_protocol::java::client::play::CAddResourcePack {
+                uuid: &uuid_uuid,
+                url: &data.url,
+                hash: &data.hash,
+                forced: data.forced.try_into().unwrap(),
+                prompt_message: data
+                    .prompt_message
+                    .as_ref()
+                    .map(|v| pumpkin_util::text::TextComponent::text(v.clone())),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
@@ -779,6 +813,16 @@ pub fn serialize_java_packet(
                 .unwrap();
             Some(buf.into())
         }
+        ClientboundPacket::CResetScore(data) => {
+            let p = pumpkin_protocol::java::client::play::CResetScore {
+                entity_name: data.entity_name.clone(),
+                objective_name: data.objective_name.clone(),
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
         ClientboundPacket::CSetBorderCenter(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderCenter {
                 x: data.x.try_into().unwrap(),
@@ -1099,9 +1143,46 @@ pub fn serialize_java_packet(
                 .unwrap();
             Some(buf.into())
         }
+        ClientboundPacket::CUpdateObjectives(data) => {
+            let component_display_name =
+                pumpkin_util::text::TextComponent::text(data.display_name.clone());
+            if data.number_format.is_some() {
+                return None;
+            }
+            let p = pumpkin_protocol::java::client::play::CUpdateObjectives {
+                objective_name: data.objective_name.clone(),
+                mode: data.mode.try_into().unwrap(),
+                display_name: component_display_name,
+                render_type: VarInt(data.render_type),
+                number_format: None,
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
         ClientboundPacket::CUpdateRecipes(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateRecipes {
                 raw_data: &data.raw_data,
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
+        ClientboundPacket::CUpdateScore(data) => {
+            if data.number_format.is_some() {
+                return None;
+            }
+            let p = pumpkin_protocol::java::client::play::CUpdateScore {
+                entity_name: data.entity_name.clone(),
+                objective_name: data.objective_name.clone(),
+                value: VarInt(data.value),
+                display_name: data
+                    .display_name
+                    .as_ref()
+                    .map(|v| pumpkin_util::text::TextComponent::text(v.clone())),
+                number_format: None,
             };
             let mut buf = Vec::new();
             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
@@ -1141,6 +1222,9 @@ pub fn serialize_java_packet(
             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
                 .unwrap();
             Some(buf.into())
+        }
+        ClientboundPacket::CPlayerInfoUpdate(data) => {
+            crate::java_packet_serializers::player_info_update(data, version)
         }
         _ => None,
     }
