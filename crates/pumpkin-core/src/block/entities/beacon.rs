@@ -238,9 +238,9 @@ impl BeaconBlockEntity {
                         last.height += 1;
                     } else {
                         let mixed = [
-                            (last.color[0] + color[0]) / 2.0,
-                            (last.color[1] + color[1]) / 2.0,
-                            (last.color[2] + color[2]) / 2.0,
+                            f32::midpoint(last.color[0], color[0]),
+                            f32::midpoint(last.color[1], color[1]),
+                            f32::midpoint(last.color[2], color[2]),
                         ];
                         sections.push(BeamSection::new(mixed));
                     }
