@@ -15135,8 +15135,6 @@ world plugin {
     import forms;
     /// Provides Java Edition dialogs.
     import java-dialogs;
-    /// Provides status effect types and instances.
-    import status-effect;
     /// Provides block entity types and instances.
     import block-entity;
     /// Provides 1 : 1 inter-plugin communication
@@ -15154,6 +15152,7 @@ world plugin {
     /// Provides datapack inspection and management.
     import datapack;
     import item-stack;
+    import status-effect;
     import text;
     import uuid;
     /// Provides custom enchantment registration and management.
@@ -18159,7 +18158,7 @@ interface statistics {
 }
 
 // status-effect.wit
-
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface status-effect {
     enum status-effect-type {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub mod event_types;
 pub mod item_stack;
+pub mod status_effect;
 pub mod text;
 pub mod uuid;
 
