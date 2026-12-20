@@ -237,7 +237,7 @@ fn local_y(proto: &ProtoChunk, y: i32) -> Option<i32> {
 
 /// `min_y..=max_y` clipped to the height of `proto`.
 fn clip_y(proto: &ProtoChunk, min_y: i32, max_y: i32) -> std::ops::RangeInclusive<i32> {
-    let bottom = i32::from(proto.bottom_y());
+    let bottom = proto.bottom_y();
     let top = bottom + i32::from(proto.height()) - 1;
     min_y.max(bottom)..=max_y.min(top)
 }
@@ -496,7 +496,7 @@ impl HostWorldgenChunkBuffer {
             return self.min_y - 1;
         }
         let proto = self.center_chunk();
-        let bottom_y = i32::from(proto.bottom_y());
+        let bottom_y = proto.bottom_y();
         for local_y in (0..i32::from(proto.height())).rev() {
             let state_id = proto.get_block_state_raw(x, local_y, z);
             let block = pumpkin_data::BlockId::from_state_id(state_id);
@@ -1922,7 +1922,7 @@ impl SyncWasmWorldgen {
         let buffer = HostWorldgenChunkBuffer {
             x: proto_chunk.x,
             z: proto_chunk.z,
-            min_y: i32::from(proto_chunk.bottom_y()),
+            min_y: proto_chunk.bottom_y(),
             height: u32::from(proto_chunk.height()),
             dimension: self.dimension.minecraft_name,
             borrows: ErasedBorrows::new(Target::Single(&mut *proto_chunk, run_vanilla), vanilla),
@@ -1953,7 +1953,7 @@ impl SyncWasmWorldgen {
             (
                 chunk.x,
                 chunk.z,
-                i32::from(chunk.bottom_y()),
+                chunk.bottom_y(),
                 u32::from(chunk.height()),
             )
         };
