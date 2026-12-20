@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bytes.workspace = true
 postcard.workspace = true
+pumpkin-config.workspace = true
 pumpkin-core.workspace = true
 pumpkin-data.workspace = true
 pumpkin-inventory.workspace = true
@@ -21,7 +22,8 @@ rand.workspace = true
 ref-cast.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-time = { workspace = true, features = ["parsing", "macros"] }
+sysinfo.workspace = true
+time = { workspace = true, features = ["formatting", "parsing", "macros", "local-offset"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 tracing-serde-structured.workspace = true

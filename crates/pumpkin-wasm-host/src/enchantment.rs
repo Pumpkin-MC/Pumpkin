@@ -1,10 +1,6 @@
-use crate::pumpkin::plugin::enchantments::{
-    AttributeModifierSlot as WitAttributeModifierSlot, CustomEnchantment as WitCustomEnchantment,
-};
+use crate::pumpkin::plugin::enchantments::CustomEnchantment as WitCustomEnchantment;
 use crate::state::PluginHostState;
-use pumpkin_data::enchantment::AttributeModifierSlot;
 use pumpkin_plugin_host::enchantments::CustomEnchantment;
-pub use pumpkin_plugin_host::enchantments::find_vanilla_enchantment;
 
 impl WitCustomEnchantment {
     pub(crate) fn into_host(
@@ -38,9 +34,4 @@ impl WitCustomEnchantment {
             exclusive_set: entry.exclusive_set,
         })
     }
-}
-
-#[must_use]
-pub fn to_wit_slot(slot: &AttributeModifierSlot) -> WitAttributeModifierSlot {
-    slot.clone().into()
 }

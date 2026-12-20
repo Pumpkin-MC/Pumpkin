@@ -37,7 +37,6 @@ pub use crate::bindings::pumpkin;
 use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
 use wasmtime::{Engine, Store};
 
-pub mod advancement;
 pub mod args;
 mod bindings;
 pub mod block_entity;
@@ -48,22 +47,18 @@ pub mod context;
 pub mod enchantment;
 pub mod entity;
 pub mod events;
-pub mod forms;
 pub mod gametest;
 pub mod generated_packets;
 pub mod item_stack;
 pub mod living_entity;
 pub use pumpkin_plugin_host::logging;
 pub mod mob;
-pub mod permission;
 pub mod player;
 pub mod plugin;
 mod runtime;
 pub mod scheduler;
-pub mod server;
 pub mod signature;
 pub mod state;
-pub mod status_effect;
 pub mod uuid;
 pub mod world;
 pub mod worldgen_worker;
@@ -705,7 +700,6 @@ pub(crate) trait AccessorExt {
     where
         T::Internal: Clone;
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>>;
-    fn server(&self) -> wasmtime::Result<std::sync::Arc<pumpkin_core::server::Server>>;
 }
 
 impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
@@ -718,25 +712,6 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
 
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
         self.with(|mut host| host.get().add(item))
-    }
-
-    fn server(&self) -> wasmtime::Result<std::sync::Arc<pumpkin_core::server::Server>> {
-        self.with(|mut host| host.get().require_server().cloned())
-    }
-}
-
-/// Server access for synchronous host imports, which work on the host state directly instead of
-/// through an [`Accessor`].
-pub(crate) trait RequireServer {
-    /// Borrows the server, failing if the host state has none set.
-    fn require_server(&self) -> wasmtime::Result<&std::sync::Arc<pumpkin_core::server::Server>>;
-}
-
-impl RequireServer for PluginHostState {
-    fn require_server(&self) -> wasmtime::Result<&std::sync::Arc<pumpkin_core::server::Server>> {
-        self.server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not available"))
     }
 }
 
@@ -756,47 +731,10 @@ impl<T: ?Sized> LockIgnorePoison<T> for std::sync::Mutex<T> {
     }
 }
 
-/// Locking for a standard [`RwLock`](std::sync::RwLock) that ignores poisoning, see
-/// [`LockIgnorePoison`].
-pub(crate) trait RwLockIgnorePoison<T: ?Sized> {
-    /// Takes a read lock, taking the guard out of the poison error if it was poisoned.
-    fn read_ignore_poison(&self) -> std::sync::RwLockReadGuard<'_, T>;
-
-    /// Takes a write lock, taking the guard out of the poison error if it was poisoned.
-    fn write_ignore_poison(&self) -> std::sync::RwLockWriteGuard<'_, T>;
-}
-
-impl<T: ?Sized> RwLockIgnorePoison<T> for std::sync::RwLock<T> {
-    fn read_ignore_poison(&self) -> std::sync::RwLockReadGuard<'_, T> {
-        self.read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn write_ignore_poison(&self) -> std::sync::RwLockWriteGuard<'_, T> {
-        self.write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
 mod resource_with {
     use super::pumpkin::plugin;
     use crate::state::FromResource;
-    use pumpkin_core::{plugin::QueuedEvent, server::Server};
-    use std::sync::Arc;
-
-    impl FromResource for plugin::server::Server {
-        type Internal = Arc<Server>;
-    }
-
-    impl FromResource for plugin::server::OpManager {
-        type Internal = Arc<Server>;
-    }
-    impl FromResource for plugin::server::BanManager {
-        type Internal = Arc<Server>;
-    }
-    impl FromResource for plugin::server::WhitelistManager {
-        type Internal = Arc<Server>;
-    }
+    use pumpkin_core::plugin::QueuedEvent;
 
     impl FromResource for plugin::event::Event {
         type Internal = Option<QueuedEvent>;

@@ -7,11 +7,68 @@ macro_rules! sdk_exports {
     (common) => {
         sdk_exports!(types common);
     };
+    (types attributes) => {
+        pub use $crate::host::attributes:: { Attribute, ModifierOperation,
+        AttributeModifier };
+    };
+    (attributes) => {
+        sdk_exports!(types attributes);
+    };
+    (types data_components) => {
+        pub use $crate::host::data_components:: { DataComponent };
+    };
+    (data_components) => {
+        sdk_exports!(types data_components);
+    };
     (types text) => {
         pub use $crate::host::text:: { TextComponent };
     };
     (text) => {
         sdk_exports!(types text);
+    };
+    (types enchantments) => {
+        pub use $crate::host::enchantments:: { AttributeModifierSlot, Enchantment,
+        CustomEnchantment, EnchantmentManager };
+    };
+    (enchantments) => {
+        sdk_exports!(types enchantments);
+    };
+    (types item_stack) => {
+        pub use $crate::host::item_stack:: { EnchantmentValue, CustomEnchantmentValue,
+        ItemAttributeModifier, DataComponentValue, ItemStack };
+    };
+    (item_stack) => {
+        sdk_exports!(types item_stack); pub use $crate::host::item_stack:: {
+        is_item_in_tag, get_items_in_tag, get_item_tags };
+    };
+    (types inventory) => {
+        pub use $crate::host::inventory:: { Inventory, PlayerInventory };
+    };
+    (inventory) => {
+        sdk_exports!(types inventory);
+    };
+    (types block_entity) => {
+        pub use $crate::host::block_entity:: { DyeColor, SignText, BannerBlockEntity,
+        BarrelBlockEntity, BeaconBlockEntity, BedBlockEntity, BeehiveBlockEntity,
+        BellBlockEntity, BlastingFurnaceBlockEntity, BlockEntity,
+        BrewingStandBlockEntity, BrushableBlockBlockEntity,
+        CalibratedSculkSensorBlockEntity, CampfireBlockEntity, ChestBlockEntity,
+        ChiseledBookshelfBlockEntity, CommandBlockEntity, ComparatorBlockEntity,
+        ConduitBlockEntity, ContainerBlockEntity, CopperGolemStatueBlockEntity,
+        CrafterBlockEntity, CreakingHeartBlockEntity, DaylightDetectorBlockEntity,
+        DecoratedPotBlockEntity, DispenserBlockEntity, DropperBlockEntity,
+        EnchantingTableBlockEntity, EndGatewayBlockEntity, EndPortalBlockEntity,
+        EnderChestBlockEntity, FurnaceBlockEntity, HangingSignBlockEntity,
+        HopperBlockEntity, JigsawBlockEntity, JukeboxBlockEntity, LecternBlockEntity,
+        MapBlockEntity, MobSpawnerBlockEntity, PistonBlockEntity,
+        PotentSulfurBlockEntity, SculkCatalystBlockEntity, SculkSensorBlockEntity,
+        SculkShriekerBlockEntity, ShelfBlockEntity, ShulkerBoxBlockEntity,
+        SignBlockEntity, SkullBlockEntity, SmokerBlockEntity, StructureBlockBlockEntity,
+        TestBlockBlockEntity, TestInstanceBlockBlockEntity, TrappedChestBlockEntity,
+        TrialSpawnerBlockEntity, VaultBlockEntity, BlockEntityType };
+    };
+    (block_entity) => {
+        sdk_exports!(types block_entity);
     };
     (types advancement) => {
         pub use $crate::host::advancement:: { FrameType, AdvancementDisplay,
@@ -38,34 +95,6 @@ macro_rules! sdk_exports {
     };
     (forms) => {
         sdk_exports!(types forms);
-    };
-    (types attributes) => {
-        pub use $crate::host::attributes:: { Attribute, ModifierOperation,
-        AttributeModifier };
-    };
-    (attributes) => {
-        sdk_exports!(types attributes);
-    };
-    (types data_components) => {
-        pub use $crate::host::data_components:: { DataComponent };
-    };
-    (data_components) => {
-        sdk_exports!(types data_components);
-    };
-    (types enchantments) => {
-        pub use $crate::host::enchantments:: { AttributeModifierSlot, Enchantment,
-        CustomEnchantment, EnchantmentManager };
-    };
-    (enchantments) => {
-        sdk_exports!(types enchantments);
-    };
-    (types item_stack) => {
-        pub use $crate::host::item_stack:: { EnchantmentValue, CustomEnchantmentValue,
-        ItemAttributeModifier, DataComponentValue, ItemStack };
-    };
-    (item_stack) => {
-        sdk_exports!(types item_stack); pub use $crate::host::item_stack:: {
-        is_item_in_tag, get_items_in_tag, get_item_tags };
     };
     (types java_dialogs) => {
         pub use $crate::host::java_dialogs:: { DialogType, DialogBody, DialogInputBool,
@@ -119,35 +148,6 @@ macro_rules! sdk_exports {
     };
     (biomes) => {
         sdk_exports!(types biomes);
-    };
-    (types inventory) => {
-        pub use $crate::host::inventory:: { Inventory, PlayerInventory };
-    };
-    (inventory) => {
-        sdk_exports!(types inventory);
-    };
-    (types block_entity) => {
-        pub use $crate::host::block_entity:: { DyeColor, SignText, BannerBlockEntity,
-        BarrelBlockEntity, BeaconBlockEntity, BedBlockEntity, BeehiveBlockEntity,
-        BellBlockEntity, BlastingFurnaceBlockEntity, BlockEntity,
-        BrewingStandBlockEntity, BrushableBlockBlockEntity,
-        CalibratedSculkSensorBlockEntity, CampfireBlockEntity, ChestBlockEntity,
-        ChiseledBookshelfBlockEntity, CommandBlockEntity, ComparatorBlockEntity,
-        ConduitBlockEntity, ContainerBlockEntity, CopperGolemStatueBlockEntity,
-        CrafterBlockEntity, CreakingHeartBlockEntity, DaylightDetectorBlockEntity,
-        DecoratedPotBlockEntity, DispenserBlockEntity, DropperBlockEntity,
-        EnchantingTableBlockEntity, EndGatewayBlockEntity, EndPortalBlockEntity,
-        EnderChestBlockEntity, FurnaceBlockEntity, HangingSignBlockEntity,
-        HopperBlockEntity, JigsawBlockEntity, JukeboxBlockEntity, LecternBlockEntity,
-        MapBlockEntity, MobSpawnerBlockEntity, PistonBlockEntity,
-        PotentSulfurBlockEntity, SculkCatalystBlockEntity, SculkSensorBlockEntity,
-        SculkShriekerBlockEntity, ShelfBlockEntity, ShulkerBoxBlockEntity,
-        SignBlockEntity, SkullBlockEntity, SmokerBlockEntity, StructureBlockBlockEntity,
-        TestBlockBlockEntity, TestInstanceBlockBlockEntity, TrappedChestBlockEntity,
-        TrialSpawnerBlockEntity, VaultBlockEntity, BlockEntityType };
-    };
-    (block_entity) => {
-        sdk_exports!(types block_entity);
     };
     (types entity_types) => {
         pub use $crate::host::entity_types:: { EntityType };
@@ -370,12 +370,12 @@ macro_rules! sdk_exports {
     (player) => {
         sdk_exports!(types player); pub use $crate::host::player:: { get_world_players };
     };
-    (types recipe) => {
-        pub use $crate::host::recipe:: { RecipeCategory, Ingredient, ShapedRecipe,
-        ShapelessRecipe, CookingRecipe, CookingType, RecipeManager };
+    (types boss_bar) => {
+        pub use $crate::host::boss_bar:: { BossBarColor, BossBarDivision,
+        BossBarMetadata, BossBar };
     };
-    (recipe) => {
-        sdk_exports!(types recipe);
+    (boss_bar) => {
+        sdk_exports!(types boss_bar);
     };
     (types datapack) => {
         pub use $crate::host::datapack:: { DatapackInfo, EnablePosition, DatapackManager
@@ -384,21 +384,20 @@ macro_rules! sdk_exports {
     (datapack) => {
         sdk_exports!(types datapack);
     };
+    (types recipe) => {
+        pub use $crate::host::recipe:: { RecipeCategory, Ingredient, ShapedRecipe,
+        ShapelessRecipe, CookingRecipe, CookingType, RecipeManager };
+    };
+    (recipe) => {
+        sdk_exports!(types recipe);
+    };
     (types server) => {
-        pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, OpManager,
-        BannedPlayerEntry, BannedIpEntry, BanManager, WhitelistEntry, WhitelistManager,
-        Difficulty, Dimension, SysInfo, ServerTickInfo, SoundEntry, CommandSender, Server
-        };
+        pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
+        BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
+        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
     };
     (server) => {
         sdk_exports!(types server);
-    };
-    (types boss_bar) => {
-        pub use $crate::host::boss_bar:: { BossBarColor, BossBarDivision,
-        BossBarMetadata, BossBar };
-    };
-    (boss_bar) => {
-        sdk_exports!(types boss_bar);
     };
     (types command) => {
         pub use $crate::host::command:: { CommandError, SuggestionRequest,

@@ -1,33 +1,10 @@
 use crate::args::{NotInBounds, Number, OwnedArg};
-use crate::pumpkin::plugin::server::Difficulty as WitDifficulty;
 use pumpkin_plugin_host::{
     command::{Arg, NotInBounds as HostNotInBounds, Number as HostNumber, SoundCategory},
     common::BlockPos,
 };
 
 pub mod executor;
-
-impl From<pumpkin_util::Difficulty> for WitDifficulty {
-    fn from(difficulty: pumpkin_util::Difficulty) -> Self {
-        match difficulty {
-            pumpkin_util::Difficulty::Peaceful => Self::Peaceful,
-            pumpkin_util::Difficulty::Easy => Self::Easy,
-            pumpkin_util::Difficulty::Normal => Self::Normal,
-            pumpkin_util::Difficulty::Hard => Self::Hard,
-        }
-    }
-}
-
-impl From<WitDifficulty> for pumpkin_util::Difficulty {
-    fn from(difficulty: WitDifficulty) -> Self {
-        match difficulty {
-            WitDifficulty::Peaceful => Self::Peaceful,
-            WitDifficulty::Easy => Self::Easy,
-            WitDifficulty::Normal => Self::Normal,
-            WitDifficulty::Hard => Self::Hard,
-        }
-    }
-}
 
 pub(crate) fn owned_arg_to_host(owned_arg: OwnedArg) -> Arg {
     match owned_arg {

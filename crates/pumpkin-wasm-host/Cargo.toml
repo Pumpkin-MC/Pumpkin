@@ -29,7 +29,6 @@ wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmtime-wasi-http = { workspace = true }
 
-pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-inventory.workspace = true
 pumpkin-macros.workspace = true
@@ -44,8 +43,6 @@ rustc-hash.workspace = true
 rand.workspace = true
 ref-cast.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
-time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
 uuid.workspace = true
 wasmparser.workspace = true
 pumpkin-auth.workspace = true

@@ -15,8 +15,6 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides global server information and player lookup.
-    import server;
     /// Provides block entity types and instances.
     import block-entity;
     /// Provides entity attribute types and modifiers.
