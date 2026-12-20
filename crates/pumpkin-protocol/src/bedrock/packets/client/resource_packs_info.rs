@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{
     bedrock::types::{PackIdVersion, PackInfoData},
@@ -7,6 +7,8 @@ use crate::{
 use pumpkin_macros::packet;
 
 /// Sent by the server to list all resource and behavior packs required or available to download.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/resource-packs-info-packet/
 #[derive(PacketWrite)]
 #[packet(6)]
 pub struct CResourcePacksInfo {
@@ -21,5 +23,6 @@ pub struct CResourcePacksInfo {
     /// World template UUID and version, if joining a world template.
     pub world_template_id_and_version: PackIdVersion,
     /// Array of resource packs available on the server.
+    #[serial(max_items = 65535)]
     pub resource_packs: Vec<PackInfoData>,
 }
