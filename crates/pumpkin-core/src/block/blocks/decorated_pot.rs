@@ -95,8 +95,12 @@ impl DecoratedPotBlock {
         }
 
         let wobble = || {
-            args.world
-                .add_synced_block_event(*args.position, EVENT_POT_WOBBLES, WOBBLE_POSITIVE);
+            args.world.add_synced_block_event(
+                *args.position,
+                &Block::DECORATED_POT,
+                EVENT_POT_WOBBLES,
+                WOBBLE_POSITIVE,
+            );
         };
         let used_item_id = i32::from(args.item_stack.item.id);
         let gamemode = args.player.gamemode.load();
@@ -216,8 +220,12 @@ impl BlockBehaviour for DecoratedPotBlock {
                 SoundCategory::Blocks,
                 &args.position.to_centered_f64(),
             );
-            args.world
-                .add_synced_block_event(*args.position, EVENT_POT_WOBBLES, WOBBLE_NEGATIVE);
+            args.world.add_synced_block_event(
+                *args.position,
+                &Block::DECORATED_POT,
+                EVENT_POT_WOBBLES,
+                WOBBLE_NEGATIVE,
+            );
             args.world.emit_game_event(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),

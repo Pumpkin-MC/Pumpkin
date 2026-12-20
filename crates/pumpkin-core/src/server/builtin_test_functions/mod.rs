@@ -137,6 +137,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:simulated_player_is_ephemeral", simulated_player::test_simulated_player_is_ephemeral);
         register_test_function("pumpkin:simulated_player_slot_change_stops_item_use", simulated_player::test_simulated_player_slot_change_stops_item_use);
         register_test_function("pumpkin:world_block_use_and_break", world_interaction::test_world_block_use_and_break);
+        register_test_function("pumpkin:mining_snow_layers_drops_loot", world_interaction::test_mining_snow_layers_drops_loot);
         register_test_function("pumpkin:mining_infested_stone_releases_silverfish", world_interaction::test_mining_infested_stone_releases_silverfish);
         register_test_function("pumpkin:silverfish_merges_with_deepslate", silverfish::test_silverfish_merges_with_deepslate);
         register_test_function("pumpkin:silverfish_wakes_friends", |test| silverfish::test_silverfish_wakes_friends(test, true));
@@ -166,6 +167,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:copper_bulb_toggles_and_comparator", redstone_lamps_and_bulbs::test_copper_bulb_toggles_and_comparator);
         register_test_function("pumpkin:redstone_lamp_delayed_off", redstone_lamps_and_bulbs::test_redstone_lamp_delayed_off);
         register_test_function("pumpkin:piston_and_sticky_piston", pistons::test_piston_and_sticky_piston);
+        register_test_function("pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off", pistons::test_piston_retracts_in_the_tick_its_repeater_turns_off);
         register_test_function("pumpkin:dispenser_and_dropper", dispensers_and_crafters::test_dispenser_and_dropper);
         register_test_function("pumpkin:dispenser_honeycomb_beehive_and_shulker", dispenser_utilities::test_dispenser_honeycomb_beehive_and_shulker);
         register_test_function("pumpkin:crafter_crafts_into_chest", dispensers_and_crafters::test_crafter_crafts_into_chest);

@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::{entity::EntityType, world::WorldEvent};
+use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
@@ -477,7 +477,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         self.tick_at(world, self.position, || {
-            world.add_synced_block_event(self.position, 1, 0);
+            world.add_synced_block_event(self.position, &Block::SPAWNER, 1, 0);
         });
     }
 

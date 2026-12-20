@@ -542,9 +542,11 @@ pub struct GetInsideCollisionShapeArgs<'a> {
     pub position: &'a BlockPos,
 }
 
-#[derive(Clone)]
+/// A queued block event. Vanilla `BlockEventData`: it only runs if `block` is still at `pos`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockEvent {
     pub pos: BlockPos,
+    pub block: BlockId,
     pub r#type: u8,
     pub data: u8,
 }

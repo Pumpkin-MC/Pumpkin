@@ -68,6 +68,16 @@ impl JavaClient {
         }
         let entity = &player.get_entity();
         let world = entity.world.load_full();
+        // Vehicle placement checks the Java operator list below and again after callbacks.
+        if !is_vehicle && world.is_in_spawn_protection(player, &position) {
+            player.send_system_message(&TextComponent::translate_cross(
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                [TextComponent::text(player.gameprofile.name.clone())],
+            ));
+            player.sync_block_state(&world, position);
+            return Ok(());
+        }
         let block = world.get_block(&position);
         if is_vehicle && !world.is_in_height_limit(position.0.y) {
             Self::send_vehicle_build_limit_feedback(

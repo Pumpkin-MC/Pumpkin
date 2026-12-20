@@ -373,11 +373,12 @@ mod tests {
     use crate::world::vehicle_tests::{TestResult, java_rider, vehicle_world};
 
     const GROUP: &str = "oak_boat";
-    const COOLDOWN_WIRE_IDS: [(JavaMinecraftVersion, i32); 4] = [
+    const COOLDOWN_WIRE_IDS: [(JavaMinecraftVersion, i32); 5] = [
         (JavaMinecraftVersion::V_1_21_4, 0x17),
         (JavaMinecraftVersion::V_1_21_5, 0x16),
         (JavaMinecraftVersion::V_26_3, 0x16),
         (JavaMinecraftVersion::V_26_4, COOLDOWN.0),
+        (JavaMinecraftVersion::V_26_4_1, COOLDOWN.0),
     ];
 
     struct CooldownReplacement {

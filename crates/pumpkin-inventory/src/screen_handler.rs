@@ -1071,13 +1071,11 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            slot.on_take_item(player, &drop_stack);
                             self.get_behaviour_mut().drop_item(player, drop_stack, true);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            slot.on_take_item(player, &drop_stack);
                             self.get_behaviour_mut().drop_item(player, drop_stack, true);
                         }
                     }

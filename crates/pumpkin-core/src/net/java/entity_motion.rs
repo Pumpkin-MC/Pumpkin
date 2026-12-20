@@ -179,7 +179,7 @@ const fn motion_ids(version: JavaMinecraftVersion) -> Option<[i32; 8]> {
         V::V_1_21_9 | V::V_1_21_11 => [0x7b, 0x23, 0x33, 0x34, 0x36, 0x35, 0x63, 0x51],
         V::V_26_1 | V::V_26_2 => [0x7d, 0x23, 0x35, 0x36, 0x38, 0x37, 0x65, 0x53],
         V::V_26_3 => [0x80, 0x23, 0x36, 0x37, 0x39, 0x38, 0x67, 0x55],
-        V::V_26_4 => [
+        V::V_26_4 | V::V_26_4_1 => [
             play::TELEPORT_ENTITY.0,
             play::ENTITY_POSITION_SYNC.0,
             play::MOVE_ENTITY_POS.0,

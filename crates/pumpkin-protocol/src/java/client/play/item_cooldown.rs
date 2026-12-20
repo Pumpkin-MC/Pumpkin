@@ -29,7 +29,7 @@ impl CItemCooldown {
             | V::V_26_1
             | V::V_26_2
             | V::V_26_3 => 0x16,
-            V::V_26_4 => COOLDOWN.0,
+            V::V_26_4 | V::V_26_4_1 => COOLDOWN.0,
             // Earlier clients expect a numeric item ID. The translator only remaps
             // the packet ID and would forward an incompatible string group.
             // The server still enforces the group cooldown for those clients.

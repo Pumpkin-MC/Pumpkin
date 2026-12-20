@@ -68,7 +68,7 @@ impl CPlayerPosition {
             V::V_1_21_9 | V::V_1_21_11 => 0x46,
             V::V_26_1 | V::V_26_2 => 0x48,
             V::V_26_3 => 0x49,
-            V::V_26_4 => PLAYER_POSITION.0,
+            V::V_26_4 | V::V_26_4_1 => PLAYER_POSITION.0,
             V::Unknown => return None,
         })
     }

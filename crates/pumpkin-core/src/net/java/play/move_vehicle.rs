@@ -20,6 +20,9 @@ use crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent;
 use crate::server::Server;
 use crate::world::chunker;
 
+/// Vanilla `handleMoveVehicle` rejects a move beyond this much squared distance over the expected one.
+const MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ: f64 = 100.0;
+
 #[derive(Clone, Copy)]
 pub(in crate::net::java) struct VehicleMovement {
     root_id: i32,
@@ -262,7 +265,7 @@ impl JavaClient {
         let proposed = bounded_position(Vector3::new(packet.x, packet.y, packet.z));
         let too_fast = |target: Vector3<f64>| {
             (target - state.first_good).length_squared() - vehicle.velocity.load().length_squared()
-                > 100.0
+                > MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ
         };
         if player.is_movement_locked() {
             // The stock client echoes its prediction unchanged inside this tolerance.
@@ -273,6 +276,11 @@ impl JavaClient {
             return;
         }
         if too_fast(proposed) {
+            tracing::warn!(
+                "{} (vehicle of {}) moved too quickly!",
+                vehicle.entity_type.resource_name,
+                player.gameprofile.name
+            );
             correct_vehicle(self, player, root.as_ref());
             return;
         }
@@ -457,9 +465,9 @@ fn vehicle_move_destination(
 
 const fn bounded_position(position: Vector3<f64>) -> Vector3<f64> {
     Vector3::new(
-        position.x.clamp(-3.0e7, 3.0e7),
-        position.y.clamp(-2.0e7, 2.0e7),
-        position.z.clamp(-3.0e7, 3.0e7),
+        Player::clamp_horizontal(position.x),
+        Player::clamp_vertical(position.y),
+        Player::clamp_horizontal(position.z),
     )
 }
 
