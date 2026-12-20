@@ -1,6 +1,7 @@
 use crate::net::chunk_sender::EncodedChunk;
 use crate::net::java::JavaClient;
 use crate::server::Server;
+use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_config::world::AntiXrayConfig;
 use pumpkin_data::dimension::Dimension;
@@ -10,6 +11,7 @@ use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::chunk::{ChunkData, palette::BlockPalette};
 use pumpkin_world::level::SyncChunk;
 use rustc_hash::FxBuildHasher;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
 use tracing::warn;
 
@@ -25,6 +27,47 @@ struct State {
     target: bool,
 }
 
+enum Engine {
+    Hide(Option<BlockStateId>),
+    Obfuscate(Box<[BlockStateId]>),
+}
+
+/// A single published view keeps the runtime settings and their packet cache together.
+pub struct AntiXraySettings {
+    pub(crate) config: AntiXrayConfig,
+    pub(crate) rules: Option<Arc<AntiXray>>,
+}
+
+impl AntiXraySettings {
+    pub(crate) fn for_world(server: &Weak<Server>, dimension: &Dimension) -> ArcSwap<Self> {
+        let mut config = server
+            .upgrade()
+            .map_or_else(AntiXrayConfig::default, |server| {
+                server
+                    .advanced_config
+                    .world
+                    .anti_xray
+                    .for_dimension(dimension.minecraft_name)
+            });
+        Self::normalize(&mut config);
+        ArcSwap::from_pointee(Self::new(config, dimension))
+    }
+
+    pub(crate) fn normalize(config: &mut AntiXrayConfig) {
+        config.max_block_height = AntiXray::normalized_height(config.max_block_height);
+        config.update_radius = config.update_radius.clamp(0, AntiXray::MAX_UPDATE_RADIUS);
+    }
+
+    pub(crate) fn new(config: AntiXrayConfig, dimension: &Dimension) -> Self {
+        let rules = AntiXray::new(&config, dimension).map(Arc::new);
+        Self { config, rules }
+    }
+
+    pub(crate) fn same_rules(&self, other: &Self) -> bool {
+        self.rules.as_ref().map(Arc::as_ptr) == other.rules.as_ref().map(Arc::as_ptr)
+    }
+}
+
 pub struct AntiXray {
     // Only protected payloads. Bypass recipients use the world's original cache.
     pub(crate) encoded_chunks: DashMap<Vector2<i32>, EncodedChunk>,
@@ -32,33 +75,56 @@ pub struct AntiXray {
     pub(crate) update_radius: i32,
     use_permission: bool,
     states: Box<[State]>,
-    cover: Option<BlockStateId>,
+    engine: Engine,
 }
 
 impl AntiXray {
-    pub(crate) fn for_world(server: &Weak<Server>, dimension: &Dimension) -> Option<Arc<Self>> {
-        let server = server.upgrade()?;
-        Self::new(&server.advanced_config.world.anti_xray, dimension).map(Arc::new)
+    pub(crate) const MAX_UPDATE_RADIUS: i32 = 2;
+
+    pub(crate) const fn normalized_height(y: i32) -> i32 {
+        y & !(LAST as i32)
     }
 
     pub(crate) fn new(config: &AntiXrayConfig, dimension: &Dimension) -> Option<Self> {
-        let config = config.for_dimension(dimension.minecraft_name);
         if !config.enabled {
             return None;
         }
 
         let mut states = vec![State::default(); usize::from(BlockStateId::COUNT)];
-        for name in &config.hidden_blocks {
-            let Some(block) = Block::from_name(name) else {
-                warn!("Unknown Anti-Xray block {name}");
-                continue;
-            };
+        let mut add_target = |block: &Block| {
             if !block.default_state.is_air() {
                 for state in block.states {
                     states[usize::from(state.id.as_u16())].target = true;
                 }
             }
-        }
+        };
+        let hidden = configured_blocks(&config.hidden_blocks);
+        let engine = if config.engine_mode == AntiXrayConfig::OBFUSCATE {
+            for block in configured_blocks(&config.replacement_blocks) {
+                add_target(block);
+            }
+            // Keep duplicates as weights. Air can be a decoy but is never a target.
+            let mut choices = Vec::new();
+            for block in hidden.filter(|block| !block.has_block_entity()) {
+                add_target(block);
+                choices.push(block.default_state.id);
+            }
+            if choices.is_empty() {
+                choices.push(Block::DIAMOND_ORE.default_state.id);
+            }
+            Engine::Obfuscate(choices.into_boxed_slice())
+        } else {
+            for block in hidden {
+                add_target(block);
+            }
+            Engine::Hide(if dimension.id == Dimension::THE_NETHER.id {
+                Some(Block::NETHERRACK.default_state.id)
+            } else if dimension.id == Dimension::THE_END.id {
+                Some(Block::END_STONE.default_state.id)
+            } else {
+                None
+            })
+        };
         if !states.iter().any(|state| state.target) {
             return None;
         }
@@ -77,20 +143,13 @@ impl AntiXray {
                 solid || (config.lava_obscures && id == Block::LAVA.default_state.id);
         }
 
-        let cover = if dimension.id == Dimension::THE_NETHER.id {
-            Some(Block::NETHERRACK.default_state.id)
-        } else if dimension.id == Dimension::THE_END.id {
-            Some(Block::END_STONE.default_state.id)
-        } else {
-            None
-        };
         Some(Self {
             encoded_chunks: DashMap::new(),
-            max_block_height: config.max_block_height & !(LAST as i32),
-            update_radius: config.update_radius.clamp(0, 2),
+            max_block_height: config.max_block_height,
+            update_radius: config.update_radius,
             use_permission: config.use_permission,
             states: states.into_boxed_slice(),
-            cover,
+            engine,
         })
     }
 
@@ -113,6 +172,24 @@ impl AntiXray {
     }
 }
 
+fn configured_blocks(names: &[String]) -> impl Iterator<Item = &'static Block> {
+    names.iter().filter_map(|name| {
+        let block = Block::from_name(name);
+        if block.is_none() {
+            warn!("Unknown Anti-Xray block {name}");
+        }
+        block
+    })
+}
+
+// Paper's per-packet xorshift32 and unsigned multiply-high selection.
+fn random_cover(state: &mut u32, choices: &[BlockStateId]) -> BlockStateId {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    choices[((u64::from(*state) * choices.len() as u64) >> u32::BITS) as usize]
+}
+
 #[derive(Clone, Default)]
 struct SectionMask {
     west: [u16; SIDE],
@@ -122,10 +199,57 @@ struct SectionMask {
     hidden: [[u16; SIDE]; SIDE],
 }
 
+impl SectionMask {
+    fn find_hidden(&mut self, rules: &AntiXray, palettes: &[BlockPalette], index: usize) {
+        // One bit per X. Dense replacement lists would otherwise read six
+        // neighbors for almost every block. The two extra layers span sections.
+        let mut solid = [[0u16; SIDE]; SIDE + 2];
+        for (y, hidden) in self.hidden.iter_mut().enumerate() {
+            for (z, row) in hidden.iter_mut().enumerate() {
+                let mut targets = 0;
+                for x in 0..SIDE {
+                    let id = palettes[index].get(x, y, z);
+                    let state = rules.states[usize::from(id.as_u16())];
+                    solid[y + 1][z] |= u16::from(state.solid) << x;
+                    targets |= u16::from(state.target) << x;
+                }
+                *row = targets;
+            }
+        }
+        for (layer, adjacent, y) in [
+            (0, index.checked_sub(1).map(|i| &palettes[i]), LAST),
+            (SIDE + 1, palettes.get(index + 1), 0),
+        ] {
+            if let Some(palette) = adjacent {
+                for (z, row) in solid[layer].iter_mut().enumerate() {
+                    for x in 0..SIDE {
+                        *row |= u16::from(rules.is_solid(palette.get(x, y, z))) << x;
+                    }
+                }
+            }
+        }
+        for (y, hidden) in self.hidden.iter_mut().enumerate() {
+            let layer = &solid[y + 1];
+            for (z, row) in hidden.iter_mut().enumerate() {
+                let west = (layer[z] << 1) | ((self.west[y] >> z) & 1);
+                let east = (layer[z] >> 1) | ((self.east[y] >> z) << LAST);
+                let north = if z == 0 { self.north[y] } else { layer[z - 1] };
+                let south = if z == LAST {
+                    self.south[y]
+                } else {
+                    layer[z + 1]
+                };
+                *row &= west & east & north & south & solid[y][z] & solid[y + 2][z];
+            }
+        }
+    }
+}
+
 pub(super) struct ChunkMask<'a> {
     rules: &'a AntiXray,
     min_y: i32,
     sections: Vec<SectionMask>,
+    random_state: u32,
 }
 
 impl<'a> ChunkMask<'a> {
@@ -174,10 +298,15 @@ impl<'a> ChunkMask<'a> {
                 }
             }
         }
+        let random_state = match &rules.engine {
+            Engine::Obfuscate(choices) if choices.len() > 1 => rand::random::<NonZeroU32>().get(),
+            _ => 0,
+        };
         Ok(Self {
             rules,
             min_y,
             sections,
+            random_state,
         })
     }
 
@@ -190,54 +319,32 @@ impl<'a> ChunkMask<'a> {
         let rules = self.rules;
         let palette = &palettes[index];
         let bottom = self.min_y + (index * SIDE) as i32;
-        let cover = rules.cover.unwrap_or(if bottom < 0 {
-            Block::DEEPSLATE.default_state.id
-        } else {
-            Block::STONE.default_state.id
-        });
-        if !palette.contains_matching(|id| id != cover && rules.is_target(id)) {
+        let cover;
+        let choices: &[BlockStateId] = match &rules.engine {
+            Engine::Hide(state) => {
+                cover = state.unwrap_or(if bottom < 0 {
+                    Block::DEEPSLATE.default_state.id
+                } else {
+                    Block::STONE.default_state.id
+                });
+                std::slice::from_ref(&cover)
+            }
+            Engine::Obfuscate(choices) => choices,
+        };
+        let fixed = (choices.len() == 1).then_some(choices[0]);
+        if !palette.contains_matching(|id| Some(id) != fixed && rules.is_target(id)) {
             return None;
         }
 
-        let below = index.checked_sub(1).map(|i| &palettes[i]);
-        let above = palettes.get(index + 1);
-        let solid = |x, y, z| rules.is_solid(palette.get(x, y, z));
+        mask.find_hidden(rules, palettes, index);
+        if mask.hidden.as_flattened().iter().all(|&row| row == 0) {
+            return None;
+        }
         Some(BlockPalette::from_fn(|x, y, z| {
-            let id = palette.get(x, y, z);
-            if id == cover || !rules.is_target(id) {
-                return id;
-            }
-
-            let enclosed = (if x == 0 {
-                mask.west[y] & (1 << z) != 0
+            if mask.hidden[y][z] & (1 << x) != 0 {
+                fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices))
             } else {
-                solid(x - 1, y, z)
-            }) && (if x == LAST {
-                mask.east[y] & (1 << z) != 0
-            } else {
-                solid(x + 1, y, z)
-            }) && (if z == 0 {
-                mask.north[y] & (1 << x) != 0
-            } else {
-                solid(x, y, z - 1)
-            }) && (if z == LAST {
-                mask.south[y] & (1 << x) != 0
-            } else {
-                solid(x, y, z + 1)
-            }) && (if y == 0 {
-                below.is_some_and(|p| rules.is_solid(p.get(x, LAST, z)))
-            } else {
-                solid(x, y - 1, z)
-            }) && (if y == LAST {
-                above.is_some_and(|p| rules.is_solid(p.get(x, 0, z)))
-            } else {
-                solid(x, y + 1, z)
-            });
-            if enclosed {
-                mask.hidden[y][z] |= 1 << x;
-                cover
-            } else {
-                id
+                palette.get(x, y, z)
             }
         }))
     }
@@ -254,6 +361,48 @@ impl<'a> ChunkMask<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anti_xray_obfuscates_each_enclosed_target_with_weighted_non_entity_blocks() {
+        let rules = AntiXray::new(
+            &AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE,
+                hidden_blocks: ["diamond_ore", "diamond_ore", "gold_ore", "chest", "air"]
+                    .map(String::from)
+                    .into(),
+                replacement_blocks: ["stone", "ender_chest", "air"].map(String::from).into(),
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let center = ChunkData::empty(0, 0);
+        let mut mask = ChunkMask::new(&rules, &center, &LoadedChunks::default()).unwrap();
+        mask.random_state = 0x1234_5678;
+        let stone = Block::STONE.default_state.id;
+        let diamond = Block::DIAMOND_ORE.default_state.id;
+        let gold = Block::GOLD_ORE.default_state.id;
+        let air = Block::AIR.default_state.id;
+        let chest = Block::CHEST.default_state.id;
+        let ender_chest = Block::ENDER_CHEST.default_state.id;
+        let mut source = BlockPalette::Homogeneous(stone);
+        source.set(1, 1, 1, diamond);
+        source.set(8, 4, 5, chest);
+        source.set(8, 8, 5, ender_chest);
+        source.set(8, 12, 5, air);
+        let projected = mask.project(&[source], 0).unwrap();
+        // First eight replacements in Paper's xorshift32 sequence for this seed.
+        assert_eq!(
+            std::array::from_fn(|i| projected.get(i + 1, 1, 1)),
+            [gold, diamond, diamond, gold, diamond, diamond, gold, air],
+        );
+        assert_eq!(projected.get(8, 4, 5), chest);
+        assert_ne!(projected.get(8, 8, 5), ender_chest);
+        assert_eq!(projected.get(8, 12, 5), air);
+        assert_eq!(projected.get(8, 12, 6), stone);
+        assert!(!rules.is_target(air));
+    }
 
     #[test]
     fn anti_xray_checks_chunk_and_section_edges_before_hiding() {
@@ -282,7 +431,10 @@ mod tests {
             let mut mask = ChunkMask::new(&rules, &center, &loaded).unwrap();
             let sections = center.section.block_sections.read().unwrap();
             assert!(mask.project(&sections, below + 1).is_none());
-            mask.project(&sections, below).unwrap().get(LAST, LAST, 3)
+            mask.project(&sections, below)
+                .as_ref()
+                .unwrap_or(&sections[below])
+                .get(LAST, LAST, 3)
         };
         assert_eq!(projected(), ore);
         let east = ChunkData::empty_sync(1, 0);

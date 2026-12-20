@@ -481,8 +481,9 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-        let anti_xray = world
-            .anti_xray
+        let settings = world.anti_xray.load_full();
+        let anti_xray = settings
+            .rules
             .as_ref()
             .filter(|rules| rules.should_modify(self, &server))
             .cloned();
@@ -512,7 +513,12 @@ impl JavaClient {
             );
             return outcome;
         };
-        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+        let stale = || {
+            player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                || !Arc::ptr_eq(&player.world(), &world)
+                || !settings.same_rules(&world.anti_xray.load())
+        };
+        if stale() {
             return outcome;
         }
         if serialized.iter().all(|(_, data)| data.is_none()) {
@@ -526,23 +532,19 @@ impl JavaClient {
 
         let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
         if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
-            outcome
-                .failed
-                .extend(serialized.into_iter().map(|(pos, data)| {
-                    (
-                        pos,
-                        if data.is_some() {
-                            failure
-                        } else {
-                            DeliveryFailure::Unencodable
-                        },
-                    )
-                }));
+            outcome.failed.extend(
+                serialized.into_iter().map(|(pos, data)| {
+                    (pos, data.map_or(DeliveryFailure::Unencodable, |_| failure))
+                }),
+            );
             return outcome;
         }
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
+            if stale() {
+                break;
+            }
             let Some(chunk_data) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;

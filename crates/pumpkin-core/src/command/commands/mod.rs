@@ -7,6 +7,7 @@ use pumpkin_util::{
 use tracing::{info, warn};
 
 mod advancement;
+mod antixray;
 mod attribute;
 mod ban;
 mod banip;
@@ -140,6 +141,7 @@ pub fn default_dispatcher(
     tag::register(&mut dispatcher, registry);
     tick::register(&mut dispatcher, registry);
     advancement::register(&mut dispatcher, registry);
+    antixray::register(&mut dispatcher, registry);
     data::register(&mut dispatcher, registry);
     stopwatch::register(&mut dispatcher, registry);
     trigger::register(&mut dispatcher, registry);

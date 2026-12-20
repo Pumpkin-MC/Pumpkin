@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Mode %s · Y < %s\nRayon de mise à jour %s · Masquage par la lave %s · Exemption par permission %s",
+    "commands.antixray.on": "activé",
+    "commands.antixray.off": "désactivé",
+    "commands.antixray.updated": "Mise à jour pour cette session",
+    "commands.antixray.hidden_blocks": "Blocs à masquer [%s]",
+    "commands.antixray.replacement_blocks": "Blocs à remplacer [%s]",
+    "commands.antixray.no_targets": "Aucun bloc à masquer",
   "commands.pumpkin.version": "Pumpkin %s\n",
   "commands.pumpkin.description": "Permettre à tout le monde d’héberger \ndes serveurs Minecraft rapides et efficaces.\n",
   "commands.pumpkin.minecraft_version": "(Minecraft %s, Protocol %s)\n",

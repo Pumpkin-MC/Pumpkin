@@ -1,7 +1,7 @@
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
-use crate::net::java::chunk_data::anti_xray::AntiXray;
+use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::{DashMap, DashSet};
@@ -409,7 +409,7 @@ pub struct World {
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
-    pub(crate) anti_xray: Option<Arc<AntiXray>>,
+    pub(crate) anti_xray: ArcSwap<AntiXraySettings>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
 }
@@ -436,7 +436,7 @@ struct BlockChange {
 
 enum PendingBlockUpdate {
     Change(BlockStateId),
-    Reveal,
+    Reveal(u8),
 }
 
 #[derive(Default)]
@@ -600,7 +600,7 @@ impl World {
                 300,
             )),
             level_time: std::sync::Mutex::new(level_time),
-            anti_xray: AntiXray::for_world(&server, &dimension),
+            anti_xray: AntiXraySettings::for_world(&server, &dimension),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
@@ -2581,7 +2581,7 @@ impl World {
 
     pub(crate) fn clear_chunk_packet_caches(&self) {
         self.encoded_chunk_cache.clear();
-        if let Some(anti_xray) = &self.anti_xray {
+        if let Some(anti_xray) = &self.anti_xray.load().rules {
             anti_xray.encoded_chunks.clear();
         }
     }
@@ -3035,18 +3035,21 @@ impl World {
     }
 
     fn reveal_after_block_change(&self, position: BlockPos, old: BlockStateId, new: BlockStateId) {
-        if let Some(anti_xray) = &self.anti_xray
+        if let Some(anti_xray) = &self.anti_xray.load().rules
             && anti_xray.is_solid(old)
             && !anti_xray.is_solid(new)
         {
-            self.reveal_nearby_blocks(position);
+            self.queue_reveals(position, anti_xray);
         }
     }
 
     pub(crate) fn reveal_nearby_blocks(&self, position: BlockPos) {
-        let Some(anti_xray) = &self.anti_xray else {
-            return;
-        };
+        if let Some(anti_xray) = &self.anti_xray.load().rules {
+            self.queue_reveals(position, anti_xray);
+        }
+    }
+
+    fn queue_reveals(&self, position: BlockPos, anti_xray: &AntiXray) {
         let radius = anti_xray.update_radius;
         if radius <= 0
             || position.0.y >= anti_xray.max_block_height.saturating_add(radius)
@@ -3061,11 +3064,19 @@ impl World {
             .unsent_block_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for pos in BlockPos::iterate_outwards(position, radius, radius, radius)
-            .skip(1)
-            .take_while(|pos| pos.manhattan_distance(position) <= radius)
-        {
-            pending.entry(pos).or_insert(PendingBlockUpdate::Reveal);
+        for pos in BlockPos::iterate_outwards(position, radius, radius, radius).skip(1) {
+            let distance = pos.manhattan_distance(position);
+            if distance > radius {
+                break;
+            }
+            // The radius may shrink before the tick flushes these updates.
+            let distance = distance as u8;
+            let entry = pending
+                .entry(pos)
+                .or_insert(PendingBlockUpdate::Reveal(distance));
+            if let PendingBlockUpdate::Reveal(nearest) = entry {
+                *nearest = (*nearest).min(distance);
+            }
         }
     }
 
@@ -3093,14 +3104,21 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
+        let settings = self.anti_xray.load();
         for (position, update) in changes {
             let block_state_id = match update {
                 PendingBlockUpdate::Change(id) => id,
-                PendingBlockUpdate::Reveal => {
+                PendingBlockUpdate::Reveal(distance) => {
+                    let Some(rules) = settings.rules.as_ref() else {
+                        continue;
+                    };
+                    if i32::from(distance) > rules.update_radius {
+                        continue;
+                    }
                     let Some(id) = self.get_block_state_id_if_loaded(&position) else {
                         continue;
                     };
-                    if !self.anti_xray.as_ref().is_some_and(|a| a.is_target(id)) {
+                    if !rules.is_target(id) {
                         continue;
                     }
                     id
@@ -3120,6 +3138,7 @@ impl World {
             }
         }
 
+        drop(settings);
         // TODO: only send packet to players who have the chunks loaded
         // TODO: Send light updates to update the wire directly next to a broken block
         for (chunk_section, section) in block_state_updates_by_chunk_section {
@@ -6635,6 +6654,7 @@ impl World {
         };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
+        let settings = self.anti_xray.load_full();
         if java_client
             .send_chunks(&[chunk])
             .await
@@ -6648,7 +6668,12 @@ impl World {
             // A world change resets the sender under this lock, after bumping the epoch,
             // so the chunk of the old world is not recorded in the new world's sender
             if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+                let current = self.anti_xray.load();
+                sender.sync_anti_xray(&current);
                 sender.mark_sent_out_of_band(center_chunk);
+                if !settings.same_rules(&current) {
+                    sender.enqueue_chunk(center_chunk);
+                }
             }
         }
         true
@@ -9635,7 +9660,7 @@ impl World {
             if !already_loaded && let Some(entity) = self.get_block_entity(&pos) {
                 // Activation can follow the chunk packet. Don't disclose a hidden position
                 // in a second packet. Bypass clients already received the original NBT.
-                let hidden = self.anti_xray.as_ref().is_some_and(|rules| {
+                let hidden = self.anti_xray.load().rules.as_ref().is_some_and(|rules| {
                     pos.0.y < rules.max_block_height
                         && rules.is_target(self.get_block_state_id(&pos))
                         && BlockDirection::all().into_iter().all(|face| {

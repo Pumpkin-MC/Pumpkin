@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Modus %s · Y < %s\nBijwerkstraal %s · Lava verbergt %s · Omzeilen met toestemming %s",
+    "commands.antixray.on": "aan",
+    "commands.antixray.off": "uit",
+    "commands.antixray.updated": "Bijgewerkt voor deze sessie",
+    "commands.antixray.hidden_blocks": "Verborgen blokken [%s]",
+    "commands.antixray.replacement_blocks": "Te vervangen blokken [%s]",
+    "commands.antixray.no_targets": "Geen geschikte blokken om te verbergen",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Geeft iedereen de mogelijkheid om snelle \nen efficiënte Minecraft-servers te hosten.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %1$s, Protocol %2$s)\n",

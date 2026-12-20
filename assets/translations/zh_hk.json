@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · 模式 %s · Y < %s\n更新半徑 %s · 熔岩遮蔽 %s · 權限豁免 %s",
+    "commands.antixray.on": "開啟",
+    "commands.antixray.off": "關閉",
+    "commands.antixray.updated": "已更新，重新啟動後還原設定檔的設定",
+    "commands.antixray.hidden_blocks": "隱藏方塊 [%s]",
+    "commands.antixray.replacement_blocks": "替換方塊 [%s]",
+    "commands.antixray.no_targets": "沒有可隱藏的方塊",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "讓每個人都能架設高速及高效能的 Minecraft 伺服器。\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %s，協定 %s)\n",

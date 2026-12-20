@@ -18,7 +18,7 @@ impl JavaClient {
         }
         player.update_last_action_time();
         let reveal_after_digging = |world: &Arc<World>| {
-            if world.anti_xray.is_some() && Arc::ptr_eq(&player.world(), world) {
+            if Arc::ptr_eq(&player.world(), world) {
                 world.reveal_nearby_blocks(player_action.position);
             }
         };
@@ -280,7 +280,7 @@ impl JavaClient {
                         .mining_face
                         .store(player_action.face, Ordering::Relaxed);
                     let world = player.world();
-                    if world.anti_xray.is_some()
+                    if world.anti_xray.load().rules.is_some()
                         && player.can_interact_with_block_at(&player_action.position, 1.0)
                     {
                         world.reveal_nearby_blocks(player_action.position);

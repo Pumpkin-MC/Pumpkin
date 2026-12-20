@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use tracing::warn;
 
 use crate::{chunk::ChunkConfig, lighting::LightingEngineConfig};
 
@@ -36,13 +37,16 @@ pub struct LevelConfig {
 }
 
 /// Paper Anti-Xray settings for the Java chunk view.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, toml_spanner::Toml)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct AntiXrayConfig {
     /// Whether to hide enclosed blocks.
     #[toml(default)]
     pub enabled: bool,
+    /// Engine 1 hides blocks behind natural stone. Engine 2 chooses a random decoy per block.
+    #[toml(default = Self::HIDE)]
+    pub engine_mode: u8,
     /// Exclusive upper Y limit, rounded down to a multiple of 16.
     #[toml(default = Self::default().max_block_height)]
     pub max_block_height: i32,
@@ -55,9 +59,13 @@ pub struct AntiXrayConfig {
     /// Whether to check the player's Anti-Xray bypass permission.
     #[toml(default)]
     pub use_permission: bool,
-    /// Block names to hide, including all state variants.
+    /// Blocks to hide. In mode 2 their default states also serve as decoys.
+    /// Repeated names increase the weight. Block entities cannot be decoys.
     #[toml(default = Self::default().hidden_blocks)]
     pub hidden_blocks: Vec<String>,
+    /// Additional blocks to replace in mode 2, including block entities.
+    #[toml(default = Self::default().replacement_blocks)]
+    pub replacement_blocks: Vec<String>,
     /// Per-dimension settings, e.g. `[world.anti_xray.overrides."minecraft:the_nether"]`.
     #[toml(default)]
     pub overrides: HashMap<String, AntiXrayOverride>,
@@ -67,6 +75,7 @@ impl Default for AntiXrayConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            engine_mode: Self::HIDE,
             max_block_height: 64,
             update_radius: 2,
             lava_obscures: false,
@@ -99,19 +108,25 @@ impl Default for AntiXrayConfig {
             .into_iter()
             .map(String::from)
             .collect(),
+            replacement_blocks: ["stone", "oak_planks", "deepslate"]
+                .map(String::from)
+                .into(),
             overrides: HashMap::new(),
         }
     }
 }
 
 /// Omitted fields inherit the server's Anti-Xray settings.
-#[derive(Deserialize, Serialize, Clone, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Default, PartialEq, Eq, toml_spanner::Toml)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct AntiXrayOverride {
     /// Enable or disable Anti-Xray in this dimension.
     #[toml(default)]
     pub enabled: Option<bool>,
+    /// Engine mode in this dimension.
+    #[toml(default)]
+    pub engine_mode: Option<u8>,
     /// Exclusive upper Y limit.
     #[toml(default)]
     pub max_block_height: Option<i32>,
@@ -127,16 +142,32 @@ pub struct AntiXrayOverride {
     /// Replaces the entire hidden block list for this dimension.
     #[toml(default)]
     pub hidden_blocks: Option<Vec<String>>,
+    /// Replaces the entire replacement block list for this dimension.
+    #[toml(default)]
+    pub replacement_blocks: Option<Vec<String>>,
 }
 
 impl AntiXrayConfig {
+    /// Replace hidden blocks with the dimension's natural stone.
+    pub const HIDE: u8 = 1;
+    /// Choose a random decoy for each enclosed target.
+    pub const OBFUSCATE: u8 = 2;
+
     /// Resolves settings for a namespaced dimension ID when loading a world.
     #[must_use]
     pub fn for_dimension(&self, dimension: &str) -> Self {
         let inherited = AntiXrayOverride::default();
         let settings = self.overrides.get(dimension).unwrap_or(&inherited);
+        let engine_mode = match settings.engine_mode.unwrap_or(self.engine_mode) {
+            mode @ (Self::HIDE | Self::OBFUSCATE) => mode,
+            mode => {
+                warn!("Invalid Anti-Xray engine mode {mode} for {dimension}, using mode 1");
+                Self::HIDE
+            }
+        };
         Self {
             enabled: settings.enabled.unwrap_or(self.enabled),
+            engine_mode,
             max_block_height: settings.max_block_height.unwrap_or(self.max_block_height),
             update_radius: settings.update_radius.unwrap_or(self.update_radius),
             lava_obscures: settings.lava_obscures.unwrap_or(self.lava_obscures),
@@ -145,6 +176,11 @@ impl AntiXrayConfig {
                 .hidden_blocks
                 .as_ref()
                 .unwrap_or(&self.hidden_blocks)
+                .clone(),
+            replacement_blocks: settings
+                .replacement_blocks
+                .as_ref()
+                .unwrap_or(&self.replacement_blocks)
                 .clone(),
             overrides: HashMap::new(),
         }
@@ -229,10 +265,15 @@ mod tests {
         let source = r#"
             [world.anti_xray]
             enabled = true
+            engine_mode = 2
             hidden_blocks = ["diamond_ore"]
+            replacement_blocks = ["stone"]
             [world.anti_xray.overrides."minecraft:the_nether"]
             max_block_height = 128
             hidden_blocks = []
+            replacement_blocks = ["netherrack"]
+            [world.anti_xray.overrides."minecraft:the_end"]
+            engine_mode = 255
         "#;
         let (config, _, diagnostics) = crate::parse_configuration::<crate::PumpkinConfig>(
             source,
@@ -242,10 +283,15 @@ mod tests {
         let anti_xray = config.advanced.world.anti_xray;
         let nether = anti_xray.for_dimension("minecraft:the_nether");
         assert!(nether.enabled);
+        assert_eq!(nether.engine_mode, AntiXrayConfig::OBFUSCATE);
         assert_eq!(nether.max_block_height, 128);
         assert!(nether.hidden_blocks.is_empty());
+        assert_eq!(nether.replacement_blocks, ["netherrack"]);
         let overworld = anti_xray.for_dimension("minecraft:overworld");
         assert_eq!(overworld.hidden_blocks, ["diamond_ore"]);
+        assert_eq!(overworld.replacement_blocks, ["stone"]);
+        let end = anti_xray.for_dimension("minecraft:the_end");
+        assert_eq!(end.engine_mode, AntiXrayConfig::HIDE);
     }
 
     #[test]

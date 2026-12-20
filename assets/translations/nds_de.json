@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Modus %s · Y < %s\nAktualiseren üm %s · Lava verdeckt %s · Ümgahn mit Verlööf %s",
+    "commands.antixray.on": "an",
+    "commands.antixray.off": "ut",
+    "commands.antixray.updated": "För disse Törn ännert",
+    "commands.antixray.hidden_blocks": "Versteken Blöck [%s]",
+    "commands.antixray.replacement_blocks": "Blöck för dat Utwesseln [%s]",
+    "commands.antixray.no_targets": "Keen Blöck to versteken",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Mookt dat jedermann mööglich, flinke Minecraft Server to kriegen.",
     "commands.pumpkin.minecraft_version": "(Minecraft %1$s, Protokoll %2$s)\n",

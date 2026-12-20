@@ -152,10 +152,7 @@ impl CommandExecutor for FillBiomeExecutor {
 fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<i32>) {
     let biomes = section_biomes(chunk, &world.level);
     let packet = CChunkData::new(chunk, &biomes, world.dimension.has_skylight);
-    let Some(rules) = world.anti_xray.as_deref() else {
-        world.broadcast_to_chunk_except(pos, &[], &packet);
-        return;
-    };
+    let settings = world.anti_xray.load_full();
 
     // A biome refresh sends the whole chunk. Encode at most once per view.
     let mut raw = None;
@@ -171,20 +168,23 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         {
             continue;
         }
-        let (payload, view) = if rules.should_modify(client, server) {
-            (&mut masked, Some(rules))
+        let view = settings
+            .rules
+            .as_deref()
+            .filter(|rules| rules.should_modify(client, server));
+        let payload = if view.is_some() {
+            &mut masked
         } else {
-            (&mut raw, None)
+            &mut raw
         };
-        if !std::ptr::eq(player.world().as_ref(), world) {
-            continue;
-        }
         if let Some(data) = payload.get_or_insert_with(|| {
             packet
                 .encode(&world.level.loaded_chunks, view)
                 .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
                 .ok()
-        }) {
+        }) && std::ptr::eq(player.world().as_ref(), world)
+            && settings.same_rules(&world.anti_xray.load())
+        {
             client.try_enqueue_packet(data.clone());
         }
     }

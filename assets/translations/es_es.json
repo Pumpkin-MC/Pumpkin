@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Modo %s · Y < %s\nRadio de actualización %s · Ocultación con lava %s · Exención por permiso %s",
+    "commands.antixray.on": "activado",
+    "commands.antixray.off": "desactivado",
+    "commands.antixray.updated": "Cambios aplicados a esta sesión",
+    "commands.antixray.hidden_blocks": "Bloques ocultos [%s]",
+    "commands.antixray.replacement_blocks": "Bloques que se sustituirán [%s]",
+    "commands.antixray.no_targets": "No hay bloques que se puedan ocultar",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Dando a todos el poder de alojar servidores \nde Minecraft rápidos y eficientes.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %1$s, Protocolo %2$s)\n",

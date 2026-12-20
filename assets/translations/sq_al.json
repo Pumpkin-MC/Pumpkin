@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Mënyra %s · Y < %s\nRrezja e përditësimit %s · Fshehja nga llava %s · Përjashtim me leje %s",
+    "commands.antixray.on": "aktiv",
+    "commands.antixray.off": "joaktiv",
+    "commands.antixray.updated": "Cilësimet u përditësuan për këtë sesion",
+    "commands.antixray.hidden_blocks": "Blloqet për t’u fshehur [%s]",
+    "commands.antixray.replacement_blocks": "Blloqet për t’u zëvendësuar [%s]",
+    "commands.antixray.no_targets": "Nuk ka blloqe të përshtatshme për t’u fshehur",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Duke i fuqizuar të gjithë të hostojnë serverë Minecraft \ntë shpejtë dhe efikas.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %1$s, Protokolli %2$s)\n",

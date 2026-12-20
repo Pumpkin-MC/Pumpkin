@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · Mod %s · Y < %s\nRază de actualizare %s · Ascundere prin lavă %s · Exceptare prin permisiune %s",
+    "commands.antixray.on": "activat",
+    "commands.antixray.off": "dezactivat",
+    "commands.antixray.updated": "Setări actualizate pentru această sesiune",
+    "commands.antixray.hidden_blocks": "Blocuri ascunse [%s]",
+    "commands.antixray.replacement_blocks": "Blocuri de înlocuit [%s]",
+    "commands.antixray.no_targets": "Nu există blocuri de ascuns",
     "commands.pumpkin.version": "Pumpkin %s\n",
     "commands.pumpkin.description": "Împuternicind tuturor posibilitatea de a găzdui servere de\nMinecraft rapide și eficiente.\n",
     "commands.pumpkin.minecraft_version": "(Minecraft %s, Protocol %s)\n",

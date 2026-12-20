@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
-use crate::net::java::chunk_data::anti_xray::AntiXray;
+use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings};
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -171,6 +171,8 @@ struct AwaitingDelivery {
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     sent_chunks: FxHashSet<Vector2<i32>>,
+    /// Only active rules affect the view. A slow client must not retain an obsolete packet cache.
+    anti_xray: Option<Weak<AntiXray>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
@@ -198,6 +200,7 @@ impl ChunkSender {
         Self {
             pending_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
+            anti_xray: None,
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
@@ -215,6 +218,7 @@ impl ChunkSender {
     pub fn reset(&mut self) {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
+        self.anti_xray = None;
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
@@ -403,6 +407,21 @@ impl ChunkSender {
         // A Bedrock dispatch still encoding keeps its marker until it resolves
         self.parked_chunks.remove(&pos);
         self.pending_chunks.insert(pos);
+    }
+
+    pub(crate) fn sync_anti_xray(&mut self, settings: &AntiXraySettings) {
+        let rules = settings.rules.as_ref();
+        if self.anti_xray.as_ref().map(Weak::as_ptr) == rules.map(Arc::as_ptr) {
+            return;
+        }
+        self.anti_xray = rules.map(Arc::downgrade);
+        // Keep existing delivery tokens and plugin retry delays. The normal batch quota
+        // drains these positions, including any old packets still waiting on the writer.
+        for &pos in &self.sent_chunks {
+            if !self.parked_chunks.contains_key(&pos) {
+                self.pending_chunks.insert(pos);
+            }
+        }
     }
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
@@ -816,6 +835,52 @@ mod tests {
             ChunkSender::encode_batch_shared(&batch, &DashMap::new())[0].payload,
             raw[0].payload
         );
+    }
+
+    #[test]
+    fn anti_xray_refresh_keeps_in_flight_chunks_and_plugin_backoff() {
+        let settings = |enabled, engine_mode| {
+            Arc::new(AntiXraySettings::new(
+                AntiXrayConfig {
+                    enabled,
+                    engine_mode,
+                    ..Default::default()
+                },
+                &Dimension::OVERWORLD,
+            ))
+        };
+        let mut sender = ChunkSender::new();
+        let initial = settings(false, AntiXrayConfig::HIDE);
+        sender.sync_anti_xray(&initial);
+        let held = Vector2::new(0, 0);
+        let writing = Vector2::new(1, 0);
+        let parked = Vector2::new(-1, 0);
+        sender.mark_sent_out_of_band(held);
+        let old_token = sender.begin_delivery(writing);
+        sender.mark_sent_out_of_band(parked);
+        sender.enqueue_chunk(parked);
+        sender.cancel_pending(&batch_for(parked, 0), 0, &[parked]);
+
+        sender.sync_anti_xray(&settings(false, AntiXrayConfig::OBFUSCATE));
+        assert!(sender.pending_chunks.is_empty());
+
+        let enabled = settings(true, AntiXrayConfig::OBFUSCATE);
+        sender.sync_anti_xray(&enabled);
+        sender.mark_delivered(&[(writing, old_token)]);
+        assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
+        assert!(sender.is_chunk_ready(&held));
+        sender.mark_sent_out_of_band(held);
+        sender.sync_anti_xray(&enabled);
+        assert_eq!(sender.pending_chunks, FxHashSet::from_iter([writing]));
+
+        sender.sync_anti_xray(&settings(true, AntiXrayConfig::HIDE));
+        assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
+        sender.mark_sent_out_of_band(held);
+        sender.sync_anti_xray(&initial);
+        assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
+        sender.batch_tick += CANCELLED_RETRY_TICKS;
+        sender.release_parked();
+        assert!(sender.pending_chunks.contains(&parked));
     }
 
     #[test]

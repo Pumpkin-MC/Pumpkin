@@ -1,4 +1,11 @@
 {
+    "commands.antixray.status": "Anti-Xray [%s] · %s · 모드 %s · Y < %s\n갱신 반경 %s · 용암으로 가리기 %s · 권한으로 우회 %s",
+    "commands.antixray.on": "켜짐",
+    "commands.antixray.off": "꺼짐",
+    "commands.antixray.updated": "현재 세션의 설정을 변경했습니다",
+    "commands.antixray.hidden_blocks": "숨길 블록 [%s]",
+    "commands.antixray.replacement_blocks": "교체할 블록 [%s]",
+    "commands.antixray.no_targets": "숨길 수 있는 블록이 없습니다",
   "commands.pumpkin.version": "Pumpkin %s\n",
   "commands.pumpkin.description": "모든 사람이 빠르고 효율적인 마인크래프트 서버를 호스팅할 수 있도록 지원합니다.\n",
   "commands.pumpkin.minecraft_version": "(마인크래프트 %s, 프로토콜 %s)\n",

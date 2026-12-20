@@ -1065,6 +1065,10 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => false,
         };
         let initially_loaded = !supports_player_loaded;
+        let mut chunk_sender = crate::net::ChunkSender::new();
+        if client.java().is_some() {
+            chunk_sender.sync_anti_xray(&world.anti_xray.load());
+        }
 
         Self {
             living_entity,
@@ -1157,7 +1161,7 @@ impl Player {
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
-            chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            chunk_sender: Mutex::new(chunk_sender),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
@@ -1821,6 +1825,9 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sender.reset();
+        if self.client.java().is_some() {
+            sender.sync_anti_xray(&new_world.anti_xray.load());
+        }
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -3928,6 +3935,14 @@ impl Player {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+                if self.client.java().is_some() {
+                    if self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                        || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+                    {
+                        return None;
+                    }
+                    sender.sync_anti_xray(&world.anti_xray.load());
+                }
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
             })
         };
@@ -3942,8 +3957,9 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let anti_xray = world
-                        .anti_xray
+                    let settings = world.anti_xray.load_full();
+                    let anti_xray = settings
+                        .rules
                         .as_deref()
                         .filter(|rules| rules.should_modify(client, server));
                     let encoded = crate::net::ChunkSender::encode_batch_for(
@@ -3951,11 +3967,21 @@ impl Player {
                         &world.encoded_chunk_cache,
                         anti_xray,
                     );
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                            if current_epoch != batch.epoch_snapshot
+                                || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+                            {
+                                return crate::net::JavaCommit::default();
+                            }
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
+                            if !settings.same_rules(&world.anti_xray.load()) {
+                                return crate::net::JavaCommit::default();
+                            }
+                            // A ChunkSend handler may have changed the settings before encoding.
+                            sender.sync_anti_xray(&settings);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
