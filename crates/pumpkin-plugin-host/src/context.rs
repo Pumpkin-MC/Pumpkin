@@ -1,85 +1,10 @@
 use crate::{HostResult, permission::Permission};
-use pumpkin_core::{
-    command::{
-        argument_builder::{
-            ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder,
-            RequiredArgumentBuilder, command,
-        },
-        node::{CommandExecutor, detached::DetachedNode},
-        suggestion::provider::SuggestionProvider,
-    },
-    plugin::DynEventHandler,
-};
+use pumpkin_core::{command::argument_builder::ArgumentBuilder, plugin::DynEventHandler};
 use pumpkin_macros::api;
 use ref_cast::RefCast;
 use std::sync::{Arc, Weak};
 
 pub const API_SINCE: &str = "0.1.0";
-
-pub struct WasmCommand {
-    pub names: Vec<String>,
-    pub builder: CommandArgumentBuilder,
-}
-
-impl WasmCommand {
-    #[must_use]
-    pub fn new(names: Vec<String>, description: String) -> Self {
-        let primary = names.first().cloned().unwrap_or_default();
-        let builder = command(primary, description);
-        Self { names, builder }
-    }
-
-    #[must_use]
-    pub fn then(mut self, child: WasmCommandNode) -> Self {
-        self.builder = self.builder.then(child.into_detached_node());
-        self
-    }
-
-    #[must_use]
-    pub fn executes(mut self, executor: impl CommandExecutor + 'static) -> Self {
-        self.builder = self.builder.executes(executor);
-        self
-    }
-}
-
-pub enum WasmCommandNode {
-    Literal(LiteralArgumentBuilder),
-    Argument(RequiredArgumentBuilder),
-}
-
-impl WasmCommandNode {
-    #[must_use]
-    pub fn then(self, child: Self) -> Self {
-        match self {
-            Self::Literal(b) => Self::Literal(b.then(child.into_detached_node())),
-            Self::Argument(b) => Self::Argument(b.then(child.into_detached_node())),
-        }
-    }
-
-    #[must_use]
-    pub fn executes(self, executor: impl CommandExecutor + 'static) -> Self {
-        match self {
-            Self::Literal(b) => Self::Literal(b.executes(executor)),
-            Self::Argument(b) => Self::Argument(b.executes(executor)),
-        }
-    }
-
-    #[must_use]
-    pub fn suggests(self, provider: impl SuggestionProvider + 'static) -> Self {
-        match self {
-            Self::Literal(b) => Self::Literal(b),
-            Self::Argument(b) => Self::Argument(b.suggests(provider)),
-        }
-    }
-
-    #[must_use]
-    pub fn into_detached_node(self) -> DetachedNode {
-        match self {
-            Self::Literal(b) => DetachedNode::Literal(b.build()),
-            Self::Argument(b) => DetachedNode::Argument(b.build()),
-        }
-    }
-}
 
 #[api(resource = "server")]
 pub type Server = Arc<pumpkin_core::server::Server>;
@@ -88,7 +13,7 @@ pub type EventType = &'static str;
 #[api(import = "event", name = "event-priority")]
 pub type EventPriority = pumpkin_core::plugin::api::events::EventPriority;
 #[api(resource = "command")]
-pub type Command = WasmCommand;
+pub type Command = crate::command::Command;
 #[api(import = "player", name = "java-minecraft-version")]
 pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub mod advancement;
 pub mod block_entity;
 pub mod boss_bar;
+pub mod command;
 pub mod common;
 pub mod context;
 pub mod datapack;
@@ -35,6 +36,7 @@ pub struct HostContext<'a> {
     pub server: Option<&'a Arc<Server>>,
     pub name: Option<&'a str>,
     pub plugin_context: Option<&'a std::sync::Weak<pumpkin_core::plugin::Context>>,
+    pub commands: Option<std::sync::Weak<dyn command::CommandCallbacks>>,
     pub task_owner: Option<std::sync::Weak<dyn scheduler::TaskOwner>>,
     pub permissions: &'a [String],
 }

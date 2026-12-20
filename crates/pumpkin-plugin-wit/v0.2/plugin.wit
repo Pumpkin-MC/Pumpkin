@@ -17,8 +17,6 @@ world plugin {
 
     /// Provides global server information and player lookup.
     import server;
-    /// Provides command registration and argument parsing.
-    import command;
     /// Provides world information and block manipulation.
     import %world;
     /// Provides entity types and manipulation.
@@ -31,6 +29,7 @@ world plugin {
     import player;
     import advancement;
     import boss-bar;
+    import command;
     import common;
     import context;
     import datapack;

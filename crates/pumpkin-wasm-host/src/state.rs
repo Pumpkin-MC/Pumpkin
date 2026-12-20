@@ -12,8 +12,6 @@ use wasmtime_wasi_http::{
 use crate::plugin::WasmPlugin;
 use pumpkin_core::server::Server;
 
-pub use pumpkin_plugin_host::context::{WasmCommand, WasmCommandNode};
-
 pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
@@ -124,6 +122,10 @@ impl PluginHostState {
             server: self.server.as_ref(),
             name: self.name.as_deref(),
             plugin_context: None,
+            commands: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::command::CommandCallbacks>),
             task_owner: self
                 .plugin
                 .clone()
@@ -137,6 +139,10 @@ impl PluginHostState {
             server: self.server.clone(),
             name: self.name.clone(),
             plugin_context: None,
+            commands: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::command::CommandCallbacks>),
             task_owner: self
                 .plugin
                 .clone()
@@ -150,6 +156,7 @@ pub(crate) struct ApiSnapshot {
     server: Option<Arc<Server>>,
     name: Option<String>,
     plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
+    commands: Option<Weak<dyn pumpkin_plugin_host::command::CommandCallbacks>>,
     task_owner: Option<Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>>,
     permissions: Vec<String>,
 }
@@ -160,6 +167,7 @@ impl ApiSnapshot {
             server: self.server.as_ref(),
             name: self.name.as_deref(),
             plugin_context: self.plugin_context.as_ref(),
+            commands: self.commands.clone(),
             task_owner: self.task_owner.clone(),
             permissions: &self.permissions,
         }

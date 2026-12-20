@@ -392,16 +392,6 @@ macro_rules! sdk_exports {
     (server) => {
         sdk_exports!(types server);
     };
-    (types command) => {
-        pub use $crate::host::command:: { CommandError, CommandNode, SuggestionRequest,
-        CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
-        PermissionLevel, CommandSender, StringType, ArgumentType, SuggestionType,
-        BossbarColor, BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds,
-        Arg, ConsumedArgs, Command };
-    };
-    (command) => {
-        sdk_exports!(types command);
-    };
     (types entity) => {
         pub use $crate::host::entity:: {};
     };
@@ -414,6 +404,16 @@ macro_rules! sdk_exports {
     };
     (boss_bar) => {
         sdk_exports!(types boss_bar);
+    };
+    (types command) => {
+        pub use $crate::host::command:: { CommandError, SuggestionRequest,
+        CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
+        PermissionLevel, StringType, ArgumentType, SuggestionType, BossbarColor,
+        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg, Command,
+        CommandNode, CommandSender, ConsumedArgs };
+    };
+    (command) => {
+        sdk_exports!(types command);
     };
     (types event) => {
         pub use $crate::host::event:: { ServerboundPacket, ClientboundPacket,

@@ -1,7 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::significant_drop_in_scrutinee)]
-// Generated api_host.rs discard_value arms and event macros
-#![allow(unused_labels, deprecated, clippy::match_same_arms)]
+// Generated api_host.rs helpers and event macros
+#![allow(
+    unused_labels,
+    deprecated,
+    clippy::match_same_arms,
+    clippy::redundant_closure,
+    clippy::useless_conversion
+)]
 
 use std::{any::Any, path::Path, sync::Arc};
 
@@ -779,18 +785,13 @@ impl<T: ?Sized> RwLockIgnorePoison<T> for std::sync::RwLock<T> {
 
 mod resource_with {
     use super::pumpkin::plugin;
-    use crate::{
-        args::OwnedArg,
-        state::{ChunkBuffer, FromResource, WasmCommand, WasmCommandNode},
-    };
+    use crate::state::{ChunkBuffer, FromResource};
     use pumpkin_core::{
-        command::CommandSender,
         entity::{EntityBase, player::Player},
         plugin::QueuedEvent,
         server::Server,
         world::World,
     };
-    use std::collections::HashMap;
     use std::sync::{Arc, Weak};
 
     impl FromResource for plugin::server::Server {
@@ -818,18 +819,6 @@ mod resource_with {
         type Internal = Arc<World>;
     }
 
-    impl FromResource for plugin::command::Command {
-        type Internal = WasmCommand;
-    }
-    impl FromResource for plugin::command::CommandSender {
-        type Internal = CommandSender;
-    }
-    impl FromResource for plugin::command::ConsumedArgs {
-        type Internal = HashMap<String, OwnedArg>;
-    }
-    impl FromResource for plugin::command::CommandNode {
-        type Internal = WasmCommandNode;
-    }
     impl FromResource for plugin::server::OpManager {
         type Internal = Arc<Server>;
     }
