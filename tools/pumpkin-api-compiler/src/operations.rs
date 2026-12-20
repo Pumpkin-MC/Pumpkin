@@ -27,7 +27,7 @@ fn wire_name(name: &str) -> String {
 }
 
 // Bindgen appends `_` to WIT names that are Rust keywords.
-fn wire_field(name: &str) -> syn::Ident {
+pub(crate) fn wire_field(name: &str) -> syn::Ident {
     let name = name.trim_start_matches("r#").to_snake_case();
     if syn::parse_str::<syn::Ident>(&name).is_ok() {
         format_ident!("{name}")
@@ -484,7 +484,21 @@ pub(crate) fn wit_group(apis: &[&Interface]) -> String {
     for (module, ty) in value_imports.iter().chain(&handle_imports) {
         writeln!(wit, "    use {}.{{{}}};", wire_name(module), wire_name(ty)).unwrap();
     }
-    if !value_imports.is_empty() || !handle_imports.is_empty() {
+    let aliased = apis
+        .iter()
+        .flat_map(|api| &api.import_aliases)
+        .collect::<BTreeSet<_>>();
+    for (module, ty, alias) in &aliased {
+        writeln!(
+            wit,
+            "    use {}.{{{} as {}}};",
+            wire_name(module),
+            wire_name(ty),
+            wire_name(alias)
+        )
+        .unwrap();
+    }
+    if !value_imports.is_empty() || !handle_imports.is_empty() || !aliased.is_empty() {
         wit.push('\n');
     }
     append_declarations_group(apis, wit)
@@ -1507,7 +1521,7 @@ fn method(
     } else if op.kind == Kind::Constructor {
         format_ident!("new")
     } else {
-        format_ident!("{}", op.name.to_snake_case())
+        wire_field(&op.name)
     };
     let path = syn::parse_str::<syn::Path>(&op.path).map_err(|e| e.to_string())?;
     let mut params = Vec::new();
@@ -1620,38 +1634,39 @@ fn method(
                 }
                 params.push(quote!(#id:#rust));
                 args.push(match ty {
-                    ty if ty.holds_handles() && ty.owned_aggregate().is_none() => {
+                    ty if ty.holds_handles() => {
                         let take = with_state(op.execution, take_value(ty, quote!(#id), 0));
                         transfers.extend(quote!(let #id = #take;));
                         checked.extend(quote!(let #id = #id?;));
                         quote!(#id)
                     }
-                    Value::Resource { borrowed, .. } if mapped.is_some() => {
+                    Value::Resource {
+                        borrowed: false, ..
+                    } => {
+                        let take = with_state(op.execution, quote!(state.take(#id)));
+                        transfers.extend(quote!(let #id = #take;));
+                        checked.extend(match mapped {
+                            Some(owner) => quote!(let #id = #owner(#id?);),
+                            None => quote!(let #id = #id?;),
+                        });
+                        quote!(#id)
+                    }
+                    Value::Resource { borrowed: true, .. } if mapped.is_some() => {
                         let owner = mapped.ok_or("missing resource wrapper")?;
-                        if *borrowed {
-                            borrow.extend(quote!(let #id = #owner(accessor.get_res(&#id)?);));
-                            quote!(&#id)
+                        let value = if op.execution == Execution::Sync {
+                            quote!(Self::get(self, &#id)?.clone())
                         } else {
-                            prepare.extend(quote!(let #id = #owner(accessor.take_res(#id)?);));
-                            quote!(#id)
-                        }
+                            quote!(accessor.get_res(&#id)?)
+                        };
+                        borrow.extend(quote!(let #id = #owner(#value);));
+                        quote!(&#id)
                     }
                     Value::List(inner) if matches!(**inner, Value::Mapped { .. }) => {
                         // Convert every element before failing so each adapter consumes its handles.
                         prepare.extend(quote!(let #id = #id.into_iter().map(|item| item.into_host(self)).collect::<Vec<_>>().into_iter().collect::<wasmtime::Result<Vec<_>>>()?;));
                         quote!(#id)
                     }
-                    Value::OwnedRecord(_) if op.execution == Execution::Sync => {
-                        prepare.extend(quote!(let #id = #id.into_host(self);));
-                        quote!(#id?)
-                    }
-                    Value::Option(inner) if matches!(**inner, Value::OwnedRecord(_)) => {
-                        prepare.extend(
-                            quote!(let #id = #id.map(|item|item.into_host(self)).transpose();),
-                        );
-                        quote!(#id?)
-                    }
-                    Value::OwnedRecord(_) | Value::Mapped { .. } => {
+                    Value::Mapped { .. } => {
                         prepare.extend(
                             quote!(let #id=accessor.with(|mut host|#id.into_host(host.get()))?;),
                         );
@@ -1672,14 +1687,6 @@ fn method(
                     }
                     Value::BorrowedField { .. } | Value::Resource { borrowed: true, .. } => {
                         quote!(Self::get(self, &#id)?)
-                    }
-                    Value::Resource {
-                        borrowed: false, ..
-                    } => {
-                        prepare.extend(quote! {
-                            let #id=Self::take(self, #id)?;
-                        });
-                        quote!(#id)
                     }
                     _ => ty.convert(quote!(#id)),
                 });
@@ -1750,6 +1757,32 @@ fn method_result(
         }
         ty if ty.holds_handles() && ty.owned_aggregate().is_none() => {
             let add = with_state(op.execution, add_value(ty, quote!(value), module, 0));
+            quote!(let value=#value; #add)
+        }
+        Value::List(inner)
+            if matches!(
+                **inner,
+                Value::Resource {
+                    borrowed: false,
+                    ..
+                }
+            ) =>
+        {
+            let name = match inner.as_ref() {
+                Value::Resource { name, .. } => name.clone(),
+                _ => String::new(),
+            };
+            let items = if mapped_resources.contains_key(&name) {
+                quote!(value.into_iter().map(|item| item.0))
+            } else {
+                quote!(value)
+            };
+            // The handles are transferred like imported ones, with rollback on failure.
+            let handles = Value::List(Box::new(Value::OwnedField {
+                module: String::new(),
+                name,
+            }));
+            let add = with_state(op.execution, add_value(&handles, items, module, 0));
             quote!(let value=#value; #add)
         }
         Value::Resource { name, .. }

@@ -186,7 +186,7 @@ fn inherent_methods_with_types(
                 .ok_or_else(|| format!("{}: missing SDK interface", op.path))?;
             let module_name = format_ident!("{}", module.name.to_snake_case());
             let scope = quote!(crate::host::#module_name);
-            let target = format_ident!("{}", op.name.to_snake_case());
+            let target = crate::operations::wire_field(&op.name);
             let (key, call) = if let Some(resource) = &op.resource {
                 let owner = format_ident!("{}", resource.to_upper_camel_case());
                 (

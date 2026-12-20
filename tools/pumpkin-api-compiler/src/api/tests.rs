@@ -214,7 +214,6 @@ fn rejects_unsupported_resource_ownership_before_generation() {
         "#[api(constructor)] pub fn open() -> Self { Self } pub fn new() -> Self { Self }",
         "pub fn borrow(&self) -> &Self { self }",
         "pub fn nested(other: Option<Self>) {}",
-        "pub fn duplicate(first: Self, second: Self) {}",
         "pub fn alias(&mut self, other: &Self) {}",
         "pub async fn create() -> Self { Self }",
         "pub async fn wait(&self) {}",
@@ -319,14 +318,19 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
         .unwrap();
     let host = operations::host(&api).unwrap().to_string();
     assert_eq!(host.matches("state . take").count(), 1);
-    assert!(host.find("into_host (host").unwrap() < host.find("in_active_context").unwrap());
-    assert!(
-        discover(
-            "lookup",
-            &format!("{declaration}#[api] pub async fn bad(a: Request,b: Request) {{}}")
-        )
-        .is_err()
-    );
+    assert!(host.find("into_host (state)").unwrap() < host.find("in_active_context").unwrap());
+    // Every argument is taken before any conversion error propagates.
+    let pair = discover(
+        "lookup",
+        &format!(
+            "{declaration}#[api] pub async fn pair(a: Request, b: Request) {{}}
+            #[api] pub fn merge(items: Vec<Entry>, other: Option<Entry>) {{}}"
+        ),
+    )
+    .unwrap();
+    let host = operations::host(&pair).unwrap().to_string();
+    let pair = &host[host.find("fn pair").unwrap()..];
+    assert!(pair.find("let arg_1 = accessor").unwrap() < pair.find("let arg_0 = arg_0 ?").unwrap());
     let nested = discover(
         "lookup",
         &format!(
@@ -402,7 +406,6 @@ fn shared_resources_cannot_mutably_borrow_or_return_a_store_reference() {
     for operation in [
         "pub async fn escape(&self) -> &Self { self }",
         "pub async fn replace(&mut self) {}",
-        "pub fn alias(other: &Self) {}",
     ] {
         let source = format!(
             r#"
@@ -461,10 +464,6 @@ fn optional_borrow_is_resolved_before_blocking_work() {
 #[test]
 fn synchronous_transfers_reject_ambiguous_cleanup_and_error_policies() {
     for (operation, diagnostic) in [
-        (
-            "#[api] pub fn merge(items: Vec<Entry>, other: Option<Entry>) {}",
-            "multiple owned handles",
-        ),
         (
             "#[api(guest_allocation_error)] pub fn read() -> Result<Entry, u32> {}",
             "Result<owned handle, String>",
@@ -1020,4 +1019,41 @@ fn renders_frozen_v0_2_shapes() {
     let host = host.to_string();
     assert!(host.contains("LEFT_SLEEVE"), "{host}");
     assert!(host.contains("type_"), "{host}");
+}
+
+#[test]
+fn aliased_imports_keyword_methods_and_resource_lists() {
+    let api = discover(
+        "realm",
+        r#"
+        #[api(import = "packets", name = "clientbound-packet", alias = "java-packet", mapped)]
+        pub type JavaPacket = Packet;
+        #[api(import = "other-packets", name = "clientbound-packet", alias = "bedrock-packet", mapped)]
+        pub type BedrockPacket = Packet;
+        pub struct Realm;
+        #[api(resource = "realm")]
+        impl Realm {
+            pub fn r#move(&self, x: u32) {}
+            pub fn all() -> Vec<Realm> { vec![] }
+        }
+        #[api]
+        pub async fn send(java: JavaPacket, bedrock: BedrockPacket) {}
+        "#,
+    )
+    .unwrap();
+    let wit = operations::wit(&api);
+    for expected in [
+        "use packets.{clientbound-packet as java-packet};",
+        "use other-packets.{clientbound-packet as bedrock-packet};",
+        "move: func(x: u32);",
+        "all: static func() -> list<realm>;",
+        "send: async func(java: java-packet, bedrock: bedrock-packet);",
+    ] {
+        assert!(wit.contains(expected), "missing {expected:?} in\n{wit}");
+    }
+    let host = operations::host(&api).unwrap();
+    syn::parse2::<syn::File>(host.clone()).unwrap();
+    let host = host.to_string();
+    assert!(host.contains("fn move_"), "{host}");
+    assert!(host.contains("realm :: JavaPacket"), "{host}");
 }

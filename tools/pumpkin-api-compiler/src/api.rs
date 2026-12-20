@@ -50,6 +50,7 @@ struct Attr {
     guest_allocation_error: bool,
     mirror: bool,
     flags: bool,
+    alias: Option<String>,
     gate: Gate,
 }
 
@@ -136,6 +137,7 @@ fn resolve_attr(
                                         | "since"
                                         | "deprecated"
                                         | "flags"
+                                        | "alias"
                                 )
                             })
                         })
@@ -157,7 +159,7 @@ fn resolve_attr(
                 return Err(meta.error("duplicate API option"));
             }
             match key.as_str() {
-                "resource" | "name" | "import" | "owner" => {
+                "resource" | "name" | "import" | "owner" | "alias" => {
                     let value = meta.value()?.parse::<syn::LitStr>()?.value();
                     if !valid_identifier(&value) || value.to_kebab_case() != value {
                         return Err(meta.error("expected a kebab-case identifier"));
@@ -166,6 +168,7 @@ fn resolve_attr(
                         "import" => opts.import = Some(value),
                         "owner" => opts.owner = Some(value),
                         "name" => opts.name = Some(value),
+                        "alias" => opts.alias = Some(value),
                         _ => opts.resource = Some(value),
                     }
                 }
@@ -257,6 +260,15 @@ fn resolve_attr(
         }
         if opts.constants.is_some() && (seen.len() != 2 || opts.import.is_none()) {
             return Err("constants requires an enum import".into());
+        }
+        if opts.alias.is_some() {
+            if opts.import.is_none()
+                || opts.name.is_none()
+                || seen.len() != 3 + usize::from(opts.mapped)
+            {
+                return Err("alias requires import and name, optionally with mapped".into());
+            }
+            return Ok(Some(opts));
         }
         let mapping = opts.structural
             || opts.constants.is_some()
@@ -416,6 +428,8 @@ pub struct Interface {
     pub imports: BTreeSet<(String, String)>,
     /// Published `use` items kept in the interface even when nothing in it refers to them.
     pub reexports: BTreeSet<(String, String)>,
+    /// `use source.{name as alias}` imports, as (source, name, alias).
+    pub import_aliases: BTreeSet<(String, String, String)>,
     #[serde(skip)]
     pub sibling_refs: BTreeSet<String>,
     pub resources: BTreeMap<String, String>,
@@ -858,6 +872,17 @@ impl Value {
                 borrowed: false, ..
             } if execution == Execution::Sync => Ok(()),
             Self::Option(t) if matches!(**t, Self::Resource { .. }) => t.check_output(execution),
+            Self::List(t)
+                if matches!(
+                    **t,
+                    Self::Resource {
+                        borrowed: false,
+                        ..
+                    }
+                ) =>
+            {
+                Ok(())
+            }
             _ => self.data(),
         }
     }
@@ -1313,58 +1338,28 @@ impl Resolver<'_> {
         if !shared_output && (!result.holds_handles() || result.owned_aggregate().is_some()) {
             result.check_output(execution)?;
         }
-        if !shared
-            && params.iter().any(|param| {
-                matches!(param, Parameter::Guest(_, Value::Resource { name, .. })
-                if mapped || self.mapped_resources.contains_key(name))
-            })
-        {
-            return Err("mapped resource arguments require an async or blocking operation".into());
-        }
         if shared && receiver == Some(true) {
             return Err("mapped resources require an async or blocking shared receiver".into());
         }
-        let mut owned = false;
-        let mut sync_aggregate = false;
+        // Every owned handle is taken before any conversion can fail, so a method may take
+        // several of them.
         for param in &params {
             if let Parameter::Guest(name, ty) = param {
-                if (shared || execution == Execution::Sync)
-                    && ty.holds_handles()
-                    && ty.owned_aggregate().is_none()
-                {
-                    if owned {
-                        return Err(format!(
-                            "{name}: multiple owned handles require a cleanup adapter"
-                        ));
-                    }
-                    owned = true;
+                if ty.holds_handles() {
                     continue;
                 }
                 match ty {
-                    ty if execution == Execution::Sync && ty.owned_aggregate().is_some() => {
-                        sync_aggregate = true;
-                    }
                     Value::List(inner) if matches!(**inner, Value::Mapped { .. }) => {
-                        if execution != Execution::Sync || receiver.is_some() || owned {
-                            return Err(format!(
-                                "{name}: mapped lists require a sync function with a single owned argument"
-                            ));
+                        if execution != Execution::Sync {
+                            return Err(format!("{name}: mapped lists require a sync function"));
                         }
-                        owned = true;
                     }
-                    Value::Mapped { .. } | Value::OwnedRecord(_) => {
-                        if execution != Execution::Async {
-                            return Err(format!(
-                                "{name}: resource conversion requires an async function"
-                            ));
-                        }
-                        if owned {
-                            return Err(format!(
-                                "{name}: multiple owned arguments require a cleanup adapter"
-                            ));
-                        }
-                        owned = true;
+                    Value::Mapped { .. } if execution == Execution::Sync => {
+                        return Err(format!(
+                            "{name}: mapped conversion requires an async or blocking function"
+                        ));
                     }
+                    Value::Mapped { .. } => {}
                     Value::Option(inner)
                         if matches!(**inner, Value::BorrowedField { .. })
                             && receiver != Some(true) => {}
@@ -1379,34 +1374,10 @@ impl Resolver<'_> {
                             "{name}: mutable receiver cannot alias another borrowed resource"
                         ));
                     }
-                    Value::Resource {
-                        borrowed: false, ..
-                    } if owned => {
-                        return Err(format!(
-                            "{name}: multiple owned handles require a cleanup adapter"
-                        ));
-                    }
-                    Value::Resource {
-                        borrowed: false, ..
-                    } => owned = true,
                     Value::Resource { .. } | Value::Str | Value::Slice(_) => {}
                     _ => ty.data().map_err(|e| format!("{name}: {e}"))?,
                 }
             }
-        }
-        if sync_aggregate
-            && params.iter().any(|param| match param {
-                Parameter::Guest(
-                    _,
-                    Value::Resource {
-                        borrowed: false, ..
-                    },
-                ) => true,
-                Parameter::Guest(_, Value::List(inner)) => matches!(**inner, Value::Mapped { .. }),
-                _ => false,
-            })
-        {
-            return Err("mixed resource conversions require a cleanup adapter".into());
         }
         if kind == Kind::Constructor
             && (execution != Execution::Sync
@@ -1435,10 +1406,20 @@ impl Resolver<'_> {
         let name = if opts.constructor {
             "constructor".into()
         } else {
-            opts.name
-                .unwrap_or_else(|| sig.ident.to_string().to_kebab_case())
+            opts.name.unwrap_or_else(|| {
+                sig.ident
+                    .to_string()
+                    .trim_start_matches("r#")
+                    .to_kebab_case()
+            })
         };
-        if sig.ident.to_string().starts_with("r#") || !valid_identifier(&name) {
+        // A keyword such as `r#move` keeps its raw spelling for validation.
+        let checked = if sig.ident.to_string().starts_with("r#") && !opts.constructor {
+            sig.ident.to_string()
+        } else {
+            name.clone()
+        };
+        if !valid_identifier(&checked) {
             return Err(format!("invalid operation name {name}"));
         }
         let sdk_method = if let Some(custom) = opts.method {
@@ -1594,6 +1575,7 @@ fn analyze(
     };
     let mut since = None;
     let mut reexports = BTreeSet::new();
+    let mut import_aliases = BTreeSet::new();
     let mut import_targets = BTreeMap::new();
     let mut types = Vec::new();
     let mut operations = Vec::new();
@@ -1669,6 +1651,22 @@ fn analyze(
                     return Err("expected public non-generic API type alias".into());
                 }
                 let id = alias.ident.to_string();
+                if let (Some(local), Some(source), Some(wire)) =
+                    (&opts.alias, &opts.import, &opts.name)
+                {
+                    if !seen.insert(local.clone()) {
+                        return Err(format!("duplicate type {local}"));
+                    }
+                    let path = format!("{module}::{id}");
+                    resolver
+                        .values
+                        .insert(path.clone(), local.to_upper_camel_case());
+                    if opts.mapped {
+                        resolver.mapped.insert(path);
+                    }
+                    import_aliases.insert((source.clone(), wire.clone(), local.clone()));
+                    continue;
+                }
                 if opts.structural {
                     let Type::Named { path, args } = resolver.names.lower(&alias.ty)? else {
                         return Err(format!("{id}: expected a concrete Rust type"));
@@ -2254,6 +2252,7 @@ fn analyze(
         handle_imports: handles,
         imports,
         reexports,
+        import_aliases,
         sibling_refs: resolver.sibling_refs.into_inner(),
         since,
         module: module.clone(),
