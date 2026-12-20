@@ -108,82 +108,6 @@ impl PluginHostState {
         Ok(())
     }
 
-    pub(crate) fn add_many<T: FromResource>(
-        &mut self,
-        items: Vec<T::Internal>,
-    ) -> wasmtime::Result<Vec<Resource<T>>> {
-        let mut handles = Vec::with_capacity(items.len());
-        for item in items {
-            match self.add(item) {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
-                    for handle in handles {
-                        self.discard(handle);
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(handles)
-    }
-
-    // Empty slots retain their indices. Ownership still transfers for the entire list.
-    pub(crate) fn take_optional_many<T: FromResource>(
-        &mut self,
-        handles: Vec<Option<Resource<T>>>,
-    ) -> wasmtime::Result<Vec<Option<T::Internal>>> {
-        let mut handles = handles.into_iter();
-        let result: wasmtime::Result<_> = handles
-            .by_ref()
-            .map(|handle| handle.map(|item| self.take(item)).transpose())
-            .collect();
-        if result.is_err() {
-            for remaining in handles.flatten() {
-                self.discard(remaining);
-            }
-        }
-        result
-    }
-
-    pub(crate) fn add_optional_many<T: FromResource>(
-        &mut self,
-        items: Vec<Option<T::Internal>>,
-    ) -> wasmtime::Result<Vec<Option<Resource<T>>>> {
-        let mut handles = Vec::with_capacity(items.len());
-        for item in items {
-            match item.map(|item| self.add(item)).transpose() {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
-                    for handle in handles.into_iter().flatten() {
-                        self.discard(handle);
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(handles)
-    }
-
-    pub(crate) fn take_many<T: FromResource>(
-        &mut self,
-        handles: Vec<Resource<T>>,
-    ) -> wasmtime::Result<Vec<T::Internal>> {
-        let mut handles = handles.into_iter();
-        let mut items = Vec::with_capacity(handles.len());
-        while let Some(handle) = handles.next() {
-            match self.take(handle) {
-                Ok(item) => items.push(item),
-                Err(error) => {
-                    for remaining in handles {
-                        self.discard(remaining);
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(items)
-    }
-
     pub fn discard<T: FromResource>(&mut self, res: Resource<T>) {
         let _ = self.drop(res);
     }
@@ -193,17 +117,6 @@ impl PluginHostState {
         let _ = self
             .resource_table
             .delete::<T::Internal>(Resource::new_own(res.rep()));
-    }
-
-    pub(crate) fn map_optional<T, U: Into<Option<R>>, R>(
-        &mut self,
-        value: Option<T>,
-        convert: impl FnOnce(&mut Self, T) -> wasmtime::Result<U>,
-    ) -> wasmtime::Result<Option<R>> {
-        value
-            .map(|item| convert(self, item))
-            .transpose()
-            .map(|item| item.and_then(Into::into))
     }
 
     pub(crate) fn api_context(&self) -> pumpkin_plugin_host::HostContext<'_> {

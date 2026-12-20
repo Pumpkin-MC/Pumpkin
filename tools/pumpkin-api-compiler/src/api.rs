@@ -12,10 +12,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::Path};
 use syn::{Attribute, FnArg, ImplItem, Item, Pat, ReturnType, Signature, Visibility};
 
+fn valid_version(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
+}
+
 fn valid_identifier(name: &str) -> bool {
+    // A Rust keyword such as `r#type` maps to the escaped WIT name `%type`.
+    if let Some(keyword) = name.strip_prefix("r#") {
+        return syn::parse_str::<syn::Ident>(keyword).is_err()
+            && keyword.bytes().all(|b| b.is_ascii_lowercase())
+            && wit_parser::validate_id(keyword).is_ok();
+    }
     wit_parser::validate_id(&name.to_kebab_case()).is_ok()
         && syn::parse_str::<syn::Ident>(&name.to_snake_case()).is_ok()
-        && !name.starts_with("r#")
         && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
 }
 
@@ -37,6 +49,8 @@ struct Attr {
     method: Option<Option<String>>,
     guest_allocation_error: bool,
     mirror: bool,
+    flags: bool,
+    gate: Gate,
 }
 
 impl Attr {
@@ -119,6 +133,9 @@ fn resolve_attr(
                                         | "constants"
                                         | "guest_allocation_error"
                                         | "mirror"
+                                        | "since"
+                                        | "deprecated"
+                                        | "flags"
                                 )
                             })
                         })
@@ -189,7 +206,19 @@ fn resolve_attr(
                         None
                     });
                 }
+                "since" | "deprecated" => {
+                    let version = meta.value()?.parse::<syn::LitStr>()?.value();
+                    if !valid_version(&version) {
+                        return Err(meta.error("expected a MAJOR.MINOR.PATCH version"));
+                    }
+                    if key == "since" {
+                        opts.gate.since = Some(version);
+                    } else {
+                        opts.gate.deprecated = Some(version);
+                    }
+                }
                 "mapped" => opts.mapped = true,
+                "flags" => opts.flags = true,
                 "mirror" => {
                     meta.value()?.parse::<syn::LitStr>()?.parse::<syn::Path>()?;
                     opts.mirror = true;
@@ -265,7 +294,7 @@ pub enum Value {
     Str,
     Named(String),
     Alias(String),
-    Pair(Box<Value>, Box<Value>),
+    Tuple(Vec<Value>),
     OwnedField {
         module: String,
         name: String,
@@ -315,6 +344,23 @@ pub struct Operation {
     pub result: Value,
     pub host_result: bool,
     pub guest_allocation_error: bool,
+    #[serde(skip_serializing_if = "Gate::is_empty")]
+    pub gate: Gate,
+}
+
+/// Item-level WIT version gates, for items added or deprecated after their interface.
+#[derive(Debug, Default, Serialize, PartialEq, Eq, Clone)]
+pub struct Gate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
+}
+
+impl Gate {
+    pub fn is_empty(&self) -> bool {
+        self.since.is_none() && self.deprecated.is_none()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -323,6 +369,8 @@ pub struct Field {
     pub name: String,
     pub docs: Option<String>,
     pub ty: Value,
+    #[serde(skip_serializing_if = "Gate::is_empty")]
+    pub gate: Gate,
 }
 
 #[derive(Debug, Serialize)]
@@ -331,7 +379,12 @@ pub struct Definition {
     pub name: String,
     pub docs: Option<String>,
     pub variant: bool,
+    /// A record of `bool` fields declared as WIT `flags`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flags: bool,
     pub fields: Vec<Field>,
+    #[serde(skip_serializing_if = "Gate::is_empty")]
+    pub gate: Gate,
 }
 
 #[derive(Debug, Serialize)]
@@ -376,6 +429,7 @@ impl Interface {
             || !self.types.is_empty()
             || !self.aliases.is_empty()
             || !self.resources.is_empty()
+            || !self.reexports.is_empty()
             || self
                 .operations
                 .iter()
@@ -695,6 +749,32 @@ impl Value {
         }
     }
 
+    /// Whether converting this value transfers owned resource handles.
+    pub(crate) fn holds_handles(&self) -> bool {
+        match self {
+            Self::OwnedField { .. } | Self::OwnedRecord(_) => true,
+            Self::Option(inner) | Self::List(inner) => inner.holds_handles(),
+            Self::Tuple(items) => items.iter().any(Self::holds_handles),
+            Self::Result(ok, err) => ok.holds_handles() || err.holds_handles(),
+            _ => false,
+        }
+    }
+
+    fn owned_fields(&self, out: &mut BTreeSet<(String, String)>) {
+        match self {
+            Self::OwnedField { module, name } => {
+                out.insert((module.clone(), name.clone()));
+            }
+            Self::Option(inner) | Self::List(inner) => inner.owned_fields(out),
+            Self::Tuple(items) => items.iter().for_each(|item| item.owned_fields(out)),
+            Self::Result(ok, err) => {
+                ok.owned_fields(out);
+                err.owned_fields(out);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn owned_handle(&self) -> Option<(&String, &String)> {
         let element = match self {
             Self::List(t) => match t.as_ref() {
@@ -721,10 +801,7 @@ impl Value {
                 result.insert((module.clone(), name.clone()));
             }
             Self::List(t) | Self::Slice(t) | Self::Option(t) => t.imports(result),
-            Self::Pair(a, b) => {
-                a.imports(result);
-                b.imports(result);
-            }
+            Self::Tuple(items) => items.iter().for_each(|item| item.imports(result)),
             Self::Result(ok, err) => {
                 ok.imports(result);
                 err.imports(result);
@@ -737,13 +814,10 @@ impl Value {
     // without a cleanup plan for failures partway through the container.
     fn data(&self) -> Result<(), String> {
         match self {
-            Self::Pair(a, b) => {
-                a.data()?;
-                b.data()
-            }
-            Self::Mapped { .. } | Self::OwnedRecord(_) | Self::OwnedField { .. } => {
-                Err("nested mapped values require a cleanup adapter".into())
-            }
+            Self::Tuple(items) => items.iter().try_for_each(Self::data),
+            // Generated transfers take or roll back every handle in a container.
+            Self::OwnedRecord(_) | Self::OwnedField { .. } => Ok(()),
+            Self::Mapped { .. } => Err("nested mapped values require a cleanup adapter".into()),
             Self::Unit => Err("unit is only valid as a return or result arm".into()),
             Self::BorrowedField { .. } | Self::Resource { .. } => {
                 Err("nested resource ownership requires an adapter".into())
@@ -772,11 +846,6 @@ impl Value {
                 }
                 Ok(())
             }
-            Self::List(inner)
-                if execution == Execution::Sync && matches!(**inner, Self::Mapped { .. }) =>
-            {
-                Ok(())
-            }
             Self::Mapped { .. } if execution != Execution::Blocking => Ok(()),
             Self::Option(t) if matches!(**t, Self::Mapped { .. } | Self::OwnedRecord(_)) => {
                 t.check_output(execution)
@@ -795,9 +864,17 @@ impl Value {
 }
 
 impl Resolver<'_> {
+    fn gate(&self, attrs: &[Attribute], names: &Names) -> Result<Gate, String> {
+        Ok(resolve_attr(attrs, names, self.sources)?
+            .map(|opts| opts.gate)
+            .unwrap_or_default())
+    }
+
     fn definition(&self, item: &Item, names: &Names) -> Result<Definition, String> {
         match item {
             Item::Struct(s) => {
+                let opts = resolve_attr(&s.attrs, names, self.sources)?.unwrap_or_default();
+                let flags = opts.flags;
                 let mut fields = Vec::new();
                 for field in &s.fields {
                     unconditional(&field.attrs)?;
@@ -815,14 +892,20 @@ impl Resolver<'_> {
                         name: id.to_string(),
                         docs: extract_doc_comments(&field.attrs),
                         ty: self.value(&names.lower(&field.ty)?, None)?,
+                        gate: Gate::default(),
                     });
+                    if flags && fields.last().is_some_and(|f| f.ty != Value::Scalar("bool".into())) {
+                        return Err(format!("{}.{id}: flags require bool fields", s.ident));
+                    }
                 }
                 Ok(Definition {
                     rust: None,
                     name: s.ident.to_string(),
                     docs: extract_doc_comments(&s.attrs),
                     variant: false,
+                    flags,
                     fields,
+                    gate: opts.gate,
                 })
             }
             Item::Enum(e) => {
@@ -855,6 +938,7 @@ impl Resolver<'_> {
                         name: case.ident.to_string(),
                         docs: extract_doc_comments(&case.attrs),
                         ty: payload,
+                        gate: Gate::default(),
                     });
                 }
                 Ok(Definition {
@@ -862,7 +946,9 @@ impl Resolver<'_> {
                     name: e.ident.to_string(),
                     docs: extract_doc_comments(&e.attrs),
                     variant: true,
+                    flags: false,
                     fields,
+                    gate: self.gate(&e.attrs, names)?,
                 })
             }
             _ => Err("expected a record, enum or variant".into()),
@@ -897,10 +983,14 @@ impl Resolver<'_> {
     fn value(&self, ty: &Type, owner: Option<&str>) -> Result<Value, String> {
         let lower = |inner: &Type| self.value(inner, owner).map(Box::new);
         match ty {
-            Type::Tuple(items) if items.len() == 2 => {
-                return Ok(Value::Pair(lower(&items[0])?, lower(&items[1])?));
-            }
             Type::Tuple(items) if items.is_empty() => return Ok(Value::Unit),
+            Type::Tuple(items) if items.len() >= 2 => {
+                return items
+                    .iter()
+                    .map(|item| self.value(item, owner))
+                    .collect::<Result<_, _>>()
+                    .map(Value::Tuple);
+            }
             Type::Reference {
                 lifetime: None,
                 mutable: false,
@@ -1151,8 +1241,8 @@ impl Resolver<'_> {
                         .and_then(|ty| self.value(&ty, owner))
                         .map_err(|e| format!("{}: {e}", id.ident))?;
                     let name = id.ident.to_string();
-                    let wire = name.to_kebab_case();
-                    if name.starts_with("r#")
+                    let wire = name.trim_start_matches("r#").to_kebab_case();
+                    if !valid_identifier(&name)
                         || wit_parser::validate_id(&wire).is_err()
                         || params
                             .iter()
@@ -1216,7 +1306,7 @@ impl Resolver<'_> {
                     ..
                 }
             );
-        if !shared_output && result.owned_handle().is_none() {
+        if !shared_output && (!result.holds_handles() || result.owned_aggregate().is_some()) {
             result.check_output(execution)?;
         }
         if !shared
@@ -1234,7 +1324,10 @@ impl Resolver<'_> {
         let mut sync_aggregate = false;
         for param in &params {
             if let Parameter::Guest(name, ty) = param {
-                if (shared || execution == Execution::Sync) && ty.owned_handle().is_some() {
+                if (shared || execution == Execution::Sync)
+                    && ty.holds_handles()
+                    && ty.owned_aggregate().is_none()
+                {
                     if owned {
                         return Err(format!(
                             "{name}: multiple owned handles require a cleanup adapter"
@@ -1388,6 +1481,7 @@ impl Resolver<'_> {
             result,
             host_result,
             guest_allocation_error: opts.guest_allocation_error,
+            gate: opts.gate.clone(),
         })
     }
 }
@@ -1550,11 +1644,7 @@ fn analyze(
                     return Err("API_SINCE requires a version string literal".into());
                 };
                 let version = version.value();
-                if version.split('.').count() != 3
-                    || !version
-                        .split('.')
-                        .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
-                {
+                if !valid_version(&version) {
                     return Err("API_SINCE requires MAJOR.MINOR.PATCH".into());
                 }
                 if since.replace(version).is_some() {
@@ -1708,6 +1798,7 @@ fn analyze(
                         name: id,
                         docs: extract_doc_comments(&alias.attrs),
                         ty: value,
+                        gate: opts.gate.clone(),
                     });
                 } else {
                     return Err("invalid API type alias options".into());
@@ -1847,7 +1938,18 @@ fn analyze(
             resolver.mapped_resources.insert(resource.clone(), path);
         }
     }
-    // Mark aggregates that transfer resource handles before resolving signatures.
+    // Mark aggregates that transfer resource handles before resolving signatures, including
+    // handles nested in containers and in other owned aggregates.
+    fn mentions(ty: &Type, owned: &dyn Fn(&str) -> bool) -> bool {
+        match ty {
+            Type::Named { path, args } => owned(path) || args.iter().any(|a| mentions(a, owned)),
+            Type::Tuple(items) => items.iter().any(|t| mentions(t, owned)),
+            Type::Slice(t) | Type::Array { element: t, .. } => mentions(t, owned),
+            Type::Reference { target, .. } => mentions(target, owned),
+            Type::Dyn(_) => false,
+        }
+    }
+    let mut aggregates = Vec::new();
     for item in items {
         let (ident, fields): (_, Vec<_>) = match item {
             Item::Struct(s) => (&s.ident, s.fields.iter().collect()),
@@ -1860,14 +1962,32 @@ fn analyze(
         if !resolver.values.contains_key(&format!("{module}::{ident}")) {
             continue;
         }
-        for field in fields {
-            if let Type::Named { path, .. } = resolver.names.lower(&field.ty)?
-                && resolver.handles.contains_key(&path)
-            {
-                resolver.owned_records.insert(ident.to_string());
-                break;
-            }
+        let fields = fields
+            .into_iter()
+            .map(|field| resolver.names.lower(&field.ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        aggregates.push((ident.to_string(), fields));
+    }
+    loop {
+        let owned = |path: &str| {
+            resolver.handles.contains_key(path)
+                || path
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|name| resolver.owned_records.contains(name))
+        };
+        let found = aggregates
+            .iter()
+            .filter(|(ident, fields)| {
+                !resolver.owned_records.contains(ident)
+                    && fields.iter().any(|ty| mentions(ty, &owned))
+            })
+            .map(|(ident, _)| ident.clone())
+            .collect::<Vec<_>>();
+        if found.is_empty() {
+            break;
         }
+        resolver.owned_records.extend(found);
     }
     let resolve_definition = |path: &str, mut renames: BTreeMap<String, String>| {
         let (_, owner, item) = sources
@@ -2035,8 +2155,8 @@ fn analyze(
             if def.variant && *ty == Value::Unit {
                 continue;
             }
-            if let Value::OwnedField { module, name } = ty {
-                handles.insert((module.clone(), name.clone()));
+            ty.owned_fields(&mut handles);
+            if matches!(ty, Value::OwnedField { .. }) {
                 continue;
             }
             ty.imports(&mut imports);
@@ -2048,7 +2168,7 @@ fn analyze(
             if def.variant && *ty == Value::Unit {
                 continue;
             }
-            if matches!(ty, Value::OwnedField { .. }) {
+            if ty.holds_handles() {
                 return Err(format!(
                     "{}.{name}: projected owned types cannot contain owned resource handles",
                     def.name

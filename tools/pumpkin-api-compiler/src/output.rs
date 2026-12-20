@@ -909,20 +909,24 @@ fn structural_types_preserve_leading_and_inline_comments() -> Result<()> {
         name: "Config".into(),
         docs: None,
         variant: false,
+        flags: false,
         fields: vec![
             crate::api::Field {
                 rust_name: None,
                 name: "rate".into(),
                 docs: None,
                 ty: crate::api::Value::Scalar("u32".into()),
+                gate: crate::api::Gate::default(),
             },
             crate::api::Field {
                 rust_name: None,
                 name: "enabled".into(),
                 docs: None,
                 ty: crate::api::Value::Scalar("bool".into()),
+                gate: crate::api::Gate::default(),
             },
         ],
+        gate: crate::api::Gate::default(),
     };
     let input = "interface cfg {\n    record config {\n        /// Tick rate.\n        rate: u32, // ticks per second\n        enabled: bool, // active flag\n    }\n}\n";
     let rendered = operations::structural_types(input, BTreeMap::from([("config".into(), &def)]))?;

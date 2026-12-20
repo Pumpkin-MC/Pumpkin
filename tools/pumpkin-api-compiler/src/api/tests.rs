@@ -297,7 +297,7 @@ fn shared_types_resolve_across_modules_in_any_order() {
 }
 
 #[test]
-fn owned_fields_transfer_before_await_and_reject_unsupported_nesting() {
+fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
     let declaration = r#"
         #[api(resource = "cache")] pub type Entry = Internal;
         #[api] pub struct Request { pub entry: self::Entry, pub keys: Vec<(String,u32)> }
@@ -320,21 +320,33 @@ fn owned_fields_transfer_before_await_and_reject_unsupported_nesting() {
     let host = operations::host(&api).unwrap().to_string();
     assert_eq!(host.matches("state . take").count(), 1);
     assert!(host.find("into_host (host").unwrap() < host.find("in_active_context").unwrap());
-    for invalid in [
-        "#[api] pub async fn bad(a: Request,b: Request) {}",
-        "#[api] pub async fn bad(a: Vec<Request>) {}",
-        "#[api] pub async fn bad() -> Vec<Request> { vec![] }",
-        "#[api] pub struct Bad { pub entries: Vec<Entry> }",
-    ] {
-        assert!(
-            discover("lookup", &format!("{declaration}{invalid}")).is_err(),
-            "{invalid}"
-        );
-    }
+    assert!(
+        discover(
+            "lookup",
+            &format!("{declaration}#[api] pub async fn bad(a: Request,b: Request) {{}}")
+        )
+        .is_err()
+    );
+    let nested = discover(
+        "lookup",
+        &format!(
+            "{declaration}
+            #[api] pub struct Batch {{ pub entries: Vec<Entry>, pub first: Option<(Entry, u32)> }}
+            #[api] pub async fn many(a: Vec<Request>) -> Vec<Request> {{ a }}
+            #[api] pub fn batch(b: Batch) -> Batch {{ b }}"
+        ),
+    )
+    .unwrap();
+    let host = operations::host(&nested).unwrap();
+    syn::parse2::<syn::File>(host.clone()).unwrap();
+    let host = host.to_string();
+    assert!(host.contains("Request :: from_host"), "{host}");
+    assert!(host.contains("break 'transfer_0 Err (error)"), "{host}");
+    assert!(host.contains("item_0 . discard (state)"), "{host}");
 }
 
 #[test]
-fn owned_aggregates_generate_only_the_required_conversions() {
+fn owned_aggregates_generate_transfer_conversions() {
     let api = discover(
         "lookup",
         r#"
@@ -346,8 +358,8 @@ fn owned_aggregates_generate_only_the_required_conversions() {
     )
     .unwrap();
     let host = operations::host(&api).unwrap().to_string();
-    assert_eq!(host.matches("fn into_host").count(), 1);
-    assert_eq!(host.matches("fn from_host").count(), 1);
+    assert_eq!(host.matches("fn into_host").count(), 2);
+    assert_eq!(host.matches("fn from_host").count(), 2);
     assert!(host.contains("state . discard (field_key)"));
     assert!(host.contains("Hit :: from_host"));
 }
@@ -950,4 +962,48 @@ fn resource_methods_require_a_direct_borrow() {
     for invalid in ["Actor", "Option<&Actor>", "u32"] {
         assert!(api(invalid).is_err());
     }
+}
+
+#[test]
+fn renders_frozen_v0_2_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("lib.rs"), "pub mod realm;").unwrap();
+    fs::write(
+        root.join("realm.rs"),
+        r#"
+        use pumpkin_macros::api;
+        pub const API_SINCE: &str = "0.1.0";
+        pub const API_REEXPORTS: &[&str] = &["common.click-type"];
+        #[api(flags)]
+        pub struct Parts { pub cape: bool, pub left_sleeve: bool }
+        #[api(since = "0.2.1")]
+        pub enum Mode { Fast, Slow }
+        #[api]
+        pub struct Shape { pub r#type: Mode, pub size: (f64, f64, f64) }
+        #[api(since = "0.2.1")]
+        pub fn place(r#type: Mode, parts: Parts) -> (u8, u16, u32) { todo!() }
+        "#,
+    )
+    .unwrap();
+    let interfaces = collect(root).unwrap();
+    let [api] = interfaces.as_slice() else {
+        panic!("expected realm, got {interfaces:?}");
+    };
+    let wit = operations::wit(api);
+    for expected in [
+        "use common.{click-type};",
+        "flags parts {\n        cape,\n        left-sleeve,\n    }",
+        "@since(version = 0.2.1)\n    enum mode {",
+        "%type: mode,",
+        "size: tuple<f64, f64, f64>,",
+        "@since(version = 0.2.1)\n    place: func(%type: mode, parts: parts) -> tuple<u8, u16, u32>;",
+    ] {
+        assert!(wit.contains(expected), "missing {expected:?} in\n{wit}");
+    }
+    let host = operations::host(api).unwrap();
+    syn::parse2::<syn::File>(host.clone()).unwrap();
+    let host = host.to_string();
+    assert!(host.contains("LEFT_SLEEVE"), "{host}");
+    assert!(host.contains("type_"), "{host}");
 }

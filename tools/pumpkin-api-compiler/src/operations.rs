@@ -1,7 +1,9 @@
 //! Render the resolved API. Both bindgen backends consume the same package.
-use crate::api::{Definition, Execution, Field, Interface, Kind, Operation, Parameter, Value};
+use crate::api::{
+    Definition, Execution, Field, Gate, Interface, Kind, Operation, Parameter, Value,
+};
 use crate::compat::{ResourceInput, Route};
-use heck::{ToKebabCase, ToSnakeCase, ToUpperCamelCase};
+use heck::{ToKebabCase, ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::{
@@ -11,8 +13,27 @@ use std::{
 };
 use wit_encoder::Ident;
 
+fn write_gate(wit: &mut String, indent: &str, gate: &Gate) {
+    if let Some(version) = &gate.since {
+        writeln!(wit, "{indent}@since(version = {version})").unwrap();
+    }
+    if let Some(version) = &gate.deprecated {
+        writeln!(wit, "{indent}@deprecated(version = {version})").unwrap();
+    }
+}
+
 fn wire_name(name: &str) -> String {
-    Ident::new(name.to_kebab_case()).to_string()
+    Ident::new(name.trim_start_matches("r#").to_kebab_case()).to_string()
+}
+
+// Bindgen appends `_` to WIT names that are Rust keywords.
+fn wire_field(name: &str) -> syn::Ident {
+    let name = name.trim_start_matches("r#").to_snake_case();
+    if syn::parse_str::<syn::Ident>(&name).is_ok() {
+        format_ident!("{name}")
+    } else {
+        format_ident!("{name}_")
+    }
 }
 
 impl Field {
@@ -43,9 +64,14 @@ impl Value {
             Self::Option(inner) | Self::List(inner) | Self::Slice(inner) => {
                 inner.wire_imports(local_module, out);
             }
-            Self::Pair(a, b) | Self::Result(a, b) => {
+            Self::Result(a, b) => {
                 a.wire_imports(local_module, out);
                 b.wire_imports(local_module, out);
+            }
+            Self::Tuple(items) => {
+                for item in items {
+                    item.wire_imports(local_module, out);
+                }
             }
             Self::Unit | Self::Scalar(_) | Self::Str => {}
         }
@@ -67,10 +93,13 @@ impl Value {
             Self::Unit => "_".into(),
             Self::Scalar(s) => crate::primitive(s).unwrap().to_string(),
             Self::Str => "string".into(),
-            Self::Pair(a, b) => format!(
-                "tuple<{}, {}>",
-                a.wire_in(local_module, aliases),
-                b.wire_in(local_module, aliases)
+            Self::Tuple(items) => format!(
+                "tuple<{}>",
+                items
+                    .iter()
+                    .map(|item| item.wire_in(local_module, aliases))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Self::OwnedField { module, name }
             | Self::Mapped {
@@ -126,10 +155,9 @@ impl Value {
                 let ty = format_ident!("{}", name.to_upper_camel_case());
                 quote!(crate::pumpkin::plugin::#module::#ty)
             }
-            Self::Pair(a, b) => {
-                let a = a.rust(module);
-                let b = b.rust(module);
-                quote!((#a,#b))
+            Self::Tuple(items) => {
+                let items = items.iter().map(|item| item.rust(module));
+                quote!((#(#items),*))
             }
             Self::BorrowedField { module, name } | Self::OwnedField { module, name } => {
                 let owner = format_ident!("{}", module.to_snake_case());
@@ -174,15 +202,23 @@ impl Value {
     fn transformed(&self, expr: TokenStream) -> Option<TokenStream> {
         match self {
             Self::Named(_) | Self::Imported { .. } => Some(quote!(#expr.into())),
-            Self::Pair(a, b) => {
-                let left = a.transformed(quote!(left));
-                let right = b.transformed(quote!(right));
-                if left.is_none() && right.is_none() {
+            Self::Tuple(items) => {
+                let names = (0..items.len())
+                    .map(|index| format_ident!("item_{index}"))
+                    .collect::<Vec<_>>();
+                let converted = items
+                    .iter()
+                    .zip(&names)
+                    .map(|(item, name)| item.transformed(quote!(#name)))
+                    .collect::<Vec<_>>();
+                if converted.iter().all(Option::is_none) {
                     return None;
                 }
-                let left = left.unwrap_or_else(|| quote!(left));
-                let right = right.unwrap_or_else(|| quote!(right));
-                Some(quote!({let (left,right)=#expr; (#left,#right)}))
+                let converted = converted
+                    .into_iter()
+                    .zip(&names)
+                    .map(|(item, name)| item.unwrap_or_else(|| quote!(#name)));
+                Some(quote!({let (#(#names),*)=#expr; (#(#converted),*)}))
             }
             Self::Str => Some(quote!(&#expr)),
             Self::Slice(inner) => Some(match inner.mapper() {
@@ -226,13 +262,16 @@ fn declaration_in(
     if layout.is_none() {
         crate::write_docs(wit, "    ", def.docs.as_deref());
     }
-    let kind = if !def.variant {
+    let kind = if def.flags {
+        "flags"
+    } else if !def.variant {
         "record"
     } else if def.fields.iter().all(|field| field.ty == Value::Unit) {
         "enum"
     } else {
         "variant"
     };
+    write_gate(wit, "    ", &def.gate);
     writeln!(wit, "    {kind} {} {{", wire_name(&def.name)).unwrap();
     for Field {
         name,
@@ -252,6 +291,7 @@ fn declaration_in(
             None
         };
         match (def.variant, ty) {
+            _ if def.flags => write!(wit, "        {name},"),
             (true, Value::Unit) => write!(wit, "        {name},"),
             (true, _) => write!(
                 wit,
@@ -373,6 +413,7 @@ fn signature_in(
         "    "
     };
     crate::write_docs(wit, indent, op.docs.as_deref());
+    write_gate(wit, indent, &op.gate);
     let params = op
         .params
         .iter()
@@ -937,6 +978,7 @@ pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) ->
     for api in apis {
         for alias in &api.aliases {
             crate::write_docs(&mut wit, "    ", alias.docs.as_deref());
+            write_gate(&mut wit, "    ", &alias.gate);
             writeln!(
                 wit,
                 "    type {} = {};",
@@ -985,105 +1027,251 @@ pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) ->
     wit
 }
 
-fn owned_conversions(
-    api: &Interface,
-    def: &Definition,
-    host: &TokenStream,
-    guest: &TokenStream,
-) -> TokenStream {
-    let mut lift = TokenStream::new();
-    let mut lower = TokenStream::new();
-    let mut transferred = Vec::new();
-    let mut inputs = Vec::new();
-    let mut outputs = Vec::new();
-    for field in &def.fields {
-        let Field { name, ty, .. } = field;
-        let id = field.rust_ident();
-        let wire = format_ident!("{}", name.to_snake_case());
-        let owned = matches!(ty, Value::OwnedField { .. });
-        if def.variant {
-            let case = format_ident!("{}", name.to_upper_camel_case());
-            if *ty == Value::Unit {
-                inputs.push(quote!(Self::#case => #host::#id));
-                outputs.push(quote!(#host::#id => Self::#case));
-            } else {
-                let (take, add) = if owned {
-                    (quote!(state.take(item)?), quote!(state.add(item)?))
-                } else {
-                    let item = ty.convert(quote!(item));
-                    (item.clone(), item)
-                };
-                inputs.push(quote!(Self::#case(item) => #host::#id(#take)));
-                outputs.push(quote!(#host::#id(item) => Self::#case(#add)));
-            }
-        } else if owned {
-            // Take all fields before propagating errors. Roll back earlier allocations on failure.
-            let local = format_ident!("field_{id}");
-            lift.extend(quote!(let #local = state.take(self.#wire);));
-            lower.extend(quote! {
-                let #local = match state.add(value.#id) {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        #(state.discard(#transferred);)*
-                        return Err(error);
-                    }
-                };
-            });
-            inputs.push(quote!(#id: #local?));
-            outputs.push(quote!(#wire: #local));
-            transferred.push(local);
-        } else {
-            let take = ty.convert(quote!(self.#wire));
-            let add = ty.convert(quote!(value.#id));
-            inputs.push(quote!(#id:#take));
-            outputs.push(quote!(#wire:#add));
+// Guest-to-host transfer of every handle in `expr`. All handles are taken before any error
+// propagates, so a failed transfer leaves nothing behind in the guest's table.
+fn take_value(ty: &Value, expr: TokenStream, depth: usize) -> TokenStream {
+    let item = format_ident!("item_{depth}");
+    match ty {
+        Value::OwnedField { .. } => quote!(state.take(#expr)),
+        Value::OwnedRecord(_) => quote!(#expr.into_host(state)),
+        Value::Option(inner) => {
+            let take = take_value(inner, quote!(#item), depth + 1);
+            quote!(#expr.map(|#item| #take).transpose())
+        }
+        Value::List(inner) => {
+            let take = take_value(inner, quote!(#item), depth + 1);
+            quote!(#expr.into_iter().map(|#item| #take).collect::<Vec<_>>().into_iter().collect::<wasmtime::Result<Vec<_>>>())
+        }
+        Value::Tuple(items) => {
+            let names = (0..items.len())
+                .map(|index| format_ident!("item_{depth}_{index}"))
+                .collect::<Vec<_>>();
+            let takes = items
+                .iter()
+                .zip(&names)
+                .map(|(ty, name)| take_value(ty, quote!(#name), depth + 1));
+            quote!({ let (#(#names),*) = #expr; #(let #names = #takes;)* Ok((#(#names?),*)) })
+        }
+        Value::Result(ok, err) => {
+            let ok = take_value(ok, quote!(#item), depth + 1);
+            let err = take_value(err, quote!(#item), depth + 1);
+            quote!(match #expr { Ok(#item) => #ok.map(Ok), Err(#item) => #err.map(Err) })
+        }
+        other => {
+            let value = other.convert(expr);
+            quote!(Ok(#value))
         }
     }
-    let (input, output) = if def.variant {
+}
+
+// Host-to-guest transfer of every handle in `value`. On failure, handles this call already
+// added are discarded before the error propagates.
+fn add_value(ty: &Value, expr: TokenStream, module: &syn::Ident, depth: usize) -> TokenStream {
+    let item = format_ident!("item_{depth}");
+    let label = syn::Lifetime::new(&format!("'transfer_{depth}"), proc_macro2::Span::call_site());
+    match ty {
+        Value::OwnedField { .. } => quote!(state.add(#expr)),
+        Value::OwnedRecord(_) => {
+            let guest = ty.rust(module);
+            quote!(#guest::from_host(state, #expr))
+        }
+        Value::Option(inner) => {
+            let add = add_value(inner, quote!(#item), module, depth + 1);
+            quote!(#expr.map(|#item| #add).transpose())
+        }
+        Value::List(inner) => {
+            let add = add_value(inner, quote!(#item), module, depth + 1);
+            let discard_all = discard_value(ty, quote!(items), depth);
+            quote!(#label: {
+                let mut items = Vec::new();
+                for #item in #expr {
+                    match #add {
+                        Ok(#item) => items.push(#item),
+                        Err(error) => {
+                            #discard_all
+                            break #label Err(error);
+                        }
+                    }
+                }
+                Ok(items)
+            })
+        }
+        Value::Tuple(items) => {
+            let names = (0..items.len())
+                .map(|index| format_ident!("item_{depth}_{index}"))
+                .collect::<Vec<_>>();
+            let mut body = TokenStream::new();
+            let mut cleanup = TokenStream::new();
+            for (ty, name) in items.iter().zip(&names) {
+                let add = add_value(ty, quote!(#name), module, depth + 1);
+                body.extend(quote! {
+                    let #name = match #add {
+                        Ok(value) => value,
+                        Err(error) => { #cleanup break #label Err(error); }
+                    };
+                });
+                cleanup.extend(discard_value(ty, quote!(#name), depth + 1));
+            }
+            quote!(#label: { let (#(#names),*) = #expr; #body Ok((#(#names),*)) })
+        }
+        Value::Result(ok, err) => {
+            let ok = add_value(ok, quote!(#item), module, depth + 1);
+            let err = add_value(err, quote!(#item), module, depth + 1);
+            quote!(match #expr { Ok(#item) => #ok.map(Ok), Err(#item) => #err.map(Err) })
+        }
+        other => {
+            let value = other.convert(expr);
+            quote!(Ok(#value))
+        }
+    }
+}
+
+fn discard_value(ty: &Value, expr: TokenStream, depth: usize) -> TokenStream {
+    if !ty.holds_handles() {
+        return quote!(let _ = #expr;);
+    }
+    let item = format_ident!("item_{depth}");
+    match ty {
+        Value::OwnedField { .. } => quote!(state.discard(#expr);),
+        Value::OwnedRecord(_) => quote!(#expr.discard(state);),
+        Value::Option(inner) => {
+            let discard = discard_value(inner, quote!(#item), depth + 1);
+            quote!(if let Some(#item) = #expr { #discard })
+        }
+        Value::List(inner) => match inner.as_ref() {
+            Value::Option(element) => {
+                let discard = discard_value(element, quote!(#item), depth + 1);
+                quote!(for #item in #expr.into_iter().flatten() { #discard })
+            }
+            _ => {
+                let discard = discard_value(inner, quote!(#item), depth + 1);
+                quote!(for #item in #expr { #discard })
+            }
+        },
+        Value::Tuple(items) => {
+            let names = (0..items.len())
+                .map(|index| format_ident!("item_{depth}_{index}"))
+                .collect::<Vec<_>>();
+            let discards = items
+                .iter()
+                .zip(&names)
+                .map(|(ty, name)| discard_value(ty, quote!(#name), depth + 1));
+            quote!({ let (#(#names),*) = #expr; #(#discards)* })
+        }
+        Value::Result(ok, err) => {
+            let ok = discard_value(ok, quote!(#item), depth + 1);
+            let err = discard_value(err, quote!(#item), depth + 1);
+            quote!(match #expr { Ok(#item) => { #ok } Err(#item) => { #err } })
+        }
+        _ => quote!(let _ = #expr;),
+    }
+}
+
+fn owned_conversions(def: &Definition, host: &TokenStream, guest: &TokenStream, module: &syn::Ident) -> TokenStream {
+    let (into_host, from_host, discard) = if def.variant {
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        let mut discards = Vec::new();
+        for field in &def.fields {
+            let id = field.rust_ident();
+            let case = format_ident!("{}", field.name.trim_start_matches("r#").to_upper_camel_case());
+            if field.ty == Value::Unit {
+                inputs.push(quote!(Self::#case => #host::#id));
+                outputs.push(quote!(#host::#id => Self::#case));
+                discards.push(quote!(Self::#case => {}));
+                continue;
+            }
+            let take = take_value(&field.ty, quote!(item), 0);
+            let add = add_value(&field.ty, quote!(item), module, 0);
+            let drop = discard_value(&field.ty, quote!(item), 0);
+            inputs.push(quote!(Self::#case(item) => #host::#id(#take?)));
+            outputs.push(quote!(#host::#id(item) => Self::#case(#add?)));
+            discards.push(quote!(Self::#case(item) => { #drop }));
+        }
         (
-            quote!(match self {#(#inputs),*}),
-            quote!(match value {#(#outputs),*}),
+            quote!(Ok(match self {#(#inputs),*})),
+            quote!(Ok(match value {#(#outputs),*})),
+            quote!(match self {#(#discards),*}),
         )
     } else {
-        (quote!(#host {#(#inputs),*}), quote!(Self {#(#outputs),*}))
+        let mut lift = TokenStream::new();
+        let mut lower = TokenStream::new();
+        let mut drop = TokenStream::new();
+        let mut cleanup = TokenStream::new();
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for field in &def.fields {
+            let id = field.rust_ident();
+            let wire = wire_field(&field.name);
+            if !field.ty.holds_handles() {
+                let take = field.ty.convert(quote!(self.#wire));
+                let add = field.ty.convert(quote!(value.#id));
+                inputs.push(quote!(#id:#take));
+                outputs.push(quote!(#wire:#add));
+                continue;
+            }
+            let local = format_ident!("field_{}", field.name.trim_start_matches("r#"));
+            let take = take_value(&field.ty, quote!(self.#wire), 0);
+            let add = add_value(&field.ty, quote!(value.#id), module, 0);
+            lift.extend(quote!(let #local = #take;));
+            lower.extend(quote! {
+                let #local = match #add {
+                    Ok(value) => value,
+                    Err(error) => { #cleanup return Err(error); }
+                };
+            });
+            cleanup.extend(discard_value(&field.ty, quote!(#local), 0));
+            drop.extend(discard_value(&field.ty, quote!(self.#wire), 0));
+            inputs.push(quote!(#id: #local?));
+            outputs.push(quote!(#wire: #local));
+        }
+        (
+            quote!(#lift Ok(#host {#(#inputs),*})),
+            quote!(#lower Ok(Self {#(#outputs),*})),
+            drop,
+        )
     };
-    let used = |ty: &Value| ty.owned_aggregate() == Some(def.name.as_str());
-    let mut methods = TokenStream::new();
-    if api.operations.iter().any(|op| {
-        op.params
-            .iter()
-            .any(|p| matches!(p,Parameter::Guest(_,ty) if used(ty)))
-    }) {
-        methods.extend(quote! {
-            fn into_host(self,state:&mut PluginHostState)->wasmtime::Result<#host>{
-                #lift Ok(#input)
-            }
-        });
+    quote! {
+        #[allow(dead_code)]
+        impl #guest {
+            fn into_host(self,state:&mut PluginHostState)->wasmtime::Result<#host>{ #into_host }
+            fn from_host(state:&mut PluginHostState,value:#host)->wasmtime::Result<Self>{ #from_host }
+            fn discard(self,state:&mut PluginHostState){ #discard }
+        }
     }
-    if api.operations.iter().any(|op| used(&op.result)) {
-        methods.extend(quote! {
-            fn from_host(state:&mut PluginHostState,value:#host)->wasmtime::Result<Self>{
-                #lower Ok(#output)
-            }
-        });
-    }
-    quote!(impl #guest {#methods})
 }
 
 fn conversions(
-    api: &Interface,
     def: &Definition,
     host: &TokenStream,
     module: &syn::Ident,
 ) -> TokenStream {
     let wire = format_ident!("{}", def.name.to_upper_camel_case());
     let guest = quote!(crate::pumpkin::plugin::#module::#wire);
-    if def
-        .fields
-        .iter()
-        .any(|f| matches!(f.ty, Value::OwnedField { .. }))
-    {
-        return owned_conversions(api, def, host, &guest);
+    if def.fields.iter().any(|f| f.ty.holds_handles()) {
+        return owned_conversions(def, host, &guest, module);
+    }
+    if def.flags {
+        let rust = def.fields.iter().map(Field::rust_ident).collect::<Vec<_>>();
+        let bits = def
+            .fields
+            .iter()
+            .map(|field| format_ident!("{}", field.name.trim_start_matches("r#").to_shouty_snake_case()))
+            .collect::<Vec<_>>();
+        return quote! {
+            impl From<#host> for #guest {
+                fn from(value:#host)->Self {
+                    let mut flags = Self::empty();
+                    #(if value.#rust { flags |= Self::#bits; })*
+                    flags
+                }
+            }
+            impl From<#guest> for #host {
+                fn from(value:#guest)->Self {
+                    Self {#(#rust: value.contains(#guest::#bits)),*}
+                }
+            }
+        };
     }
     let mut output = TokenStream::new();
     for (from, to, to_guest) in [(host, &guest, true), (&guest, host, false)] {
@@ -1109,7 +1297,7 @@ fn conversions(
             let fields = def.fields.iter().map(|field| {
                 let Field { name, ty, .. } = field;
                 let rust = field.rust_ident();
-                let wire = format_ident!("{}", name.to_snake_case());
+                let wire = wire_field(name);
                 let (source, target) = if to_guest { (rust, wire) } else { (wire, rust) };
                 let value = ty.convert(quote!(value.#source));
                 quote!(#target: #value)
@@ -1381,8 +1569,8 @@ fn method(
                 }
                 params.push(quote!(#id:#rust));
                 args.push(match ty {
-                    ty if ty.owned_handle().is_some() => {
-                        let take = with_state(op.execution, take_owned(ty, &id));
+                    ty if ty.holds_handles() && ty.owned_aggregate().is_none() => {
+                        let take = with_state(op.execution, take_value(ty, quote!(#id), 0));
                         transfers.extend(quote!(let #id = #take;));
                         checked.extend(quote!(let #id = #id?;));
                         quote!(#id)
@@ -1398,8 +1586,8 @@ fn method(
                         }
                     }
                     Value::List(inner) if matches!(**inner, Value::Mapped { .. }) => {
-                        let element = inner.rust(module);
-                        prepare.extend(quote!(let #id = #element::into_host_list(self,#id)?;));
+                        // Convert every element before failing so each adapter consumes its handles.
+                        prepare.extend(quote!(let #id = #id.into_iter().map(|item| item.into_host(self)).collect::<Vec<_>>().into_iter().collect::<wasmtime::Result<Vec<_>>>()?;));
                         quote!(#id)
                     }
                     Value::OwnedRecord(_) if op.execution == Execution::Sync => {
@@ -1468,19 +1656,6 @@ fn method(
     })
 }
 
-fn take_owned(ty: &Value, id: &syn::Ident) -> TokenStream {
-    match ty {
-        Value::List(inner) if matches!(**inner, Value::Option(_)) => {
-            quote!(state.take_optional_many(#id))
-        }
-        Value::List(_) => quote!(state.take_many(#id)),
-        Value::Option(_) => {
-            quote!(#id.map(|item| state.take(item)).transpose())
-        }
-        _ => quote!(state.take(#id)),
-    }
-}
-
 fn method_result(
     op: &Operation,
     module: &syn::Ident,
@@ -1522,16 +1697,8 @@ fn method_result(
                 Err(error)=>Ok(Err(#error)),
             })
         }
-        ty if ty.owned_handle().is_some() => {
-            let add = match ty {
-                Value::List(inner) if matches!(**inner, Value::Option(_)) => {
-                    quote!(state.add_optional_many(value))
-                }
-                Value::List(_) => quote!(state.add_many(value)),
-                Value::Option(_) => quote!(value.map(|item| state.add(item)).transpose()),
-                _ => quote!(state.add(value)),
-            };
-            let add = with_state(op.execution, add);
+        ty if ty.holds_handles() && ty.owned_aggregate().is_none() => {
+            let add = with_state(op.execution, add_value(ty, quote!(value), module, 0));
             quote!(let value=#value; #add)
         }
         Value::Resource { name, .. }
@@ -1546,11 +1713,6 @@ fn method_result(
         {
             quote!(let value=#value;value.map(|item|Self::add(self, item.0)).transpose())
         }
-        Value::List(inner) if matches!(**inner, Value::Mapped { .. }) => {
-            // The mapper owns rollback if a later element fails to allocate.
-            let ty = inner.rust(module);
-            quote! {let value=#value; #ty::from_host_many(self,value)}
-        }
         Value::Mapped { .. } | Value::OwnedRecord(_) if op.execution == Execution::Sync => {
             quote! {let value=#value; #ty::from_host(self,value)}
         }
@@ -1560,7 +1722,7 @@ fn method_result(
         Value::Option(inner) if matches!(**inner, Value::Mapped { .. } | Value::OwnedRecord(_)) => {
             let ty = inner.rust(module);
             if op.execution == Execution::Sync {
-                quote! {let value=#value; Self::map_optional(self, value, #ty::from_host)}
+                quote! {let value=#value; value.map(|item| #ty::from_host(self, item)).transpose()}
             } else {
                 quote! {let value=#value; value.map(|item|accessor.with(|mut host| #ty::from_host(host.get(),item))).transpose()}
             }
@@ -1748,7 +1910,7 @@ pub(crate) fn value_conversions(api: &Interface) -> Result<TokenStream, String> 
             .map_err(|e| e.to_string())?;
         let rust = path.map_or_else(|| quote!(#source::#ty), |path| quote!(#path));
         let wire = format_ident!("{}", owner.to_snake_case());
-        code.extend(conversions(api, def, &rust, &wire));
+        code.extend(conversions(def, &rust, &wire));
     }
     Ok(code)
 }
@@ -1923,10 +2085,12 @@ fn check_structural(
             (Kind::Result(r), Value::Result(ok, err)) => {
                 matches_type(resolve, ok, r.ok) && matches_type(resolve, err, r.err)
             }
-            (Kind::Tuple(t), Value::Pair(a, b)) => {
-                t.types.len() == 2
-                    && matches_type(resolve, a, Some(t.types[0]))
-                    && matches_type(resolve, b, Some(t.types[1]))
+            (Kind::Tuple(t), Value::Tuple(items)) => {
+                t.types.len() == items.len()
+                    && items
+                        .iter()
+                        .zip(&t.types)
+                        .all(|(item, ty)| matches_type(resolve, item, Some(*ty)))
             }
             (Kind::Type(t), _) => matches_type(resolve, value, Some(*t)),
             (_, Value::Imported { module, name }) => {
@@ -1955,7 +2119,14 @@ fn check_structural(
                     .zip(fields)
                     .all(|(c, f)| c.name == f.name.to_kebab_case() && f.ty == Value::Unit)
         }
-        Kind::Record(r) if !def.variant => {
+        Kind::Flags(f) if def.flags => {
+            f.flags.len() == fields.len()
+                && f.flags
+                    .iter()
+                    .zip(fields)
+                    .all(|(c, f)| c.name == f.name.to_kebab_case())
+        }
+        Kind::Record(r) if !def.variant && !def.flags => {
             r.fields.len() == fields.len()
                 && r.fields.iter().zip(fields).all(|(c, f)| {
                     c.name == f.name.to_kebab_case() && matches_type(package, &f.ty, Some(c.ty))
