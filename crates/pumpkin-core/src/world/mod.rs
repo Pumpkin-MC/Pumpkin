@@ -6411,6 +6411,7 @@ impl World {
         let profile = &player.gameprofile;
         let properties = profile.properties.load();
         let tab_list_name = player.get_tab_list_name();
+        let latency_guard = player.lock_tab_list_latency();
         let actions = [
             PlayerAction::AddPlayer {
                 name: &profile.name,
@@ -6418,7 +6419,7 @@ impl World {
             },
             PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
             PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
+            PlayerAction::UpdateLatency(VarInt(player.sampled_tab_list_latency(*latency_guard))),
             PlayerAction::UpdateDisplayName(tab_list_name.as_ref()),
             PlayerAction::UpdateListOrder(VarInt(player.tab_list_order.load(Ordering::Relaxed))),
             PlayerAction::UpdateHat(true),
@@ -6432,6 +6433,8 @@ impl World {
             let players = server.player_list();
             let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
             Self::broadcast_java_players(&java, recipients.clone());
+            // Drop before Bedrock tab-list visibility locks `tab_list_visibility` to preserve lock order.
+            drop(latency_guard);
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
         } else {
             Self::broadcast_editioned_to(
@@ -6442,6 +6445,7 @@ impl World {
                     .iter()
                     .filter(|p| Some(p.gameprofile.id) != except),
             );
+            drop(latency_guard);
         }
     }
 
@@ -6616,9 +6620,11 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             })
             .collect();
+        let (latencies, latency_guards) = Player::lock_tab_list_latencies(players);
         let actions: Vec<_> = data
             .iter_mut()
-            .map(|(player, properties, display_name, chat)| {
+            .zip(latencies)
+            .map(|((player, properties, display_name, chat), latency)| {
                 let mut actions = vec![PlayerAction::AddPlayer {
                     name: &player.gameprofile.name,
                     properties,
@@ -6629,7 +6635,7 @@ impl World {
                 actions.extend([
                     PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
                     PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-                    PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
+                    PlayerAction::UpdateLatency(VarInt(latency)),
                     PlayerAction::UpdateDisplayName(display_name.as_ref()),
                     PlayerAction::UpdateListOrder(VarInt(
                         player.tab_list_order.load(Ordering::Relaxed),
@@ -6658,6 +6664,7 @@ impl World {
         if !entries.is_empty() {
             client.try_send_packet(&CPlayerInfoUpdate::new(flags, &entries));
         }
+        drop(latency_guards);
     }
 
     fn enqueue_bedrock_player_list_entry(

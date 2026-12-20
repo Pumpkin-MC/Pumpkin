@@ -1997,13 +1997,12 @@ impl Server {
         if !players.iter().any(|player| player.client.java().is_some()) {
             return;
         }
-        let actions: Vec<[PlayerAction<'_>; 1]> = players
+        // Hold per-player latency locks across sampling and enqueue so a concurrent
+        // `set_tab_list_latency` override cannot be overwritten by an older sample.
+        let (latencies, latency_guards) = Player::lock_tab_list_latencies(&players);
+        let actions: Vec<[PlayerAction<'_>; 1]> = latencies
             .iter()
-            .map(|player| {
-                [PlayerAction::UpdateLatency(VarInt(
-                    player.tab_list_latency(),
-                ))]
-            })
+            .map(|&latency| [PlayerAction::UpdateLatency(VarInt(latency))])
             .collect();
         let entries: Vec<pumpkin_protocol::java::client::play::Player<'_>> = players
             .iter()
@@ -2017,6 +2016,7 @@ impl Server {
             .collect();
         let packet = CPlayerInfoUpdate::new(PlayerInfoFlags::UPDATE_LATENCY.bits(), &entries);
         World::broadcast_java_players(&packet, players.iter());
+        drop(latency_guards);
     }
 
     fn flush_pending_block_updates(&self) {
@@ -2755,6 +2755,83 @@ mod tests {
         assert!(payload.is_empty());
         assert_eq!(decoded.get(&p1.gameprofile.id), Some(&expected_p1_latency));
         assert_eq!(decoded.get(&p2.gameprofile.id), Some(&456));
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_set_tab_list_latency_not_overwritten_by_periodic_broadcast()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, read_java_packets_through_marker, server,
+        };
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket,
+            java::{
+                client::play::{CKeepAlive, CPlayerInfoUpdate, PlayerInfoFlags},
+                packet_decoder::TCPNetworkDecoder,
+            },
+            ser::NetworkReadExt,
+        };
+        use tokio::io::BufReader;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (p1, peer1) = java_sound_recipient(&server, &world, "TabPingRace")?;
+        p1.ping.store(120, Ordering::Relaxed);
+
+        let client1 = p1.client.java().ok_or("expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer1));
+        let send_marker = |marker: i64| -> Result<(), Box<dyn std::error::Error>> {
+            let bytes = client1.serialize_packet(&CKeepAlive::new(marker))?;
+            assert!(client1.try_enqueue_packet_data_unobserved(bytes));
+            Ok(())
+        };
+
+        // Drain login packets before racing override updates with periodic broadcasts.
+        send_marker(1)?;
+        read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+
+        let barrier = std::sync::Barrier::new(2);
+        let final_override: i32 = 200;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..final_override {
+                    server.broadcast_tab_list_latencies();
+                }
+            });
+            scope.spawn(|| {
+                barrier.wait();
+                for latency in 1..=final_override {
+                    p1.set_tab_list_latency(latency);
+                }
+            });
+        });
+
+        send_marker(2)?;
+        let packets = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 2).await?;
+        let info_update_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        let mut last_latency = None;
+        for pkt in packets.iter().filter(|pkt| pkt.id == info_update_id) {
+            let mut payload = pkt.payload.as_ref();
+            assert_eq!(payload.get_u8()?, PlayerInfoFlags::UPDATE_LATENCY.bits());
+            let count = payload.get_var_int()?.0;
+            for _ in 0..count {
+                let uuid = payload.get_uuid()?;
+                let latency = payload.get_var_int()?.0;
+                if uuid == p1.gameprofile.id {
+                    last_latency = Some(latency);
+                }
+            }
+            assert!(payload.is_empty());
+        }
+
+        assert_eq!(last_latency, Some(final_override));
+        assert_eq!(p1.tab_list_latency(), final_override);
 
         server.shutdown().await;
         Ok(())

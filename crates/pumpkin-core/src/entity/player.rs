@@ -827,8 +827,9 @@ pub struct Player {
     pub display_name: std::sync::Mutex<Option<TextComponent>>,
     pub tab_list_name: Mutex<Option<TextComponent>>,
     pub tab_list_order: AtomicI32,
-    tab_list_latency: AtomicI32,
-    tab_list_latency_overridden: AtomicBool,
+    // Holds `Some(latency)` after `set_tab_list_latency`; held across sample + enqueue to keep
+    // periodic or snapshot latency broadcasts ordered with override broadcasts.
+    tab_list_latency: Mutex<Option<i32>>,
     pub tab_list_listed: AtomicBool,
     pub(crate) tab_list_visibility: Mutex<()>,
     pub per_player_time: AtomicCell<Option<(u64, bool)>>,
@@ -1187,8 +1188,7 @@ impl Player {
             display_name: std::sync::Mutex::new(None),
             tab_list_name: Mutex::new(None),
             tab_list_order: AtomicI32::new(0),
-            tab_list_latency: AtomicI32::new(0),
-            tab_list_latency_overridden: AtomicBool::new(false),
+            tab_list_latency: Mutex::new(None),
             tab_list_listed: AtomicBool::new(true),
             tab_list_visibility: Mutex::new(()),
             per_player_time: AtomicCell::new(None),
@@ -1406,23 +1406,58 @@ impl Player {
         );
     }
 
+    pub(crate) fn lock_tab_list_latency(&self) -> std::sync::MutexGuard<'_, Option<i32>> {
+        self.tab_list_latency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn sampled_tab_list_latency(&self, override_latency: Option<i32>) -> i32 {
+        override_latency
+            .unwrap_or_else(|| i32::try_from(self.ping.load(Ordering::Relaxed)).unwrap_or(i32::MAX))
+    }
+
+    pub(crate) fn lock_tab_list_latencies(
+        players: &[Arc<Self>],
+    ) -> (Vec<i32>, Vec<std::sync::MutexGuard<'_, Option<i32>>>) {
+        let mut indexed: Vec<(usize, &Arc<Self>)> = players.iter().enumerate().collect();
+        indexed.sort_unstable_by_key(|(_, player)| player.gameprofile.id);
+        let mut guards = Vec::with_capacity(indexed.len());
+        let mut latencies = vec![0; players.len()];
+        let mut last_locked: Option<(Uuid, i32)> = None;
+        for (index, player) in indexed {
+            let latency = if let Some((prev_id, prev_latency)) = last_locked
+                && prev_id == player.gameprofile.id
+            {
+                prev_latency
+            } else {
+                let guard = player.lock_tab_list_latency();
+                let latency = player.sampled_tab_list_latency(*guard);
+                guards.push(guard);
+                last_locked = Some((player.gameprofile.id, latency));
+                latency
+            };
+            latencies[index] = latency;
+        }
+        (latencies, guards)
+    }
+
     #[must_use]
     pub fn tab_list_latency(&self) -> i32 {
-        if self.tab_list_latency_overridden.load(Ordering::Acquire) {
-            self.tab_list_latency.load(Ordering::Acquire)
-        } else {
-            i32::try_from(self.ping.load(Ordering::Relaxed)).unwrap_or(i32::MAX)
-        }
+        let override_latency = *self.lock_tab_list_latency();
+        self.sampled_tab_list_latency(override_latency)
     }
 
     pub fn set_tab_list_latency(&self, latency: i32) {
-        self.tab_list_latency.store(latency, Ordering::Release);
-        self.tab_list_latency_overridden
-            .store(true, Ordering::Release);
+        let mut guard = self.lock_tab_list_latency();
+        *guard = Some(latency);
+        // Keep the lock held until broadcast_player_info finishes enqueuing so a
+        // concurrent periodic/snapshot broadcast cannot overwrite this update.
         self.broadcast_player_info(
             PlayerInfoFlags::UPDATE_LATENCY,
             PlayerAction::UpdateLatency(VarInt(latency)),
         );
+        drop(guard);
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
