@@ -3761,6 +3761,12 @@ impl Player {
                 client.above_ground_tick_count.store(0, Ordering::Relaxed);
             }
 
+            let _ = client.drop_spam_count.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |count| (count > 0).then(|| count - 1),
+            );
+
             let root_vehicle = self.living_entity.entity.get_root_vehicle();
             let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
             let previous_vehicle_id = client.last_vehicle_id.swap(root_id);
@@ -3771,6 +3777,16 @@ impl Player {
                 client
                     .above_ground_vehicle_tick_count
                     .store(0, Ordering::Relaxed);
+            }
+
+            if let Some(vehicle) = root_vehicle.as_ref()
+                && vehicle
+                    .get_controlling_passenger()
+                    .map(|p| p.get_entity().entity_id)
+                    == Some(self.entity_id())
+            {
+                let vehicle_pos = vehicle.get_entity().pos.load();
+                client.vehicle_first_good_pos.store(vehicle_pos);
             }
 
             if let Some(vehicle) = root_vehicle
