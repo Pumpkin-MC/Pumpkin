@@ -7,7 +7,9 @@ use pumpkin_data::{
     structures::{StructureKeys, StructurePlacementType, StructureSet},
     tag::{self, RegistryKey, WorldgenBiome},
 };
+use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_util::text::TextComponent;
 use pumpkin_world::{
     generation::generator::structure_finder::{
         StructureSearch, find_nearest_structure, find_nearest_structure_start,
@@ -350,6 +352,29 @@ impl MapData {
             banners: self.banners.clone(),
             frames: self.frames.clone(),
         }
+    }
+
+    /// Returns the full color data if `player_id` has not received the current colors yet.
+    pub fn take_colors_for(&mut self, player_id: i32) -> Option<Box<[u8; MAP_COLORS_LEN]>> {
+        if !self.dirty && self.synced_players.contains(&player_id) {
+            return None;
+        }
+        self.synced_players.insert(player_id);
+        self.dirty = false;
+        Some(self.colors.clone())
+    }
+
+    pub fn decoration_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
+        self.decorations.iter().map(|decoration| MapIcon {
+            icon_type: VarInt(decoration.icon_type),
+            x: decoration.x,
+            z: decoration.z,
+            direction: decoration.direction,
+            display_name: decoration
+                .display_name
+                .as_ref()
+                .map(|name| TextComponent::text(name.clone())),
+        })
     }
 
     pub fn set_color(&mut self, x: usize, z: usize, color: u8) {

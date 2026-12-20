@@ -200,11 +200,12 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
 
     fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, old: u16, new: u16) {
         // Viewer changes are batched per tick. Both sides need the first open event.
+        let block = world.get_block(position);
         if old == 0 && new > 1 {
-            world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
+            world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
         }
         let count = u8::try_from(new).unwrap_or(u8::MAX);
-        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, count);
+        world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, count);
     }
 }
 

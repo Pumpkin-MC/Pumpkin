@@ -348,7 +348,12 @@ macro_rules! impl_viewer_count_listener_for_chest {
                 new: u16,
             ) {
                 // Trigger block animation
-                world.add_synced_block_event(*position, Self::LID_ANIMATION_EVENT_TYPE, new as u8);
+                world.add_synced_block_event(
+                    *position,
+                    world.get_block(position),
+                    Self::LID_ANIMATION_EVENT_TYPE,
+                    new as u8,
+                );
 
                 // Update neighbors for redstone signal when viewer count changes
                 // This is controlled by the EMITS_REDSTONE constant on the struct

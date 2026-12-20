@@ -220,6 +220,10 @@ pub struct JavaClient {
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
     pub last_vehicle_id: AtomicCell<Option<i32>>,
+    /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
+    pub drop_spam_count: AtomicI32,
+    /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
+    pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
@@ -271,6 +275,8 @@ impl JavaClient {
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
+            drop_spam_count: AtomicI32::new(0),
+            vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),

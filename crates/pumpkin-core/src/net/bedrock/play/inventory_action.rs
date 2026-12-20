@@ -86,7 +86,10 @@ impl BedrockClient {
             drop(player_screen_handler);
         }
 
-        for action in &packet.actions {
+        // Item descriptors in legacy actions are client claims; survival inventory changes go
+        // through the validated `ItemStackRequest` path.
+        let trust_client_items = player.gamemode.load() == GameMode::Creative;
+        for action in packet.actions.iter().filter(|_| trust_client_items) {
             use pumpkin_protocol::bedrock::server::inventory_transaction::InventoryActionSource;
             let source_type = InventoryActionSource::from(action.source_type);
             if source_type == InventoryActionSource::World {
@@ -375,7 +378,8 @@ impl BedrockClient {
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if !client_stack.is_empty()
+                    if trust_client_items
+                        && !client_stack.is_empty()
                         && (held.is_empty() || held.item.id != client_stack.item.id)
                     {
                         held = client_stack;
