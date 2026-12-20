@@ -3,6 +3,7 @@
 use pumpkin_core::server::Server;
 use std::sync::Arc;
 
+pub mod enchantments;
 pub mod event_types;
 pub mod item_stack;
 pub mod status_effect;

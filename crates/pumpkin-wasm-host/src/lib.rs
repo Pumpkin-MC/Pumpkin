@@ -854,9 +854,6 @@ mod resource_with {
     impl FromResource for plugin::recipe::RecipeManager {
         type Internal = Arc<RecipeManager>;
     }
-    impl FromResource for plugin::enchantments::EnchantmentManager {
-        type Internal = Arc<pumpkin_core::server::enchantment::EnchantmentManager>;
-    }
     impl FromResource for plugin::server::OpManager {
         type Internal = Arc<Server>;
     }
