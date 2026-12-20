@@ -159,7 +159,7 @@ impl BlockEntity for BarrelBlockEntity {
             &self.loot_table,
             self.loot_table_seed.load(Ordering::Relaxed),
             &self.items,
-            |key, seed| generate(key, seed),
+            generate,
         )
         .is_some()
         {
