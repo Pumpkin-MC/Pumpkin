@@ -745,6 +745,20 @@ fn is_start_chunk_random_spread(
     let pos = get_start_chunk_random_spread(placement, calculator.seed, chunk_x, chunk_z, salt);
     (chunk_x == pos.0) && (chunk_z == pos.1)
 }
+#[must_use]
+pub fn structure_generation_height_context(
+    shape_min_y: i32,
+    shape_height: u16,
+    container_min_y: i32,
+    container_height: u16,
+) -> (i32, u16) {
+    let min_y = shape_min_y.max(container_min_y);
+    let shape_top_y = shape_min_y.saturating_add(i32::from(shape_height));
+    let container_top_y = container_min_y.saturating_add(i32::from(container_height));
+    let height = (shape_top_y.min(container_top_y) - min_y).max(0) as u16;
+    (min_y, height)
+}
+
 #[cfg(test)]
 mod tests {
     use pumpkin_data::structures::{
@@ -897,18 +911,4 @@ mod tests {
         let (min_y, height) = super::structure_generation_height_context(-64, 384, 0, 384);
         assert_eq!((min_y, height), (0, 320));
     }
-}
-
-#[must_use]
-pub fn structure_generation_height_context(
-    shape_min_y: i32,
-    shape_height: u16,
-    container_min_y: i32,
-    container_height: u16,
-) -> (i32, u16) {
-    let min_y = shape_min_y.max(container_min_y);
-    let shape_top_y = shape_min_y.saturating_add(i32::from(shape_height));
-    let container_top_y = container_min_y.saturating_add(i32::from(container_height));
-    let height = (shape_top_y.min(container_top_y) - min_y).max(0) as u16;
-    (min_y, height)
 }

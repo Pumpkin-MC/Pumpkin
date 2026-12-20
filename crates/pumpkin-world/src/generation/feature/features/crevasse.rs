@@ -62,7 +62,7 @@ impl CrevasseFeature {
         pos: BlockPos,
     ) -> bool {
         let carve_depth = self.carve_depth.get(random);
-        if pos.0.y <= i32::from(chunk.bottom_y()) + carve_depth {
+        if pos.0.y <= chunk.bottom_y() + carve_depth {
             return false;
         }
 
@@ -119,7 +119,7 @@ impl CrevasseFeature {
         let mut is_block_above_empty = GenerationCache::get_block_state(chunk, &pos.up().0)
             .to_state()
             .is_air();
-        let min_y = i32::from(chunk.bottom_y()).max(pos.0.y - search_range);
+        let min_y = chunk.bottom_y().max(pos.0.y - search_range);
         let mut block_pos = pos;
         while block_pos.0.y >= min_y {
             let block = GenerationCache::get_block_state(chunk, &block_pos.0);

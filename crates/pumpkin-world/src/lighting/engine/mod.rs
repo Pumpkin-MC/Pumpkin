@@ -82,7 +82,7 @@ pub fn proto_light<P: LightProvider>(chunk: &crate::ProtoChunk, pos: &BlockPos) 
     if chunk_pos.x != chunk.x || chunk_pos.y != chunk.z {
         return 0;
     }
-    let Ok(rel_y) = usize::try_from(pos.0.y - i32::from(chunk.bottom_y())) else {
+    let Ok(rel_y) = usize::try_from(pos.0.y - chunk.bottom_y()) else {
         return 0;
     };
     P::get_light_proto(
@@ -329,7 +329,7 @@ impl<P: LightProvider> LightPropagator<P> {
         let cache_x = cache.x;
         let cache_z = cache.z;
         let cache_size = cache.size;
-        let min_y = cache.bottom_y() as i32;
+        let min_y = cache.bottom_y();
         let max_y = min_y + cache.height() as i32;
         let bounds = CacheBounds {
             min_y,

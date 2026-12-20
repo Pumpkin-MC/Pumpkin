@@ -336,7 +336,7 @@ impl SkyLightHeight {
         local_z: i32,
         from_y: i32,
     ) -> i32 {
-        let min_y = i32::from(proto.bottom_y());
+        let min_y = proto.bottom_y();
         let top_y = from_y.min(min_y + i32::from(proto.height()) - 1);
         occlusion::sky_ceiling(top_y, min_y, |y| {
             proto.get_block_state_raw(local_x, y - min_y, local_z)
@@ -350,7 +350,7 @@ impl SkyLightHeight {
     /// Source is the `WorldSurface` heightmap of the `ProtoChunk`
     #[must_use]
     pub fn compute_from_proto(proto: &ProtoChunk) -> Self {
-        let min_y = i32::from(proto.bottom_y());
+        let min_y = proto.bottom_y();
         let mut q_min = [i32::MAX; 4];
         let mut q_max = [i32::MIN; 4];
 

@@ -268,7 +268,7 @@ impl WorldgenPhaseSnapshot {
         z: i32,
         state: &BlockState,
     ) {
-        let local_y = y - i32::from(chunk.bottom_y());
+        let local_y = y - chunk.bottom_y();
         self.save_section(chunk, (local_y >> 4) as usize);
         chunk.set_block_state(x, y, z, state);
     }
@@ -380,7 +380,7 @@ impl VanillaFeatureCheckpoint {
                 .blocks
                 .into_iter()
                 .map(|(x, y, z)| {
-                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y() as i32, z);
+                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y(), z);
                     ((x, y, z), state)
                 })
                 .collect(),
@@ -436,6 +436,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
         let height = dimension.height as u16;
@@ -568,6 +569,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn from_chunk_data(
         chunk_data: &ChunkData,
         generator: &super::generator::WorldGenerator,
@@ -637,9 +639,8 @@ impl ProtoChunk {
         // so a tick for a clipped block must not outlive the original geometry.
         let retained_min_y = proto_chunk.bottom_y();
         let retained_max_y = retained_min_y + i32::from(proto_chunk.height());
-        let in_retained_layout = |pos: BlockPos| {
-            pos.0.y >= retained_min_y && pos.0.y < retained_max_y
-        };
+        let in_retained_layout =
+            |pos: BlockPos| pos.0.y >= retained_min_y && pos.0.y < retained_max_y;
         proto_chunk.block_ticks = chunk_data
             .block_ticks
             .to_vec()
@@ -707,8 +708,7 @@ impl ProtoChunk {
         proto_chunk.spawning_completed =
             saved_stage >= StagedChunkEnum::Spawn || persisted_spawning_completed;
 
-        proto_chunk.has_structure_data =
-            !layout_changed || saved_stage < StagedChunkEnum::Features;
+        proto_chunk.has_structure_data = !layout_changed || saved_stage < StagedChunkEnum::Features;
 
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // Structure starts and references are currently transient proto-chunk data.
@@ -761,7 +761,7 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let active_bottom_y = i32::from(self.bottom_y());
+        let active_bottom_y = self.bottom_y();
         let source_bottom_y = section_data.min_y;
         let source_quart_bottom = source_bottom_y.div_euclid(4);
         let active_quart_bottom = active_bottom_y.div_euclid(4);
@@ -861,7 +861,7 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let populated_height = (self.flat_block_map.len() / CHUNK_AREA) as i32;
-        let bottom_y = i32::from(self.bottom_y());
+        let bottom_y = self.bottom_y();
         for z in 0..16 {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
@@ -1157,8 +1157,7 @@ impl ProtoChunk {
     pub fn prime_heightmaps(&mut self) {
         let chunk_bottom_y = self.bottom_y();
         let bottom_y = self.generation_bottom_y();
-        let max_populated_y =
-            chunk_bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
+        let max_populated_y = chunk_bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
 
         for lx in 0..16 {
@@ -1170,14 +1169,7 @@ impl ProtoChunk {
                 } else {
                     (prev_surface as i32).min(top_y)
                 };
-                self.scan_heightmap_column(
-                    index,
-                    lx,
-                    lz,
-                    chunk_bottom_y,
-                    bottom_y,
-                    col_top_y,
-                );
+                self.scan_heightmap_column(index, lx, lz, chunk_bottom_y, bottom_y, col_top_y);
             }
         }
     }
@@ -1186,7 +1178,7 @@ impl ProtoChunk {
     /// loaded from disk can carry stale heightmaps, and can hold blocks above the
     /// previous surface estimate used by `prime_heightmaps`.
     pub fn recompute_heightmaps_from_blocks(&mut self) {
-        let bottom_y = self.bottom_y() as i32;
+        let bottom_y = self.bottom_y();
         let top_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         for lx in 0..16 {
             for lz in 0..16 {
@@ -1208,7 +1200,7 @@ impl ProtoChunk {
         bottom_y: i32,
         top_y: i32,
     ) {
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let default_y = (self.bottom_y() - 1) as i16;
         let mut surface_found = false;
         let mut ocean_floor_found = false;
         let mut motion_blocking_found = false;
@@ -1971,7 +1963,7 @@ impl ProtoChunk {
                     if min >= y {
                         min = WAY_BELOW_MIN_Y;
 
-                        for search_y in (min_y as i32..y).rev() {
+                        for search_y in (min_y..y).rev() {
                             let block_id = self
                                 .get_block_state(&Vector3::new(local_x, search_y, local_z))
                                 .to_block_id();
@@ -2381,11 +2373,7 @@ impl ProtoChunk {
                 seed: generator.random_config.seed as i64,
                 chunk_x,
                 chunk_z,
-                random: create_chunk_random(
-                    generator.random_config.seed as i64,
-                    chunk_x,
-                    chunk_z,
-                ),
+                random: create_chunk_random(generator.random_config.seed as i64, chunk_x, chunk_z),
                 sea_level: generator.settings.sea_level,
                 min_y,
                 height,
@@ -2681,7 +2669,7 @@ impl GenerationCache for ProtoChunk {
     fn contains_feature_position(&self, pos: BlockPos) -> bool {
         pos.0.x >> 4 == self.x
             && pos.0.z >> 4 == self.z
-            && (0..i32::from(self.height())).contains(&(pos.0.y - i32::from(self.bottom_y())))
+            && (0..i32::from(self.height())).contains(&(pos.0.y - self.bottom_y()))
     }
 
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {

@@ -1310,7 +1310,7 @@ mod tests {
         assert_eq!(snapshot.sections.iter().flatten().count(), 1);
         snapshot.restore(&mut chunk, None);
         assert_eq!(chunk.top_block_height_exclusive(0, 0), 81);
-        let bottom = i32::from(chunk.bottom_y());
+        let bottom = chunk.bottom_y();
         assert_eq!(chunk.get_block_state_raw(0, 80 - bottom, 0), stone.id);
         assert_eq!(chunk.get_block_state_raw(1, 80 - bottom, 0), air.id);
         assert_eq!(chunk.get_block_state_raw(0, 160 - bottom, 0), air.id);

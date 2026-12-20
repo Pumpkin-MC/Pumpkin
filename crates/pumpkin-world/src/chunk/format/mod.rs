@@ -1538,12 +1538,11 @@ impl ChunkData {
                     )));
                 }
                 if matches!(
-                        kind,
-                        PUMP_HEIGHTMAP_WORLD_SURFACE
-                            | PUMP_HEIGHTMAP_MOTION_BLOCKING
-                            | PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES
-                    )
-                {
+                    kind,
+                    PUMP_HEIGHTMAP_WORLD_SURFACE
+                        | PUMP_HEIGHTMAP_MOTION_BLOCKING
+                        | PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES
+                ) {
                     let mut hm = Vec::with_capacity(long_count);
                     for _ in 0..long_count {
                         hm.push(buf.get_i64());
@@ -1632,9 +1631,10 @@ impl ChunkData {
             &mut heightmaps.motion_blocking,
             &mut heightmaps.motion_blocking_no_leaves,
         ] {
-            if hm.as_ref().is_some_and(|a| {
-                a.len() != expected_hm_longs && a.len() != ChunkHeightmaps::LONGS
-            }) {
+            if hm
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs && a.len() != ChunkHeightmaps::LONGS)
+            {
                 *hm = None;
                 dropped_unusable_heightmap = true;
             }
@@ -2517,6 +2517,34 @@ mod tests {
             Some(Block::STONE.default_state.id)
         );
         assert_eq!(chunk.section.get_block_absolute_y(0, -1, 0), None);
+    }
+
+    #[test]
+    fn light_only_top_section_does_not_inflate_section_count() {
+        use crate::chunk::ChunkData;
+        use pumpkin_util::math::vector2::Vector2;
+
+        // Vanilla writes a light-only section above the build limit. It must not
+        // grow the block layout, or a lit chunk looks like a layout change on load.
+        let mut light_section = NbtCompound::new();
+        light_section.put_byte("Y", 20);
+        light_section.put(
+            "SkyLight",
+            NbtTag::ByteArray(vec![-1i8; 2048].into_boxed_slice()),
+        );
+
+        let bytes = test_chunk(vec![
+            test_section(-4, "minecraft:stone", true),
+            light_section,
+        ])
+        .write();
+        let chunk =
+            ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("light-only top section");
+        assert_eq!(chunk.section.count, 1);
+        assert_eq!(
+            chunk.section.get_block_absolute_y(0, -64, 0),
+            Some(Block::STONE.default_state.id)
+        );
     }
 
     #[test]

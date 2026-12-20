@@ -337,14 +337,15 @@ fn collect_pump_region_upgrades(
                 region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
                 region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
             );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(
-                |source| ChunkConversionError::IncompatibleLegacyChunk {
-                    path: path.display().to_string(),
-                    chunk_x: chunk_pos.x,
-                    chunk_z: chunk_pos.y,
-                    source,
-                },
-            )?;
+            let pump_bytes =
+                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(|source| {
+                    ChunkConversionError::IncompatibleLegacyChunk {
+                        path: path.display().to_string(),
+                        chunk_x: chunk_pos.x,
+                        chunk_z: chunk_pos.y,
+                        source,
+                    }
+                })?;
             let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
             Ok(Some((index, encoded)))
         })

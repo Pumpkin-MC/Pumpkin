@@ -601,11 +601,7 @@ impl GenerationSchedule {
     /// stored data. Propagates dependency failure to successor generation stages so they
     /// neither run nor remain stuck on a stale `in_degree`. Empty (disk-read) tasks are
     /// left in place so pending IO can still satisfy requests.
-    fn fail_task_for_refused_dependency(
-        &mut self,
-        node_key: NodeKey,
-        error: &str,
-    ) {
+    fn fail_task_for_refused_dependency(&mut self, node_key: NodeKey, error: &str) {
         if !self.graph.nodes.contains_key(node_key) {
             self.waiting_for_chunks.remove(&node_key);
             return;
@@ -684,9 +680,7 @@ impl GenerationSchedule {
             if let Some(node) = self.graph.nodes.get_mut(key) {
                 debug_assert!(node.in_degree >= 1);
                 node.in_degree = node.in_degree.saturating_sub(1);
-                if node.in_degree == 0
-                    && !node.in_queue
-                    && !self.blocked_stages.contains_key(&key)
+                if node.in_degree == 0 && !node.in_queue && !self.blocked_stages.contains_key(&key)
                 {
                     node.in_queue = true;
                     let priority = Self::calc_priority(
@@ -734,6 +728,11 @@ impl GenerationSchedule {
                 pos,
                 &format!("Dependency chunk {refused_pos:?} has an unsupported version"),
             );
+            // Same as the immediate-failure path: later fetches fail through the refused
+            // branch, and the idle `debug_check` accepts a target above the current stage.
+            if let Some(holder) = self.chunk_map.get_mut(&pos) {
+                holder.refused = true;
+            }
         }
     }
 
@@ -747,8 +746,7 @@ impl GenerationSchedule {
             };
             let read_radius = node.stage.get_read_radius();
             let depends = (-read_radius..=read_radius).any(|dx| {
-                (-read_radius..=read_radius)
-                    .any(|dy| node.pos.add_raw(dx, dy) == refused_pos)
+                (-read_radius..=read_radius).any(|dy| node.pos.add_raw(dx, dy) == refused_pos)
             });
             if depends {
                 self.fail_task_for_refused_dependency(node_key, error);
@@ -840,10 +838,8 @@ impl GenerationSchedule {
         // priority-only branch — set_both sends both and would otherwise skip this.
         for (pos, holder) in &self.chunk_map {
             if holder.refused {
-                self.listener.fail_single_chunk_listeners(
-                    *pos,
-                    "Chunk has an unsupported DataVersion",
-                );
+                self.listener
+                    .fail_single_chunk_listeners(*pos, "Chunk has an unsupported DataVersion");
             }
         }
         let Some(new_level) = new_data.0 else {
@@ -886,7 +882,8 @@ impl GenerationSchedule {
                     }
                     // Match ordinary unload: keep the holder while an IO occupancy is still
                     // outstanding so receive_chunk does not panic on a missing holder.
-                    if holder.dependency_stage != StagedChunkEnum::None || !holder.occupied.is_null()
+                    if holder.dependency_stage != StagedChunkEnum::None
+                        || !holder.occupied.is_null()
                     {
                         self.chunk_map.insert(pos, holder);
                     }
@@ -2022,8 +2019,7 @@ impl GenerationSchedule {
                         // Pre-validate that every chunk in the read area has its data present
                         // before we snapshot neighbors or swap the write area out.
                         if !self.is_task_ready(node.pos, node.stage) {
-                            if let Some(refused_pos) =
-                                self.refused_dependency(node.pos, node.stage)
+                            if let Some(refused_pos) = self.refused_dependency(node.pos, node.stage)
                             {
                                 if let Some(n) = self.graph.nodes.get_mut(task.1) {
                                     n.in_queue = false;

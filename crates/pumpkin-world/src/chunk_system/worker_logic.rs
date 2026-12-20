@@ -111,13 +111,14 @@ fn process_loaded_chunk(
             // outside that span, rebuilding would drop blocks and a later save would
             // permanently discard them. Refuse instead of authorizing a silent lossy rewrite.
             let saved_bottom = chunk.section.min_y;
-            let saved_height = i32::try_from(chunk.section.count.saturating_mul(16)).unwrap_or(i32::MAX);
+            let saved_height =
+                i32::try_from(chunk.section.count.saturating_mul(16)).unwrap_or(i32::MAX);
             let saved_top = saved_bottom.saturating_add(saved_height);
             let active_bottom = dimension.min_y;
-            let active_top = active_bottom.saturating_add(i32::from(dimension.height));
+            let active_top = active_bottom.saturating_add(dimension.height);
             if saved_bottom < active_bottom || saved_top > active_top {
                 return Err(format!(
-                    "Chunk {pos:?} vertical layout (y {saved_bottom}..{saved_top}) extends outside                      active dimension (y {active_bottom}..{active_top}); refusing lossy rebuild"
+                    "Chunk {pos:?} vertical layout (y {saved_bottom}..{saved_top}) extends outside active dimension (y {active_bottom}..{active_top}); refusing lossy rebuild"
                 ));
             }
         }
@@ -178,6 +179,7 @@ fn process_loaded_chunk(
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -235,10 +237,7 @@ pub async fn io_read_work(
                     let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
                     let received = match result {
                         Ok(Ok(processed)) => RecvChunk::IO(processed),
-                        Ok(Err(err)) => RecvChunk::UnsupportedVersion {
-                            pos,
-                            error: err,
-                        },
+                        Ok(Err(err)) => RecvChunk::UnsupportedVersion { pos, error: err },
                         Err(err) => RecvChunk::GenerationFailure {
                             pos,
                             stage: StagedChunkEnum::Empty,
@@ -558,7 +557,7 @@ mod tests {
             panic!("the centre is not a proto chunk");
         };
         let sky = |y: i32| {
-            let relative = (y - lit.bottom_y() as i32) as usize;
+            let relative = (y - lit.bottom_y()) as usize;
             lit.light.sky_light[relative / 16].get(8, relative % 16, 8)
         };
         assert_eq!(

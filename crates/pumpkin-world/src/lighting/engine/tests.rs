@@ -204,7 +204,7 @@ fn a_shaft_through_a_roof_at_the_ceiling_lights_the_air_beside_it() {
         for dz in 0..3 {
             let (x, z) = (-1 + dx, -1 + dz);
             let mut proto = proto_chunk(x, z);
-            let ceiling = proto.bottom_y() as i32 + proto.height() as i32 - 1;
+            let ceiling = proto.bottom_y() + proto.height() as i32 - 1;
             for local_x in 0..16 {
                 for local_z in 0..16 {
                     proto.set_block_state(local_x, ceiling, local_z, Block::STONE.default_state);
@@ -223,10 +223,10 @@ fn a_shaft_through_a_roof_at_the_ceiling_lights_the_air_beside_it() {
         panic!("the centre is not a proto chunk");
     };
     let sky = |local_x: usize, y: i32, local_z: usize| {
-        let relative = (y - center.bottom_y() as i32) as usize;
+        let relative = (y - center.bottom_y()) as usize;
         center.light.sky_light[relative / 16].get(local_x, relative % 16, local_z)
     };
-    let below_roof = center.bottom_y() as i32 + center.height() as i32 - 3;
+    let below_roof = center.bottom_y() + center.height() as i32 - 3;
     let shaft = sky(8, below_roof, 8);
     assert!(shaft > 1, "the descent did not pass the leaves");
     assert_eq!(
@@ -242,7 +242,7 @@ fn a_shaft_through_a_roof_at_the_ceiling_lights_the_air_beside_it() {
 #[test]
 fn the_emitter_mask_names_every_section_that_emits() {
     let mut proto = proto_chunk(0, 0);
-    let bottom_y = proto.bottom_y() as i32;
+    let bottom_y = proto.bottom_y();
 
     for (index, y) in [bottom_y + 5, bottom_y + 100, bottom_y + 200]
         .into_iter()
@@ -271,8 +271,8 @@ fn the_emitter_mask_names_every_section_that_emits() {
 #[test]
 fn the_emitter_mask_is_allowed_to_go_stale_upwards() {
     let mut proto = proto_chunk(0, 0);
-    let y = proto.bottom_y() as i32 + 5;
-    let section = ((y - proto.bottom_y() as i32) >> 4) as usize;
+    let y = proto.bottom_y() + 5;
+    let section = ((y - proto.bottom_y()) >> 4) as usize;
 
     proto.set_block_state(0, y, 0, Block::GLOWSTONE.default_state);
     assert!(proto.emitter_sections.contains(section));
@@ -369,7 +369,7 @@ fn the_cache_light_lookup_matches_vanilla_light_storage() {
     }
     LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
 
-    let bottom = i32::from(cache.bottom_y());
+    let bottom = cache.bottom_y();
     let top = bottom + cache.height() as i32;
 
     // Proto centre: stored values, open sky above the world, dark below it.

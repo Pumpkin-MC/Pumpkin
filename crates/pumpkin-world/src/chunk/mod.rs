@@ -1180,8 +1180,9 @@ impl ChunkData {
                     let sub_y = relative_y % BlockPalette::SIZE;
                     sections
                         .get(section_index)
-                        .map(|section| section.get(relative_x, sub_y, relative_z))
-                        .unwrap_or(BlockStateId::AIR)
+                        .map_or(BlockStateId::AIR, |section| {
+                            section.get(relative_x, sub_y, relative_z)
+                        })
                 };
                 BlockState::from_id(id)
             });
@@ -1358,6 +1359,37 @@ pub enum ChunkSerializingError {
     ErrorSerializingChunk(pumpkin_nbt::Error),
     #[error("The name of biome raw ID {0} is too long for Pump")]
     BiomeNameTooLong(u8),
+}
+
+impl ChunkReadingError {
+    #[must_use]
+    pub const fn is_unsupported_data_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+        )
+    }
+
+    #[must_use]
+    pub const fn is_unsupported_chunk_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+                    | ChunkParsingError::UnsupportedPumpChunkVersion(_)
+            )
+        )
+    }
+}
+
+impl ChunkParsingError {
+    #[must_use]
+    pub const fn is_unsupported_chunk_version(&self) -> bool {
+        matches!(
+            self,
+            Self::UnsupportedDataVersion(_) | Self::UnsupportedPumpChunkVersion(_)
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1542,36 +1574,5 @@ mod tests {
         chunk.remove_custom_data("my_plugin", "test_key");
         assert!(!chunk.has_custom_data("my_plugin", "test_key"));
         assert!(chunk.has_custom_data("my_plugin", "number_key"));
-    }
-}
-
-impl ChunkReadingError {
-    #[must_use]
-    pub fn is_unsupported_data_version(&self) -> bool {
-        matches!(
-            self,
-            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
-        )
-    }
-
-    #[must_use]
-    pub fn is_unsupported_chunk_version(&self) -> bool {
-        matches!(
-            self,
-            Self::ParsingError(
-                ChunkParsingError::UnsupportedDataVersion(_)
-                    | ChunkParsingError::UnsupportedPumpChunkVersion(_)
-            )
-        )
-    }
-}
-
-impl ChunkParsingError {
-    #[must_use]
-    pub fn is_unsupported_chunk_version(&self) -> bool {
-        matches!(
-            self,
-            Self::UnsupportedDataVersion(_) | Self::UnsupportedPumpChunkVersion(_)
-        )
     }
 }
