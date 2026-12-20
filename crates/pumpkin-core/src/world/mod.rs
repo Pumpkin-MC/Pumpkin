@@ -12413,6 +12413,10 @@ mod tests {
         legacy.put_string("Status", "minecraft:full".to_string());
         let mut section = NbtCompound::new();
         section.put_int("Y", 4);
+        // The reader ignores a section with neither blocks nor biomes, because
+        // vanilla writes such light-only sections above the build limit. Give
+        // this one an empty block_states so it counts toward the chunk's height.
+        section.put_compound("block_states", NbtCompound::new());
         legacy.put_list(
             "sections",
             vec![pumpkin_nbt::tag::NbtTag::Compound(section)],
