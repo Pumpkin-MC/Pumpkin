@@ -35,8 +35,6 @@ world plugin {
     import attributes;
     /// Provides player management.
     import player;
-    /// Provides advancement definitions and progress types.
-    import advancement;
     // Generated declarations
     /// Provides custom enchantment registration and management.
     import enchantments;

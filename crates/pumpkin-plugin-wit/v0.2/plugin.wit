@@ -35,7 +35,6 @@ world plugin {
     import attributes;
     /// Provides player management.
     import player;
-    /// Provides advancement definitions and progress types.
     import advancement;
     import boss-bar;
     import context;
