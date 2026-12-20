@@ -10853,7 +10853,7 @@ impl InventoryPlayer for Player {
                 format!("{} {roman}", enc.name)
             };
             options.push(BedrockEnchantOption {
-                cost: cost as u32,
+                cost: cost.clamp(1, u8::MAX as i32) as u8,
                 slot: i as i32,
                 equip_enchantments: vec![BedrockEnchantData {
                     id: bedrock_id as u8,

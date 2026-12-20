@@ -22,7 +22,7 @@ impl BedrockEnchantData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BedrockEnchantOption {
     /// Experience level cost shown on the option button.
-    pub cost: u32,
+    pub cost: u8,
     /// Enchantment table slot index (`0..=2`).
     pub slot: i32,
     /// Enchantments applied to worn equipment.
@@ -47,7 +47,7 @@ impl BedrockEnchantOption {
     }
 
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.cost).write(writer)?;
+        writer.write_all(&[self.cost])?;
         writer.write_all(&self.slot.to_le_bytes())?;
         Self::write_list(writer, &self.equip_enchantments)?;
         Self::write_list(writer, &self.held_enchantments)?;
