@@ -101,12 +101,7 @@ pub enum ScoreboardProvider {
     Player(Arc<Player>),
 }
 
-#[derive(Clone)]
-pub enum InventoryProvider {
-    Generic(Arc<dyn pumpkin_inventory::Inventory>),
-    PlayerMain(Arc<Player>),
-    PlayerEnderChest(Arc<Player>),
-}
+pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
 #[derive(Clone)]
 pub struct ContainerBlockEntity {
@@ -214,6 +209,43 @@ impl PluginHostState {
                 Ok(handle) => handles.push(handle),
                 Err(error) => {
                     for handle in handles {
+                        self.discard(handle);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(handles)
+    }
+
+    // Empty slots retain their indices. Ownership still transfers for the entire list.
+    pub(crate) fn take_optional_many<T: FromResource>(
+        &mut self,
+        handles: Vec<Option<Resource<T>>>,
+    ) -> wasmtime::Result<Vec<Option<T::Internal>>> {
+        let mut handles = handles.into_iter();
+        let result: wasmtime::Result<_> = handles
+            .by_ref()
+            .map(|handle| handle.map(|item| self.take(item)).transpose())
+            .collect();
+        if result.is_err() {
+            for remaining in handles.flatten() {
+                self.discard(remaining);
+            }
+        }
+        result
+    }
+
+    pub(crate) fn add_optional_many<T: FromResource>(
+        &mut self,
+        items: Vec<Option<T::Internal>>,
+    ) -> wasmtime::Result<Vec<Option<Resource<T>>>> {
+        let mut handles = Vec::with_capacity(items.len());
+        for item in items {
+            match item.map(|item| self.add(item)).transpose() {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    for handle in handles.into_iter().flatten() {
                         self.discard(handle);
                     }
                     return Err(error);

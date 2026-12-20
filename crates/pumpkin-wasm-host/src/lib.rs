@@ -47,7 +47,6 @@ pub mod forms;
 pub mod gametest;
 pub mod generated_packets;
 pub mod gui;
-pub mod inventory;
 pub mod item_stack;
 pub mod java_dialogs;
 pub mod living_entity;
@@ -778,10 +777,7 @@ mod resource_with {
     use super::pumpkin::plugin;
     use crate::{
         args::OwnedArg,
-        state::{
-            ChunkBuffer, FromResource, InventoryProvider, ScoreboardProvider, WasmCommand,
-            WasmCommandNode,
-        },
+        state::{ChunkBuffer, FromResource, ScoreboardProvider, WasmCommand, WasmCommandNode},
     };
     use pumpkin_core::{
         command::CommandSender,
@@ -1021,12 +1017,6 @@ mod resource_with {
         }
     }
 
-    impl FromResource for plugin::inventory::Inventory {
-        type Internal = InventoryProvider;
-    }
-    impl FromResource for plugin::inventory::PlayerInventory {
-        type Internal = Arc<Player>;
-    }
     impl FromResource for plugin::entity::LivingEntity {
         type Internal = Arc<dyn EntityBase>;
     }

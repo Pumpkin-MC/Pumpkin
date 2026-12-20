@@ -41,11 +41,10 @@ world plugin {
     import player;
     /// Provides advancement definitions and progress types.
     import advancement;
-    /// Provides inventory manipulation and management.
-    import inventory;
     import boss-bar;
     import datapack;
     import i18n;
+    import inventory;
     import ipc;
     import item-stack;
     import logging;

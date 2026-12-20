@@ -8,6 +8,7 @@ pub mod datapack;
 pub mod enchantments;
 pub mod event_types;
 pub mod i18n;
+pub mod inventory;
 pub mod ipc;
 pub mod item_stack;
 pub mod logging;

@@ -41,8 +41,6 @@ world plugin {
     import player;
     /// Provides advancement definitions and progress types.
     import advancement;
-    /// Provides inventory manipulation and management.
-    import inventory;
     // Generated declarations
     /// Provides custom enchantment registration and management.
     import enchantments;
