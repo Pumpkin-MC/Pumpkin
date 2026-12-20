@@ -286,8 +286,8 @@ impl HopperBlockEntity {
             DecoratedPotBlockEntity::unpack_loot_table(&pot, world);
             pot.get_container()
         } else {
-            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
-            // dispensers, droppers, hoppers and crafters. Only chests unpack in `chest_container`.
+            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks shulker boxes,
+            // dispensers, droppers, hoppers and crafters. Chests and barrels already unpack.
             entity.get_container()
         }
     }
