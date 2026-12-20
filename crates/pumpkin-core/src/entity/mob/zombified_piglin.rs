@@ -284,30 +284,32 @@ mod tests {
             held.item.registry_key
         );
 
-        let attributes = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let attack_damage = attributes
-            .get(&Attributes::ATTACK_DAMAGE.id)
-            .ok_or("missing ATTACK_DAMAGE")?;
-        assert!(
-            attack_damage
-                .modifiers
-                .iter()
-                .any(|m| m.id == "minecraft:base_attack_damage"),
-            "expected main-hand weapon damage modifier to be applied on spawn"
-        );
-        let attack_speed = attributes
-            .get(&Attributes::ATTACK_SPEED.id)
-            .ok_or("missing ATTACK_SPEED")?;
-        assert!(
-            attack_speed
-                .modifiers
-                .iter()
-                .any(|m| m.id == "minecraft:base_attack_speed"),
-            "expected main-hand weapon speed modifier to be applied on spawn"
-        );
+        {
+            let attributes = living
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let attack_damage = attributes
+                .get(&Attributes::ATTACK_DAMAGE.id)
+                .ok_or("missing ATTACK_DAMAGE")?;
+            assert!(
+                attack_damage
+                    .modifiers
+                    .iter()
+                    .any(|m| m.id == "minecraft:base_attack_damage"),
+                "expected main-hand weapon damage modifier to be applied on spawn"
+            );
+            let attack_speed = attributes
+                .get(&Attributes::ATTACK_SPEED.id)
+                .ok_or("missing ATTACK_SPEED")?;
+            assert!(
+                attack_speed
+                    .modifiers
+                    .iter()
+                    .any(|m| m.id == "minecraft:base_attack_speed"),
+                "expected main-hand weapon speed modifier to be applied on spawn"
+            );
+        }
 
         world.level.shutdown().await;
         Ok(())

@@ -242,32 +242,34 @@ mod tests {
             &world,
             &portal_top
         ));
-        let entities = world.entities.load();
-        let piglin = entities
-            .iter()
-            .find(|entity| entity.get_entity().entity_type == &EntityType::ZOMBIFIED_PIGLIN)
-            .ok_or("expected spawned zombified piglin")?;
+        {
+            let entities = world.entities.load();
+            let piglin = entities
+                .iter()
+                .find(|entity| entity.get_entity().entity_type == &EntityType::ZOMBIFIED_PIGLIN)
+                .ok_or("expected spawned zombified piglin")?;
 
-        let base = piglin.get_entity();
-        assert_eq!(base.portal_cooldown.load(Ordering::Relaxed), 300);
-        assert_eq!(base.body_yaw.load(), base.yaw.load());
+            let base = piglin.get_entity();
+            assert_eq!(base.portal_cooldown.load(Ordering::Relaxed), 300);
+            assert_eq!(base.body_yaw.load(), base.yaw.load());
 
-        let mob = piglin.get_mob().ok_or("expected Mob")?;
-        let living = &mob.get_mob_entity().living_entity;
-        let held = living.held_item_from_equipment();
-        assert!(held.item.id == Item::GOLDEN_SWORD.id || held.item.id == Item::GOLDEN_SPEAR.id);
-        let attrs = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(
-            attrs
-                .get(&Attributes::ATTACK_DAMAGE.id)
-                .is_some_and(|inst| inst
-                    .modifiers
-                    .iter()
-                    .any(|m| m.id == "minecraft:base_attack_damage"))
-        );
+            let mob = piglin.get_mob().ok_or("expected Mob")?;
+            let living = &mob.get_mob_entity().living_entity;
+            let held = living.held_item_from_equipment();
+            assert!(held.item.id == Item::GOLDEN_SWORD.id || held.item.id == Item::GOLDEN_SPEAR.id);
+            let attrs = living
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                attrs
+                    .get(&Attributes::ATTACK_DAMAGE.id)
+                    .is_some_and(|inst| inst
+                        .modifiers
+                        .iter()
+                        .any(|m| m.id == "minecraft:base_attack_damage"))
+            );
+        }
 
         // Non-spawnable floor (`isValidSpawn`: bedrock) must reject the portal spawn.
         world.set_block_state(
