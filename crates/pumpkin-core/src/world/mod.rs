@@ -6808,7 +6808,7 @@ impl World {
             new_entities
         });
         self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(&entity, None);
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -6849,40 +6849,65 @@ impl World {
         });
     }
 
+    fn insert_pending_companion(
+        &self,
+        entity: &Arc<dyn EntityBase>,
+        admit_world: Option<&Arc<Self>>,
+    ) -> bool {
+        admit_world.map_or_else(
+            || {
+                entity.init_data_tracker();
+                self.add_entity_silent(entity.clone())
+            },
+            |world| world.spawn_entity(entity.clone()),
+        )
+    }
+
     /// Adds the riders a mob queued while being finalized (vanilla `addFreshEntityWithPassengers`).
-    fn add_pending_riders(&self, vehicle: &Arc<dyn EntityBase>) {
+    fn add_pending_riders(&self, vehicle: &Arc<dyn EntityBase>, admit_world: Option<&Arc<Self>>) {
         let Some(mob) = vehicle.get_mob() else {
             return;
         };
-        if let Some(own_vehicle) = mob.get_mob_entity().take_pending_vehicle() {
+        if let Some(pending) = mob.get_mob_entity().take_pending_vehicle() {
+            let own_vehicle = pending.entity;
             // Taken first so this mob mounts before the vehicle's other riders.
             let riders = own_vehicle
                 .get_mob()
                 .map(|vehicle| vehicle.get_mob_entity().take_pending_riders())
                 .unwrap_or_default();
-            // A jockey can mount a mob that is already in the world.
-            if self
-                .get_entity_by_id(own_vehicle.get_entity().entity_id)
-                .is_none()
-            {
-                own_vehicle.init_data_tracker();
-                self.add_entity_silent(own_vehicle.clone());
-            }
-            own_vehicle
-                .get_entity()
-                .add_passenger(own_vehicle.clone(), vehicle.clone());
-            for rider in riders {
-                rider.init_data_tracker();
-                self.add_entity_silent(rider.clone());
-                own_vehicle
-                    .get_entity()
-                    .add_passenger(own_vehicle.clone(), rider);
+            let ready = if pending.is_existing {
+                let base = own_vehicle.get_entity();
+                self.get_entity_by_id(base.entity_id).is_some()
+                    && base.is_alive()
+                    && !base.has_passengers()
+                    && !base.has_vehicle()
+            } else {
+                self.insert_pending_companion(&own_vehicle, admit_world)
+            };
+            if ready {
+                if !vehicle.get_entity().is_removed()
+                    && own_vehicle
+                        .get_entity()
+                        .add_passenger(own_vehicle.clone(), vehicle.clone())
+                {
+                    crate::entity::mob::zombie::mark_chicken_jockey(
+                        own_vehicle.as_ref(),
+                        vehicle.as_ref(),
+                    );
+                }
+                for rider in riders {
+                    if self.insert_pending_companion(&rider, admit_world) {
+                        own_vehicle
+                            .get_entity()
+                            .add_passenger(own_vehicle.clone(), rider);
+                    }
+                }
             }
         }
         for rider in mob.get_mob_entity().take_pending_riders() {
-            rider.init_data_tracker();
-            self.add_entity_silent(rider.clone());
-            vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            if self.insert_pending_companion(&rider, admit_world) {
+                vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            }
         }
     }
 
@@ -6913,7 +6938,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_with(entity, before_spawn)
+        self.add_entity_with(entity, before_spawn, Some(self))
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -6944,7 +6969,7 @@ impl World {
     }
 
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
-        self.add_entity_with(entity, || true)
+        self.add_entity_with(entity, || true, None)
     }
 
     #[expect(clippy::needless_pass_by_value)]
@@ -6952,6 +6977,7 @@ impl World {
         &self,
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
+        admit_world: Option<&Arc<Self>>,
     ) -> bool {
         let base_entity = entity.get_entity();
         if base_entity.removed.load(Ordering::Acquire) {
@@ -6994,7 +7020,7 @@ impl World {
         });
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(&entity, admit_world);
         true
     }
 
@@ -13549,6 +13575,234 @@ mod tests {
         for w in server.worlds.load().iter() {
             w.shutdown().await?;
         }
+        Ok(())
+    }
+
+    struct CancelEntitySpawn(std::sync::atomic::AtomicI32);
+
+    impl EventRwHandler<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>
+        for CancelEntitySpawn
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_id == self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    struct CancelMountOnVehicle(std::sync::atomic::AtomicI32);
+
+    impl EventRwHandler<crate::plugin::api::events::entity::entity_mount::EntityMountEvent>
+        for CancelMountOnVehicle
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::entity::entity_mount::EntityMountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.mount_id == self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jockey_keeps_existing_chicken_unchanged_when_spawn_or_mount_is_vetoed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, passive::chicken::ChickenEntity, r#type::from_type};
+        use crate::plugin::{
+            EventPriority,
+            api::events::entity::{entity_mount::EntityMountEvent, entity_spawn::EntitySpawnEvent},
+        };
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+        let cancelled_spawn_id = Arc::new(CancelEntitySpawn(AtomicI32::new(-1)));
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                cancelled_spawn_id.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let cancelled_mount_id = Arc::new(CancelMountOnVehicle(AtomicI32::new(-1)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityMountEvent, _>(
+                cancelled_mount_id.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        let make_baby_piglin = |vehicle: &Arc<dyn crate::entity::EntityBase>| {
+            let piglin = from_type(
+                &EntityType::ZOMBIFIED_PIGLIN,
+                Vector3::new(0.5, 64.0, 0.5),
+                &world,
+                Uuid::new_v4(),
+            );
+            let mob = piglin.get_mob().ok_or("expected Mob")?;
+            mob.as_zombie()
+                .ok_or("expected ZombieEntityBase")?
+                .set_baby(true);
+            mob.get_mob_entity()
+                .set_existing_pending_vehicle(vehicle.clone());
+            Ok::<_, Box<dyn std::error::Error>>(piglin)
+        };
+        let is_jockey = |chicken: &Arc<dyn crate::entity::EntityBase>| {
+            chicken
+                .cast_any()
+                .downcast_ref::<ChickenEntity>()
+                .map(ChickenEntity::is_chicken_jockey)
+                .ok_or("expected ChickenEntity")
+        };
+
+        // 1. Piglin EntitySpawnEvent veto must leave existing chicken unmodified.
+        let chicken1 = from_type(
+            &EntityType::CHICKEN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(chicken1.clone()));
+        let piglin1 = make_baby_piglin(&chicken1)?;
+        cancelled_spawn_id
+            .0
+            .store(piglin1.get_entity().entity_id, Ordering::Relaxed);
+        assert!(!world.spawn_entity(piglin1));
+        assert!(!is_jockey(&chicken1)?);
+        assert!(!chicken1.get_entity().has_passengers());
+
+        // 2. Mount veto must leave existing chicken unmodified even after piglin is admitted.
+        let chicken2 = from_type(
+            &EntityType::CHICKEN,
+            Vector3::new(2.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(chicken2.clone()));
+        cancelled_mount_id
+            .0
+            .store(chicken2.get_entity().entity_id, Ordering::Relaxed);
+        let piglin2 = make_baby_piglin(&chicken2)?;
+        assert!(world.spawn_entity(piglin2.clone()));
+        assert!(!is_jockey(&chicken2)?);
+        assert!(!chicken2.get_entity().has_passengers());
+        assert!(!piglin2.get_entity().has_vehicle());
+
+        // 3. Unvetoed mount attaches and marks IsChickenJockey.
+        let chicken3 = from_type(
+            &EntityType::CHICKEN,
+            Vector3::new(4.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(chicken3.clone()));
+        let piglin3 = make_baby_piglin(&chicken3)?;
+        assert!(world.spawn_entity(piglin3.clone()));
+        assert!(is_jockey(&chicken3)?);
+        assert!(chicken3.get_entity().has_passengers());
+        assert!(piglin3.get_entity().has_vehicle());
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_companion_chicken_requires_its_own_spawn_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, passive::chicken::ChickenEntity, r#type::from_type};
+        use crate::plugin::{
+            EventPriority, EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+
+        struct RejectChickens(Mutex<Vec<i32>>);
+
+        impl EventRwHandler<EntitySpawnEvent> for RejectChickens {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.entity_type == EntityType::CHICKEN.id.to_string() {
+                        self.0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(event.entity_id);
+                        event.cancelled = true;
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+        let listener = Arc::new(RejectChickens(Mutex::new(Vec::new())));
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        let chicken = from_type(
+            &EntityType::CHICKEN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let piglin = from_type(
+            &EntityType::ZOMBIFIED_PIGLIN,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let mob = piglin.get_mob().ok_or("expected Mob")?;
+        mob.as_zombie()
+            .ok_or("expected ZombieEntityBase")?
+            .set_baby(true);
+        mob.get_mob_entity().set_pending_vehicle(chicken.clone());
+
+        assert!(world.spawn_entity(piglin.clone()));
+        assert_eq!(
+            *listener
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![chicken.get_entity().entity_id]
+        );
+        assert!(
+            world
+                .get_entity_by_id(chicken.get_entity().entity_id)
+                .is_none()
+        );
+        assert!(!piglin.get_entity().has_vehicle());
+        let chicken_ref = chicken
+            .cast_any()
+            .downcast_ref::<ChickenEntity>()
+            .ok_or("expected ChickenEntity")?;
+        assert!(!chicken_ref.is_chicken_jockey());
+
+        server.shutdown().await;
         Ok(())
     }
 }

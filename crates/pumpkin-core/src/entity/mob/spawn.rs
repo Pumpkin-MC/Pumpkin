@@ -235,10 +235,24 @@ impl MobEntity {
         *self
             .pending_vehicle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(vehicle);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingVehicle {
+            entity: vehicle,
+            is_existing: false,
+        });
     }
 
-    pub(crate) fn take_pending_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+    /// Queues an already-spawned world vehicle this mob mounts once it enters the world.
+    pub(crate) fn set_existing_pending_vehicle(&self, vehicle: Arc<dyn EntityBase>) {
+        *self
+            .pending_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingVehicle {
+            entity: vehicle,
+            is_existing: true,
+        });
+    }
+
+    pub(crate) fn take_pending_vehicle(&self) -> Option<PendingVehicle> {
         self.pending_vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -253,6 +267,11 @@ impl MobEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
     }
+}
+
+pub(crate) struct PendingVehicle {
+    pub(crate) entity: Arc<dyn EntityBase>,
+    pub(crate) is_existing: bool,
 }
 
 /// Why a mob is being spawned, passed to [`finalize_spawn`].
