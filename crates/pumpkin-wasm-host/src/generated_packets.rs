@@ -3475,7 +3475,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CSetActorMotion(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CSetActorMotion {
-                target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                target_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.target_runtime_id.try_into().unwrap(),
                 ),
                 motion: pumpkin_util::math::vector3::Vector3::new(
@@ -3483,7 +3483,9 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.motion.1 as _,
                     data.motion.2 as _,
                 ),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(
+                    data.tick.try_into().unwrap(),
+                ),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();

@@ -49,7 +49,7 @@ use pumpkin_protocol::{
         packets::client::set_actor_data::{CSetActorData, entity_data_flag, entity_data_key},
         types::{MetadataValue, PropertySyncData, SyncedActorDataList},
     },
-    codec::{var_int::VarInt, var_ulong::VarULong},
+    codec::var_int::VarInt,
     java::client::play::{
         CEntityPositionSync, CEntityVelocity, CPlayerPosition, CSetEntityMetadata, CSetPassengers,
         CSpawnEntity, Metadata, MetadataSerializer,
@@ -2515,9 +2515,9 @@ impl Entity {
             self,
             &CEntityVelocity::new(self.entity_id.into(), velocity),
             &CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id as u64),
+                target_runtime_id: (self.entity_id as u64).into(),
                 motion: velocity.to_f32_lossy(),
-                tick: VarULong(0),
+                tick: PlayerInputTick(0),
             },
         );
     }

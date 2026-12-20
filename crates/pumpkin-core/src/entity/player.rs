@@ -9,7 +9,7 @@ pub use client_move::{ClientMove, ClientMoveOutcome};
 use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
 use pumpkin_protocol::bedrock::types::{
     ActorRuntimeID, ActorUniqueID, BuildPlatform, Color, CommandPermissionLevel,
-    MovePlayerTeleportData, PlayerPermissionLevel, SerializedAbilitiesData,
+    MovePlayerTeleportData, PlayerInputTick, PlayerPermissionLevel, SerializedAbilitiesData,
     SerializedAbilitiesDataSerializedLayer,
 };
 
@@ -3387,9 +3387,9 @@ impl Player {
         self.try_enqueue_packet_editioned(
             &CEntityVelocity::new(self.entity_id().into(), velocity),
             &CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id() as u64),
+                target_runtime_id: (self.entity_id() as u64).into(),
                 motion: velocity.to_f32_lossy(),
-                tick: VarULong(tick),
+                tick: PlayerInputTick(tick),
             },
         );
     }

@@ -14,6 +14,7 @@ use pumpkin_protocol::bedrock::packets::client::move_actor_delta::CMoveActorDelt
 use pumpkin_protocol::bedrock::packets::client::player_list::CPlayerList;
 use pumpkin_protocol::bedrock::packets::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::bedrock::packets::client::{CSetActorMotion, player_list};
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
 use pumpkin_protocol::bedrock::types::move_actor_delta_data::{
     MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
     MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
@@ -387,9 +388,9 @@ impl TrackedEntity {
             entity.last_sent_velocity.store(velocity);
             let motion = CEntityVelocity::new(VarInt(self.entity_id), velocity);
             let bedrock_motion = CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id as u64),
+                target_runtime_id: (self.entity_id as u64).into(),
                 motion: velocity.to_f32_lossy(),
-                tick: VarULong(0),
+                tick: PlayerInputTick(0),
             };
             if let Some(power) = projectile_power {
                 self.send_projectile_motion(&motion, power);
