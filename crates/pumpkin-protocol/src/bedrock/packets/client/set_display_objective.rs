@@ -1,9 +1,11 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{codec::var_int::VarInt, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Configures and displays a scoreboard objective in a specific UI slot.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-display-objective-packet/
 #[derive(PacketWrite)]
 #[packet(107)]
 pub struct CSetDisplayObjective {
