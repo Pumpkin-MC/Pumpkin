@@ -14,7 +14,18 @@ use pumpkin_macros::packet;
 #[packet(50)]
 pub struct CInventorySlot {
     /// Window ID of the container being updated.
-    pub container_id: u8,
+    ///
+    /// NOTE: this diverges from the official docs and Endstone dumps
+    /// (both reflect on Cereal)
+    ///
+    /// Docs say `u8` (+ compression), while actual implementations
+    /// (gophertunnel, bedrock-rs) use VarUInt.
+    ///
+    /// `CInventoryContent` is documented with a VarUInt as `container_id`.
+    ///
+    /// Until more changes to the protocol(/docs) are made to clarify this,
+    /// VarUInt seems to make more sense.
+    pub container_id: VarUInt,
     /// Slot index within the container.
     pub slot: VarUInt,
     /// Optional full container descriptor.
