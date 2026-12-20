@@ -543,13 +543,24 @@ impl GenerationSchedule {
         })
     }
 
-    /// Returns a refused neighbor in the stage read area, if any.
+    /// Returns a refused neighbor whose data does not meet the stage required by this task.
     fn refused_dependency(&self, pos: ChunkPos, stage: StagedChunkEnum) -> Option<ChunkPos> {
         let read_radius = stage.get_read_radius();
+        let dependencies = stage.get_direct_dependencies();
+
         for dx in -read_radius..=read_radius {
             for dy in -read_radius..=read_radius {
+                let distance = dx.abs().max(dy.abs()) as usize;
+                let Some(&required_stage) = dependencies.get(distance) else {
+                    continue;
+                };
+
                 let neighbor = pos.add_raw(dx, dy);
-                if self.chunk_map.get(&neighbor).is_some_and(|h| h.refused) {
+                if self
+                    .chunk_map
+                    .get(&neighbor)
+                    .is_some_and(|holder| holder.refused && holder.current_stage < required_stage)
+                {
                     return Some(neighbor);
                 }
             }
@@ -2604,5 +2615,29 @@ mod refused_dependency_tests {
 
         assert!(matches!(listener.try_recv(), Err(TryRecvError::Empty)));
         assert!(!schedule.chunk_map[&pos].refused);
+    }
+    #[test]
+    fn retained_stage_satisfies_refused_dependency() {
+        let mut schedule = test_schedule();
+        let pos = ChunkPos::new(0, 0);
+        let neighbor = ChunkPos::new(1, 0);
+
+        schedule.chunk_map.insert(
+            neighbor,
+            ChunkHolder {
+                current_stage: StagedChunkEnum::Biomes,
+                refused: true,
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            schedule.refused_dependency(pos, StagedChunkEnum::Surface),
+            None
+        );
+        assert_eq!(
+            schedule.refused_dependency(pos, StagedChunkEnum::Features),
+            Some(neighbor)
+        );
     }
 }
