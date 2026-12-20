@@ -15,8 +15,6 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides GUI creation and management.
-    import gui;
     /// Provides global server information and player lookup.
     import server;
     /// Provides command registration and argument parsing.
@@ -40,6 +38,7 @@ world plugin {
     import context;
     import datapack;
     import display;
+    import gui;
     import i18n;
     import inventory;
     import ipc;

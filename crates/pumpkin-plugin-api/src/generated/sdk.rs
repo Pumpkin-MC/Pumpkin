@@ -7,12 +7,6 @@ macro_rules! sdk_exports {
     (common) => {
         sdk_exports!(types common);
     };
-    (types text) => {
-        pub use $crate::host::text:: { TextComponent };
-    };
-    (text) => {
-        sdk_exports!(types text);
-    };
     (types attributes) => {
         pub use $crate::host::attributes:: { Attribute, ModifierOperation,
         AttributeModifier };
@@ -25,6 +19,12 @@ macro_rules! sdk_exports {
     };
     (data_components) => {
         sdk_exports!(types data_components);
+    };
+    (types text) => {
+        pub use $crate::host::text:: { TextComponent };
+    };
+    (text) => {
+        sdk_exports!(types text);
     };
     (types enchantments) => {
         pub use $crate::host::enchantments:: { AttributeModifierSlot, Enchantment,
@@ -41,23 +41,11 @@ macro_rules! sdk_exports {
         sdk_exports!(types item_stack); pub use $crate::host::item_stack:: {
         is_item_in_tag, get_items_in_tag, get_item_tags };
     };
-    (types screens) => {
-        pub use $crate::host::screens:: { Screen };
-    };
-    (screens) => {
-        sdk_exports!(types screens);
-    };
     (types inventory) => {
         pub use $crate::host::inventory:: { Inventory, PlayerInventory };
     };
     (inventory) => {
         sdk_exports!(types inventory);
-    };
-    (types gui) => {
-        pub use $crate::host::gui:: { Gui };
-    };
-    (gui) => {
-        sdk_exports!(types gui);
     };
     (types block_entity) => {
         pub use $crate::host::block_entity:: { DyeColor, SignText, BannerBlockEntity,
@@ -167,6 +155,18 @@ macro_rules! sdk_exports {
     };
     (permission) => {
         sdk_exports!(types permission);
+    };
+    (types screens) => {
+        pub use $crate::host::screens:: { Screen };
+    };
+    (screens) => {
+        sdk_exports!(types screens);
+    };
+    (types gui) => {
+        pub use $crate::host::gui:: { Gui };
+    };
+    (gui) => {
+        sdk_exports!(types gui);
     };
     (types forms) => {
         pub use $crate::host::forms:: { ImageType, FormImage, SimpleFormButton,

@@ -9742,13 +9742,14 @@ interface gametest-callbacks {
 }
 
 // gui.wit
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface gui {
-    use text.{text-component};
     use common.{click-type};
-    use item-stack.{item-stack};
     use screens.{screen};
     use inventory.{inventory};
+    use item-stack.{item-stack};
+    use text.{text-component};
 
     resource gui {
         constructor(%type: screen, title: text-component);
@@ -9756,28 +9757,20 @@ interface gui {
         get-inventory: async func() -> inventory;
         set-item: async func(slot: u32, item: item-stack);
         get-item: async func(slot: u32) -> option<item-stack>;
-
         /// Returns the type of this GUI.
         get-type: async func() -> screen;
-
         /// Returns the title of this GUI.
         get-title: async func() -> text-component;
-
         /// Returns the number of slots in this GUI.
         get-size: async func() -> u32;
-
         /// Clears all items from the GUI.
         clear-items: async func();
-
         /// Sets whether players can grab items out of the inventory.
         set-allow-grab-items: async func(allow: bool);
-
         /// Returns whether players can grab items out of the inventory.
         get-allow-grab-items: async func() -> bool;
-
         /// Sets whether players can put items into the inventory from their own.
         set-allow-put-items: async func(allow: bool);
-
         /// Returns whether players can put items into the inventory from their own.
         get-allow-put-items: async func() -> bool;
     }
@@ -15065,8 +15058,6 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides GUI creation and management.
-    import gui;
     /// Provides global server information and player lookup.
     import server;
     /// Provides command registration and argument parsing.
@@ -15090,6 +15081,7 @@ world plugin {
     import context;
     import datapack;
     import display;
+    import gui;
     import i18n;
     import inventory;
     import ipc;

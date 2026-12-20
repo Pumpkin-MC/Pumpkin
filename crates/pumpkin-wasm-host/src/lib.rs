@@ -45,7 +45,6 @@ pub mod events;
 pub mod forms;
 pub mod gametest;
 pub mod generated_packets;
-pub mod gui;
 pub mod item_stack;
 pub mod java_dialogs;
 pub mod living_entity;
@@ -788,13 +787,12 @@ mod resource_with {
     use pumpkin_core::{
         command::CommandSender,
         entity::{EntityBase, player::Player},
-        plugin::{QueuedEvent, api::gui::PluginGui},
+        plugin::QueuedEvent,
         server::Server,
         world::World,
     };
     use std::collections::HashMap;
     use std::sync::{Arc, Weak};
-    use tokio::sync::Mutex;
 
     impl FromResource for plugin::server::Server {
         type Internal = Arc<Server>;
@@ -821,9 +819,6 @@ mod resource_with {
         type Internal = Arc<World>;
     }
 
-    impl FromResource for plugin::gui::Gui {
-        type Internal = Arc<Mutex<PluginGui>>;
-    }
     impl FromResource for plugin::command::Command {
         type Internal = WasmCommand;
     }
