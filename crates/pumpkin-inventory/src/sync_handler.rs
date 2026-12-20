@@ -201,6 +201,17 @@ impl SyncHandler {
             );
         }
     }
+
+    pub fn update_enchant_options(
+        &self,
+        level_requirements: &[i32; 3],
+        enchantment_id: &[i32; 3],
+        enchantment_level: &[i32; 3],
+    ) {
+        if let Some(player) = self.player() {
+            player.enqueue_enchant_options(level_requirements, enchantment_id, enchantment_level);
+        }
+    }
 }
 
 /// Tracks the last known state of a slot for sync purposes.

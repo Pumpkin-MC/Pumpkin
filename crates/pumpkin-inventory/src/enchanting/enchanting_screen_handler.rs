@@ -295,6 +295,11 @@ impl EnchantingTableScreenHandler {
             )
             .into_tuple();
             sync_handler.update_property(&self.behaviour, id as i32, val as i32);
+            sync_handler.update_enchant_options(
+                &self.level_requirements,
+                &self.enchantment_id,
+                &self.enchantment_level,
+            );
         }
     }
 }

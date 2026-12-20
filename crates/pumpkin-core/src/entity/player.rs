@@ -10806,6 +10806,72 @@ impl InventoryPlayer for Player {
         }
     }
 
+    fn enqueue_enchant_options(
+        &self,
+        level_requirements: &[i32; 3],
+        enchantment_id: &[i32; 3],
+        enchantment_level: &[i32; 3],
+    ) {
+        let ClientPlatform::Bedrock(bedrock) = self.client.as_ref() else {
+            return;
+        };
+        use pumpkin_protocol::bedrock::{
+            client::player_enchant_options::{
+                BedrockEnchantData, BedrockEnchantOption, CPlayerEnchantOptions,
+            },
+            network_item::bedrock_enchantment_id,
+        };
+
+        let mut options = Vec::with_capacity(3);
+        for i in 0..3 {
+            let cost = level_requirements[i];
+            let enc_id = enchantment_id[i];
+            let enc_lvl = enchantment_level[i];
+            if cost <= 0 || enc_id < 0 || enc_lvl <= 0 {
+                continue;
+            }
+            let Some(enc) = u8::try_from(enc_id)
+                .ok()
+                .and_then(pumpkin_data::Enchantment::from_id)
+            else {
+                continue;
+            };
+            let Some(bedrock_id) = bedrock_enchantment_id(enc.name) else {
+                continue;
+            };
+            let roman = match enc_lvl {
+                1 => "I",
+                2 => "II",
+                3 => "III",
+                4 => "IV",
+                5 => "V",
+                _ => "",
+            };
+            let name = if roman.is_empty() {
+                enc.name.to_string()
+            } else {
+                format!("{} {roman}", enc.name)
+            };
+            options.push(BedrockEnchantOption {
+                cost: cost as u32,
+                slot: i as i32,
+                equip_enchantments: vec![BedrockEnchantData {
+                    id: bedrock_id as u8,
+                    level: enc_lvl.clamp(1, u8::MAX as i32) as u8,
+                }],
+                held_enchantments: Vec::new(),
+                self_enchantments: Vec::new(),
+                name,
+                option_id: i as u32,
+            });
+        }
+
+        let packet = CPlayerEnchantOptions::new(options);
+        if let Ok(data) = bedrock.serialize_packet(&packet) {
+            bedrock.try_enqueue_packet(data);
+        }
+    }
+
     fn enqueue_slot_set_packet(&self, packet: &CSetPlayerInventory) {
         self.try_send_slot_set_packet(packet);
         self.sync_inventory_to_client();
