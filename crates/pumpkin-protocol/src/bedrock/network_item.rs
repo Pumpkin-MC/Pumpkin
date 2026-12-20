@@ -22,8 +22,11 @@ fn bedrock_potion_aux(stack: &ItemStack, default_aux: u32) -> u32 {
     let Some(potion) = Potion::from_id(id_u8) else {
         return default_aux;
     };
-    let key = potion.name.strip_prefix("minecraft:").unwrap_or(potion.name);
-    match key {
+    let key = potion
+        .name
+        .strip_prefix("minecraft:")
+        .unwrap_or(potion.name);
+    let aux = match key {
         "water" => 0,
         "mundane" => 1,
         "long_mundane" => 2,
@@ -71,10 +74,16 @@ fn bedrock_potion_aux(stack: &ItemStack, default_aux: u32) -> u32 {
         "weaving" => 44,
         "oozing" => 45,
         "infested" => 46,
-        _ => default_aux,
+        _ => return default_aux,
+    };
+    if stack.get_item().registry_key == "tipped_arrow" {
+        aux + 1
+    } else {
+        aux
     }
 }
 
+#[must_use]
 pub fn bedrock_enchantment_id(name: &str) -> Option<i16> {
     let key = name.strip_prefix("minecraft:").unwrap_or(name);
     match key.as_bytes() {
@@ -131,18 +140,31 @@ pub fn item_stack_to_bedrock_nbt(stack: &ItemStack) -> Nbt {
     let mut has_data = false;
 
     let mut display = NbtCompound::new();
-    let mut has_display = false;
-    if let Some(custom_name) = stack.get_data_component::<CustomNameImpl>() {
-        display.put_string("Name", custom_name.name.clone().get_text());
-        has_display = true;
-    }
+    let mut has_display = if let Some(custom_name) = stack.get_data_component::<CustomNameImpl>() {
+        display.put_string(
+            "Name",
+            custom_name
+                .name
+                .0
+                .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
+        );
+        true
+    } else {
+        false
+    };
     if let Some(lore) = stack.get_data_component::<LoreImpl>()
         && !lore.lines.is_empty()
     {
         let tags: Vec<NbtTag> = lore
             .lines
             .iter()
-            .map(|line| NbtTag::String(line.clone().get_text().into()))
+            .map(|line| {
+                NbtTag::String(
+                    line.0
+                        .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs)
+                        .into(),
+                )
+            })
             .collect();
         display.put_list("Lore", tags);
         has_display = true;
@@ -158,7 +180,10 @@ pub fn item_stack_to_bedrock_nbt(stack: &ItemStack) -> Nbt {
             if let Some(id) = bedrock_enchantment_id(enc.name) {
                 let mut entry = NbtCompound::new();
                 entry.put_short("id", id);
-                entry.put_short("lvl", (*level).clamp(i16::MIN as i32, i16::MAX as i32) as i16);
+                entry.put_short(
+                    "lvl",
+                    (*level).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                );
                 ench_list.push(NbtTag::Compound(entry));
             }
         }
@@ -168,7 +193,10 @@ pub fn item_stack_to_bedrock_nbt(stack: &ItemStack) -> Nbt {
             if let Some(id) = bedrock_enchantment_id(enc.name) {
                 let mut entry = NbtCompound::new();
                 entry.put_short("id", id);
-                entry.put_short("lvl", (*level).clamp(i16::MIN as i32, i16::MAX as i32) as i16);
+                entry.put_short(
+                    "lvl",
+                    (*level).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                );
                 ench_list.push(NbtTag::Compound(entry));
             }
         }
@@ -533,8 +561,19 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
             JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
                 Self::default(),
                 |mapping| {
-                    // Empty NBT followed by empty can-place and can-destroy lists.
-                    let extra_data = vec![0; 10];
+                    let nbt = item_stack_to_bedrock_nbt(stack);
+                    let extra_data = if nbt.is_empty() {
+                        // Empty NBT followed by empty can-place and can-destroy lists.
+                        vec![0; 10]
+                    } else {
+                        let mut buf = Vec::new();
+                        let _ = (-1i16).write(&mut buf);
+                        let _ = (1i8).write(&mut buf);
+                        let _ = nbt.write_to_writer_bedrock(&mut buf);
+                        let _ = (0i32).write(&mut buf);
+                        let _ = (0i32).write(&mut buf);
+                        buf
+                    };
 
                     Self {
                         id: mapping.bedrock_item.id,
