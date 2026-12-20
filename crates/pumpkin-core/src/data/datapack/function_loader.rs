@@ -75,11 +75,11 @@ pub fn load_functions_from_dir<S: std::hash::BuildHasher>(
     namespace: &str,
     function_dir: &Path,
     functions: &mut HashMap<String, Vec<String>, S>,
-) {
+) -> usize {
     if !function_dir.is_dir() {
-        return;
+        return 0;
     }
-    load_functions_recursive(namespace, function_dir, function_dir, functions);
+    load_functions_recursive(namespace, function_dir, function_dir, functions)
 }
 
 fn load_functions_recursive<S: std::hash::BuildHasher>(
@@ -87,14 +87,15 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
     base_dir: &Path,
     current_dir: &Path,
     functions: &mut HashMap<String, Vec<String>, S>,
-) {
+) -> usize {
     let Ok(entries) = fs::read_dir(current_dir) else {
-        return;
+        return 0;
     };
+    let mut loaded = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            load_functions_recursive(namespace, base_dir, &path, functions);
+            loaded += load_functions_recursive(namespace, base_dir, &path, functions);
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("mcfunction"))
@@ -111,6 +112,7 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
                 match parse_function_content(&content) {
                     Ok(commands) => {
                         functions.insert(function_id, commands);
+                        loaded += 1;
                     }
                     Err(err) => {
                         // Vanilla resolves the highest-priority resource before parsing, so a
@@ -125,6 +127,7 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
             }
         }
     }
+    loaded
 }
 
 pub fn load_function_tags_from_dir<S: std::hash::BuildHasher>(
