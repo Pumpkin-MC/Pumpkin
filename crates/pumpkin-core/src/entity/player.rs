@@ -10812,14 +10812,15 @@ impl InventoryPlayer for Player {
         enchantment_id: &[i32; 3],
         enchantment_level: &[i32; 3],
     ) {
-        let ClientPlatform::Bedrock(bedrock) = self.client.as_ref() else {
-            return;
-        };
         use pumpkin_protocol::bedrock::{
             client::player_enchant_options::{
                 BedrockEnchantData, BedrockEnchantOption, CPlayerEnchantOptions,
             },
             network_item::bedrock_enchantment_id,
+        };
+
+        let ClientPlatform::Bedrock(bedrock) = self.client.as_ref() else {
+            return;
         };
 
         let mut options = Vec::with_capacity(3);
