@@ -13,7 +13,7 @@ pub struct BedrockEnchantData {
 }
 
 impl BedrockEnchantData {
-    fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+    fn write_to<W: Write>(self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(&[self.id, self.level])
     }
 }
