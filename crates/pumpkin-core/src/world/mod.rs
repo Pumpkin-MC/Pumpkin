@@ -5766,6 +5766,16 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
+        player
+            .living_entity
+            .send_current_equipment_attribute_modifiers();
+        player
+            .living_entity
+            .apply_and_send_equipment_attribute_modifiers(&[(
+                pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+                player.inventory.held_item(),
+            )]);
+
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
         if !target_world.send_center_chunk(player).await {
@@ -7599,7 +7609,14 @@ impl World {
         flags: BlockFlags,
         tool: &ItemStack,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, Some(player), flags, None, None, Some(tool))
+        self.break_block_inner(
+            position,
+            Some(player),
+            flags,
+            None,
+            Some(player.as_ref()),
+            Some(tool),
+        )
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
