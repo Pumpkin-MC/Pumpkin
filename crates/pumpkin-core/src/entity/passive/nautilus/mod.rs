@@ -820,4 +820,54 @@ mod tests {
         world.level.shutdown().await;
         Ok(())
     }
+
+    /// Bug #1 (nautilus): mounting a nautilus must give the rider
+    /// `Breath of the Nautilus`. The effect is applied by the nautilus tick,
+    /// so a passenger that is mounted through `add_passenger_with_force`
+    /// (which fires `on_started_riding` immediately) must receive it once
+    /// the nautilus ticks.
+    #[tokio::test]
+    async fn nautilus_grants_breath_of_the_nautilus_to_rider() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = crate::entity::ai::test_support::java_sound_recipient(
+            &server,
+            &world,
+            "NautilusRider",
+        )?;
+
+        let nautilus = NautilusEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::NAUTILUS,
+        ));
+        // Mount the player. `add_passenger_with_force` fires
+        // `on_started_riding` right away, matching the vanilla mount path.
+        let mounted = nautilus.get_entity().add_passenger_with_force(
+            nautilus.clone() as _,
+            player.clone() as _,
+            true,
+        );
+        assert!(mounted, "player should be mounted on the nautilus");
+
+        assert!(
+            !player
+                .living_entity
+                .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS),
+            "effect should not be present before the first tick"
+        );
+        // The effect is applied by `tick_abstract_nautilus`, which runs from
+        // `mob_tick` inside the full mob tick (not `base_tick`).
+        nautilus.tick(nautilus.as_ref(), &server);
+        assert!(
+            player
+                .living_entity
+                .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS),
+            "nautilus tick should grant Breath of the Nautilus to its rider"
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
 }
