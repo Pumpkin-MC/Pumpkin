@@ -35,7 +35,6 @@ pub mod advancement;
 pub mod args;
 mod bindings;
 pub mod block_entity;
-pub mod boss_bar;
 pub mod commands;
 pub mod common;
 pub mod concurrent_store;
@@ -831,9 +830,6 @@ mod resource_with {
     }
     impl FromResource for plugin::gui::Gui {
         type Internal = Arc<Mutex<PluginGui>>;
-    }
-    impl FromResource for plugin::boss_bar::BossBar {
-        type Internal = Arc<crate::boss_bar::PluginBossBarHandle>;
     }
     impl FromResource for plugin::command::Command {
         type Internal = WasmCommand;

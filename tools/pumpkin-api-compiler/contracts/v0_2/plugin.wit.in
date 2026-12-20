@@ -29,8 +29,6 @@ world plugin {
     import %world;
     /// Provides entity types and manipulation.
     import entity;
-    /// Provides boss bar creation and management.
-    import boss-bar;
     /// Provides Bedrock custom forms.
     import forms;
     /// Provides Java Edition dialogs.
