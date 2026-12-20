@@ -968,7 +968,7 @@ fn recipe_matches(
             matched.then(|| {
                 result.result_stack.as_ref().map_or_else(
                     || RecipeResult::simple(result.item_id.clone(), result.count, &[]),
-                    |stack| RecipeResult::from_stack(stack.clone(), None),
+                    |stack| RecipeResult::from_stack(stack.copy_with_count(stack.item_count), None),
                 )
             })
         }
@@ -996,7 +996,7 @@ fn recipe_matches(
             }
             Some(result.result_stack.as_ref().map_or_else(
                 || RecipeResult::simple(result.item_id.clone(), result.count, &[]),
-                |stack| RecipeResult::from_stack(stack.clone(), None),
+                |stack| RecipeResult::from_stack(stack.copy_with_count(stack.item_count), None),
             ))
         }
     }
