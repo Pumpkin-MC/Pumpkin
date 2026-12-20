@@ -1,0 +1,27 @@
+pub const API_SINCE: &str = "0.1.0";
+
+pub const API_REEXPORTS: &[&str] = &[
+    "world.entity",
+    "world.living-entity",
+    "world.mob",
+    "world.path-node-type",
+    "world.dye-color",
+    "world.villager-profession",
+    "world.mob-data",
+    "world.sheep-data",
+    "world.wolf-data",
+    "world.cat-data",
+    "world.villager-data",
+    "world.creeper-data",
+    "world.slime-data",
+    "world.enderman-data",
+    "world.iron-golem-data",
+    "world.fox-data",
+    "world.ageable-data",
+    "world.zombie-data",
+    "world.shulker-data",
+    "world.raycast-result",
+    "world.ray-trace-block-result",
+    "world.ray-trace-entity-result",
+    "world.block-direction",
+];

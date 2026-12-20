@@ -12,6 +12,7 @@ pub mod context;
 pub mod datapack;
 pub mod display;
 pub mod enchantments;
+pub mod entity;
 pub mod event_types;
 pub mod forms;
 pub mod gametest;
