@@ -518,6 +518,14 @@ macro_rules! sdk_exports {
     (boss_bar) => {
         sdk_exports!(types boss_bar);
     };
+    (types display) => {
+        pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,
+        Vector3f, Quaternionf, DisplayTransformation, BlockDisplayEntity, DisplayEntity,
+        InteractionEntity, ItemDisplayEntity, TextDisplayEntity };
+    };
+    (display) => {
+        sdk_exports!(types display);
+    };
     (types i18n) => {
         pub use $crate::host::i18n:: {};
     };
@@ -544,14 +552,6 @@ macro_rules! sdk_exports {
     (scheduler) => {
         sdk_exports!(types scheduler); pub use $crate::host::scheduler:: {
         schedule_delayed_task, schedule_repeating_task, cancel_task };
-    };
-    (types display) => {
-        pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,
-        Vector3f, Quaternionf, DisplayTransformation, DisplayEntity, BlockDisplayEntity,
-        ItemDisplayEntity, TextDisplayEntity, InteractionEntity };
-    };
-    (display) => {
-        sdk_exports!(types display);
     };
     (types game_events) => {
         pub use $crate::host::game_events:: { GameEvent };

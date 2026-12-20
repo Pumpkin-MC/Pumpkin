@@ -41,6 +41,7 @@ world plugin {
     import advancement;
     import boss-bar;
     import datapack;
+    import display;
     import i18n;
     import inventory;
     import ipc;
@@ -61,8 +62,6 @@ world plugin {
     import screens;
     /// Provides player statistics categories and types.
     import statistics;
-    /// Provides Display and Interaction entities.
-    import display;
     /// Provides game rules definitions and queries.
     import game-rules;
     /// Provides game event types.
