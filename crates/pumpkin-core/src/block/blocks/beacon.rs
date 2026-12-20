@@ -13,9 +13,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::registry::BlockActionResult;
-use crate::block::{
-    BlockBehaviour, BrokenArgs, GetScreenHandlerFactoryArgs, NormalUseArgs, PlacedArgs,
-};
+use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, PlacedArgs};
 
 // Create the factory just like ChestScreenFactory
 struct BeaconScreenFactory(Arc<dyn Inventory>);
@@ -50,10 +48,6 @@ impl BlockBehaviour for BeaconBlock {
             args.world
                 .add_block_entity(Arc::new(BeaconBlockEntity::new(*args.position)));
         }
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        args.world.remove_block_entity(args.position);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

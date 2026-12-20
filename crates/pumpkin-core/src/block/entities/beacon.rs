@@ -185,7 +185,7 @@ impl BeaconBlockEntity {
     /// stained glass (panes) tint the beam with their dye color.
     fn beam_color(state: &pumpkin_data::BlockState) -> Option<[f32; 3]> {
         let block = state.id.to_block();
-        let name = block.name.strip_prefix("minecraft:")?;
+        let name = block.name;
         if name == "beacon" {
             return Some([1.0, 1.0, 1.0]);
         }
@@ -273,6 +273,25 @@ impl BeaconBlockEntity {
         } else {
             self.last_check_y.store(last_check_y, Ordering::Relaxed);
         }
+    }
+
+    /// Rechecks the whole column above the beacon so effect ticks never trust a
+    /// multi-tick beam scan that a world edit may have invalidated.
+    fn is_beam_unobstructed(&self, world: &World) -> bool {
+        let pos = self.position;
+        let x = pos.0.x;
+        let z = pos.0.z;
+        let surface_height = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
+        for y in (pos.0.y + 1)..=surface_height {
+            let state = world.get_block_state(&BlockPos::new(x, y, z));
+            if Self::beam_color(state).is_none()
+                && state.opacity >= 15
+                && state.id.to_block() != &pumpkin_data::Block::BEDROCK
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn apply_effects(&self, world: &Arc<World>, levels: i32) {
@@ -464,12 +483,7 @@ impl BlockEntity for BeaconBlockEntity {
             let levels = self.update_base(world);
             self.levels.store(levels, Ordering::Relaxed);
 
-            let has_beam = !self
-                .beam_sections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
-            if levels > 0 && has_beam {
+            if levels > 0 && self.is_beam_unobstructed(world) {
                 self.apply_effects(world, levels);
             }
         }
