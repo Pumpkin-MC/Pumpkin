@@ -193,7 +193,7 @@ impl BeaconBlockEntity {
             .strip_suffix("_stained_glass")
             .or_else(|| name.strip_suffix("_stained_glass_pane"))?;
         let color = pumpkin_data::dye_color::DyeColor::by_name(color_name)?;
-        let rgb = color.firework_color();
+        let rgb = color.texture_diffuse_color();
         Some([
             ((rgb >> 16) & 0xff) as f32 / 255.0,
             ((rgb >> 8) & 0xff) as f32 / 255.0,
