@@ -10,10 +10,7 @@ use pumpkin_auth::jwt::AuthError;
 use pumpkin_protocol::bedrock::{
     packets::{
         bidi::{BResourcePackChunkData, BResourcePackChunkRequest, BResourcePackDataInfo},
-        client::{
-            CNetworkSettings, CPlayStatus, CResourcePackStackPacket, CResourcePacksInfo,
-            PackInstanceId,
-        },
+        client::{CNetworkSettings, CPlayStatus, CResourcePackStackPacket, CResourcePacksInfo},
         server::{
             ClientData, SLogin, SRequestNetworkSettings, SResourcePackClientResponse,
             SSubClientLogin,

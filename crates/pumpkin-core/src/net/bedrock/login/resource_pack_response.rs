@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::resource_pack::BedrockPack;
+use pumpkin_protocol::bedrock::types::{EditorPackType, PackInstanceId};
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
@@ -74,7 +75,7 @@ impl BedrockClient {
                         toggles: Vec::new(),
                         experiments_ever_toggled: false,
                     },
-                    editor_pack_types: CResourcePackStackPacket::EDITOR_PACK_NONE,
+                    editor_pack_types: EditorPackType::None,
                 })
                 .await;
             }
