@@ -667,7 +667,9 @@ mod tests {
     async fn relighting_a_saved_full_chunk_rebuilds_structure_spawn_bounds() {
         use crate::chunk::ChunkData;
         use crate::chunk_system::chunk_state::Chunk;
+        use crate::chunk_system::generation_cache::Cache;
         use crate::generation::generator::WorldGenerator;
+        use crate::lighting::LightEngine;
         use pumpkin_config::lighting::LightingEngineConfig;
         use pumpkin_data::structures::StructureKeys;
         use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
@@ -719,9 +721,6 @@ mod tests {
             .expect("reload full chunk");
         assert_eq!(loaded.status, ChunkStatus::Full);
         assert!(needs_relighting(&loaded, LightingEngineConfig::Default));
-
-        use crate::chunk_system::generation_cache::Cache;
-        use crate::lighting::LightEngine;
 
         let relighting =
             process_loaded_chunk(Arc::new(loaded), &level).expect("process loaded chunk");
