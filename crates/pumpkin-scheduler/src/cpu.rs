@@ -1,9 +1,8 @@
-//! Runs simulation and background jobs on separate Rayon pools.
+//! Runs simulation, chunk generation and compute jobs on separate Rayon pools.
 //!
 //! A simulation worker may need a chunk before it can finish a tick. If all
 //! workers waited for chunks on the same pool that generates them, no worker
-//! would be available to finish generation. The background pool lets those
-//! jobs make progress even while the simulation pool is busy.
+//! would be available to finish generation.
 //!
 //! # Sharing CPU time
 //!
@@ -12,8 +11,10 @@
 //! can start. If the only simulation jobs use one worker each, background work
 //! can use the remaining capacity. Jobs already running finish normally.
 //!
-//! Even when the generation queue is full, one background worker remains
-//! available for compute jobs such as packet compression.
+//! Generation and compute share a limit on the number of jobs they can
+//! start. They need separate pools because a single chunk generator can
+//! use every worker in its pool through a parallel iterator. Packet
+//! compression must still be able to run while those workers are busy.
 
 use std::{
     collections::VecDeque,
@@ -28,10 +29,6 @@ use crate::SchedulerError;
 const MIN_BACKGROUND_WORKERS: usize = 2;
 
 /// Selects a job queue and the worker pool that serves it.
-///
-/// [`Simulation`](Self::Simulation) has a dedicated pool. The other classes
-/// share a background pool with separate queues so a large batch of chunks
-/// does not put every packet compression job at the end of the batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CpuWorkClass {
     /// Synchronous gameplay that contributes to a server tick.
@@ -67,45 +64,54 @@ struct WorkQueues {
 
 struct WorkerPools {
     simulation: rayon::ThreadPool,
-    background: rayon::ThreadPool,
+    compute: rayon::ThreadPool,
+    generation: rayon::ThreadPool,
     queues: Mutex<WorkQueues>,
     background_reserve: usize,
 }
 
 impl WorkerPools {
-    fn next_job(&self, queues: &mut WorkQueues) -> Option<(usize, Job)> {
+    const fn pool(&self, class: CpuWorkClass) -> &rayon::ThreadPool {
+        match class {
+            CpuWorkClass::Simulation => &self.simulation,
+            CpuWorkClass::Compute => &self.compute,
+            CpuWorkClass::Generation => &self.generation,
+        }
+    }
+
+    fn next_job(&self, queues: &mut WorkQueues) -> Option<(CpuWorkClass, Job)> {
         let simulation_ready =
             !queues.jobs[0].is_empty() && queues.running[0] < self.simulation.current_num_threads();
         // A simulation job can use the whole pool through nested Rayon work.
         let background_limit = if queues.running[0] == queues.single_threaded_simulations
             && queues.jobs[0].is_empty()
         {
-            self.background.current_num_threads() - queues.single_threaded_simulations
+            self.compute.current_num_threads() - queues.single_threaded_simulations
         } else {
             self.background_reserve
         };
         let background_running = queues.running[1..].iter().sum::<usize>();
-        // Leave room for the first compute job when generation fills the pool.
-        let compute_slot = usize::from(queues.running[1] == 0);
-        let background_ready = background_running < background_limit - compute_slot;
-        let compute_ready = background_running < self.background.current_num_threads()
-            && (background_running < background_limit || queues.running[1] == 0);
-        let generation_ready = background_ready && !queues.jobs[2].is_empty();
+        // A simulation can lower the limit while generators are still running.
+        // The first compute job can start without waiting for them to finish.
+        let compute_ready = queues.running[1] == 0 || background_running < background_limit;
+        let generation_ready = background_running < background_limit
+            && queues.running[2] < background_limit - 1
+            && !queues.jobs[2].is_empty();
         let class = if simulation_ready {
-            0
+            CpuWorkClass::Simulation
         } else if generation_ready && queues.foreground_dispatches >= 8 {
-            2
+            CpuWorkClass::Generation
         } else if compute_ready && !queues.jobs[1].is_empty() {
-            1
+            CpuWorkClass::Compute
         } else if generation_ready {
-            2
+            CpuWorkClass::Generation
         } else {
             return None;
         };
-        let job = queues.jobs[class].pop_front()?;
-        queues.running[class] += 1;
+        let job = queues.jobs[class.index()].pop_front()?;
+        queues.running[class.index()] += 1;
         queues.single_threaded_simulations += usize::from(job.single_threaded);
-        if class == 2 {
+        if class == CpuWorkClass::Generation {
             queues.foreground_dispatches = 0;
         } else {
             queues.foreground_dispatches = queues.foreground_dispatches.saturating_add(1);
@@ -126,15 +132,10 @@ impl WorkerPools {
         drop(queues);
         for (class, job) in std::iter::once(first).chain(additional) {
             let pools = self.clone();
-            let workers = if class == 0 {
-                &self.simulation
-            } else {
-                &self.background
-            };
-            workers.spawn_fifo(move || {
+            self.pool(class).spawn_fifo(move || {
                 let _finished = RunningJobGuard {
                     pools,
-                    class,
+                    class: class.index(),
                     single_threaded: job.single_threaded,
                 };
                 (job.work)();
@@ -195,7 +196,7 @@ impl CpuExecutor {
     }
 
     fn build(threads: usize) -> Result<Arc<WorkerPools>, rayon::ThreadPoolBuildError> {
-        // Even the smallest pool needs room for generation and a compute job.
+        // Even on a single core, generation and compute must both make progress.
         let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
         let simulation_threads = threads.saturating_sub(background_reserve).max(1);
         let background_threads = simulation_threads + background_reserve;
@@ -214,9 +215,14 @@ impl CpuExecutor {
                 .thread_name(|index| format!("Simulation-{index}"))
                 .panic_handler(log_worker_panic)
                 .build()?,
-            background: rayon::ThreadPoolBuilder::new()
+            compute: rayon::ThreadPoolBuilder::new()
                 .num_threads(background_threads)
                 .thread_name(|index| format!("Compute-{index}"))
+                .panic_handler(log_worker_panic)
+                .build()?,
+            generation: rayon::ThreadPoolBuilder::new()
+                .num_threads(background_threads - 1)
+                .thread_name(|index| format!("Generation-{index}"))
                 .panic_handler(log_worker_panic)
                 .build()?,
             queues: Mutex::new(WorkQueues::default()),
@@ -248,10 +254,7 @@ impl CpuExecutor {
     /// A normal queued job may keep using the same worker. This reaches every worker's
     /// local caches and runs without access to any gameplay region.
     pub fn spawn_broadcast(&self, job: impl Fn() + Send + Sync + 'static) {
-        let pool = match self.class {
-            CpuWorkClass::Simulation => &self.pools.simulation,
-            CpuWorkClass::Compute | CpuWorkClass::Generation => &self.pools.background,
-        };
+        let pool = self.pools.pool(self.class);
         pool.spawn_broadcast(move |_| job());
     }
 
@@ -329,12 +332,7 @@ impl CpuExecutor {
 
     #[must_use]
     pub fn current_num_threads(&self) -> usize {
-        match self.class {
-            CpuWorkClass::Simulation => self.pools.simulation.current_num_threads(),
-            CpuWorkClass::Compute | CpuWorkClass::Generation => {
-                self.pools.background.current_num_threads()
-            }
-        }
+        self.pools.pool(self.class).current_num_threads()
     }
 }
 
@@ -469,6 +467,55 @@ mod tests {
         }
         release_foreground.send(()).unwrap();
         generated.unwrap();
+    }
+
+    fn check_compute_reserve(start: impl FnOnce(&CpuExecutor, Box<dyn Fn() + Send + Sync>)) {
+        let pools = CpuExecutor::build(3).unwrap();
+        let generation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Generation,
+        };
+        let compute = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Compute,
+        };
+        let (started, ready) = mpsc::channel();
+        start(
+            &generation,
+            Box::new(move || {
+                let (release, wait) = mpsc::channel::<()>();
+                started.send(release).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }),
+        );
+        // Keep every generation worker busy until the compute job has run.
+        let releases: Vec<_> = (0..generation.current_num_threads())
+            .map(|_| ready.recv_timeout(Duration::from_secs(5)).unwrap())
+            .collect();
+        let (sent, received) = mpsc::channel();
+        compute.spawn(move || sent.send(()).unwrap());
+        let result = received.recv_timeout(Duration::from_secs(5));
+        drop(releases);
+        result.unwrap();
+    }
+
+    #[test]
+    fn nested_generation_leaves_a_worker_for_compute() {
+        check_compute_reserve(|generation, work| {
+            let workers = generation.current_num_threads();
+            generation.spawn(move || {
+                rayon::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|_| work());
+                    }
+                });
+            });
+        });
+    }
+
+    #[test]
+    fn generation_broadcast_leaves_a_worker_for_compute() {
+        check_compute_reserve(CpuExecutor::spawn_broadcast);
     }
 
     #[test]
