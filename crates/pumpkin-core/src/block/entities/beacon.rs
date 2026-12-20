@@ -13,6 +13,21 @@ use pumpkin_util::math::position::BlockPos;
 use crate::block::entities::BlockEntity;
 use crate::world::World;
 use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_world::chunk::ChunkHeightmapType;
+
+/// One vertical segment of the beacon beam, matching vanilla `BeaconBeamOwner.Section`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeamSection {
+    pub color: [f32; 3],
+    pub height: i32,
+}
+
+impl BeamSection {
+    #[must_use]
+    pub const fn new(color: [f32; 3]) -> Self {
+        Self { color, height: 0 }
+    }
+}
 
 pub struct BeaconBlockEntity {
     pub position: BlockPos,
@@ -27,6 +42,8 @@ pub struct BeaconBlockEntity {
     pub lock_key: Mutex<Option<String>>,
     pub metadata: super::ContainerMetadata,
     pub last_check_y: AtomicI32,
+    pub beam_sections: Mutex<Vec<BeamSection>>,
+    pub checking_beam_sections: Mutex<Vec<BeamSection>>,
 }
 
 impl BeaconBlockEntity {
@@ -51,6 +68,8 @@ impl BeaconBlockEntity {
             lock_key: Mutex::new(None),
             metadata: super::ContainerMetadata::default(),
             last_check_y: AtomicI32::new(position.0.y - 1),
+            beam_sections: Mutex::new(Vec::new()),
+            checking_beam_sections: Mutex::new(Vec::new()),
         }
     }
 
@@ -160,6 +179,101 @@ impl BeaconBlockEntity {
         }
 
         current_level
+    }
+
+    /// Vanilla `BlockState.getBeaconColorMultiplier`: the beacon itself is white and
+    /// stained glass (panes) tint the beam with their dye color.
+    fn beam_color(state: &pumpkin_data::BlockState) -> Option<[f32; 3]> {
+        let block = state.id.to_block();
+        let name = block.name.strip_prefix("minecraft:")?;
+        if name == "beacon" {
+            return Some([1.0, 1.0, 1.0]);
+        }
+        let color_name = name
+            .strip_suffix("_stained_glass")
+            .or_else(|| name.strip_suffix("_stained_glass_pane"))?;
+        let color = pumpkin_data::dye_color::DyeColor::by_name(color_name)?;
+        let rgb = color.firework_color();
+        Some([
+            ((rgb >> 16) & 0xff) as f32 / 255.0,
+            ((rgb >> 8) & 0xff) as f32 / 255.0,
+            (rgb & 0xff) as f32 / 255.0,
+        ])
+    }
+
+    /// Port of vanilla `BeaconBlockEntity.tick` beam-section scan: walks up to 10 blocks per
+    /// tick towards the world surface, splitting the beam on tinted glass and stopping at
+    /// blocks that block light (bedrock excluded). `beam_sections` stays empty while the
+    /// path to the sky is obstructed.
+    pub fn update_beam(&self, world: &Arc<World>) {
+        let pos = self.position;
+        let x = pos.0.x;
+        let y = pos.0.y;
+        let z = pos.0.z;
+        let surface_height =
+            world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
+        let mut last_check_y = self.last_check_y.load(Ordering::Relaxed);
+        let mut check_y;
+
+        let mut sections = self
+            .checking_beam_sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last_check_y < y {
+            sections.clear();
+            last_check_y = y - 1;
+            check_y = y;
+        } else {
+            check_y = last_check_y + 1;
+        }
+
+        let mut processed = 0;
+        while processed < 10 && check_y <= surface_height {
+            let block_pos = BlockPos::new(x, check_y, z);
+            let state = world.get_block_state(&block_pos);
+            if let Some(color) = Self::beam_color(state) {
+                if sections.len() <= 1 {
+                    sections.push(BeamSection::new(color));
+                } else if let Some(last) = sections.last_mut() {
+                    if last.color == color {
+                        last.height += 1;
+                    } else {
+                        let mixed = [
+                            (last.color[0] + color[0]) / 2.0,
+                            (last.color[1] + color[1]) / 2.0,
+                            (last.color[2] + color[2]) / 2.0,
+                        ];
+                        sections.push(BeamSection::new(mixed));
+                    }
+                }
+            } else {
+                let obstructed = state.opacity >= 15
+                    && state.id.to_block() != &pumpkin_data::Block::BEDROCK;
+                if sections.is_empty() || obstructed {
+                    sections.clear();
+                    last_check_y = surface_height;
+                    break;
+                }
+                if let Some(last) = sections.last_mut() {
+                    last.height += 1;
+                }
+            }
+            check_y += 1;
+            last_check_y += 1;
+            processed += 1;
+        }
+
+        if last_check_y >= surface_height {
+            self.last_check_y
+                .store(world.get_bottom_y() - 1, Ordering::Relaxed);
+            let mut beam_sections = self
+                .beam_sections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *beam_sections = std::mem::take(&mut *sections);
+        } else {
+            self.last_check_y.store(last_check_y, Ordering::Relaxed);
+        }
     }
 
     pub fn apply_effects(&self, world: &Arc<World>, levels: i32) {
@@ -282,6 +396,8 @@ impl BlockEntity for BeaconBlockEntity {
             lock_key: Mutex::new(lock_key),
             metadata: super::ContainerMetadata::from_nbt(nbt),
             last_check_y: AtomicI32::new(position.0.y - 1),
+            beam_sections: Mutex::new(Vec::new()),
+            checking_beam_sections: Mutex::new(Vec::new()),
         }
     }
 
@@ -342,12 +458,19 @@ impl BlockEntity for BeaconBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        self.update_beam(world);
+
         // Check properties every 80 ticks matching Java
         if world.get_time_of_day() % 80 == 0 {
             let levels = self.update_base(world);
             self.levels.store(levels, Ordering::Relaxed);
 
-            if levels > 0 {
+            let has_beam = !self
+                .beam_sections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty();
+            if levels > 0 && has_beam {
                 self.apply_effects(world, levels);
             }
         }
