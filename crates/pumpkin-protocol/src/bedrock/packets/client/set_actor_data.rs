@@ -1,24 +1,25 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{
-    bedrock::types::{PropertySyncData, SyncedActorDataList},
-    codec::var_ulong::VarULong,
+    bedrock::types::{ActorRuntimeID, PlayerInputTick, PropertySyncData, SyncedActorDataList},
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
 
 /// Sent by the server to update metadata and Molang properties of an entity (e.g. name tags, fire, scale).
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-actor-data-packet/
 #[derive(PacketWrite)]
 #[packet(39)]
 pub struct CSetActorData {
     /// The unique runtime ID of the entity being updated
-    pub target_runtime_id: VarULong,
+    pub target_runtime_id: ActorRuntimeID,
     /// A map of entity metadata properties (e.g., flags, name tags, scale)
     pub actor_data: SyncedActorDataList,
     /// Dynamic properties synced between client and server
     pub synced_properties: PropertySyncData,
     /// The server tick at which this update occurred
-    pub tick: VarULong,
+    pub tick: PlayerInputTick,
 }
 
 pub mod entity_data_key {

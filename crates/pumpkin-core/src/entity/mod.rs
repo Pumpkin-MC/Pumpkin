@@ -41,6 +41,7 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::packets::client::{CAddActor, CSetActorMotion};
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::{
     PositionFlag,
@@ -4779,13 +4780,13 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags_two.load(Ordering::Relaxed)),
         );
         let packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: metadata,
             synced_properties: PropertySyncData {
                 int_entries_list: std::collections::HashMap::new(),
                 float_entries_list: std::collections::HashMap::new(),
             },
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
         world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
     }
@@ -4830,13 +4831,13 @@ impl Entity {
                 return;
             }
             let packet = CSetActorData {
-                target_runtime_id: VarULong(self.entity_id as u64),
+                target_runtime_id: (self.entity_id as u64).into(),
                 actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
                 synced_properties: PropertySyncData {
                     int_entries_list: std::collections::HashMap::new(),
                     float_entries_list: std::collections::HashMap::new(),
                 },
-                tick: VarULong(0),
+                tick: PlayerInputTick(0),
             };
             tracked.send_to_tracking_players_bedrock(&packet, &world);
             if let Some(client) = self_bedrock
@@ -4865,13 +4866,13 @@ impl Entity {
         }
 
         let packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
             synced_properties: PropertySyncData {
                 int_entries_list: std::collections::HashMap::new(),
                 float_entries_list: std::collections::HashMap::new(),
             },
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
         for recipient in bedrock_recipients {
             if let Ok(packet_data) = recipient.serialize_packet(&packet) {
@@ -5732,10 +5733,10 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
         );
         let be_packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: bedrock_meta,
             synced_properties: PropertySyncData::default(),
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
 
         self.leash_release_cancelled.store(false, Ordering::Relaxed);
@@ -6007,10 +6008,10 @@ impl Entity {
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
         );
         let be_packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
+            target_runtime_id: (self.entity_id as u64).into(),
             actor_data: bedrock_meta,
             synced_properties: PropertySyncData::default(),
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
 
         self.world.load().broadcast_to_chunk_editioned(

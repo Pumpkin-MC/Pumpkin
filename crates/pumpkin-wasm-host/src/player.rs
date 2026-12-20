@@ -3,6 +3,7 @@ use crate::LockIgnorePoison;
 use crate::RequireServer;
 
 use crate::forms::FormsHostStateExt;
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -53,7 +54,6 @@ use pumpkin_protocol::bedrock::{
         TitleType,
     },
 };
-use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_util::version::{BedrockMinecraftVersion, JavaMinecraftVersion};
 
 const fn from_wit_client_game_event(
@@ -4643,13 +4643,13 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
         );
 
         let packet = CSetActorData {
-            target_runtime_id: VarULong(player.get_entity().entity_id as u64),
+            target_runtime_id: (player.get_entity().entity_id as u64).into(),
             actor_data: metadata,
             synced_properties: PropertySyncData {
                 int_entries_list: std::collections::HashMap::new(),
                 float_entries_list: std::collections::HashMap::new(),
             },
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
 
         if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {

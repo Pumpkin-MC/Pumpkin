@@ -15,7 +15,7 @@ use pumpkin_protocol::bedrock::{
             CBiomeDefinitionList, CItemRegistry, CJigsawStructureData, CLevelEvent, CVoxelShapes,
         },
     },
-    types::{Color, ItemData, LevelEvent},
+    types::{Color, ItemData, LevelEvent, PlayerInputTick},
 };
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
@@ -4164,13 +4164,13 @@ impl World {
         let metadata = entity.bedrock_metadata();
 
         let actor_data = CSetActorData {
-            target_runtime_id: VarULong(runtime_id),
+            target_runtime_id: (runtime_id).into(),
             actor_data: metadata,
             synced_properties: PropertySyncData {
                 int_entries_list: HashMap::new(),
                 float_entries_list: HashMap::new(),
             },
-            tick: VarULong(0),
+            tick: PlayerInputTick(0),
         };
         if let Ok(data) = client.serialize_packet(&actor_data) {
             client.send_game_packet(data).await;
@@ -4677,13 +4677,13 @@ impl World {
             entity_id,
             skin_parts,
             &CSetActorData {
-                target_runtime_id: VarULong(entity_id as u64),
+                target_runtime_id: (entity_id as u64).into(),
                 actor_data: player.get_entity().bedrock_metadata(),
                 synced_properties: PropertySyncData {
                     int_entries_list: HashMap::new(),
                     float_entries_list: HashMap::new(),
                 },
-                tick: VarULong(0),
+                tick: PlayerInputTick(0),
             },
         );
 
