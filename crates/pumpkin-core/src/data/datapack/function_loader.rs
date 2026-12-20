@@ -38,24 +38,20 @@ fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
         } else {
             line.strip_prefix('/').unwrap_or(line)
         };
-        if let Some(head) = chunk.strip_suffix('\\') {
-            // A line ending in a backslash continues into the next line.
-            pending.push_str(head);
-            pending_utf16_len += head.encode_utf16().count();
-            if pending_utf16_len > MAX_COMMAND_LENGTH {
-                return Err(format!(
-                    "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
-                ));
-            }
+        pending.push_str(chunk);
+        pending_utf16_len += chunk.encode_utf16().count();
+        // Vanilla checks the length before removing the continuation backslash.
+        if pending_utf16_len > MAX_COMMAND_LENGTH {
+            return Err(format!(
+                "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
+            ));
+        }
+        // Vanilla tests the whole accumulated line, not just the current physical line.
+        if pending.ends_with('\\') {
+            pending.pop();
+            pending_utf16_len -= 1;
             joining = true;
         } else {
-            pending.push_str(chunk);
-            pending_utf16_len += chunk.encode_utf16().count();
-            if pending_utf16_len > MAX_COMMAND_LENGTH {
-                return Err(format!(
-                    "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
-                ));
-            }
             let command = std::mem::take(&mut pending);
             pending_utf16_len = 0;
             joining = false;
@@ -117,6 +113,9 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
                         functions.insert(function_id, commands);
                     }
                     Err(err) => {
+                        // Vanilla resolves the highest-priority resource before parsing, so a
+                        // malformed override must not leave the lower-priority function usable.
+                        functions.remove(&function_id);
                         warn!(
                             "Skipping function {function_id} ({}): {err}",
                             path.display()
@@ -261,5 +260,35 @@ mod tests {
         let content = format!("{first}\\\nbbb");
         let err = super::parse_function_content(&content).unwrap_err();
         assert!(err.contains("Command too long"));
+    }
+
+    #[test]
+    fn parse_mcfunction_escaped_backslash_then_empty_line_keeps_joining() {
+        // `a\\` + continuation leaves `a\` pending, which itself ends in a backslash.
+        let content = "say a\\\\\n\nsay b\n";
+        let lines = super::parse_function_content(content).unwrap();
+        assert_eq!(lines, vec!["say asay b".to_string()]);
+    }
+
+    #[test]
+    fn parse_mcfunction_length_checked_before_stripping_backslash() {
+        let half = "a".repeat(1_000_000);
+        let content = format!("{half}\\\n{half}\\\n\n");
+        let err = super::parse_function_content(&content).unwrap_err();
+        assert!(err.contains("Command too long"));
+    }
+
+    #[test]
+    fn malformed_override_removes_existing_function() {
+        let dir = std::env::temp_dir().join(format!("pumpkin_fn_override_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.mcfunction"), "say bad\\\n").unwrap();
+        let mut functions: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        functions.insert("ns:f".to_string(), vec!["say old".to_string()]);
+        super::load_functions_from_dir("ns", &dir, &mut functions);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!functions.contains_key("ns:f"));
     }
 }

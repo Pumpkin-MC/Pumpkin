@@ -2107,7 +2107,7 @@ fn load_pack_contents(
                 if fn_dir.is_dir() {
                     let before = acc.functions.len();
                     function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
-                    counts.functions += acc.functions.len() - before;
+                    counts.functions += acc.functions.len().saturating_sub(before);
                 }
             }
 
