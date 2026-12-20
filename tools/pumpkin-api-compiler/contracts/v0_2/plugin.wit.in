@@ -25,8 +25,6 @@ world plugin {
     import command;
     /// Provides the plugin execution context.
     import context;
-    /// Provides internationalization and translation support.
-    import i18n;
     /// Provides task scheduling for delayed or repeating logic.
     import scheduler;
     /// Provides world information and block manipulation.

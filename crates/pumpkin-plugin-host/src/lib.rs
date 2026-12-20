@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub mod enchantments;
 pub mod event_types;
+pub mod i18n;
 pub mod item_stack;
 pub mod logging;
 pub mod permission;

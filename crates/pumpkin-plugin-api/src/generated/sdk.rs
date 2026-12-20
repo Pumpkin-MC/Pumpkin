@@ -505,13 +505,6 @@ macro_rules! sdk_exports {
     (context) => {
         sdk_exports!(types context);
     };
-    (types i18n) => {
-        pub use $crate::host::i18n:: {};
-    };
-    (i18n) => {
-        sdk_exports!(types i18n); pub use $crate::host::i18n:: { translate,
-        load_translations };
-    };
     (types scheduler) => {
         pub use $crate::host::scheduler:: {};
     };
@@ -537,6 +530,13 @@ macro_rules! sdk_exports {
     };
     (ipc) => {
         sdk_exports!(types ipc); pub use $crate::host::ipc:: { send_ipc_message };
+    };
+    (types i18n) => {
+        pub use $crate::host::i18n:: {};
+    };
+    (i18n) => {
+        sdk_exports!(types i18n); pub use $crate::host::i18n:: { translate,
+        load_translations };
     };
     (types logging) => {
         pub use $crate::host::logging:: { Level };
