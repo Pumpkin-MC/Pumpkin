@@ -1,38 +1,43 @@
-use crate::pumpkin;
-use crate::state::PluginHostState;
+use pumpkin_macros::api;
 use tracing_serde_structured::{DebugRecord, SerializeValue};
 
-impl pumpkin::plugin::logging::Host for PluginHostState {
-    fn log(
-        &mut self,
-        level: pumpkin::plugin::logging::Level,
-        message: String,
-    ) -> wasmtime::Result<()> {
-        match level {
-            pumpkin::plugin::logging::Level::Trace => tracing::trace!("[plugin] {message}"),
-            pumpkin::plugin::logging::Level::Debug => tracing::debug!("[plugin] {message}"),
-            pumpkin::plugin::logging::Level::Info => tracing::info!("[plugin] {message}"),
-            pumpkin::plugin::logging::Level::Warn => tracing::warn!("[plugin] {message}"),
-            pumpkin::plugin::logging::Level::Error => tracing::error!("[plugin] {message}"),
-        }
-        Ok(())
-    }
+// Preserve existing log filters when moving the host implementation.
+const TARGET: &str = "pumpkin_wasm_host::logging";
 
-    fn log_tracing(&mut self, event: Vec<u8>) -> wasmtime::Result<()> {
-        log_tracing(&event);
-        Ok(())
+pub const API_SINCE: &str = "0.1.0";
+
+#[api]
+#[derive(Clone, Copy)]
+pub enum Level {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Log a message from the plugin.
+#[api]
+pub fn log(level: Level, message: &str) {
+    match level {
+        Level::Trace => tracing::trace!(target: TARGET, "[plugin] {message}"),
+        Level::Debug => tracing::debug!(target: TARGET, "[plugin] {message}"),
+        Level::Info => tracing::info!(target: TARGET, "[plugin] {message}"),
+        Level::Warn => tracing::warn!(target: TARGET, "[plugin] {message}"),
+        Level::Error => tracing::error!(target: TARGET, "[plugin] {message}"),
     }
 }
 
-pub fn log_tracing(event_bytes: &[u8]) {
-    let event: tracing_serde_structured::SerializeEvent<'_> =
-        match postcard::from_bytes(event_bytes) {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::error!("[plugin] failed to deserialize tracing event: {e}");
-                return;
-            }
-        };
+/// Forward a serialized tracing event from the plugin SDK.
+#[api]
+pub fn log_tracing(event: &[u8]) {
+    let event: tracing_serde_structured::SerializeEvent<'_> = match postcard::from_bytes(event) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!(target: TARGET, "[plugin] failed to deserialize tracing event: {e}");
+            return;
+        }
+    };
 
     let message = match &event.fields {
         tracing_serde_structured::SerializeRecordFields::De(map) => map
@@ -90,6 +95,7 @@ pub fn log_tracing(event_bytes: &[u8]) {
             match &fields_str {
                 None => {
                     tracing::event!(
+                        target: TARGET,
                         $level,
                         plugin.target = %target,
                         plugin.module = %module_path,
@@ -100,6 +106,7 @@ pub fn log_tracing(event_bytes: &[u8]) {
                 }
                 Some(fields) => {
                     tracing::event!(
+                        target: TARGET,
                         $level,
                         plugin.target = %target,
                         plugin.module = %module_path,

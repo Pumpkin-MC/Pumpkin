@@ -52,10 +52,8 @@ pumpkin-auth.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 hyper = { workspace = true }
-postcard = { workspace = true }
 serde.workspace = true
 thiserror.workspace = true
-tracing-serde-structured = { workspace = true }
 wasm-encoder.workspace = true
 
 [dev-dependencies]

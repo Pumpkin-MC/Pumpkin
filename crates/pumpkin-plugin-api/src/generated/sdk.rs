@@ -1,11 +1,4 @@
 macro_rules! sdk_exports {
-    (types logging) => {
-        pub use $crate::host::logging:: { Level };
-    };
-    (logging) => {
-        sdk_exports!(types logging); pub use $crate::host::logging:: { log, log_tracing
-        };
-    };
     (types common) => {
         pub use $crate::host::common:: { InexpressibleHostType, RawTextComponent,
         NbtEntry, NbtTag, NbtTree, BlockPos, Position, Hand, GameMode, NamedColor,
@@ -544,6 +537,13 @@ macro_rules! sdk_exports {
     };
     (ipc) => {
         sdk_exports!(types ipc); pub use $crate::host::ipc:: { send_ipc_message };
+    };
+    (types logging) => {
+        pub use $crate::host::logging:: { Level };
+    };
+    (logging) => {
+        sdk_exports!(types logging); pub use $crate::host::logging:: { log, log_tracing
+        };
     };
     (types display) => {
         pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,

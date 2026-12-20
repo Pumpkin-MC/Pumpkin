@@ -3383,6 +3383,7 @@ dependencies = [
 name = "pumpkin-plugin-host"
 version = "0.3.0+26.4-26.70"
 dependencies = [
+ "postcard",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",
@@ -3393,6 +3394,8 @@ dependencies = [
  "ref-cast",
  "serde_json",
  "tokio",
+ "tracing",
+ "tracing-serde-structured",
  "uuid",
 ]
 
@@ -3488,7 +3491,6 @@ dependencies = [
  "flate2",
  "hex",
  "hyper",
- "postcard",
  "pumpkin-api-compiler",
  "pumpkin-auth",
  "pumpkin-config",
@@ -3514,7 +3516,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "tracing-serde-structured",
  "uuid",
  "wasm-encoder 0.264.0",
  "wasmparser 0.264.0",

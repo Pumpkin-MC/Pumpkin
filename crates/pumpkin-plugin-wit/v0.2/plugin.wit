@@ -15,8 +15,6 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides logging capabilities to the plugin.
-    import logging;
     /// Provides GUI creation and management.
     import gui;
     /// Provides scoreboard management.
@@ -58,6 +56,7 @@ world plugin {
     /// Provides datapack inspection and management.
     import datapack;
     import item-stack;
+    import logging;
     import permission;
     import status-effect;
     import text;
