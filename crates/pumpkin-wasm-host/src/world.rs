@@ -4,9 +4,7 @@ use crate::pumpkin;
 use crate::pumpkin::plugin::game_rules::{
     GameRule as WitGameRule, GameRuleValue as WitGameRuleValue,
 };
-use crate::pumpkin::plugin::world::BlockDirection as WitBlockDirection;
 use crate::state::ChunkBuffer;
-use pumpkin_data::BlockDirection as InternalBlockDirection;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
 use std::path::Path;
@@ -70,17 +68,6 @@ impl From<BiomeIndex> for pumpkin::plugin::biomes::Biome {
     fn from(biome: BiomeIndex) -> Self {
         // SAFETY: `BiomeIndex` is constructed from a valid `Biome::ALL` index or `WitBiome`.
         unsafe { std::mem::transmute::<u8, Self>(biome.raw_index()) }
-    }
-}
-
-pub(crate) const fn to_wasm_block_direction(dir: InternalBlockDirection) -> WitBlockDirection {
-    match dir {
-        InternalBlockDirection::Down => WitBlockDirection::Down,
-        InternalBlockDirection::Up => WitBlockDirection::Up,
-        InternalBlockDirection::North => WitBlockDirection::North,
-        InternalBlockDirection::South => WitBlockDirection::South,
-        InternalBlockDirection::West => WitBlockDirection::West,
-        InternalBlockDirection::East => WitBlockDirection::East,
     }
 }
 
@@ -251,7 +238,8 @@ impl GeneratorBackend for WasmPlugin {
     }
 }
 
-pub(crate) fn from_wit_sound(
+#[cfg(test)]
+fn from_wit_sound(
     sound: pumpkin::plugin::sounds::Sound,
 ) -> wasmtime::Result<pumpkin_data::sound::Sound> {
     // The WIT enum is generated from the same sound list as `Sound`, in the same order.

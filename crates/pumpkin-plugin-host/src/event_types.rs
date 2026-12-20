@@ -27,7 +27,7 @@ pub type Hand = pumpkin_util::Hand;
 pub type DamageType = pumpkin_data::damage::DamageType;
 #[api(import = "screens")]
 pub type Screen = pumpkin_data::screen::WindowType;
-#[api(import = "player", name = "java-minecraft-version", structural)]
+#[api(import = "player", name = "java-minecraft-version")]
 pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
 #[api(import = "player", name = "bedrock-minecraft-version")]
 pub type BedrockMinecraftVersion = pumpkin_util::version::BedrockMinecraftVersion;

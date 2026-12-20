@@ -704,7 +704,6 @@ pub(crate) trait AccessorExt {
     fn get_res<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<T::Internal>
     where
         T::Internal: Clone;
-    fn take_res<T: FromResource>(&self, res: Resource<T>) -> wasmtime::Result<T::Internal>;
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>>;
     fn server(&self) -> wasmtime::Result<std::sync::Arc<pumpkin_core::server::Server>>;
 }
@@ -715,10 +714,6 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
         T::Internal: Clone,
     {
         self.with(|mut host| host.get().get(res).cloned())
-    }
-
-    fn take_res<T: FromResource>(&self, res: Resource<T>) -> wasmtime::Result<T::Internal> {
-        self.with(|mut host| host.get().take(res))
     }
 
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
@@ -786,20 +781,11 @@ impl<T: ?Sized> RwLockIgnorePoison<T> for std::sync::RwLock<T> {
 mod resource_with {
     use super::pumpkin::plugin;
     use crate::state::FromResource;
-    use pumpkin_core::{entity::player::Player, plugin::QueuedEvent, server::Server};
+    use pumpkin_core::{plugin::QueuedEvent, server::Server};
     use std::sync::Arc;
 
     impl FromResource for plugin::server::Server {
         type Internal = Arc<Server>;
-    }
-    impl FromResource for plugin::player::Player {
-        type Internal = Arc<Player>;
-    }
-    impl FromResource for plugin::player::JavaPlayer {
-        type Internal = Arc<Player>;
-    }
-    impl FromResource for plugin::player::BedrockPlayer {
-        type Internal = Arc<Player>;
     }
 
     impl FromResource for plugin::server::OpManager {

@@ -3384,6 +3384,7 @@ dependencies = [
 name = "pumpkin-plugin-host"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
+ "bytes",
  "postcard",
  "pumpkin-core",
  "pumpkin-data",
@@ -3397,6 +3398,7 @@ dependencies = [
  "ref-cast",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tracing",
  "tracing-serde-structured",

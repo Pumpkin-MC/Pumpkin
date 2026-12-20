@@ -24,6 +24,7 @@ pub mod item_stack;
 pub mod java_dialogs;
 pub mod logging;
 pub mod permission;
+pub mod player;
 pub mod recipe;
 pub mod scheduler;
 pub mod scoreboard;

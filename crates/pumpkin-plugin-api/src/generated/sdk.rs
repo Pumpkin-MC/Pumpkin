@@ -7,6 +7,38 @@ macro_rules! sdk_exports {
     (common) => {
         sdk_exports!(types common);
     };
+    (types text) => {
+        pub use $crate::host::text:: { TextComponent };
+    };
+    (text) => {
+        sdk_exports!(types text);
+    };
+    (types advancement) => {
+        pub use $crate::host::advancement:: { FrameType, AdvancementDisplay,
+        AdvancementInfo, AdvancementProgress };
+    };
+    (advancement) => {
+        sdk_exports!(types advancement);
+    };
+    (types damage_types) => {
+        pub use $crate::host::damage_types:: { DamageType };
+    };
+    (damage_types) => {
+        sdk_exports!(types damage_types);
+    };
+    (types entity_statuses) => {
+        pub use $crate::host::entity_statuses:: { EntityStatus };
+    };
+    (entity_statuses) => {
+        sdk_exports!(types entity_statuses);
+    };
+    (types forms) => {
+        pub use $crate::host::forms:: { ImageType, FormImage, SimpleFormButton,
+        SimpleForm, ModalForm, CustomFormElement, CustomForm, Form };
+    };
+    (forms) => {
+        sdk_exports!(types forms);
+    };
     (types attributes) => {
         pub use $crate::host::attributes:: { Attribute, ModifierOperation,
         AttributeModifier };
@@ -19,12 +51,6 @@ macro_rules! sdk_exports {
     };
     (data_components) => {
         sdk_exports!(types data_components);
-    };
-    (types text) => {
-        pub use $crate::host::text:: { TextComponent };
-    };
-    (text) => {
-        sdk_exports!(types text);
     };
     (types enchantments) => {
         pub use $crate::host::enchantments:: { AttributeModifierSlot, Enchantment,
@@ -40,6 +66,53 @@ macro_rules! sdk_exports {
     (item_stack) => {
         sdk_exports!(types item_stack); pub use $crate::host::item_stack:: {
         is_item_in_tag, get_items_in_tag, get_item_tags };
+    };
+    (types java_dialogs) => {
+        pub use $crate::host::java_dialogs:: { DialogType, DialogBody, DialogInputBool,
+        DialogInputText, DialogInputNumberRange, DialogInputSingleOption, DialogInput,
+        AfterAction, CustomClickAction, Action, ActionButton, LinkType, LinkLabel, Link,
+        Dialog };
+    };
+    (java_dialogs) => {
+        sdk_exports!(types java_dialogs);
+    };
+    (types particles) => {
+        pub use $crate::host::particles:: { Particle };
+    };
+    (particles) => {
+        sdk_exports!(types particles);
+    };
+    (types permission) => {
+        pub use $crate::host::permission:: { PermissionLevel, PermissionDefault,
+        PermissionChild, Permission };
+    };
+    (permission) => {
+        sdk_exports!(types permission);
+    };
+    (types sounds) => {
+        pub use $crate::host::sounds:: { SoundCategory, Sound };
+    };
+    (sounds) => {
+        sdk_exports!(types sounds);
+    };
+    (types statistics) => {
+        pub use $crate::host::statistics:: { StatisticCategory, CustomStatistic };
+    };
+    (statistics) => {
+        sdk_exports!(types statistics);
+    };
+    (types status_effect) => {
+        pub use $crate::host::status_effect:: { StatusEffectType, StatusEffectInstance };
+    };
+    (status_effect) => {
+        sdk_exports!(types status_effect);
+    };
+    (types uuid) => {
+        pub use $crate::host::uuid:: { Uuid };
+    };
+    (uuid) => {
+        sdk_exports!(types uuid); pub use $crate::host::uuid:: { generate, parse,
+        to_string };
     };
     (types biomes) => {
         pub use $crate::host::biomes:: { Biome };
@@ -76,12 +149,6 @@ macro_rules! sdk_exports {
     (block_entity) => {
         sdk_exports!(types block_entity);
     };
-    (types damage_types) => {
-        pub use $crate::host::damage_types:: { DamageType };
-    };
-    (damage_types) => {
-        sdk_exports!(types damage_types);
-    };
     (types entity_types) => {
         pub use $crate::host::entity_types:: { EntityType };
     };
@@ -93,31 +160,6 @@ macro_rules! sdk_exports {
     };
     (game_rules) => {
         sdk_exports!(types game_rules);
-    };
-    (types particles) => {
-        pub use $crate::host::particles:: { Particle };
-    };
-    (particles) => {
-        sdk_exports!(types particles);
-    };
-    (types sounds) => {
-        pub use $crate::host::sounds:: { SoundCategory, Sound };
-    };
-    (sounds) => {
-        sdk_exports!(types sounds);
-    };
-    (types status_effect) => {
-        pub use $crate::host::status_effect:: { StatusEffectType, StatusEffectInstance };
-    };
-    (status_effect) => {
-        sdk_exports!(types status_effect);
-    };
-    (types uuid) => {
-        pub use $crate::host::uuid:: { Uuid };
-    };
-    (uuid) => {
-        sdk_exports!(types uuid); pub use $crate::host::uuid:: { generate, parse,
-        to_string };
     };
     (types scoreboard) => {
         pub use $crate::host::scoreboard:: { RenderType, NumberFormat, DisplaySlot,
@@ -149,13 +191,6 @@ macro_rules! sdk_exports {
         get_block_ids_in_tag, get_block_tags, is_entity_type_in_tag,
         get_entity_types_in_tag, get_entity_type_tags };
     };
-    (types permission) => {
-        pub use $crate::host::permission:: { PermissionLevel, PermissionDefault,
-        PermissionChild, Permission };
-    };
-    (permission) => {
-        sdk_exports!(types permission);
-    };
     (types screens) => {
         pub use $crate::host::screens:: { Screen };
     };
@@ -168,21 +203,71 @@ macro_rules! sdk_exports {
     (gui) => {
         sdk_exports!(types gui);
     };
-    (types forms) => {
-        pub use $crate::host::forms:: { ImageType, FormImage, SimpleFormButton,
-        SimpleForm, ModalForm, CustomFormElement, CustomForm, Form };
+    (types bedrock_packets) => {
+        pub use $crate::host::bedrock_packets:: { ActorEventId, SActorEvent,
+        AnimateAction, ActorSwingSource, SAnimate, SBlockActorData, SBlockPickRequest,
+        SClientCacheBlobStatus, SClientCacheStatus, CommandOriginData, SCommandRequest,
+        SContainerClose, SCursorItemDrag, SDisconnect, SEmote, SEmoteList, Action,
+        SInteract, InventoryActionSource, LegacySetItemSlot, HandSlot, StackRequestItem,
+        ItemStackRequestActionCreate, ItemStackRequestActionBeaconPayment,
+        ItemStackRequestActionMineBlock, ItemStackRequestActionCraftRecipe,
+        ItemStackRequestActionCraftRecipeAuto, ItemStackRequestActionCraftCreative,
+        ItemStackRequestActionOptional, ItemStackRequestActionGrindstone,
+        ItemStackRequestActionLoom, ItemStackRequestActionCraftDiscPress,
+        ItemStackRequestActionCraftResultsDeprecated, LoadingScreenPacketType,
+        SLoadingScreen, SLogin, LoginSkinAnimation, LoginPersonaPiece,
+        LoginPersonaPieceTintColour, ClientData, SModalFormResponse,
+        SPacketViolationWarning, PlayerActionType, SPlayerAction, PlayerBlockAction,
+        InputMode, PlayMode, InteractionModel, InputData, SPlayerHotbar,
+        AudioContentRegistrationEntry, SRegisterAudioContent, AbilityValue,
+        SRequestAbility, SRequestChunkRadius, SRequestNetworkSettings,
+        SResourcePackChunkRequest, SResourcePackClientResponse, RespawnState, SRespawn,
+        SSetLocalPlayerAsInitialized, SSetPlayerInventoryOptions, SStonecutterSetRecipe,
+        SSubClientLogin, TextPacketType, SText, SyncedAttribute, EnumData,
+        ChainedSubcommandRelationship, ChainedSubcommandData, ParamData, OverloadData,
+        SoftEnumData, ConstrainedValueData, CBlockActorData, CBlockEvent, CBossEvent,
+        CChangeDimension, CChunkRadiusUpdated, MissingBlobData, CClientCacheMissResponse,
+        BuildPlatform, GameType, PlayerPermissionLevel, CommandPermissionLevel,
+        CommandData, CAvailableCommands, SerializedAbilitiesDataSerializedLayer,
+        SerializedAbilitiesData, ActorLink, CContainerOpen, CContainerSetData,
+        CCorrectPlayerMovePrediction, RecipeItemDescriptorItem, RecipeItemDescriptor,
+        ItemDescriptorCount, RecipeUnlockRequirement, CreativeCategory, CDisconnect,
+        RuleValue, GameRule, CGamerulesChanged, ItemData, CItemRegistry,
+        ItemStackResponseSlotInfo, CLevelEvent, LevelEvent, CLevelSoundEvent,
+        MatchmakingState, MatchmakingStateOptions, CMatchmakingState, CMobEffect,
+        CModalFormRequest, CMoveActorAbsolute, CMoveActorDelta, CMovePlayer,
+        CNetworkChunkPublisherUpdate, CNetworkSettings, COpenSign, SoundAttachOptions,
+        AudioContentSound, CPlayAudioContent, CPlayStatus, CPlayerHotbar, SkinAnimation,
+        PersonaPiece, PieceTintColor, Skin, PlayerListEntry, CPlayerList, CRemoveActor,
+        CRemoveObjective, CResourcePackChunkData, CResourcePackDataInfo, PackInstanceId,
+        PackIdVersion, PackInfoData, CResourcePacksInfo, MetadataValue, PropertySyncData,
+        CSetActorData, CSetActorLink, CSetActorMotion, CSetDifficulty,
+        CSetDisplayObjective, CSetHealth, PassengerOfBlockEmote, PassengerOfBlockData,
+        CAddActor, CSetPassengerOfBlock, CSetPlayerGameType, ScoreEntry, CSetScore,
+        SpawnPositionType, CSetSpawnPosition, CSetTime, TitleType, CSetTitle,
+        CShowCredits, ManagedChatJoinInfo, GatheringJoinInfo, StoreEntryPointInfo,
+        PresenceInfo, ServerJoinInformation, ServerTelemetryData, ExperimentToggle,
+        Experiments, CResourcePackStackPacket, GamePublishSetting, LevelSettings,
+        BlockProperty, CStartGame, CStonecutterSetRecipe, CTakeItemActor, CTransfer,
+        CUpdateAbilities, Ability, AttributeModifier, AttributeData, CUpdateAttributes,
+        CUpdateBlock, CUpdateEquip, CUpdateTrade, NetworkItemDescriptor, InventoryAction,
+        UseItemTransactionData, UseItemOnEntityTransactionData,
+        ReleaseItemTransactionData, TransactionData, SInventoryTransaction,
+        PlayerUseItemTransactionData, PlayerInventoryAction, BedrockShapelessRecipe,
+        BedrockShapedRecipe, BedrockRecipe, CCraftingData, CreativeGroupInfoPayload,
+        CreativeItemEntryPayload, CCreativeContent, ItemStackWrapper, CAddItemActor,
+        NetworkItemStackDescriptor, SMobEquipment, CAddPlayer, CMobArmorEquipment,
+        CMobEquipment, ContainerName, FullContainerName, ItemStackRequestSlotInfo,
+        ItemStackRequestActionTake, ItemStackRequestActionPlace,
+        ItemStackRequestActionSwap, ItemStackRequestActionDrop,
+        ItemStackRequestActionDestroy, ItemStackRequestActionConsume,
+        ItemStackRequestAction, ItemStackRequest, SItemStackRequest, SPlayerAuthInput,
+        CInventoryContent, CInventorySlot, ItemStackResponseContainerInfo,
+        ItemStackResponseInfo, CItemStackResponse, NetworkItemStack, ServerboundPacket,
+        ClientboundPacket };
     };
-    (forms) => {
-        sdk_exports!(types forms);
-    };
-    (types java_dialogs) => {
-        pub use $crate::host::java_dialogs:: { DialogType, DialogBody, DialogInputBool,
-        DialogInputText, DialogInputNumberRange, DialogInputSingleOption, DialogInput,
-        AfterAction, CustomClickAction, Action, ActionButton, LinkType, LinkLabel, Link,
-        Dialog };
-    };
-    (java_dialogs) => {
-        sdk_exports!(types java_dialogs);
+    (bedrock_packets) => {
+        sdk_exports!(types bedrock_packets);
     };
     (types java_packets) => {
         pub use $crate::host::java_packets:: { ConfigSClientInformationConfig,
@@ -271,91 +356,6 @@ macro_rules! sdk_exports {
     (java_packets) => {
         sdk_exports!(types java_packets);
     };
-    (types bedrock_packets) => {
-        pub use $crate::host::bedrock_packets:: { ActorEventId, SActorEvent,
-        AnimateAction, ActorSwingSource, SAnimate, SBlockActorData, SBlockPickRequest,
-        SClientCacheBlobStatus, SClientCacheStatus, CommandOriginData, SCommandRequest,
-        SContainerClose, SCursorItemDrag, SDisconnect, SEmote, SEmoteList, Action,
-        SInteract, InventoryActionSource, LegacySetItemSlot, HandSlot, StackRequestItem,
-        ItemStackRequestActionCreate, ItemStackRequestActionBeaconPayment,
-        ItemStackRequestActionMineBlock, ItemStackRequestActionCraftRecipe,
-        ItemStackRequestActionCraftRecipeAuto, ItemStackRequestActionCraftCreative,
-        ItemStackRequestActionOptional, ItemStackRequestActionGrindstone,
-        ItemStackRequestActionLoom, ItemStackRequestActionCraftDiscPress,
-        ItemStackRequestActionCraftResultsDeprecated, LoadingScreenPacketType,
-        SLoadingScreen, SLogin, LoginSkinAnimation, LoginPersonaPiece,
-        LoginPersonaPieceTintColour, ClientData, SModalFormResponse,
-        SPacketViolationWarning, PlayerActionType, SPlayerAction, PlayerBlockAction,
-        InputMode, PlayMode, InteractionModel, InputData, SPlayerHotbar,
-        AudioContentRegistrationEntry, SRegisterAudioContent, AbilityValue,
-        SRequestAbility, SRequestChunkRadius, SRequestNetworkSettings,
-        SResourcePackChunkRequest, SResourcePackClientResponse, RespawnState, SRespawn,
-        SSetLocalPlayerAsInitialized, SSetPlayerInventoryOptions, SStonecutterSetRecipe,
-        SSubClientLogin, TextPacketType, SText, SyncedAttribute, EnumData,
-        ChainedSubcommandRelationship, ChainedSubcommandData, ParamData, OverloadData,
-        SoftEnumData, ConstrainedValueData, CBlockActorData, CBlockEvent, CBossEvent,
-        CChangeDimension, CChunkRadiusUpdated, MissingBlobData, CClientCacheMissResponse,
-        BuildPlatform, GameType, PlayerPermissionLevel, CommandPermissionLevel,
-        CommandData, CAvailableCommands, SerializedAbilitiesDataSerializedLayer,
-        SerializedAbilitiesData, ActorLink, CContainerOpen, CContainerSetData,
-        CCorrectPlayerMovePrediction, RecipeItemDescriptorItem, RecipeItemDescriptor,
-        ItemDescriptorCount, RecipeUnlockRequirement, CreativeCategory, CDisconnect,
-        RuleValue, GameRule, CGamerulesChanged, ItemData, CItemRegistry,
-        ItemStackResponseSlotInfo, CLevelEvent, LevelEvent, CLevelSoundEvent,
-        MatchmakingState, MatchmakingStateOptions, CMatchmakingState, CMobEffect,
-        CModalFormRequest, CMoveActorAbsolute, CMoveActorDelta, CMovePlayer,
-        CNetworkChunkPublisherUpdate, CNetworkSettings, COpenSign, SoundAttachOptions,
-        AudioContentSound, CPlayAudioContent, CPlayStatus, CPlayerHotbar, SkinAnimation,
-        PersonaPiece, PieceTintColor, Skin, PlayerListEntry, CPlayerList, CRemoveActor,
-        CRemoveObjective, CResourcePackChunkData, CResourcePackDataInfo, PackInstanceId,
-        PackIdVersion, PackInfoData, CResourcePacksInfo, MetadataValue, PropertySyncData,
-        CSetActorData, CSetActorLink, CSetActorMotion, CSetDifficulty,
-        CSetDisplayObjective, CSetHealth, PassengerOfBlockEmote, PassengerOfBlockData,
-        CAddActor, CSetPassengerOfBlock, CSetPlayerGameType, ScoreEntry, CSetScore,
-        SpawnPositionType, CSetSpawnPosition, CSetTime, TitleType, CSetTitle,
-        CShowCredits, ManagedChatJoinInfo, GatheringJoinInfo, StoreEntryPointInfo,
-        PresenceInfo, ServerJoinInformation, ServerTelemetryData, ExperimentToggle,
-        Experiments, CResourcePackStackPacket, GamePublishSetting, LevelSettings,
-        BlockProperty, CStartGame, CStonecutterSetRecipe, CTakeItemActor, CTransfer,
-        CUpdateAbilities, Ability, AttributeModifier, AttributeData, CUpdateAttributes,
-        CUpdateBlock, CUpdateEquip, CUpdateTrade, NetworkItemDescriptor, InventoryAction,
-        UseItemTransactionData, UseItemOnEntityTransactionData,
-        ReleaseItemTransactionData, TransactionData, SInventoryTransaction,
-        PlayerUseItemTransactionData, PlayerInventoryAction, BedrockShapelessRecipe,
-        BedrockShapedRecipe, BedrockRecipe, CCraftingData, CreativeGroupInfoPayload,
-        CreativeItemEntryPayload, CCreativeContent, ItemStackWrapper, CAddItemActor,
-        NetworkItemStackDescriptor, SMobEquipment, CAddPlayer, CMobArmorEquipment,
-        CMobEquipment, ContainerName, FullContainerName, ItemStackRequestSlotInfo,
-        ItemStackRequestActionTake, ItemStackRequestActionPlace,
-        ItemStackRequestActionSwap, ItemStackRequestActionDrop,
-        ItemStackRequestActionDestroy, ItemStackRequestActionConsume,
-        ItemStackRequestAction, ItemStackRequest, SItemStackRequest, SPlayerAuthInput,
-        CInventoryContent, CInventorySlot, ItemStackResponseContainerInfo,
-        ItemStackResponseInfo, CItemStackResponse, NetworkItemStack, ServerboundPacket,
-        ClientboundPacket };
-    };
-    (bedrock_packets) => {
-        sdk_exports!(types bedrock_packets);
-    };
-    (types advancement) => {
-        pub use $crate::host::advancement:: { FrameType, AdvancementDisplay,
-        AdvancementInfo, AdvancementProgress };
-    };
-    (advancement) => {
-        sdk_exports!(types advancement);
-    };
-    (types statistics) => {
-        pub use $crate::host::statistics:: { StatisticCategory, CustomStatistic };
-    };
-    (statistics) => {
-        sdk_exports!(types statistics);
-    };
-    (types entity_statuses) => {
-        pub use $crate::host::entity_statuses:: { EntityStatus };
-    };
-    (entity_statuses) => {
-        sdk_exports!(types entity_statuses);
-    };
     (types player) => {
         pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
         KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
@@ -363,8 +363,9 @@ macro_rules! sdk_exports {
         BedrockMinecraftVersion, ChatMode, JavaPlayerSettings, BedrockDeviceOs,
         BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode, BedrockPlayerSettings,
         BedrockDisconnectReason, SocketTeardownPolicy, JavaKickOptions,
-        BedrockKickOptions, BanPlayerOptions, BanIpOptions, Player, JavaResourcePack,
-        BedrockResourcePackEntry, BedrockResourcePacksInfo, JavaPlayer, BedrockPlayer };
+        BedrockKickOptions, BanPlayerOptions, BanIpOptions, JavaResourcePack,
+        BedrockResourcePackEntry, BedrockResourcePacksInfo, BedrockPlayer, JavaPlayer,
+        Player };
     };
     (player) => {
         sdk_exports!(types player); pub use $crate::host::player:: { get_world_players };
@@ -391,12 +392,6 @@ macro_rules! sdk_exports {
     };
     (server) => {
         sdk_exports!(types server);
-    };
-    (types entity) => {
-        pub use $crate::host::entity:: {};
-    };
-    (entity) => {
-        sdk_exports!(types entity);
     };
     (types boss_bar) => {
         pub use $crate::host::boss_bar:: { BossBarColor, BossBarDivision,
@@ -525,6 +520,12 @@ macro_rules! sdk_exports {
     };
     (display) => {
         sdk_exports!(types display);
+    };
+    (types entity) => {
+        pub use $crate::host::entity:: {};
+    };
+    (entity) => {
+        sdk_exports!(types entity);
     };
     (types i18n) => {
         pub use $crate::host::i18n:: {};

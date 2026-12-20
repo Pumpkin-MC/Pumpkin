@@ -21,8 +21,6 @@ world plugin {
     import block-entity;
     /// Provides entity attribute types and modifiers.
     import attributes;
-    /// Provides player management.
-    import player;
     import advancement;
     import boss-bar;
     import command;
@@ -40,6 +38,7 @@ world plugin {
     import java-dialogs;
     import logging;
     import permission;
+    import player;
     import recipe;
     import scheduler;
     import scoreboard;
