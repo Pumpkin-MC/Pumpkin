@@ -58,6 +58,7 @@ world plugin {
     /// Provides datapack inspection and management.
     import datapack;
     import item-stack;
+    import permission;
     import status-effect;
     import text;
     import uuid;
