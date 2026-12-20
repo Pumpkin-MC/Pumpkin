@@ -2,15 +2,22 @@ use std::sync::Arc;
 
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_macros::pumpkin_block;
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
+
+use crate::world::World;
 
 use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{BlockBehaviour, OnPlaceArgs, PlacedArgs, UseWithItemArgs};
-use crate::entity::EntityBase;
+use crate::entity::item::ItemEntity;
+use crate::entity::{Entity, EntityBase};
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 #[pumpkin_block("minecraft:vault")]
@@ -133,7 +140,7 @@ impl BlockBehaviour for VaultBlock {
             .unwrap_or_default();
 
         for stack in loot_stacks {
-            args.world.drop_stack(args.position, stack);
+            spawn_vault_loot(args.world, args.position, stack);
         }
 
         props.vault_state = VaultState::Active;
@@ -145,4 +152,32 @@ impl BlockBehaviour for VaultBlock {
 
         BlockActionResult::SuccessServer
     }
+}
+
+/// Spawns vault loot the vanilla way: centered on the block, ejected straight up.
+///
+/// Vanilla (`VaultState.ejectResultItem`) calls
+/// `DropItemDispenseBehavior.spawnItem(level, item, 2, Direction.UP,
+/// Vec3.atBottomCenterOf(pos).relative(Direction.UP, 1.2))`, which spawns the
+/// item at the vault's top face with an upward velocity and no lateral
+/// dispersion. `World::drop_stack` instead scatters items randomly within the
+/// block, which is what made the loot fly off in random cardinal directions.
+fn spawn_vault_loot(world: &Arc<World>, pos: &BlockPos, stack: ItemStack) {
+    if stack.is_empty() {
+        return;
+    }
+    let spawn_pos = Vector3::new(
+        f64::from(pos.0.x) + 0.5,
+        f64::from(pos.0.y) + 1.2,
+        f64::from(pos.0.z) + 0.5,
+    );
+    let entity = Entity::new(Arc::clone(world), spawn_pos, &EntityType::ITEM);
+    if !world.fire_item_spawn_event(&entity, &stack) {
+        return;
+    }
+    // `DropItemDispenseBehavior` gives the item a small upward toss; `ItemEntity::new`
+    // would add its own random spread, so use the explicit velocity constructor.
+    let velocity = Vector3::new(0.0, 0.2, 0.0);
+    let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 10));
+    world.spawn_entity(item_entity);
 }
