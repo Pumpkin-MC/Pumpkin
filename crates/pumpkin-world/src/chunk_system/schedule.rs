@@ -1605,6 +1605,7 @@ impl GenerationSchedule {
                                 self.chunk_map.remove(&new_pos).expect("holder exists");
                             let stage = StagedChunkEnum::Full;
                             if new_pos == pos {
+                                holder.deferred_dependency_error = None;
                                 if holder.current_stage != StagedChunkEnum::Spawn {
                                     warn!(
                                         "receive_chunk(Level): holder at {:?} for pos {:?} expected {:?}; aligning",
@@ -1820,6 +1821,7 @@ impl GenerationSchedule {
                 );
             }
         }
+        self.recheck_deferred_dependency_errors();
         self.running_task_count -= 1;
     }
 
@@ -2531,6 +2533,51 @@ mod refused_dependency_tests {
 
         let Ok(Err(error)) = listener.try_recv() else {
             panic!("the fetch was not failed after remaining work finished");
+        };
+        assert_eq!(error, DEPENDENCY_ERROR);
+        assert!(schedule.chunk_map[&pos].refused);
+    }
+
+    #[test]
+    fn generation_completion_rechecks_deferred_error_after_work_finishes() {
+        use crate::generation::{get_world_gen, proto_chunk::ProtoChunk};
+        use pumpkin_util::world_seed::Seed;
+
+        let mut schedule = test_schedule();
+        let pos = ChunkPos::new(0, 0);
+        let mut listener = schedule.listener.add_single_chunk_listener(pos);
+
+        let live_task = schedule
+            .graph
+            .nodes
+            .insert(Node::new(pos, StagedChunkEnum::Biomes));
+        let mut holder = ChunkHolder {
+            target_stage: StagedChunkEnum::Full,
+            current_stage: StagedChunkEnum::Empty,
+            deferred_dependency_error: Some(DEPENDENCY_ERROR.to_string()),
+            ..Default::default()
+        };
+        holder.tasks[StagedChunkEnum::Biomes as usize] = live_task;
+        schedule.chunk_map.insert(pos, holder);
+        schedule.running_task_count = 1;
+        schedule.running_gen_count = 1;
+
+        let world_gen = get_world_gen(
+            Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut proto = ProtoChunk::new(pos.x, pos.y, &world_gen);
+        proto.stage = StagedChunkEnum::Biomes;
+        let mut cache = Cache::new(pos.x, pos.y, 1);
+        cache.chunks.push(Chunk::Proto(Box::new(proto)));
+
+        schedule.receive_chunk(pos, RecvChunk::Generation(cache));
+
+        let Ok(Err(error)) = listener.try_recv() else {
+            panic!("generation completion did not recheck the deferred refusal");
         };
         assert_eq!(error, DEPENDENCY_ERROR);
         assert!(schedule.chunk_map[&pos].refused);
