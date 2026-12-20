@@ -140,21 +140,22 @@ pub fn item_stack_to_bedrock_nbt(stack: &ItemStack) -> Nbt {
     let mut has_data = false;
 
     let mut display = NbtCompound::new();
-    let mut has_display = if let Some(custom_name) = stack.get_data_component::<CustomNameImpl>() {
-        display.put_string(
-            "Name",
-            custom_name
-                .name
-                .0
-                .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
-        );
-        true
-    } else {
-        false
-    };
-    if let Some(lore) = stack.get_data_component::<LoreImpl>()
-        && !lore.lines.is_empty()
-    {
+    let has_name = stack
+        .get_data_component::<CustomNameImpl>()
+        .is_some_and(|custom_name| {
+            display.put_string(
+                "Name",
+                custom_name
+                    .name
+                    .0
+                    .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
+            );
+            true
+        });
+    let has_lore = stack.get_data_component::<LoreImpl>().is_some_and(|lore| {
+        if lore.lines.is_empty() {
+            return false;
+        }
         let tags: Vec<NbtTag> = lore
             .lines
             .iter()
@@ -167,9 +168,9 @@ pub fn item_stack_to_bedrock_nbt(stack: &ItemStack) -> Nbt {
             })
             .collect();
         display.put_list("Lore", tags);
-        has_display = true;
-    }
-    if has_display {
+        true
+    });
+    if has_name || has_lore {
         root.put_compound("display", display);
         has_data = true;
     }
