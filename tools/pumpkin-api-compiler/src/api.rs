@@ -894,7 +894,11 @@ impl Resolver<'_> {
                         ty: self.value(&names.lower(&field.ty)?, None)?,
                         gate: Gate::default(),
                     });
-                    if flags && fields.last().is_some_and(|f| f.ty != Value::Scalar("bool".into())) {
+                    if flags
+                        && fields
+                            .last()
+                            .is_some_and(|f| f.ty != Value::Scalar("bool".into()))
+                    {
                         return Err(format!("{}.{id}: flags require bool fields", s.ident));
                     }
                 }
@@ -1780,11 +1784,13 @@ fn analyze(
                     && !opts.static_method
                 {
                     let value = resolver.value(&resolver.names.lower(&alias.ty)?, None)?;
-                    if !(matches!(value, Value::Scalar(_))
-                        || matches!(&value,Value::List(t) if matches!(**t,Value::Scalar(_))))
+                    let scalar = |value: &Value| matches!(value, Value::Scalar(_));
+                    if !(scalar(&value)
+                        || matches!(&value, Value::List(t) if scalar(t))
+                        || matches!(&value, Value::Tuple(items) if items.iter().all(scalar)))
                     {
                         return Err(format!(
-                            "{id}: API aliases require a scalar or a list of scalars"
+                            "{id}: API aliases require a scalar, a list of scalars or a tuple of scalars"
                         ));
                     }
                     if !seen.insert(id.to_kebab_case()) {

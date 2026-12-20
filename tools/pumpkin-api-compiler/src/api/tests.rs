@@ -332,6 +332,8 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
         &format!(
             "{declaration}
             #[api] pub struct Batch {{ pub entries: Vec<Entry>, pub first: Option<(Entry, u32)> }}
+            #[api] pub enum Choice {{ Fixed(u8), Labeled((Entry, bool, f32)) }}
+            #[api] pub fn choose(c: Choice) -> Result<Choice, String> {{ Ok(c) }}
             #[api] pub async fn many(a: Vec<Request>) -> Vec<Request> {{ a }}
             #[api] pub fn batch(b: Batch) -> Batch {{ b }}"
         ),
@@ -343,6 +345,12 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
     assert!(host.contains("Request :: from_host"), "{host}");
     assert!(host.contains("break 'transfer_0 Err (error)"), "{host}");
     assert!(host.contains("item_0 . discard (state)"), "{host}");
+    // Non-handle tuple elements pass through without a `Result` wrapper.
+    assert!(!host.contains("let item_0_1 = item_0_1"), "{host}");
+    assert!(
+        host.contains("Ok :: < _ , wasmtime :: Error > (Err ("),
+        "{host}"
+    );
 }
 
 #[test]
@@ -983,6 +991,10 @@ fn renders_frozen_v0_2_shapes() {
         pub struct Shape { pub r#type: Mode, pub size: (f64, f64, f64) }
         #[api(since = "0.2.1")]
         pub fn place(r#type: Mode, parts: Parts) -> (u8, u16, u32) { todo!() }
+        #[api]
+        pub type Position = (f64, f64, f64);
+        #[api(since = "0.1.0", deprecated = "0.1.0")]
+        pub type RawText = Vec<u8>;
         "#,
     )
     .unwrap();
@@ -997,6 +1009,8 @@ fn renders_frozen_v0_2_shapes() {
         "@since(version = 0.2.1)\n    enum mode {",
         "%type: mode,",
         "size: tuple<f64, f64, f64>,",
+        "type position = tuple<f64, f64, f64>;",
+        "@since(version = 0.1.0)\n    @deprecated(version = 0.1.0)\n    type raw-text = list<u8>;",
         "@since(version = 0.2.1)\n    place: func(%type: mode, parts: parts) -> tuple<u8, u16, u32>;",
     ] {
         assert!(wit.contains(expected), "missing {expected:?} in\n{wit}");
