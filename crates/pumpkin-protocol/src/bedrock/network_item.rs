@@ -7,7 +7,7 @@ use pumpkin_data::data_component_impl::{
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Potion;
-use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperBedrock, tag::NbtTag};
+use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperBedrockLe, tag::NbtTag};
 
 fn bedrock_potion_aux(stack: &ItemStack, default_aux: u32) -> u32 {
     let Some(contents) = stack.get_data_component::<PotionContentsImpl>() else {
@@ -330,7 +330,7 @@ impl NetworkItemDescriptor {
         } else {
             (-1i16).write(&mut buf)?;
             (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock(&mut buf)?;
+            self.nbt_data.clone().write_to_writer_bedrock_le(&mut buf)?;
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
@@ -570,7 +570,7 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
                         let mut buf = Vec::new();
                         let _ = (-1i16).write(&mut buf);
                         let _ = (1i8).write(&mut buf);
-                        let _ = nbt.write_to_writer_bedrock(&mut buf);
+                        let _ = nbt.write_to_writer_bedrock_le(&mut buf);
                         let _ = (0i32).write(&mut buf);
                         let _ = (0i32).write(&mut buf);
                         buf
@@ -871,7 +871,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = NbtReadHelperBedrockLe::new(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {
@@ -1024,5 +1024,42 @@ mod tests {
 
         let stack = ItemStack::new(1, &Item::DIAMOND_BLOCK);
         assert!(item_stack_to_bedrock_nbt(&stack).is_empty());
+    }
+
+    #[test]
+    fn heart_item_extra_data_uses_fixed_little_endian_nbt() {
+        use pumpkin_data::item::Item;
+        use pumpkin_util::text::TextComponent;
+
+        let mut heart = ItemStack::new(1, &Item::GOLDEN_APPLE);
+        heart.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Heart (+1 Max Heart)"),
+        });
+        heart.set_data_component(LoreImpl {
+            lines: vec![TextComponent::text(
+                "Right-click to gain +1 max heart (max 20). Kept on death!",
+            )],
+        });
+
+        let desc = NetworkItemStackDescriptor::from(&heart);
+        let extra = &desc.extra_data;
+
+        // Header: -1i16 LE (0xFF, 0xFF), version 1 (0x01)
+        assert_eq!(&extra[0..3], &[0xFF, 0xFF, 0x01]);
+        // Root TAG_Compound (0x0A) with fixed u16 LE empty name length (0x00, 0x00)
+        assert_eq!(&extra[3..6], &[0x0A, 0x00, 0x00]);
+        // Lore TAG_List of TAG_String must encode length 1 as fixed i32 LE (not ZigZag 0x02)
+        let lore_marker = b"\x09\x04\x00Lore\x08\x01\x00\x00\x00";
+        assert!(
+            extra.windows(lore_marker.len()).any(|w| w == lore_marker),
+            "expected fixed little-endian Lore list header in extra_data: {extra:?}"
+        );
+
+        let (decoded, place_on, destroy, _) = read_user_data(extra.clone(), false).unwrap();
+        assert!(place_on.is_empty());
+        assert!(destroy.is_empty());
+        let display = decoded.root_tag.get_compound("display").unwrap();
+        assert_eq!(display.get_string("Name"), Some("Heart (+1 Max Heart)"));
+        assert_eq!(display.get_list("Lore").unwrap().len(), 1);
     }
 }
