@@ -100,12 +100,6 @@ pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
 #[derive(Clone)]
-pub struct ContainerBlockEntity {
-    pub provider: Arc<dyn pumpkin_core::block::entities::BlockEntity>,
-    pub inventory: Arc<dyn pumpkin_inventory::Inventory>,
-}
-
-#[derive(Clone)]
 pub struct ChunkBuffer {
     pub x: i32,
     pub z: i32,

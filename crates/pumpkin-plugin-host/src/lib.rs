@@ -3,6 +3,7 @@
 use pumpkin_core::server::Server;
 use std::sync::Arc;
 
+pub mod block_entity;
 pub mod boss_bar;
 pub mod datapack;
 pub mod display;

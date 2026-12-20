@@ -60,24 +60,24 @@ macro_rules! sdk_exports {
         sdk_exports!(types gui);
     };
     (types block_entity) => {
-        pub use $crate::host::block_entity:: { BlockEntity, ContainerBlockEntity,
-        CommandBlockEntity, DyeColor, SignText, SignBlockEntity, JukeboxBlockEntity,
-        ChestBlockEntity, MobSpawnerBlockEntity, MapBlockEntity, HangingSignBlockEntity,
-        TrappedChestBlockEntity, BannerBlockEntity, BarrelBlockEntity, BeaconBlockEntity,
-        BedBlockEntity, BeehiveBlockEntity, BellBlockEntity, BlastingFurnaceBlockEntity,
+        pub use $crate::host::block_entity:: { DyeColor, SignText, BannerBlockEntity,
+        BarrelBlockEntity, BeaconBlockEntity, BedBlockEntity, BeehiveBlockEntity,
+        BellBlockEntity, BlastingFurnaceBlockEntity, BlockEntity,
         BrewingStandBlockEntity, BrushableBlockBlockEntity,
-        CalibratedSculkSensorBlockEntity, CampfireBlockEntity,
-        ChiseledBookshelfBlockEntity, ComparatorBlockEntity, ConduitBlockEntity,
-        CopperGolemStatueBlockEntity, CrafterBlockEntity, CreakingHeartBlockEntity,
-        DaylightDetectorBlockEntity, DecoratedPotBlockEntity, DispenserBlockEntity,
-        DropperBlockEntity, EnchantingTableBlockEntity, EndGatewayBlockEntity,
-        EndPortalBlockEntity, EnderChestBlockEntity, FurnaceBlockEntity,
-        HopperBlockEntity, JigsawBlockEntity, LecternBlockEntity, PistonBlockEntity,
+        CalibratedSculkSensorBlockEntity, CampfireBlockEntity, ChestBlockEntity,
+        ChiseledBookshelfBlockEntity, CommandBlockEntity, ComparatorBlockEntity,
+        ConduitBlockEntity, ContainerBlockEntity, CopperGolemStatueBlockEntity,
+        CrafterBlockEntity, CreakingHeartBlockEntity, DaylightDetectorBlockEntity,
+        DecoratedPotBlockEntity, DispenserBlockEntity, DropperBlockEntity,
+        EnchantingTableBlockEntity, EndGatewayBlockEntity, EndPortalBlockEntity,
+        EnderChestBlockEntity, FurnaceBlockEntity, HangingSignBlockEntity,
+        HopperBlockEntity, JigsawBlockEntity, JukeboxBlockEntity, LecternBlockEntity,
+        MapBlockEntity, MobSpawnerBlockEntity, PistonBlockEntity,
         PotentSulfurBlockEntity, SculkCatalystBlockEntity, SculkSensorBlockEntity,
         SculkShriekerBlockEntity, ShelfBlockEntity, ShulkerBoxBlockEntity,
-        SkullBlockEntity, SmokerBlockEntity, StructureBlockBlockEntity,
-        TestBlockBlockEntity, TestInstanceBlockBlockEntity, TrialSpawnerBlockEntity,
-        VaultBlockEntity, BlockEntityType };
+        SignBlockEntity, SkullBlockEntity, SmokerBlockEntity, StructureBlockBlockEntity,
+        TestBlockBlockEntity, TestInstanceBlockBlockEntity, TrappedChestBlockEntity,
+        TrialSpawnerBlockEntity, VaultBlockEntity, BlockEntityType };
     };
     (block_entity) => {
         sdk_exports!(types block_entity);
