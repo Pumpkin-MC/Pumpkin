@@ -2198,23 +2198,12 @@ fn analyze(
                 }
                 _ => ty.owned_fields(&mut imported),
             }
-            for (module, handle) in &imported {
-                let target_iface = explicit_interface
-                    .as_deref()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| name.to_kebab_case());
-                // The backing type of a local mapped resource is already in scope.
-                if module == &target_iface
-                    && resolver
-                        .mapped_resources
-                        .contains_key(&handle.to_kebab_case())
-                {
-                    continue;
-                }
-                handles.insert((module.clone(), handle.clone()));
-            }
+            handles.extend(imported);
         }
     }
+    // Resources of this interface, including those of sibling modules sharing it, are in scope.
+    let local = explicit_interface.clone().unwrap_or_else(|| name.to_kebab_case());
+    handles.retain(|(owner, _)| *owner != local);
     // A reference to a type already declared in this interface requires its WIT prefix.
     let interface = explicit_interface.unwrap_or_else(|| name.to_kebab_case());
     external_wit |= resolver
