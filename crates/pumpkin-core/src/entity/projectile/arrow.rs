@@ -1,8 +1,8 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::Arc;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use crate::entity::projectile::ProjectileHit;
 use crate::entity::projectile::abstract_arrow::{self, AbstractArrow, ArrowFlight};
@@ -66,6 +66,7 @@ pub struct ArrowEntity {
     pub punch_level: AtomicU8,
     pub flight: ArrowFlight,
     pub weapon: RwLock<Option<ItemStack>>,
+    pierced_and_killed: Mutex<Option<Vec<Arc<dyn EntityBase>>>>,
 }
 
 impl ArrowEntity {
@@ -98,6 +99,7 @@ impl ArrowEntity {
             punch_level: AtomicU8::new(0),
             flight: ArrowFlight::new(),
             weapon: RwLock::new(None),
+            pierced_and_killed: Mutex::new(None),
         }
     }
 
@@ -130,6 +132,7 @@ impl ArrowEntity {
             punch_level: AtomicU8::new(0),
             flight: ArrowFlight::new(),
             weapon: RwLock::new(None),
+            pierced_and_killed: Mutex::new(None),
         }
     }
 
@@ -550,7 +553,7 @@ impl EntityBase for ArrowEntity {
         }
 
         match hit {
-            ProjectileHit::Block { pos, .. } => self.on_hit_block(&pos),
+            ProjectileHit::Block { .. } => self.on_hit_block(),
             ProjectileHit::Entity {
                 entity: target,
                 hit_pos,
@@ -633,20 +636,18 @@ impl EntityBase for ArrowEntity {
 }
 
 impl ArrowEntity {
-    fn on_hit_block(&self, pos: &BlockPos) {
-        let entity = self.get_entity();
-        let world = entity.world.load();
-        if world.get_block(pos) == &pumpkin_data::Block::TARGET
-            && let Some(player) = self.owner.get_player(&world)
-        {
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::Bullseye,
-            );
-        }
-
+    fn on_hit_block(&self) {
         abstract_arrow::stick_in_block(self, Sound::EntityArrowHit);
         self.set_critical(false);
         self.set_pierce_level(0);
+        if let Some(victims) = self
+            .pierced_and_killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            victims.clear();
+        }
     }
 
     fn on_hit_entity(&self, target: &Arc<dyn EntityBase>, hit_pos: Vector3<f64>) {
@@ -719,6 +720,29 @@ impl ArrowEntity {
                 {
                     shooter
                         .try_send_client_packet(&CGameEvent::new(GameEvent::ArrowHitPlayer, 0.0));
+                }
+            }
+            let killed = !target.get_entity().is_alive()
+                || target
+                    .get_living_entity()
+                    .is_some_and(|living| !living.is_alive());
+            if let Some(player) = owner.as_deref().and_then(EntityBase::get_player) {
+                let weapon = self.get_weapon_item();
+                let mut pierced = self
+                    .pierced_and_killed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pierced.is_some() || pierce > 0 {
+                    let victims = pierced.get_or_insert_with(Vec::new);
+                    if killed {
+                        victims.push(target.clone());
+                    }
+                    let victims = victims.clone();
+                    drop(pierced);
+                    player.trigger_arrow_kills(&victims, weapon.as_ref());
+                } else if killed {
+                    drop(pierced);
+                    player.trigger_arrow_kills(std::slice::from_ref(target), weapon.as_ref());
                 }
             }
             self.play_entity_sound(

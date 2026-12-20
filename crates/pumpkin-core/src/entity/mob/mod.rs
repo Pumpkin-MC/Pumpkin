@@ -1524,11 +1524,8 @@ impl MobEntity {
                 .is_none_or(|holder| holder.get_player().is_none())
         {
             let world = entity.world.load();
-            if world
-                .get_entity_by_id(entity.entity_id)
-                .is_some_and(|this| {
-                    crate::entity::can_have_a_leash_attached_to(this.as_ref(), player.as_ref())
-                })
+            if let Some(subject) = world.get_entity_by_id(entity.entity_id)
+                && crate::entity::can_have_a_leash_attached_to(subject.as_ref(), player.as_ref())
             {
                 let new_holder: Arc<dyn EntityBase> = player.clone();
                 if !entity.fire_leash_event(&new_holder) {
@@ -1540,6 +1537,7 @@ impl MobEntity {
                 if !entity.attach_leash_if_free(&new_holder) {
                     return Some(false);
                 }
+                let lead = item_stack.clone();
                 if player.gamemode.load() != pumpkin_util::GameMode::Creative {
                     item_stack.decrement(1);
                 }
@@ -1547,6 +1545,11 @@ impl MobEntity {
                     Sound::ItemLeadTied,
                     SoundCategory::Neutral,
                     &entity.pos.load(),
+                );
+                player.trigger_entity_item_event(
+                    "minecraft:player_interacted_with_entity",
+                    subject.as_ref(),
+                    &lead,
                 );
                 return Some(true);
             }
@@ -2396,17 +2399,15 @@ pub trait Mob: EntityBase + Send + Sync {
             entity.pos.load(),
             &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
-        let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
-        if dropped {
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
-                    entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
-                    item_id,
-                },
+        if dropped && let Some(subject) = world.get_entity_by_id(entity.entity_id) {
+            player.trigger_entity_item_event(
+                "minecraft:player_sheared_equipment",
+                subject.as_ref(),
+                &stack,
             );
         }
+        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
         if let Some(shearing_sound) = &shearing_sound
             && !entity.is_silent()
         {

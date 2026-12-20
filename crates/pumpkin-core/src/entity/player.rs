@@ -684,6 +684,11 @@ impl PendingTransfer {
     }
 }
 
+struct ExplosionImpact {
+    position: Vector3<f64>,
+    source: Option<Arc<dyn EntityBase>>,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -728,6 +733,11 @@ pub struct Player {
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
     pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
+    entered_nether_pos: AtomicCell<Option<Vector3<f64>>>,
+    starting_fall_position: AtomicCell<Option<Vector3<f64>>>,
+    explosion_impact: Mutex<Option<ExplosionImpact>>,
+
+    pub(crate) levitation_start: AtomicCell<Option<(Vector3<f64>, i32)>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
     /// The player's abilities and special powers.
@@ -1087,6 +1097,10 @@ impl Player {
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
+            entered_nether_pos: AtomicCell::new(None),
+            starting_fall_position: AtomicCell::new(None),
+            explosion_impact: Mutex::new(None),
+            levitation_start: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
@@ -2368,24 +2382,9 @@ impl Player {
             amount
         };
 
-        let result = if allow_break {
-            stack.damage_item(amount)
-        } else {
-            stack.damage_item_without_breaking(amount)
-        };
-        if result != DamageResult::Untouched {
-            let vehicle_type = self
-                .living_entity
-                .entity
-                .get_vehicle()
-                .map(|v| format!("minecraft:{}", v.get_entity().entity_type.resource_name));
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::ItemDurabilityChanged {
-                    item_id: original_item.registry_key.to_string(),
-                    vehicle_type,
-                },
-            );
-        }
+        let result = stack.damage_item_with(amount, allow_break, |original, new_damage| {
+            self.trigger_durability_change(original, new_damage);
+        });
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
         {
@@ -4032,6 +4031,29 @@ impl Player {
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
         );
+        if let Some((start, tick)) = self.levitation_start.load() {
+            let elapsed = self
+                .get_entity()
+                .tick_count
+                .load(Ordering::Relaxed)
+                .wrapping_sub(tick);
+            self.trigger_travel("minecraft:levitation", start, Some(elapsed));
+        }
+        self.track_advancement_fall();
+        let vehicle_in_lava = self
+            .get_entity()
+            .get_vehicle()
+            .is_some_and(|vehicle| vehicle.get_entity().touching_lava.load(Ordering::Relaxed));
+        if vehicle_in_lava {
+            if let Some(start) = self.entered_lava_pos.load() {
+                self.trigger_travel("minecraft:ride_entity_in_lava", start, None);
+            } else {
+                self.entered_lava_pos.store(Some(self.position()));
+            }
+        } else {
+            self.entered_lava_pos.store(None);
+        }
+
         if let Ok(mut adv) = self.advancements.try_lock() {
             adv.flush_dirty(self, true);
         }
@@ -5643,17 +5665,10 @@ impl Player {
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
-
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
+                if current_world.dimension == Dimension::OVERWORLD && new_world.dimension == Dimension::THE_NETHER {
+                    self.entered_nether_pos.store(Some(self.position()));
                 }
+                self.living_entity.entity.set_world(new_world.clone());
 
                 let last_death_location = self
                     .last_death_location
@@ -5714,6 +5729,23 @@ impl Player {
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
+
+                if current_world.dimension.minecraft_name != new_world.dimension.minecraft_name {
+                    self.trigger_changed_dimension(
+                        Some(current_world.dimension.minecraft_name),
+                        new_world.dimension.minecraft_name,
+                    );
+                }
+                if current_world.dimension == Dimension::THE_NETHER
+                    && new_world.dimension == Dimension::OVERWORLD
+                    && let Some(start) = self.entered_nether_pos.load()
+                {
+                    self.trigger_travel("minecraft:nether_travel", start, None);
+                }
+                if new_world.dimension != Dimension::THE_NETHER {
+                    self.entered_nether_pos.store(None);
+                }
+
 
                 self.send_abilities_update();
 
@@ -6429,6 +6461,49 @@ impl Player {
     pub fn set_saturation(&self, saturation: f32) {
         self.hunger_manager.set_saturation(saturation);
         self.send_health();
+    }
+
+    pub(crate) fn track_explosion_impact(&self, source: Option<Arc<dyn EntityBase>>) {
+        let mut impact = self
+            .explosion_impact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *impact = Some(ExplosionImpact {
+            position: self.position(),
+            source,
+        });
+    }
+
+    fn track_advancement_fall(&self) {
+        if self.get_entity().fall_distance.load() <= 0.0 {
+            self.finish_advancement_fall();
+        } else if self.starting_fall_position.load().is_none() {
+            let position = self.position();
+            self.starting_fall_position.store(Some(position));
+            let impact = self
+                .explosion_impact
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(impact) = impact
+                && impact.position.y <= position.y
+            {
+                self.trigger_travel_with_cause(
+                    "minecraft:fall_after_explosion",
+                    impact.position,
+                    None,
+                    impact.source.as_deref(),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn finish_advancement_fall(&self) {
+        if let Some(start) = self.starting_fall_position.take()
+            && self.living_entity.is_alive()
+        {
+            self.trigger_travel("minecraft:fall_from_height", start, None);
+        }
     }
 
     pub fn set_allow_flight(&self, allow: bool) {
@@ -9145,6 +9220,32 @@ impl EntityBase for Player {
     #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
+        if let Some(position) = self.entered_nether_pos.load() {
+            nbt.put_list(
+                "entered_nether_pos",
+                vec![
+                    NbtTag::Double(position.x),
+                    NbtTag::Double(position.y),
+                    NbtTag::Double(position.z),
+                ],
+            );
+        }
+        if let Some(impact) = self
+            .explosion_impact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            let position = impact.position;
+            nbt.put_list(
+                "last_explosion_impact_pos",
+                vec![
+                    NbtTag::Double(position.x),
+                    NbtTag::Double(position.y),
+                    NbtTag::Double(position.z),
+                ],
+            );
+        }
         nbt.put_int("DataVersion", DATA_VERSION);
         self.inventory.write_nbt(nbt);
         self.ender_chest_inventory.write_nbt(nbt);
@@ -9269,6 +9370,26 @@ impl EntityBase for Player {
     #[expect(clippy::too_many_lines)]
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.read_shoulders(nbt);
+        self.entered_nether_pos
+            .store(match nbt.get_list("entered_nether_pos") {
+                Some([NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)]) => {
+                    Some(Vector3::new(*x, *y, *z))
+                }
+                _ => None,
+            });
+        *self
+            .explosion_impact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            match nbt.get_list("last_explosion_impact_pos") {
+                Some([NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)]) => {
+                    Some(ExplosionImpact {
+                        position: Vector3::new(*x, *y, *z),
+                        source: None,
+                    })
+                }
+                _ => None,
+            };
         self.inventory.read_nbt_non_mut(nbt);
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
@@ -10457,6 +10578,23 @@ impl InventoryPlayer for Player {
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
                 recipe_id: format!("minecraft:{key}"),
+            },
+        );
+        self.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
+        );
+    }
+
+    fn on_matched_recipe_crafted(
+        &self,
+        recipe_id: &str,
+        ingredients: &[pumpkin_data::item_stack::ItemStack],
+        _result: &pumpkin_data::item_stack::ItemStack,
+    ) {
+        self.trigger_recipe_craft("minecraft:recipe_crafted", recipe_id, ingredients);
+        self.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
+                recipe_id: recipe_id.to_owned(),
             },
         );
         self.trigger_advancement(

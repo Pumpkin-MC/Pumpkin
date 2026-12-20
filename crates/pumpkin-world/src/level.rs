@@ -1207,6 +1207,12 @@ impl Level {
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        Biome::from_id(self.try_get_biome_id(position)?)
+    }
+
+    /// Resolves a loaded biome's raw ID, including entries without generated biome metadata.
+    #[must_use]
+    pub fn try_get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1221,21 +1227,19 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -1243,6 +1247,55 @@ impl Level {
     #[must_use]
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
         self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
+    }
+
+    /// Checks recorded pieces referenced by a loaded chunk.
+    #[must_use]
+    pub fn has_saved_structure_piece(
+        &self,
+        position: &BlockPos,
+        matches_id: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Some(chunk) = self.read_chunk_sync(&position.chunk_position(), Arc::clone) else {
+            return false;
+        };
+        let contains = |bounds: &[i32]| {
+            let [x0, y0, z0, x1, y1, z1] = bounds else {
+                return false;
+            };
+            (*x0..=*x1).contains(&position.0.x)
+                && (*y0..=*y1).contains(&position.0.y)
+                && (*z0..=*z1).contains(&position.0.z)
+        };
+        let tags = chunk.preserved_tags.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pieces) = tags.get_compound("PumpkinStructurePieces") {
+            return pieces.child_tags.iter().any(|(id, pieces)| {
+                matches_id(id) && pieces.extract_list().is_some_and(|pieces| {
+                    pieces.iter().any(|piece| piece.extract_int_array().is_some_and(contains))
+                })
+            });
+        }
+        let Some(references) = tags.get_compound("structures").and_then(|structure| structure.get_compound("References")) else {
+            return false;
+        };
+        let starts: Vec<_> = references.child_tags.iter().filter(|(id, _)| matches_id(id))
+            .filter_map(|(id, references)| Some((id.clone(), references.extract_long_array()?.to_vec())))
+            .collect();
+        drop(tags);
+        starts.into_iter().any(|(id, references)| references.into_iter().any(|packed| {
+            let [x0, x1, x2, x3, z0, z1, z2, z3] = packed.to_le_bytes();
+            let start_pos = Vector2::new(i32::from_le_bytes([x0, x1, x2, x3]), i32::from_le_bytes([z0, z1, z2, z3]));
+            self.read_chunk_sync(&start_pos, Arc::clone).is_some_and(|start| {
+                let tags = start.preserved_tags.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                tags.get_compound("structures")
+                    .and_then(|structures| structures.get_compound("starts"))
+                    .and_then(|starts| starts.get_compound(&id))
+                    .and_then(|start| start.get_list("Children"))
+                    .is_some_and(|pieces| pieces.iter().any(|piece| {
+                        piece.extract_compound().and_then(|piece| piece.get_int_array("BB")).is_some_and(contains)
+                    }))
+            })
+        }))
     }
 
     pub fn with_structure_spawn_bounds<R>(

@@ -252,12 +252,18 @@ impl WolfEntity {
         let Some(max_damage) = armor.get_max_damage() else {
             return false;
         };
+        let repair_material = stack.clone();
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         armor.repair_item((max_damage as f32 * ARMOR_REPAIR_UNIT) as i32);
         let repaired = armor.clone();
         drop(equipment);
         self.play_entity_sound(Sound::ItemWolfArmorRepair, 1.0, 1.0);
         living.send_equipment_changes(&[(EquipmentSlot::BODY, repaired)]);
+        player.trigger_entity_item_event(
+            "minecraft:player_interacted_with_entity",
+            self,
+            &repair_material,
+        );
         true
     }
 

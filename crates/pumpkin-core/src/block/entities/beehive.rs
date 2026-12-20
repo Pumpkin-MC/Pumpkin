@@ -189,6 +189,13 @@ impl BlockEntity for BeehiveBlockEntity {
             self.release_occupants(world, state, true, Some(player));
             crate::block::blocks::beehive::BeehiveBlock::anger_nearby_bees(world, &self.position);
         }
+        let occupants = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Vec::len);
+        player.trigger_destroyed_bee_nest(state.to_block(), tool, occupants);
     }
 }
 

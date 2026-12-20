@@ -126,10 +126,9 @@ impl SummonPattern {
         cell_matches: impl Fn(u8, BlockStateId) -> bool,
     ) -> Option<Vec<(BlockPos, BlockStateId)>> {
         let bounds = entity.get_entity().bounding_box.load().expand_all(range);
-        let kind = entity.get_entity().entity_type;
         let mut cleared = None;
         // Consuming after the spawn event also catches listeners that changed the structure.
-        if !world.spawn_entity_with(entity, || {
+        if !world.spawn_entity_with(entity.clone(), || {
             cleared = self.consume(world, &cell_matches);
             cleared.is_some()
         }) {
@@ -144,13 +143,8 @@ impl SummonPattern {
             );
         }
 
-        let entity_type = format!("minecraft:{}", kind.resource_name);
         for player in world.get_players_at_box(&bounds) {
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::SummonedEntity {
-                    entity_type: entity_type.clone(),
-                },
-            );
+            player.trigger_summoned_entity(entity.as_ref());
         }
         for (pos, _) in &cleared {
             world.update_neighbors(pos, None);

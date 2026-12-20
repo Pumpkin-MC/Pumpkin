@@ -516,10 +516,16 @@ impl PiglinAi {
         item_stack: &mut ItemStack,
     ) -> bool {
         if Self::can_admire(piglin, item_stack) {
+            let offered = item_stack.clone();
             let taken = item_stack.split_unless_creative(player.gamemode.load(), 1);
             Self::hold_in_off_hand(piglin, taken);
             Self::admire_gold_item(piglin);
             Self::stop_walking(piglin);
+            player.trigger_entity_item_event(
+                "minecraft:player_interacted_with_entity",
+                piglin,
+                &offered,
+            );
             return true;
         }
         false

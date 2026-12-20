@@ -725,14 +725,100 @@ fn read_resource(
 #[cfg(test)]
 mod vanilla_codec_tests {
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Decodes and checks the full vanilla advancement set"
+    )]
     fn official_advancements_decode_with_registry_context() -> Result<(), String> {
         use pumpkin_data::damage::DamageType;
         let world = tempfile::tempdir().map_err(|error| error.to_string())?;
         let definitions = super::prepare(world.path(), &["vanilla".to_owned()])?;
+        for (id, definition) in &definitions.definitions {
+            for (name, criterion) in &definition.criteria {
+                assert!(
+                    criterion.conditions().is_supported(),
+                    "{id}/{name} failed to compile: {:?}",
+                    criterion.conditions().unsupported_paths()
+                );
+            }
+        }
         if definitions.definitions.len()
             != pumpkin_data::advancement_definition::VANILLA_ADVANCEMENTS.len()
         {
             return Err("Vanilla advancement count changed during decoding".to_owned());
+        }
+        for path in [
+            "husbandry/bred_all_animals",
+            "husbandry/complete_catalogue",
+            "husbandry/whole_pack",
+            "adventure/heart_transplanter",
+            "adventure/read_power_of_chiseled_bookshelf",
+            "husbandry/place_dried_ghast_in_water",
+            "husbandry/plant_any_sniffer_seed",
+            "husbandry/plant_seed",
+            "husbandry/kill_axolotl_target",
+            "nether/all_effects",
+            "nether/all_potions",
+            "adventure/lighten_up",
+            "adventure/bullseye",
+            "adventure/minecraft_trials_edition",
+            "end/find_end_city",
+            "nether/find_bastion",
+            "nether/find_fortress",
+            "story/follow_ender_eye",
+            "adventure/brush_armadillo",
+            "husbandry/feed_snifflet",
+            "husbandry/leash_all_frog_variants",
+            "husbandry/repair_wolf_armor",
+            "husbandry/uh_oh",
+            "nether/distract_piglin",
+            "adventure/fall_from_world_height",
+            "adventure/who_needs_rockets",
+            "adventure/arbalistic",
+            "adventure/two_birds_one_arrow",
+            "adventure/whos_the_pillager_now",
+            "adventure/lightning_rod_with_villager_no_fire",
+            "adventure/very_very_frightening",
+            "adventure/overoverkill",
+            "adventure/shoot_arrow",
+            "adventure/throw_trident",
+            "story/deflect_arrow",
+            "adventure/spyglass_at_dragon",
+            "adventure/spyglass_at_ghast",
+            "adventure/spyglass_at_parrot",
+            "end/levitate",
+            "nether/fast_travel",
+            "nether/ride_strider_in_overworld_lava",
+            "adventure/craft_decorated_pot_using_only_sherds",
+            "adventure/crafters_crafting_crafters",
+            "adventure/summon_iron_golem",
+            "nether/summon_wither",
+            "end/respawn_dragon",
+            "adventure/spear_many_mobs",
+            "nether/ride_strider",
+            "husbandry/silk_touch_nest",
+            "husbandry/allay_deliver_item_to_player",
+            "husbandry/remove_wolf_armor",
+            "husbandry/fishy_business",
+            "adventure/play_jukebox_in_meadows",
+            "adventure/revaulting",
+            "adventure/under_lock_and_key",
+            "adventure/use_lodestone",
+            "husbandry/allay_deliver_cake_to_note_block",
+            "husbandry/make_a_sign_glow",
+            "husbandry/safely_harvest_honey",
+            "husbandry/wax_off",
+            "husbandry/wax_on",
+            "nether/charge_respawn_anchor",
+        ] {
+            let id = pumpkin_util::identifier::Identifier::vanilla_static(path);
+            for (name, criterion) in &definitions.definitions[&id].criteria {
+                assert!(
+                    criterion.conditions().is_supported(),
+                    "{id}/{name} failed to compile: {:?}",
+                    criterion.conditions().unsupported_paths()
+                );
+            }
         }
         let id = pumpkin_util::identifier::Identifier::vanilla_static("adventure/blowback");
         let conditions = definitions.definitions[&id].criteria["blowback"].conditions();

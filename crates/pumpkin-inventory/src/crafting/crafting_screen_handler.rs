@@ -40,7 +40,8 @@ use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{
-    CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct, SpecialCraftingRecipe,
+    CRAFTING_RECIPE_IDS, CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct,
+    SpecialCraftingRecipe,
 };
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
@@ -1007,6 +1008,15 @@ pub fn match_crafting_recipe(
     inventory: &dyn RecipeInputInventory,
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<RecipeResult> {
+    match_crafting_recipe_with_id(inventory, provider).map(|(_, result)| result)
+}
+
+/// Resolves the selected recipe and its registry ID without inferring the ID from the output.
+#[must_use]
+pub fn match_crafting_recipe_with_id(
+    inventory: &dyn RecipeInputInventory,
+    provider: Option<&dyn RecipeProvider>,
+) -> Option<(Option<String>, RecipeResult)> {
     let mut count: usize = 0;
     let inventory_width = inventory.get_width();
     let mut top_x = 9;
@@ -1031,7 +1041,7 @@ pub fn match_crafting_recipe(
     let input_width = bottom_x + 1 - top_x;
     let input_height = bottom_y + 1 - top_y;
 
-    for recipe in RECIPES_CRAFTING {
+    for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
         if let Some(result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
             input_height,
@@ -1041,7 +1051,7 @@ pub fn match_crafting_recipe(
             count,
             inventory,
         ) {
-            return Some(result);
+            return Some((Some((*id).to_owned()), result));
         }
     }
 
@@ -1059,7 +1069,7 @@ pub fn match_crafting_recipe(
                     inventory,
                 )
             {
-                return Some(result);
+                return Some((recipe.recipe_id().map(str::to_owned), result));
             }
         }
     }
@@ -1116,8 +1126,16 @@ impl Slot for ResultSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
-        let matched_recipe = self.match_recipe();
+        let matched_recipe =
+            match_crafting_recipe_with_id(&*self.inventory, self.recipe_provider.as_deref());
+        if let Some((Some(recipe_id), _)) = &matched_recipe {
+            let ingredients: Vec<_> = (0..self.inventory.size())
+                .map(|index| self.inventory.get_stack(index))
+                .collect();
+            player.on_matched_recipe_crafted(recipe_id, &ingredients, stack);
+        } else {
+            player.on_recipe_crafted(stack);
+        }
         for i in 0..self.inventory.size() {
             let ingredient = self.inventory.get_stack(i);
             if ingredient.is_empty() {
@@ -1125,7 +1143,7 @@ impl Slot for ResultSlot {
             }
             let remainder = matched_recipe
                 .as_ref()
-                .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
+                .and_then(|(_, recipe)| recipe.remaining_item_for_slot(i, &ingredient))
                 .or_else(|| ingredient.crafting_remainder());
             self.inventory.remove_stack_specific(i, 1);
             let Some(remainder) = remainder else {

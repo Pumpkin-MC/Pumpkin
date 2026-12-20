@@ -75,6 +75,7 @@ impl FishingBobberEntity {
                     .multiply(0.1, 0.1, 0.1)
                     .add_raw(0.0, delta.length().sqrt() * 0.08, 0.0);
             hooked.get_entity().add_velocity(motion);
+            player.trigger_fishing_catch(rod, hooked.as_ref(), &[]);
             world.send_entity_status(
                 &self.entity,
                 EntityStatus::FishingRodReelIn,
@@ -110,6 +111,7 @@ impl FishingBobberEntity {
                     &pumpkin_data::loot_table::GAMEPLAY_FISHING,
                 ));
             let items = generate_loot_from_handle(&handle, 0, &params);
+            player.trigger_fishing_catch(rod, self, &items);
             let delta = player_pos - bobber_pos;
             let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
 
@@ -127,11 +129,6 @@ impl FishingBobberEntity {
                         1,
                     );
                 }
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::FishedItem {
-                        item_id: format!("minecraft:{}", item_stack.item.registry_key),
-                    },
-                );
                 let item_entity = ItemEntity::new_with_velocity(
                     Entity::new(world.clone(), bobber_pos, &EntityType::ITEM),
                     item_stack,

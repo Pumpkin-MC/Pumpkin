@@ -99,7 +99,7 @@ pub struct LivingEntity {
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
-    pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
+    recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, (i64, bool)>>,
     pub death_time: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
@@ -1097,12 +1097,18 @@ impl LivingEntity {
         let Some(player) = owner.get_player() else {
             return;
         };
-        player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::ThrownItemPickedUpByEntity {
-            entity_type: format!("minecraft:{}", self.entity.entity_type.resource_name),
-            item_id: stack.item.registry_key.to_string(),
-            is_baby: self.is_baby(),
-            player_wearing_safe_armor: crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(&player.living_entity),
-        });
+        if let Some(collector) = self
+            .entity
+            .world
+            .load()
+            .get_entity_by_id(self.entity.entity_id)
+        {
+            player.trigger_entity_item_event(
+                "minecraft:thrown_item_picked_up_by_entity",
+                collector.as_ref(),
+                stack,
+            );
+        }
     }
 
     // TODO the XP orb, arrow and trident callers ignore the result and insert or apply before the event,
@@ -1282,19 +1288,33 @@ impl LivingEntity {
         self.set_bedrock_blocking(false);
     }
 
-    pub fn was_recently_stabbed(&self, target_id: i32, now: i32, allowed_ticks: i32) -> bool {
+    pub fn was_recently_stabbed(&self, target_id: i32, now: i64, allowed_ticks: i32) -> bool {
         self.recent_kinetic_enemies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&target_id)
-            .is_some_and(|stabbed_at| now - stabbed_at < allowed_ticks)
+            .is_some_and(|(stabbed_at, _)| now - stabbed_at < i64::from(allowed_ticks))
     }
 
-    pub fn remember_stabbed_entity(&self, target_id: i32, now: i32) {
+    pub fn remember_stabbed_entity(&self, target: &dyn EntityBase, now: i64) {
         self.recent_kinetic_enemies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(target_id, now);
+            .insert(
+                target.get_entity().entity_id,
+                (now, target.get_living_entity().is_some()),
+            );
+    }
+
+    pub(crate) fn kinetic_living_contacts(&self) -> i32 {
+        let count = self
+            .recent_kinetic_enemies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|(_, living)| *living)
+            .count();
+        i32::try_from(count).unwrap_or(i32::MAX)
     }
 
     pub fn is_blocking(&self) -> bool {
@@ -1787,6 +1807,19 @@ impl LivingEntity {
         {
             mob_effect.on_effect_added(self, amplifier);
         }
+        if merged.added
+            && effect_type == &StatusEffect::LEVITATION
+            && let Some(player) = self
+                .entity
+                .world
+                .load()
+                .get_player_by_id(self.entity.entity_id)
+        {
+            player.levitation_start.store(Some((
+                player.position(),
+                self.entity.tick_count.load(Relaxed),
+            )));
+        }
         self.trigger_effects_changed(source);
         self.sync_effect_particles();
 
@@ -2066,6 +2099,15 @@ impl LivingEntity {
         }
 
         if succeeded {
+            if effect_type == &StatusEffect::LEVITATION
+                && let Some(player) = self
+                    .entity
+                    .world
+                    .load()
+                    .get_player_by_id(self.entity.entity_id)
+            {
+                player.levitation_start.store(None);
+            }
             self.sync_effect_particles();
             self.trigger_effects_changed(None);
         }
@@ -2904,19 +2946,12 @@ impl LivingEntity {
             let fall_distance = self.entity.fall_distance.swap(0.0);
             if fall_distance > 0.0 {
                 self.on_changed_block(caller, self.entity.block_pos.load());
-                if let Some(player) = caller.get_player() {
-                    let current_y = self.entity.pos.load().y;
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::FallFromHeight {
-                            distance_y: fall_distance,
-                            from_y: current_y + fall_distance,
-                            to_y: current_y,
-                        },
-                    );
-                }
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
+            if let Some(player) = caller.get_player() {
+                player.finish_advancement_fall();
+            }
             if !prevent_fall_damage && fall_distance > 0.0 {
                 self.entity.land_on_block(caller, fall_distance);
             } else if !reset
@@ -3177,7 +3212,7 @@ impl LivingEntity {
             let kill_credit = self.get_kill_credit();
             let killer = cause.or(source);
 
-            self.update_death_stats(&*dyn_self, kill_credit.as_deref(), damage_type, source);
+            self.update_death_stats(&dyn_self, kill_credit.as_deref(), damage_type, source);
 
             if play_death_sound {
                 self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
@@ -3441,7 +3476,7 @@ impl LivingEntity {
 
     fn update_death_stats(
         &self,
-        dyn_self: &dyn EntityBase,
+        dyn_self: &Arc<dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
@@ -3508,13 +3543,8 @@ impl LivingEntity {
                     damage_type,
                     direct_entity_type: source
                         .map(|entity| entity.get_entity().entity_type.resource_name),
+                    victim: Some(Arc::clone(dyn_self)),
                 });
-                if resource_name == "phantom" {
-                    credit(AdvancementTrigger::TwoBirdsOneArrow);
-                }
-                if killer_player.inventory().held_item().item.registry_key == "crossbow" {
-                    credit(AdvancementTrigger::Arbalistic);
-                }
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
@@ -4737,24 +4767,29 @@ impl LivingEntity {
 
         // Check for item blocking (`LivingEntity.applyItemBlocking`) before armor/magic/cooldown
         let pre_block_amount = amount;
+        let dispatch_damage = |taken, blocked| {
+            let event = crate::entity::player::advancement::predicate::DamageEventContext {
+                kind: damage_type,
+                direct: source,
+                cause,
+                dealt: pre_block_amount,
+                taken,
+                blocked,
+            };
+            if let Some(player) = caller.get_player() {
+                player.trigger_damage_event("minecraft:entity_hurt_player", caller, &event);
+            }
+            if let Some(player) = cause.and_then(EntityBase::get_player) {
+                player.trigger_damage_event("minecraft:player_hurt_entity", caller, &event);
+            }
+        };
         let damage_blocked =
             self.apply_item_blocking(caller, &world, &damage_type, amount, position, source);
         let was_blocked = damage_blocked.is_some();
         if let Some(damage_blocked) = damage_blocked {
             amount = (amount - damage_blocked).max(0.0);
             if amount <= 0.0 {
-                if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
-                    attacker_player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerHurtEntity {
-                            is_blocked: true,
-                            is_projectile: damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE),
-                            is_mace_smash: damage_type.has_tag(&tag::DamageType::MINECRAFT_MACE_SMASH),
-                            damage: f64::from(pre_block_amount),
-                            direct_entity_type: source
-                                .map(|s| s.get_entity().entity_type.resource_name.to_string()),
-                        },
-                    );
-                }
+                dispatch_damage(amount, true);
                 return false;
             }
         }
@@ -4895,18 +4930,7 @@ impl LivingEntity {
             self.on_death(damage_type, source, cause);
         }
 
-        if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
-            attacker_player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerHurtEntity {
-                    is_blocked: was_blocked,
-                    is_projectile: damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE),
-                    is_mace_smash: damage_type.has_tag(&tag::DamageType::MINECRAFT_MACE_SMASH),
-                    damage: f64::from(amount),
-                    direct_entity_type: source
-                        .map(|s| s.get_entity().entity_type.resource_name.to_string()),
-                },
-            );
-        }
+        dispatch_damage(amount, was_blocked);
 
         true
     }
@@ -5227,6 +5251,18 @@ impl EntityBase for LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
+                if let Some(player) = caller.get_player() {
+                    let hand = *self
+                        .active_hand
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(hand) = hand {
+                        let current = player.inventory().get_stack_in_hand(hand);
+                        if !current.is_empty() && current.item == item.item {
+                            player.trigger_using_stack(&current);
+                        }
+                    }
+                }
                 server
                     .item_registry
                     .on_use_tick(item, caller, remaining_use_ticks);
@@ -6167,7 +6203,7 @@ mod tests {
             .get_living_entity()
             .ok_or("missing Breeze")?
             .update_death_stats(
-                breeze.as_ref(),
+                &breeze,
                 Some(player.as_ref()),
                 DamageType::WIND_CHARGE,
                 Some(charge.as_ref()),

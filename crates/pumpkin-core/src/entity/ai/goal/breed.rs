@@ -10,7 +10,6 @@ use crate::entity::ai::target_match::{SearchArea, TargetMatch};
 use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::passive::animal::Animal;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, ai::pathfinder::NavigatorGoal, mob::Mob, r#type::from_type};
 
 use super::{Controls, Goal, GoalReach};
@@ -144,9 +143,7 @@ impl BreedGoal {
                 pumpkin_data::statistic::CustomStatistic::AnimalsBred as i32,
                 1,
             );
-            player.trigger_advancement(AdvancementTrigger::BredAnimal {
-                parent_type: format!("minecraft:{}", entity.entity_type.resource_name),
-            });
+            player.trigger_breeding(mob, mate, baby.as_deref());
         }
 
         mob_entity.reset_love_ticks();

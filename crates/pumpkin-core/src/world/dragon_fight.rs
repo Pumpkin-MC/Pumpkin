@@ -182,6 +182,20 @@ impl DragonFight {
         if let Some(stage) = fight.respawn_stage {
             fight.tick_respawn_stage(world, stage);
             fight.respawn_time += 1;
+            if fight.respawn_stage.is_none()
+                && let Some(uuid) = fight.dragon_uuid
+            {
+                let recipients = fight.bossbar_players.clone();
+                drop(fight);
+                if let Some(dragon) = world.get_entity_by_uuid(uuid) {
+                    for player in recipients
+                        .into_iter()
+                        .filter_map(|id| world.get_player_by_uuid(id))
+                    {
+                        player.trigger_summoned_entity(dragon.as_ref());
+                    }
+                }
+            }
             return;
         }
 

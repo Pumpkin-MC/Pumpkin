@@ -868,6 +868,12 @@ impl<'a> Explosion<'a> {
                     .map(|cause| cause.get_entity().entity_uuid),
             );
         } else if let Some(player) = entity_base.get_player() {
+            let source = self.source.and_then(|source| {
+                player
+                    .world()
+                    .get_entity_by_id(source.get_entity().entity_id)
+            });
+            player.track_explosion_impact(source);
             // Vanilla `ServerPlayer.onExplosionHit`: wind-charge explosions skip fall damage.
             player
                 .living_entity

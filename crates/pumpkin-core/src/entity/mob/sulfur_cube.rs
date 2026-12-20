@@ -47,7 +47,6 @@ use crate::entity::mob::cube_mob::{
 };
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::{Mob, MobEntity};
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::shearable::Shearable;
 use crate::entity::tnt::TNTEntity;
@@ -1177,20 +1176,27 @@ impl Mob for SulfurCubeEntity {
                 };
                 world.emit_game_event(GameEvent::Shear.name(), entity.pos.load());
                 let _ = player.damage_item_stack(item_stack, 1);
-                player.trigger_advancement(AdvancementTrigger::PlayerShearedEquipment {
-                    entity_type: "minecraft:sulfur_cube".to_string(),
-                    item_id: format!("minecraft:{}", sheared_item.item.registry_key),
-                });
+                player.trigger_entity_item_event(
+                    "minecraft:player_sheared_equipment",
+                    self,
+                    &sheared_item,
+                );
                 return true;
             }
 
             if is_swallowable_item(item_stack) {
                 let equipped = self.equip_item(item_stack);
                 if equipped {
+                    let before = item_stack.clone();
                     item_stack.decrement_unless_creative(player.gamemode.load(), 1);
                     self.get_entity().world.load().emit_game_event(
                         GameEvent::EntityInteract.name(),
                         self.get_entity().block_pos.load().to_centered_f64(),
+                    );
+                    player.trigger_entity_item_event(
+                        "minecraft:player_interacted_with_entity",
+                        self,
+                        &before,
                     );
                 }
                 return equipped;

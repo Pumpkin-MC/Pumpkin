@@ -73,6 +73,48 @@ impl LightningBoltEntity {
         self.blocks_set_on_fire.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn hit_entities(&self) -> Vec<Arc<dyn EntityBase>> {
+        let ids = self
+            .hit_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let world = self.entity.world.load();
+        ids.into_iter()
+            .filter_map(|id| world.get_entity_by_id(id))
+            .filter(|entity| is_alive(entity.as_ref()))
+            .collect()
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Vanilla Entity.distanceTo returns a float"
+    )]
+    fn finish_strike(&self, world: &World) {
+        let pos = self.entity.pos.load();
+        let radius = Vector3::new(15.0, 15.0, 15.0);
+        let bounds = BoundingBox::new(pos - radius, pos + radius + Vector3::new(0.0, 6.0, 0.0));
+        let hit = self
+            .hit_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let bystanders: Vec<_> = world
+            .get_all_at_box(&bounds)
+            .into_iter()
+            .filter(|entity| {
+                let id = entity.get_entity().entity_id;
+                id != self.entity.entity_id && !hit.contains(&id) && is_alive(entity.as_ref())
+            })
+            .collect();
+        let players = world.players.load_full();
+        for player in players.iter().filter(|player| {
+            (player.position().squared_distance_to_vec(&pos).sqrt() as f32) < 256.0
+        }) {
+            player.trigger_lightning_strike(self, &bystanders);
+        }
+    }
+
     pub fn get_seed(&self) -> i64 {
         self.seed.load(Ordering::Relaxed)
     }
@@ -227,6 +269,7 @@ impl EntityBase for LightningBoltEntity {
         if new_life < 0 {
             let flashes = self.flashes.load(Ordering::Relaxed);
             if flashes == 0 {
+                self.finish_strike(&entity.world.load());
                 entity.remove();
                 return;
             } else if new_life < -rand::rng().random_range(0..10) {
@@ -248,39 +291,22 @@ impl EntityBase for LightningBoltEntity {
                 Vector3::new(pos.x + 3.0, pos.y + 9.0, pos.z + 3.0),
             );
 
-            let entities = world.get_all_at_box(&damage_box);
-            if let Ok(mut hit_guard) = self.hit_entities.lock() {
-                for hit_entity in entities {
-                    if hit_entity.get_entity().entity_id == entity.entity_id {
-                        continue;
-                    }
-                    let hit_id = hit_entity.get_entity().entity_id;
-                    if hit_guard.insert(hit_id) {
-                        hit_entity.on_lightning_strike(hit_entity.as_ref(), self);
-                        if let Some(player) = self.get_cause() {
-                            let type_name = format!(
-                                "minecraft:{}",
-                                hit_entity.get_entity().entity_type.resource_name
-                            );
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::ChanneledLightning {
-                                    victim_type: type_name.clone(),
-                                },
-                            );
-                            let distance = (player
-                                .position()
-                                .squared_distance_to_vec(&self.entity.pos.load()))
-                            .sqrt();
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::LightningStrike {
-                                    bystander_type: Some(type_name),
-                                    blocks_set_on_fire: self.blocks_set_on_fire.load(Ordering::Relaxed),
-                                    distance,
-                                },
-                            );
-                        }
-                    }
-                }
+            let victims: Vec<_> = world
+                .get_all_at_box(&damage_box)
+                .into_iter()
+                .filter(|victim| {
+                    victim.get_entity().entity_id != entity.entity_id && is_alive(victim.as_ref())
+                })
+                .collect();
+            for victim in &victims {
+                victim.on_lightning_strike(victim.as_ref(), self);
+            }
+            self.hit_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(victims.iter().map(|victim| victim.get_entity().entity_id));
+            if let Some(player) = self.get_cause() {
+                player.trigger_channeled_lightning(&victims);
             }
         }
     }
@@ -297,6 +323,13 @@ impl EntityBase for LightningBoltEntity {
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+fn is_alive(entity: &dyn EntityBase) -> bool {
+    entity.get_entity().is_alive()
+        && entity
+            .get_living_entity()
+            .is_none_or(crate::entity::living::LivingEntity::is_alive)
 }
 
 fn random_in_cube(count: usize, center: &BlockPos, radius: i32) -> Vec<BlockPos> {

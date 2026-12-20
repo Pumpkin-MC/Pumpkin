@@ -299,11 +299,22 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
             }
             (*hit_pos, None)
         }
-        ProjectileHit::Block { pos, hit_pos, .. } => {
+        ProjectileHit::Block {
+            pos, face, hit_pos, ..
+        } => {
             let (block, state) = world.get_block_and_state(pos);
-            world
-                .block_registry
-                .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
+            world.block_registry.on_projectile_hit_face(
+                crate::block::OnProjectileHitArgs {
+                    block,
+                    world: &world,
+                    projectile,
+                    position: pos,
+                    state,
+                    hit_pos,
+                    server,
+                },
+                *face,
+            );
             (pos.to_centered_f64(), Some(*pos))
         }
     };
@@ -588,9 +599,15 @@ pub fn get_hit_result_on_move_vector(
         .load()
         .expand_towards(delta.x, delta.y, delta.z)
         .expand_all(1.0);
-    if let Some((entity, hit_pos)) =
-        nearest_entity_hit(entity, &world, &search_box, from, to, can_hit_entity)
-    {
+    if let Some((entity, hit_pos)) = nearest_entity_hit(
+        entity,
+        &world,
+        &search_box,
+        from,
+        to,
+        compute_margin(entity),
+        can_hit_entity,
+    ) {
         hit = Some(ProjectileHit::Entity {
             entity,
             hit_pos,
@@ -613,15 +630,15 @@ fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBas
 }
 
 /// The entity in `search_box` the segment enters first, its box grown by the projectile's age.
-fn nearest_entity_hit(
+pub(crate) fn nearest_entity_hit(
     projectile: &Entity,
     world: &World,
     search_box: &BoundingBox,
     from: Vector3<f64>,
     to: Vector3<f64>,
+    margin: f64,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
 ) -> Option<(Arc<dyn EntityBase>, Vector3<f64>)> {
-    let margin = compute_margin(projectile);
     let mut nearest = None;
     let mut nearest_distance = f64::MAX;
     for candidate in entities_in(world, search_box) {

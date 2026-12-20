@@ -1,12 +1,12 @@
-use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
 use crate::entity::player::advancement::predicate::{
-    self, CriterionConditions, LiveEntityPredicate,
+    self, CriterionConditions, LiveEntityPredicate, MatchesPlayerCondition,
 };
-use pumpkin_data::damage::DamageType;
+use crate::entity::{EntityBase, player::Player};
+use pumpkin_data::{damage::DamageType, tag::Taggable};
 use pumpkin_util::math::position::BlockPos;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AdvancementTrigger {
     InventoryChanged,
     PlayerKilledEntity {
@@ -15,6 +15,7 @@ pub enum AdvancementTrigger {
         absolute_distance: f64,
         damage_type: DamageType,
         direct_entity_type: Option<&'static str>,
+        victim: Option<std::sync::Arc<dyn EntityBase>>,
     },
     TwoBirdsOneArrow,
     Arbalistic,
@@ -174,6 +175,470 @@ pub enum AdvancementTrigger {
 }
 
 impl Player {
+    pub(crate) fn trigger_breeding(
+        &self,
+        parent: &dyn EntityBase,
+        partner: &dyn EntityBase,
+        child: Option<&dyn EntityBase>,
+    ) {
+        self.trigger_criterion_event("minecraft:bred_animals", |condition| match condition {
+            CriterionConditions::BreedEntities {
+                parent: parent_condition,
+                partner: partner_condition,
+                child: child_condition,
+            } => {
+                let matches = |condition: &Option<_>, entity| {
+                    condition.as_ref().is_none_or(|condition| {
+                        predicate::matches_event_entity(condition, self, entity)
+                    })
+                };
+                child_condition.as_ref().is_none_or(|condition| {
+                    child.is_some_and(|child| {
+                        predicate::matches_event_entity(condition, self, child)
+                    })
+                }) && (matches(parent_condition, parent) && matches(partner_condition, partner)
+                    || matches(parent_condition, partner) && matches(partner_condition, parent))
+            }
+            CriterionConditions::BredAnimals(predicate) => {
+                predicate.matches(parent.get_entity().entity_type.resource_name)
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_taming(&self, entity: &dyn EntityBase) {
+        self.trigger_criterion_event("minecraft:tame_animal", |condition| match condition {
+            CriterionConditions::TameEntity(condition) => {
+                predicate::matches_event_entity(condition, self, entity)
+            }
+            CriterionConditions::TameAnimal(predicate) => {
+                predicate.matches(entity.get_entity().entity_type.resource_name, None, None)
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_block_location(
+        &self,
+        trigger: &str,
+        position: BlockPos,
+        tool: &pumpkin_data::item_stack::ItemStack,
+    ) {
+        let world = self.world();
+        let state = world.get_block_state(&position).id;
+        self.trigger_criterion_event(trigger, |condition| match condition {
+            CriterionConditions::BlockLocation(predicate) => {
+                predicate::matches_block_location(predicate, self, position, state, tool)
+            }
+            CriterionConditions::PlacedBlock(predicate) => {
+                predicate.matches(state.to_block().name, Some(tool.item.registry_key))
+            }
+            CriterionConditions::AllayDropItemOnBlock(predicate) => predicate.matches(
+                state.to_block().name,
+                tool.item.registry_key,
+                None,
+                None,
+                None,
+            ),
+            CriterionConditions::ItemUsedOnBlock(predicate) => {
+                let smokey =
+                    crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(&world, &position);
+                let biome = world.get_biome(&position);
+                let lit = state
+                    .to_block()
+                    .property_values(state)
+                    .find(|property| property.key().to_str() == "lit")
+                    .map(|property| ("lit", property.value_str()));
+                predicate.matches(
+                    state.to_block().name,
+                    tool.item.registry_key,
+                    lit,
+                    Some(smokey),
+                    Some(biome.registry_id),
+                )
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_fishing_catch(
+        &self,
+        rod: &pumpkin_data::item_stack::ItemStack,
+        hooked: &dyn EntityBase,
+        caught: &[pumpkin_data::item_stack::ItemStack],
+    ) {
+        let hooked_item = hooked
+            .cast_any()
+            .downcast_ref::<crate::entity::item::ItemEntity>()
+            .map(|item| {
+                item.get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            });
+        let items = || hooked_item.iter().chain(caught);
+        self.trigger_criterion_event(
+            "minecraft:fishing_rod_hooked",
+            |condition| match condition {
+                CriterionConditions::FishingCatch {
+                    rod: rod_condition,
+                    entity,
+                    item,
+                } => {
+                    rod_condition
+                        .as_ref()
+                        .is_none_or(|predicate| predicate.matches(rod))
+                        && entity.as_ref().is_none_or(|predicate| {
+                            predicate::matches_event_entity(predicate, self, hooked)
+                        })
+                        && item
+                            .as_ref()
+                            .is_none_or(|predicate| items().any(|item| predicate.matches(item)))
+                }
+                CriterionConditions::FishingRodHooked(predicate) => items().any(|item| {
+                    predicate.matches(item.item.registry_key, u32::from(item.item_count), &[])
+                }),
+                _ => false,
+            },
+        );
+    }
+
+    pub(crate) fn trigger_target_hit(&self, projectile: &dyn EntityBase, signal: u8) {
+        self.trigger_criterion_event("minecraft:target_hit", |condition| match condition {
+            CriterionConditions::TargetImpact {
+                signal: expected,
+                projectile: predicate,
+            } => {
+                expected
+                    .as_ref()
+                    .is_none_or(|bounds| bounds.matches(i64::from(signal)))
+                    && predicate.as_ref().is_none_or(|condition| {
+                        predicate::matches_event_entity(condition, self, projectile)
+                    })
+            }
+            CriterionConditions::TargetHit(predicate) => {
+                let delta = projectile.get_entity().pos.load() - self.position();
+                predicate.matches(i32::from(signal), Some(delta.x.hypot(delta.z)))
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_durability_change(
+        &self,
+        stack: &pumpkin_data::item_stack::ItemStack,
+        new_damage: i32,
+    ) {
+        self.trigger_criterion_event("minecraft:item_durability_changed", |condition| {
+            match condition {
+                CriterionConditions::DurabilityChange {
+                    item,
+                    durability,
+                    delta,
+                } => {
+                    item.as_ref()
+                        .is_none_or(|predicate| predicate.matches(stack))
+                        && durability.as_ref().is_none_or(|bounds| {
+                            bounds.matches(i64::from(
+                                stack.get_max_damage().unwrap_or(0).wrapping_sub(new_damage),
+                            ))
+                        })
+                        && delta.as_ref().is_none_or(|bounds| {
+                            bounds.matches(i64::from(stack.get_damage().wrapping_sub(new_damage)))
+                        })
+                }
+                CriterionConditions::ItemDurabilityChanged { item, vehicle_type } => {
+                    item.matches(stack.item.registry_key, u32::from(stack.item_count), &[])
+                        && vehicle_type.as_ref().is_none_or(|expected| {
+                            self.get_entity().get_vehicle().is_some_and(|vehicle| {
+                                expected.matches(
+                                    pumpkin_data::tag::RegistryKey::EntityType,
+                                    vehicle.get_entity().entity_type.resource_name,
+                                )
+                            })
+                        })
+                }
+                _ => false,
+            }
+        });
+    }
+
+    pub(crate) fn trigger_destroyed_bee_nest(
+        &self,
+        block: &pumpkin_data::Block,
+        tool: &pumpkin_data::item_stack::ItemStack,
+        occupants: usize,
+    ) {
+        let occupants = i64::try_from(occupants).unwrap_or(i64::MAX);
+        self.trigger_criterion_event(
+            "minecraft:bee_nest_destroyed",
+            |condition| match condition {
+                CriterionConditions::DestroyedBeeNest {
+                    blocks,
+                    item,
+                    occupants: expected,
+                } => {
+                    blocks.as_ref().is_none_or(|blocks| {
+                        blocks.matches(pumpkin_data::tag::RegistryKey::Block, block.name)
+                    }) && item
+                        .as_ref()
+                        .is_none_or(|predicate| predicate.matches(tool))
+                        && expected
+                            .as_ref()
+                            .is_none_or(|bounds| bounds.matches(occupants))
+                }
+                CriterionConditions::BeeNestDestroyed {
+                    block: expected,
+                    num_bees_inside,
+                } => {
+                    expected
+                        .as_ref()
+                        .is_none_or(|expected| predicate::matches_id(expected, block.name))
+                        && num_bees_inside.is_none_or(|required| occupants >= i64::from(required))
+                }
+                _ => false,
+            },
+        );
+    }
+
+    pub(crate) fn trigger_entity_item_event(
+        &self,
+        trigger: &str,
+        subject: &dyn EntityBase,
+        stack: &pumpkin_data::item_stack::ItemStack,
+    ) {
+        self.trigger_criterion_event(trigger, |condition| match condition {
+            CriterionConditions::EntityItemEvent { entity, item } => {
+                item.as_ref()
+                    .is_none_or(|predicate| predicate.matches(stack))
+                    && entity.as_ref().is_none_or(|predicate| {
+                        predicate::matches_event_entity(predicate, self, subject)
+                    })
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_summoned_entity(&self, entity: &dyn EntityBase) {
+        self.trigger_criterion_event("minecraft:summoned_entity", |condition| match condition {
+            CriterionConditions::EntitySummon(predicate) => {
+                predicate::matches_event_entity(predicate, self, entity)
+            }
+            CriterionConditions::SummonedEntity(predicate) => {
+                predicate.matches(entity.get_entity().entity_type.resource_name, None, None)
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_recipe_craft(
+        &self,
+        trigger: &str,
+        recipe_id: &str,
+        inputs: &[pumpkin_data::item_stack::ItemStack],
+    ) {
+        self.trigger_criterion_event(trigger, |condition| match condition {
+            CriterionConditions::RecipeCraft {
+                recipes,
+                ingredients,
+            } => {
+                if !recipes.matches_identifier(recipe_id) {
+                    return false;
+                }
+                let mut remaining: Vec<_> = inputs.iter().collect();
+                ingredients.iter().all(|predicate| {
+                    let Some(index) = remaining.iter().position(|stack| predicate.matches(stack))
+                    else {
+                        return false;
+                    };
+                    remaining.remove(index);
+                    true
+                })
+            }
+            CriterionConditions::RecipeCrafted(predicate) => predicate.matches(recipe_id),
+            CriterionConditions::CrafterRecipeCrafted(expected) => {
+                predicate::matches_id(expected, recipe_id)
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_travel(
+        &self,
+        trigger: &str,
+        start: pumpkin_util::math::vector3::Vector3<f64>,
+        elapsed: Option<i32>,
+    ) {
+        self.trigger_travel_with_cause(trigger, start, elapsed, None);
+    }
+
+    pub(crate) fn trigger_travel_with_cause(
+        &self,
+        trigger: &str,
+        start: pumpkin_util::math::vector3::Vector3<f64>,
+        elapsed: Option<i32>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        let delta = self.position() - start;
+        self.trigger_criterion_event(trigger, |condition| match condition {
+            CriterionConditions::TravelDistance {
+                start_position,
+                distance,
+                duration,
+                cause: expected_cause,
+            } => {
+                start_position.as_ref().is_none_or(|predicate| {
+                    predicate::matches_location(
+                        predicate,
+                        &self.world(),
+                        [start.x, start.y, start.z],
+                    )
+                }) && distance.as_ref().is_none_or(|bounds| {
+                    predicate::matches_distance(bounds, [delta.x, delta.y, delta.z])
+                }) && duration.as_ref().is_none_or(|bounds| {
+                    elapsed.is_some_and(|elapsed| bounds.matches(i64::from(elapsed)))
+                }) && expected_cause.as_ref().is_none_or(|predicate| {
+                    cause.is_some_and(|cause| {
+                        predicate::matches_event_entity(predicate, self, cause)
+                    })
+                })
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_using_stack(&self, stack: &pumpkin_data::item_stack::ItemStack) {
+        self.trigger_criterion_event("minecraft:using_item", |condition| match condition {
+            CriterionConditions::UsingStack(item) => item
+                .as_ref()
+                .is_none_or(|predicate| predicate.matches(stack)),
+            CriterionConditions::UsingItem {
+                item,
+                looking_at: None,
+            } => item.matches(stack.item.registry_key, u32::from(stack.item_count), &[]),
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_damage_event(
+        &self,
+        trigger: &str,
+        victim: &dyn EntityBase,
+        event: &predicate::DamageEventContext<'_>,
+    ) {
+        self.trigger_criterion_event(trigger, |condition| match condition {
+            CriterionConditions::DamageEvent { damage, entity } => {
+                damage
+                    .as_ref()
+                    .is_none_or(|predicate| event.matches(predicate, self))
+                    && entity.as_ref().is_none_or(|predicate| {
+                        predicate::matches_event_entity(predicate, self, victim)
+                    })
+            }
+            CriterionConditions::PlayerHurtEntity(predicate)
+            | CriterionConditions::EntityHurtPlayer(predicate) => predicate.matches_with_context(
+                event.blocked,
+                event
+                    .kind
+                    .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_IS_PROJECTILE),
+                event
+                    .kind
+                    .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_MACE_SMASH),
+                Some(f64::from(event.dealt)),
+                event
+                    .direct
+                    .map(|direct| direct.get_entity().entity_type.resource_name),
+            ),
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_channeled_lightning(&self, victims: &[std::sync::Arc<dyn EntityBase>]) {
+        self.trigger_criterion_event(
+            "minecraft:channeled_lightning",
+            |condition| match condition {
+                CriterionConditions::ChanneledLightningVictims(expected) => {
+                    expected.iter().all(|predicate| {
+                        victims.iter().any(|victim| {
+                            predicate::matches_event_entity(predicate, self, victim.as_ref())
+                        })
+                    })
+                }
+                _ => false,
+            },
+        );
+    }
+
+    pub(crate) fn trigger_lightning_strike(
+        &self,
+        bolt: &crate::entity::lightning::LightningBoltEntity,
+        bystanders: &[std::sync::Arc<dyn EntityBase>],
+    ) {
+        self.trigger_criterion_event("minecraft:lightning_strike", |condition| match condition {
+            CriterionConditions::LightningStrikeContext {
+                lightning,
+                bystander,
+            } => {
+                lightning
+                    .as_ref()
+                    .is_none_or(|predicate| predicate::matches_event_entity(predicate, self, bolt))
+                    && bystander.as_ref().is_none_or(|predicate| {
+                        bystanders.iter().any(|bystander| {
+                            predicate::matches_event_entity(predicate, self, bystander.as_ref())
+                        })
+                    })
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_arrow_kills(
+        &self,
+        victims: &[std::sync::Arc<dyn EntityBase>],
+        weapon: Option<&pumpkin_data::item_stack::ItemStack>,
+    ) {
+        self.trigger_criterion_event("minecraft:killed_by_arrow", |condition| match condition {
+            CriterionConditions::ArrowKills {
+                victims: required,
+                unique_types,
+                weapon: expected_weapon,
+            } => {
+                if !expected_weapon
+                    .as_ref()
+                    .is_none_or(|predicate| weapon.is_some_and(|weapon| predicate.matches(weapon)))
+                {
+                    return false;
+                }
+                let mut unmatched: Vec<_> = victims.iter().collect();
+                for predicate in required {
+                    let Some(index) = unmatched.iter().position(|victim| {
+                        predicate::matches_event_entity(predicate, self, victim.as_ref())
+                    }) else {
+                        return false;
+                    };
+                    unmatched.remove(index);
+                }
+                unique_types.as_ref().is_none_or(|bounds| {
+                    let count = victims
+                        .iter()
+                        .map(|victim| victim.get_entity().entity_type.id)
+                        .collect::<rustc_hash::FxHashSet<_>>()
+                        .len();
+                    i64::try_from(count).is_ok_and(|count| bounds.matches(count))
+                })
+            }
+            CriterionConditions::KilledByArrow => true,
+            _ => false,
+        });
+    }
+
+    pub(crate) fn trigger_changed_dimension(&self, from: Option<&str>, to: &str) {
+        self.trigger_criterion_event("minecraft:changed_dimension", |condition| {
+            matches!(condition, CriterionConditions::ChangedDimension(predicate)
+                if predicate.matches(from, to))
+        });
+    }
+
     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
     pub fn trigger_criterion_event(
         &self,
@@ -199,9 +664,15 @@ impl Player {
                 return;
             }
 
+            let Some(player) = adv.player.upgrade() else {
+                return;
+            };
             let mut matched = Vec::new();
             for listener in listeners {
-                if listener.conditions.is_supported() && predicate_matcher(&listener.conditions) {
+                if listener.conditions.is_supported()
+                    && predicate_matcher(listener.conditions.trigger_conditions())
+                    && listener.conditions.matches_player(&player)
+                {
                     matched.push((listener.advancement.clone(), listener.criterion.clone()));
                 }
             }
@@ -209,10 +680,6 @@ impl Player {
             if matched.is_empty() {
                 return;
             }
-
-            let Some(player) = adv.player.upgrade() else {
-                return;
-            };
 
             let mut awards = Vec::with_capacity(matched.len());
             for (advancement, criterion) in matched {
@@ -231,11 +698,22 @@ impl Player {
     }
 
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
-    pub fn trigger_effects_changed(&self, source: Option<&dyn crate::entity::EntityBase>) {
+    pub fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
         let effects = self.get_active_effects();
         let origin = self.position();
 
         self.trigger_criterion_event("minecraft:effects_changed", |cond| match cond {
+            CriterionConditions::EffectsChangeContext {
+                effects: expected,
+                source: expected_source,
+            } => {
+                expected.matches(&effects)
+                    && expected_source.as_ref().is_none_or(|expected| {
+                        source.is_some_and(|source| {
+                            predicate::matches_event_entity(expected, self, source)
+                        })
+                    })
+            }
             CriterionConditions::EffectsChanged {
                 effects: expected,
                 source: expected_source,
@@ -297,7 +775,9 @@ impl Player {
     ) {
         match trigger {
             AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
-                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |_cond| true);
+                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |cond| {
+                    matches!(cond, CriterionConditions::KilledByArrow)
+                });
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
@@ -324,15 +804,32 @@ impl Player {
                 absolute_distance,
                 damage_type,
                 direct_entity_type,
+                victim,
             } => {
                 Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
-                        &entity_type_resource,
-                        horizontal_distance,
-                        absolute_distance,
-                        damage_type,
-                        direct_entity_type,
-                    ),
+                    CriterionConditions::PlayerKilledEntity(pred) => {
+                        let entity_matches = pred.entity().is_none_or(|entity| {
+                            victim.as_ref().map_or_else(
+                                || {
+                                    pred.matches(
+                                        &entity_type_resource,
+                                        horizontal_distance,
+                                        absolute_distance,
+                                        damage_type,
+                                        direct_entity_type,
+                                    )
+                                },
+                                |victim| {
+                                    predicate::matches_entity_predicate(
+                                        entity,
+                                        self,
+                                        victim.as_ref(),
+                                    )
+                                },
+                            )
+                        });
+                        entity_matches && pred.matches_damage(damage_type, direct_entity_type)
+                    }
                     _ => false,
                 });
             }
@@ -449,10 +946,7 @@ impl Player {
             }
 
             AdvancementTrigger::EnterDimension { dimension } => {
-                self.trigger_criterion_event("minecraft:changed_dimension", |cond| match cond {
-                    CriterionConditions::ChangedDimension(pred) => pred.matches(None, &dimension),
-                    _ => false,
-                });
+                self.trigger_changed_dimension(None, &dimension);
             }
 
             AdvancementTrigger::SleptInBed => {
@@ -503,6 +997,11 @@ impl Player {
             AdvancementTrigger::BredAnimal { parent_type } => {
                 self.trigger_criterion_event("minecraft:bred_animals", |cond| match cond {
                     CriterionConditions::BredAnimals(pred) => pred.matches(&parent_type),
+                    CriterionConditions::BreedEntities {
+                        parent: None,
+                        partner: None,
+                        child: None,
+                    } => true,
                     _ => false,
                 });
             }
@@ -664,6 +1163,10 @@ impl Player {
             AdvancementTrigger::RecipeCrafted { recipe_id } => {
                 self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
                     CriterionConditions::RecipeCrafted(pred) => pred.matches(&recipe_id),
+                    CriterionConditions::RecipeCraft {
+                        recipes,
+                        ingredients,
+                    } => ingredients.is_empty() && recipes.matches_identifier(&recipe_id),
                     _ => false,
                 });
             }
@@ -679,15 +1182,23 @@ impl Player {
                 self.trigger_criterion_event("minecraft:player_generates_container_loot", |cond| {
                     match cond {
                         CriterionConditions::PlayerGeneratesContainerLoot(lt) => {
-                            predicate::matches_id(lt, &loot_table_id)
+                            lt.matches_identifier(&loot_table_id)
                         }
                         _ => false,
                     }
                 });
             }
 
-            AdvancementTrigger::EnchantedItem { .. } => {
-                self.trigger_criterion_event("minecraft:enchanted_item", |_cond| true);
+            AdvancementTrigger::EnchantedItem { levels } => {
+                self.trigger_criterion_event(
+                    "minecraft:enchanted_item",
+                    |condition| match condition {
+                        CriterionConditions::EnchantedItem { levels: bounds } => bounds
+                            .as_ref()
+                            .is_none_or(|bounds| bounds.matches(i64::from(levels))),
+                        _ => false,
+                    },
+                );
             }
 
             AdvancementTrigger::BrewedPotion => {
@@ -1068,6 +1579,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
                 absolute_distance: 3.0,
                 damage_type: DamageType::WIND_CHARGE,
                 direct_entity_type: Some("breeze_wind_charge"),
+                victim: None,
             });
             player.retry_pending_kills();
             player.pending_kills.try_read()?.len()
@@ -1120,7 +1632,7 @@ async fn tick_does_not_ignore_player_conditions_across_rebinds()
     let context = DefinitionCodecContext::new()?;
     let id = pumpkin_util::identifier::Identifier::vanilla_static("test");
     let definition = Arc::new(context.decode_advancement(id.clone(),
-        r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick","conditions":{"player":{"type":"random_chance","chance":0}}}}}"#)?);
+        r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick","conditions":{"player":{"type":"random_chance","chance":0}}},"c":{"trigger":"tick","conditions":{"player":{"type":"random_chance","chance":1}}}}}"#)?);
     let shares_conditions = {
         let mut state = player
             .advancements
@@ -1146,9 +1658,10 @@ async fn tick_does_not_ignore_player_conditions_across_rebinds()
         let progress = &state.progress.map[&id];
         assert!(progress.is_criterion_done("a"));
         assert!(!progress.is_criterion_done("b"));
+        assert!(progress.is_criterion_done("c"));
         let replacement = Arc::new(context.decode_advancement(
             id.clone(),
-            r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick"}}}"#,
+            r#"{"criteria":{"a":{"trigger":"tick"},"b":{"trigger":"tick"},"c":{"trigger":"tick"}}}"#,
         )?);
         state.rebind(Arc::new(ResourceSnapshot::from(
             AdvancementDefinitions::new([(id.clone(), replacement)].into()),
@@ -1166,6 +1679,453 @@ async fn tick_does_not_ignore_player_conditions_across_rebinds()
             .map[&id]
             .is_done()
     );
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn enchanted_levels_use_the_event_value_and_both_bounds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::player::advancement::AdvancementProgress;
+    use crate::{
+        data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
+    };
+    use pumpkin_data::{advancement_definition::AdvancementDefinitions, dimension::Dimension};
+    use pumpkin_util::identifier::Identifier;
+    use std::sync::Arc;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Enchant")?;
+    let context = DefinitionCodecContext::new()?;
+    let id = Identifier::vanilla_static("test");
+    let definition = Arc::new(context.decode_advancement(id.clone(),
+        r#"{"criteria":{"a":{"trigger":"enchanted_item","conditions":{"levels":{"min":2,"max":10}}}}}"#)?);
+    for level in [1, 11, 2] {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(id.clone(), definition.clone())].into()).into(),
+        ));
+        drop(state);
+        player.trigger_advancement(AdvancementTrigger::EnchantedItem { levels: level });
+        assert_eq!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map
+                .get(&id)
+                .is_some_and(AdvancementProgress::is_done),
+            level == 2
+        );
+    }
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn enchanting_screen_reports_spent_levels_to_advancements()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
+    };
+    use pumpkin_data::{
+        advancement_definition::AdvancementDefinitions, dimension::Dimension, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::{
+        enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
+        inventory::{Inventory, SimpleInventory},
+        screen_handler::ScreenHandler,
+    };
+    use pumpkin_util::identifier::Identifier;
+    use std::sync::Arc;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Table")?;
+    let context = DefinitionCodecContext::new()?;
+    let id = Identifier::vanilla_static("table_test");
+    let definition = Arc::new(context.decode_advancement(
+        id.clone(),
+        r#"{"criteria":{"a":{"trigger":"enchanted_item","conditions":{"levels":3}}}}"#,
+    )?);
+    let id = {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
+        ));
+        id
+    };
+    player.set_experience_level(30, false);
+    let inventory: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND_SWORD));
+    inventory.set_stack(1, ItemStack::new(3, &Item::LAPIS_LAZULI));
+    let mut handler = EnchantingTableScreenHandler::new(1, &player.inventory, &inventory, 19, 15);
+    handler.update_enchantments(player.as_ref());
+    assert!(handler.level_requirements[2] > 3);
+    assert!(handler.on_button_click(player.as_ref(), 2));
+    assert!(inventory.get_stack(0).has_enchantments());
+    assert_eq!(inventory.get_stack(1).item_count, 0);
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map[&id]
+            .is_done()
+    );
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn animal_criteria_use_child_parents_and_live_variant_components()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity,
+        ai::test_support,
+        passive::{cat::CatEntity, wolf::WolfEntity},
+    };
+    use pumpkin_data::{
+        cat_variant::CatVariant, dimension::Dimension, entity::EntityType,
+        wolf_variant::WolfVariant,
+    };
+    use pumpkin_util::{identifier::Identifier, math::vector3::Vector3};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Animals")?;
+    let snapshot = server.advancement_manager.definitions.load_full();
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(snapshot);
+    }
+    let got = |advancement, criterion| {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&Identifier::vanilla_static(advancement))
+            .is_some_and(|progress| progress.is_criterion_done(criterion))
+    };
+
+    let make = |kind| Entity::new(world.clone(), Vector3::default(), kind);
+    let cow = make(&EntityType::COW);
+    let frog = make(&EntityType::FROG);
+    let horse = make(&EntityType::HORSE);
+    let donkey = make(&EntityType::DONKEY);
+    let mule = make(&EntityType::MULE);
+    let bred = "husbandry/bred_all_animals";
+    player.trigger_breeding(&cow, &cow, None);
+    assert!(!got(bred, "minecraft:cow"));
+    player.trigger_breeding(&frog, &cow, None);
+    assert!(!got(bred, "minecraft:frog"));
+    player.trigger_breeding(&cow, &cow, Some(&cow));
+    assert!(got(bred, "minecraft:cow"));
+    player.trigger_breeding(&frog, &frog, None);
+    assert!(got(bred, "minecraft:frog"));
+    player.trigger_breeding(&horse, &donkey, Some(&mule));
+    assert!(got(bred, "minecraft:mule"));
+    assert!(!got(bred, "minecraft:horse"));
+    assert!(!got(bred, "minecraft:donkey"));
+
+    let cat = CatEntity::new(make(&EntityType::CAT));
+    let wolf = WolfEntity::new(make(&EntityType::WOLF));
+    cat.set_variant(CatVariant::Tabby.id());
+    wolf.set_variant(WolfVariant::Rusty);
+    player.trigger_taming(cat.as_ref());
+    player.trigger_taming(wolf.as_ref());
+    assert!(got("husbandry/complete_catalogue", "minecraft:tabby"));
+    assert!(!got("husbandry/complete_catalogue", "minecraft:calico"));
+    assert!(got("husbandry/whole_pack", "minecraft:rusty"));
+    assert!(!got("husbandry/whole_pack", "minecraft:pale"));
+
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn effects_changed_checks_the_active_effect_and_its_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
+    };
+    use pumpkin_data::{
+        advancement_definition::AdvancementDefinitions, dimension::Dimension, effect::StatusEffect,
+        entity::EntityType, potion::Effect,
+    };
+    use pumpkin_util::{identifier::Identifier, math::vector3::Vector3};
+    use std::sync::Arc;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Effects")?;
+    let context = DefinitionCodecContext::new()?;
+    let id = Identifier::vanilla_static("test");
+    let definition = context.decode_advancement(id.clone(), r#"{
+        "criteria":{"a":{"trigger":"effects_changed","conditions":{
+            "effects":{"minecraft:regeneration":{"amplifier":1,"duration":{"min":30},"ambient":false,"visible":true}},
+            "source":{"type":"entity_properties","entity":"this","predicate":{"entity_type":"minecraft:axolotl"}}
+        }}}
+    }"#)?;
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(id.clone(), Arc::new(definition))].into()).into(),
+        ));
+    }
+    let got = || {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&id)
+            .is_some_and(|progress| progress.is_criterion_done("a"))
+    };
+    let axolotl = crate::entity::Entity::new(world, Vector3::default(), &EntityType::AXOLOTL);
+    assert!(
+        player
+            .living_entity
+            .add_effect(Effect::new(&StatusEffect::REGENERATION, 30, 1))
+    );
+    assert!(!got());
+    player
+        .living_entity
+        .remove_effect(&StatusEffect::REGENERATION);
+    assert!(player.living_entity.add_effect_with_source(
+        Effect::new(&StatusEffect::REGENERATION, 29, 1),
+        Some(&axolotl),
+    ));
+    assert!(!got());
+    assert!(player.living_entity.add_effect_with_source(
+        Effect::new(&StatusEffect::REGENERATION, 30, 1),
+        Some(&axolotl),
+    ));
+    assert!(got());
+
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fishing_and_target_criteria_use_event_context() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, ai::test_support, item::ItemEntity};
+    use pumpkin_data::{
+        dimension::Dimension, entity::EntityType, item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_util::{identifier::Identifier, math::vector3::Vector3};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Events")?;
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(server.advancement_manager.definitions.load_full());
+    }
+    let got = |advancement, criterion| {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&Identifier::vanilla_static(advancement))
+            .is_some_and(|progress| progress.is_criterion_done(criterion))
+    };
+
+    let rod = ItemStack::new(1, &Item::FISHING_ROD);
+    let bobber = Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::FISHING_BOBBER,
+    );
+    player.trigger_fishing_catch(&rod, &bobber, &[]);
+    assert!(!got("husbandry/fishy_business", "cod"));
+    player.trigger_fishing_catch(&rod, &bobber, &[ItemStack::new(1, &Item::COD)]);
+    assert!(got("husbandry/fishy_business", "cod"));
+    let fishy_business = server.advancement_manager.definitions.load_full();
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .revoke_definition(
+                &fishy_business.definitions
+                    [&Identifier::vanilla_static("husbandry/fishy_business")],
+                "cod",
+            )
+    );
+    let item = ItemEntity::new(
+        Entity::new(world.clone(), Vector3::default(), &EntityType::ITEM),
+        ItemStack::new(1, &Item::SALMON),
+    );
+    player.trigger_fishing_catch(&rod, &item, &[]);
+    assert!(got("husbandry/fishy_business", "salmon"));
+
+    let origin = player.position();
+    let arrow = Entity::new(
+        world,
+        origin + Vector3::new(29.0, 0.0, 0.0),
+        &EntityType::ARROW,
+    );
+    player.trigger_target_hit(&arrow, 15);
+    assert!(!got("adventure/bullseye", "bullseye"));
+    arrow.set_pos(origin + Vector3::new(30.0, 0.0, 0.0));
+    player.trigger_target_hit(&arrow, 14);
+    assert!(!got("adventure/bullseye", "bullseye"));
+    player.trigger_target_hit(&arrow, 15);
+    assert!(got("adventure/bullseye", "bullseye"));
+
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bee_nest_matches_exact_occupant_count_and_enchanted_tool()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{
+        Block, data_component_impl::EnchantmentsImpl, dimension::Dimension,
+        enchantment::Enchantment, item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_util::identifier::Identifier;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Bees")?;
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(server.advancement_manager.definitions.load_full());
+    }
+    let id = Identifier::vanilla_static("husbandry/silk_touch_nest");
+    let done = || {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&id)
+            .is_some_and(|progress| progress.is_done())
+    };
+
+    let mut tool = ItemStack::new(1, &Item::DIAMOND_AXE);
+    player.trigger_destroyed_bee_nest(&Block::BEE_NEST, &tool, 3);
+    assert!(!done());
+    tool.set_data_component(EnchantmentsImpl {
+        enchantment: vec![(&Enchantment::SILK_TOUCH, 1)].into(),
+    });
+    player.trigger_destroyed_bee_nest(&Block::BEEHIVE, &tool, 3);
+    player.trigger_destroyed_bee_nest(&Block::BEE_NEST, &tool, 2);
+    player.trigger_destroyed_bee_nest(&Block::BEE_NEST, &tool, 4);
+    assert!(!done());
+    player.trigger_destroyed_bee_nest(&Block::BEE_NEST, &tool, 3);
+    assert!(done());
+
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn recipe_criteria_require_the_selected_recipe_and_distinct_input_slots()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_util::identifier::Identifier;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Crafter")?;
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(server.advancement_manager.definitions.load_full());
+    }
+    let id = Identifier::vanilla_static("adventure/craft_decorated_pot_using_only_sherds");
+    let done = || {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&id)
+            .is_some_and(|progress| progress.is_done())
+    };
+
+    let sherd = ItemStack::new(4, &Item::ANGLER_POTTERY_SHERD);
+    let ingredients = [sherd.clone(), sherd.clone(), sherd.clone(), sherd];
+    player.trigger_recipe_craft(
+        "minecraft:recipe_crafted",
+        "minecraft:decorated_pot",
+        &ingredients[..3],
+    );
+    player.trigger_recipe_craft(
+        "minecraft:recipe_crafted",
+        "minecraft:crafter",
+        &ingredients,
+    );
+    assert!(!done());
+    player.trigger_recipe_craft(
+        "minecraft:recipe_crafted",
+        "minecraft:decorated_pot",
+        &ingredients,
+    );
+    assert!(done());
+
     server.stop();
     server.shutdown().await;
     Ok(())

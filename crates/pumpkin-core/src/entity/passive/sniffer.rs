@@ -491,7 +491,16 @@ impl Mob for SnifferEntity {
     }
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
-        self.animal_interact(player, item_stack)
+        let food = item_stack.clone();
+        let fed = self.animal_feed(player, item_stack);
+        if fed == Some(true) {
+            player.trigger_entity_item_event(
+                "minecraft:player_interacted_with_entity",
+                self,
+                &food,
+            );
+        }
+        fed.is_some()
     }
 }
 

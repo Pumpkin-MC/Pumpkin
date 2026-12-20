@@ -51,6 +51,7 @@ impl ItemBehaviour for AxeItem {
         let current_state_id = world.get_block_state_id(&location);
 
         if let Some(result) = transformer.transform(block, current_state_id, face, &get_block) {
+            player.trigger_block_location("minecraft:item_used_on_block", location, item);
             if let Some(sound) = result.entry.sound {
                 world.play_block_sound_expect(player, sound, SoundCategory::Blocks, location);
             }

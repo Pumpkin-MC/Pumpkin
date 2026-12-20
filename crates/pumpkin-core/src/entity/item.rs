@@ -1,4 +1,3 @@
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
 use crate::server::Server;
 use crate::world::World;
@@ -836,7 +835,7 @@ impl EntityBase for ItemEntity {
         }
 
         // Inserted in place under the lock; an empty stack was already destroyed or merged away.
-        let (item_id, count_before, inserted, count_after, is_empty) = {
+        let (mut original, inserted, count_after, is_empty) = {
             let mut stack = self
                 .item_stack
                 .lock()
@@ -845,20 +844,14 @@ impl EntityBase for ItemEntity {
             if stack.is_empty() || self.entity.removed.load(Ordering::SeqCst) {
                 return;
             }
-            let (item_id, count_before) = (stack.item.id, stack.item_count);
+            let original = stack.clone();
             let inserted = player.inventory.insert_stack_anywhere(&mut stack);
             // Vanilla `Inventory.add`: the loop ends on a pass that inserts nothing, so creative
             // voids whatever is left of a stack that did not fully fit, even after a partial insert.
             if !stack.is_empty() && player.is_creative() {
                 stack.set_count(0);
             }
-            (
-                item_id,
-                count_before,
-                inserted,
-                stack.item_count,
-                stack.is_empty(),
-            )
+            (original, inserted, stack.item_count, stack.is_empty())
         };
 
         if inserted || player.is_creative() {
@@ -867,27 +860,24 @@ impl EntityBase for ItemEntity {
             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when
             // only part fit, so the rest is counted again on the next touch. Here only the removed part counts.
             // A creative stack that fit nowhere is voided, so `count_after` is already 0.
-            let amount_picked_up = count_before - count_after;
+            let amount_picked_up = original.item_count - count_after;
 
             if amount_picked_up > 0 {
-                if inserted
-                    && let Some(thrower) = self
-                        .thrower
-                        .load()
-                        .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
-                {
-                    player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
-                        thrower_type: format!(
-                            "minecraft:{}",
-                            thrower.get_entity().entity_type.resource_name
-                        ),
-                    });
-                }
                 player.increment_stat(
                     StatisticCategory::PickedUp,
-                    item_id as i32,
-                    amount_picked_up as i32,
+                    i32::from(original.item.id),
+                    i32::from(amount_picked_up),
                 );
+                if inserted && let Some(thrower) = self.get_owner_entity() {
+                    if !is_empty {
+                        original.set_count(count_after);
+                    }
+                    player.trigger_entity_item_event(
+                        "minecraft:thrown_item_picked_up_by_player",
+                        thrower.as_ref(),
+                        &original,
+                    );
+                }
             }
 
             player

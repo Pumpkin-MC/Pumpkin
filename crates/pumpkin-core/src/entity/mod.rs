@@ -3523,6 +3523,9 @@ impl Entity {
         let in_water = in_fluid[0];
 
         if in_water {
+            if let Some(player) = caller.get_player() {
+                player.finish_advancement_fall();
+            }
             self.fall_distance.store(0.0);
 
             if !self.touching_water.load(Ordering::SeqCst)

@@ -397,7 +397,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             1,
         );
 
-        player.on_enchanted_item(level_req);
+        player.on_enchanted_item(i32::from(lapis_cost));
 
         true
     }

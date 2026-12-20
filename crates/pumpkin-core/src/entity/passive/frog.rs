@@ -281,7 +281,13 @@ impl Mob for FrogEntity {
         use pumpkin_data::{data_component::DataComponent, data_component_impl::FrogVariantImpl};
         match component {
             DataComponent::FrogVariant => Some(Box::new(FrogVariantImpl {
-                value: format!("minecraft:{}", self.get_variant().to_name()).into(),
+                value: self
+                    .resolve_dynamic_entry_id(
+                        "minecraft:frog_variant",
+                        self.variant.load(Ordering::Relaxed) as u32,
+                        |_| self.get_variant().asset_id().to_string(),
+                    )
+                    .into(),
             })),
             _ => None,
         }

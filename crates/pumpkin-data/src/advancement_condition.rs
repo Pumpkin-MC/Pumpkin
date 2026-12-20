@@ -1,4 +1,11 @@
 mod compile;
+mod context;
+mod damage_context;
+pub use context::{
+    ContextBlock, ContextEntity, ContextLocation, ContextPredicate, EntityFlag, EntityPart,
+    EquipmentRequirement,
+};
+pub use damage_context::{DamageContextPredicate, DamageSourceContextPredicate};
 
 use crate::{
     damage::DamageType,
@@ -109,7 +116,7 @@ pub struct FloatBounds {
 impl FloatBounds {
     #[must_use]
     pub fn matches(&self, val: f64) -> bool {
-        self.min.is_none_or(|min| val >= min) && self.max.is_none_or(|max| val <= max)
+        !self.min.is_some_and(|min| min > val) && !self.max.is_some_and(|max| max < val)
     }
 
     #[must_use]
@@ -137,6 +144,16 @@ pub struct TagOrIdMatcher {
 }
 
 impl TagOrIdMatcher {
+    #[must_use]
+    pub fn matches_identifier(&self, actual: &str) -> bool {
+        if self.patterns.is_empty() {
+            return !self.match_none;
+        }
+        self.patterns
+            .iter()
+            .any(|expected| matches_id(expected, actual))
+    }
+
     #[must_use]
     pub fn matches(&self, registry_key: RegistryKey, actual: &str) -> bool {
         if self.patterns.is_empty() {
@@ -883,7 +900,7 @@ impl EntityPredicate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KilledEntityPredicate {
-    entity: EntityPredicate,
+    entity: Option<ContextEntity>,
     direct_entity: Option<TagOrIdMatcher>,
     damage_tags: Vec<(TagOrIdMatcher, bool)>,
 }
@@ -898,12 +915,31 @@ impl KilledEntityPredicate {
         damage_type: DamageType,
         direct_entity_type: Option<&str>,
     ) -> bool {
-        self.entity.matches_with_distances(
-            entity_type,
-            Some(horizontal_distance),
-            Some(absolute_distance),
-            None,
-        ) && self.direct_entity.as_ref().is_none_or(|expected| {
+        self.entity.as_ref().is_none_or(|entity| {
+            entity.0.iter().all(|part| match part {
+                EntityPart::Types(types) => types.matches(RegistryKey::EntityType, entity_type),
+                EntityPart::Distance(bounds) => {
+                    let horizontal = Some(horizontal_distance);
+                    let absolute = Some(absolute_distance);
+                    bounds[3]
+                        .as_ref()
+                        .is_none_or(|bounds| horizontal.is_some_and(|value| bounds.matches(value)))
+                        && bounds[4].as_ref().is_none_or(|bounds| {
+                            absolute.is_some_and(|value| bounds.matches(value))
+                        })
+                }
+                _ => false,
+            })
+        }) && self.matches_damage(damage_type, direct_entity_type)
+    }
+
+    #[must_use]
+    pub fn matches_damage(
+        &self,
+        damage_type: DamageType,
+        direct_entity_type: Option<&str>,
+    ) -> bool {
+        self.direct_entity.as_ref().is_none_or(|expected| {
             direct_entity_type
                 .is_some_and(|actual| expected.matches(RegistryKey::EntityType, actual))
         }) && self.damage_tags.iter().all(|(types, expected)| {
@@ -917,6 +953,11 @@ impl KilledEntityPredicate {
                 )
             }) == *expected
         })
+    }
+
+    #[must_use]
+    pub fn entity(&self) -> Option<&ContextEntity> {
+        self.entity.as_ref()
     }
 
     fn from_value(val: &Value) -> Self {
@@ -942,7 +983,7 @@ impl KilledEntityPredicate {
             })
             .collect();
         Self {
-            entity: parse_entity_pred(val),
+            entity: val.get("entity").and_then(compile::entity_predicate),
             direct_entity,
             damage_tags,
         }
@@ -1404,40 +1445,94 @@ impl RecipePredicate {
 /// Strongly-typed criterion conditions for all advancement trigger types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CriterionConditions {
+    WithPlayer {
+        predicate: ContextPredicate,
+        conditions: Box<Self>,
+    },
     InventoryChanged(InventoryChangedPredicate),
     Location(LocationPredicate),
     PlayerKilledEntity(KilledEntityPredicate),
     KilledByArrow,
+    ArrowKills {
+        victims: Vec<ContextPredicate>,
+        unique_types: Option<IntBounds>,
+        weapon: Option<Box<context::StackPredicate>>,
+    },
     ChangedDimension(DimensionPredicate),
     SleptInBed,
     ConsumeItem(ItemPredicate),
     PlacedBlock(PlacedBlockPredicate),
+    BlockLocation(ContextPredicate),
     EnterBlock(TagOrIdMatcher),
     SlideDownBlock(TagOrIdMatcher),
     FishingRodHooked(ItemPredicate),
+    FishingCatch {
+        rod: Option<context::StackPredicate>,
+        entity: Option<ContextPredicate>,
+        item: Option<context::StackPredicate>,
+    },
     FilledBucket(ItemPredicate),
     UsingItem {
         item: ItemPredicate,
         looking_at: Option<TagOrIdMatcher>,
     },
     UsedTotem(ItemPredicate),
+    UsingStack(Option<context::StackPredicate>),
     EntityHurtPlayer(DamagePredicate),
     EntityKilledPlayer,
     PlayerHurtEntity(DamagePredicate),
+    DamageEvent {
+        damage: Option<Box<DamageContextPredicate>>,
+        entity: Option<ContextPredicate>,
+    },
     BredAnimals(BredAnimalsPredicate),
+    BreedEntities {
+        parent: Option<ContextPredicate>,
+        partner: Option<ContextPredicate>,
+        child: Option<ContextPredicate>,
+    },
     UsedEnderEye,
     ItemUsedOnBlock(ItemUsedOnBlockPredicate),
     TargetHit(TargetHitPredicate),
+    TargetImpact {
+        signal: Option<IntBounds>,
+        projectile: Option<ContextPredicate>,
+    },
     CuredZombieVillager,
     VillagerTrade,
     AllayDropItemOnBlock(ItemUsedOnBlockPredicate),
     ThrownItemPickedUpByPlayer(EntityPredicate),
     TameAnimal(EntityPredicate),
+    TameEntity(ContextPredicate),
+    EntityItemEvent {
+        entity: Option<ContextPredicate>,
+        item: Option<context::StackPredicate>,
+    },
+    DurabilityChange {
+        item: Option<context::StackPredicate>,
+        durability: Option<IntBounds>,
+        delta: Option<IntBounds>,
+    },
+    DestroyedBeeNest {
+        blocks: Option<TagOrIdMatcher>,
+        item: Option<context::StackPredicate>,
+        occupants: Option<IntBounds>,
+    },
+    EffectsChangeContext {
+        effects: MobEffectsPredicate,
+        source: Option<ContextPredicate>,
+    },
     ConstructBeacon(BeaconPredicate),
     RecipeCrafted(RecipePredicate),
+    RecipeCraft {
+        recipes: TagOrIdMatcher,
+        ingredients: Vec<context::StackPredicate>,
+    },
     RecipeUnlocked(RecipePredicate),
-    PlayerGeneratesContainerLoot(String),
-    EnchantedItem,
+    PlayerGeneratesContainerLoot(TagOrIdMatcher),
+    EnchantedItem {
+        levels: Option<IntBounds>,
+    },
     BrewedPotion,
     ItemDurabilityChanged {
         item: ItemPredicate,
@@ -1493,6 +1588,18 @@ pub enum CriterionConditions {
     },
     StartedRiding(Option<EntityPredicate>),
     SummonedEntity(EntityPredicate),
+    EntitySummon(ContextPredicate),
+    LightningStrikeContext {
+        lightning: Option<Box<ContextPredicate>>,
+        bystander: Option<Box<ContextPredicate>>,
+    },
+    ChanneledLightningVictims(Vec<ContextPredicate>),
+    TravelDistance {
+        start_position: Option<ContextLocation>,
+        distance: Option<Box<[Option<FloatBounds>; 5]>>,
+        duration: Option<IntBounds>,
+        cause: Option<Box<ContextPredicate>>,
+    },
     CrafterRecipeCrafted(String),
     EffectsChanged {
         effects: MobEffectsPredicate,
@@ -1579,7 +1686,10 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                 recipes: vec![r.to_string()],
             }),
             AC::PlayerGeneratesContainerLoot(lt) => {
-                Self::PlayerGeneratesContainerLoot(lt.to_string())
+                Self::PlayerGeneratesContainerLoot(TagOrIdMatcher {
+                    patterns: vec![lt.to_string()],
+                    match_none: false,
+                })
             }
             AC::ChangedDimension { from, to } => Self::ChangedDimension(DimensionPredicate {
                 from: from.map(ToString::to_string),
@@ -1618,7 +1728,7 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                 patterns: vec![b.to_string()],
             }),
             AC::PlayerKilledEntity(e) => Self::PlayerKilledEntity(KilledEntityPredicate {
-                entity: from_entity_condition(&e),
+                entity: Some(context_entity_from_condition(&e)),
                 direct_entity: None,
                 damage_tags: Vec::new(),
             }),
@@ -1626,7 +1736,7 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                 entity,
                 killing_blow,
             } => Self::PlayerKilledEntity(KilledEntityPredicate {
-                entity: from_entity_condition(&entity),
+                entity: Some(context_entity_from_condition(&entity)),
                 direct_entity: killing_blow.direct_entity.map(|pattern| TagOrIdMatcher {
                     match_none: false,
                     patterns: vec![pattern.to_owned()],
@@ -1788,7 +1898,7 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
             AC::UsedEnderEye => Self::UsedEnderEye,
             AC::CuredZombieVillager => Self::CuredZombieVillager,
             AC::VillagerTrade => Self::VillagerTrade,
-            AC::EnchantedItem => Self::EnchantedItem,
+            AC::EnchantedItem => Self::EnchantedItem { levels: None },
             AC::BrewedPotion => Self::BrewedPotion,
             AC::ItemDurabilityChanged { item, vehicle_type } => Self::ItemDurabilityChanged {
                 item: ItemPredicate {
@@ -2009,6 +2119,96 @@ fn from_entity_condition(e: &crate::advancement_data::EntityCondition) -> Entity
     }
 }
 
+fn context_entity_from_condition(e: &crate::advancement_data::EntityCondition) -> ContextEntity {
+    let mut parts = Vec::new();
+    let mut types = Vec::new();
+    if let Some(entity_type) = e.entity_type {
+        types.push(entity_type.to_string());
+    }
+    if let Some(tag) = e.tag {
+        types.push(if tag.starts_with('#') {
+            tag.to_string()
+        } else {
+            format!("#{tag}")
+        });
+    }
+    if !types.is_empty() {
+        parts.push(EntityPart::Types(TagOrIdMatcher {
+            match_none: false,
+            patterns: types,
+        }));
+    }
+    let horizontal = float_bounds(e.distance_horizontal_min, e.distance_horizontal_max);
+    let absolute = float_bounds(e.distance_absolute_min, e.distance_absolute_max);
+    if horizontal.is_some() || absolute.is_some() {
+        parts.push(EntityPart::Distance([
+            None, None, None, horizontal, absolute,
+        ]));
+    }
+    if let Some(is_baby) = e.is_baby {
+        parts.push(EntityPart::Flags(vec![(EntityFlag::Baby, is_baby)]));
+    }
+    if let Some(vehicle_type) = e.vehicle_type.map(str::to_string).or_else(|| {
+        e.vehicle_tag.map(|tag| {
+            if tag.starts_with('#') {
+                tag.to_string()
+            } else {
+                format!("#{tag}")
+            }
+        })
+    }) {
+        parts.push(EntityPart::Vehicle(Box::new(ContextEntity(vec![
+            EntityPart::Types(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![vehicle_type],
+            }),
+        ]))));
+    }
+    if let Some(passenger_type) = e.passenger_type {
+        parts.push(EntityPart::Passenger(Box::new(ContextEntity(vec![
+            EntityPart::Types(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![passenger_type.to_string()],
+            }),
+        ]))));
+    }
+    let location = |block: &str| ContextLocation {
+        position: [None, None, None],
+        dimension: None,
+        biomes: None,
+        structures: None,
+        smokey: None,
+        block: Some(ContextBlock {
+            blocks: Some(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![block.to_string()],
+            }),
+            properties: Vec::new(),
+        }),
+    };
+    if let Some(stepping_on) = e.stepping_on {
+        parts.push(EntityPart::SteppingOn(location(stepping_on)));
+    }
+    if let Some(looking_at) = e.looking_at {
+        parts.push(EntityPart::PlayerLookingAt(Some(Box::new(ContextEntity(
+            vec![EntityPart::Types(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![looking_at.to_string()],
+            })],
+        )))));
+    }
+    if let Some(feet_item) = e.feet_item {
+        parts.push(EntityPart::Equipment(vec![EquipmentRequirement {
+            slot: crate::data_component_impl::EquipmentSlot::FEET,
+            predicate: context::StackPredicate::from_items(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![feet_item.to_string()],
+            }),
+        }]));
+    }
+    ContextEntity(parts)
+}
+
 fn float_bounds(min: Option<f64>, max: Option<f64>) -> Option<FloatBounds> {
     (min.is_some() || max.is_some()).then_some(FloatBounds { min, max })
 }
@@ -2222,13 +2422,18 @@ impl CriterionConditions {
             "minecraft:construct_beacon" => Self::ConstructBeacon(BeaconPredicate::from_value(val)),
             "minecraft:recipe_crafted" => Self::RecipeCrafted(RecipePredicate::from_value(val)),
             "minecraft:recipe_unlocked" => Self::RecipeUnlocked(RecipePredicate::from_value(val)),
-            "minecraft:player_generates_container_loot" => Self::PlayerGeneratesContainerLoot(
-                val.get("loot_tables")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            ),
-            "minecraft:enchanted_item" => Self::EnchantedItem,
+            "minecraft:player_generates_container_loot" => {
+                let mut tables = val
+                    .get("loot_tables")
+                    .and_then(TagOrIdMatcher::from_value)
+                    .unwrap_or_default();
+                // Inline holders have no resource key, including a nonempty list of only inline tables.
+                tables.match_none = true;
+                Self::PlayerGeneratesContainerLoot(tables)
+            }
+            "minecraft:enchanted_item" => Self::EnchantedItem {
+                levels: val.get("levels").and_then(IntBounds::from_value),
+            },
             "minecraft:brewed_potion" => Self::BrewedPotion,
             "minecraft:item_durability_changed" => {
                 let vehicle_type = val
