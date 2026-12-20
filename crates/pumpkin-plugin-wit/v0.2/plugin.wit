@@ -23,8 +23,6 @@ world plugin {
     import %world;
     /// Provides entity types and manipulation.
     import entity;
-    /// Provides Bedrock custom forms.
-    import forms;
     /// Provides Java Edition dialogs.
     import java-dialogs;
     /// Provides block entity types and instances.
@@ -39,6 +37,7 @@ world plugin {
     import context;
     import datapack;
     import display;
+    import forms;
     import gui;
     import i18n;
     import inventory;

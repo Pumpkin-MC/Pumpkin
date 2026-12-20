@@ -12,6 +12,7 @@ pub mod datapack;
 pub mod display;
 pub mod enchantments;
 pub mod event_types;
+pub mod forms;
 pub mod gui;
 pub mod i18n;
 pub mod inventory;

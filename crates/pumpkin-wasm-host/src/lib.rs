@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::significant_drop_in_scrutinee)]
-// Not warn event sending macros
-#![allow(unused_labels, deprecated)]
+// Generated api_host.rs discard_value arms and event macros
+#![allow(unused_labels, deprecated, clippy::match_same_arms)]
 
 use std::{any::Any, path::Path, sync::Arc};
 
