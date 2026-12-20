@@ -1,8 +1,8 @@
 macro_rules! sdk_exports {
     (types common) => {
-        pub use $crate::host::common:: { InexpressibleHostType, RawTextComponent,
-        NbtEntry, NbtTag, NbtTree, BlockPos, Position, Hand, GameMode, NamedColor,
-        RgbColor, ArgbColor, ClickType, EntityPose, Locale };
+        pub use $crate::host::common:: { RawTextComponent, Position,
+        InexpressibleHostType, NbtEntry, NbtTag, NbtTree, BlockPos, Hand, GameMode,
+        NamedColor, RgbColor, ArgbColor, ClickType, EntityPose, Locale };
     };
     (common) => {
         sdk_exports!(types common);

@@ -19,9 +19,9 @@ pub type TeleportCause = pumpkin_core::plugin::api::events::player::player_telep
 pub type JavaConnectionState = pumpkin_protocol::ConnectionState;
 #[api(import = "common", name = "click-type")]
 pub type ClickType = pumpkin_inventory::screen_handler::ClickType;
-#[api(import = "common", name = "game-mode", structural)]
+#[api(import = "common", name = "game-mode")]
 pub type GameMode = pumpkin_util::GameMode;
-#[api(import = "common", name = "hand", structural)]
+#[api(import = "common", name = "hand")]
 pub type Hand = pumpkin_util::Hand;
 #[api(import = "damage-types", name = "damage-type")]
 pub type DamageType = pumpkin_data::damage::DamageType;

@@ -35,6 +35,7 @@ world plugin {
     import player;
     import advancement;
     import boss-bar;
+    import common;
     import context;
     import datapack;
     import display;

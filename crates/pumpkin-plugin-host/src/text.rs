@@ -12,19 +12,11 @@ pub const API_SINCE: &str = "0.1.0";
 
 #[api(resource = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(import = "common", name = "named-color", structural)]
+#[api(import = "common", name = "named-color")]
 pub type NamedColor = color::NamedColor;
-#[api(
-    import = "common",
-    name = "rgb-color",
-    structural(red = "r", green = "g", blue = "b")
-)]
+#[api(import = "common", name = "rgb-color")]
 pub type RgbColor = color::RGBColor;
-#[api(
-    import = "common",
-    name = "argb-color",
-    structural(alpha = "a", red = "r", green = "g", blue = "b")
-)]
+#[api(import = "common", name = "argb-color")]
 pub type ArgbColor = color::ARGBColor;
 
 /// A borrowed view of the same component used by chat, items and boss bars.
