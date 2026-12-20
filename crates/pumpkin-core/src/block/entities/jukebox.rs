@@ -282,6 +282,77 @@ impl JukeboxBlockEntity {
         song_from_stack(&self.get_the_item()).map_or(0, |song| song.comparator_output())
     }
 
+    /// Keep the exact block entity registered until the slot change commits.
+    /// Release both guards before notifying observers or offering the disc.
+    fn with_live_item<T>(
+        &self,
+        world: &World,
+        edit: impl FnOnce(&mut ItemStack) -> Option<T>,
+    ) -> Option<T> {
+        let entities = world.block_entities.get(&self.position.chunk_position())?;
+        let current = entities
+            .get(&self.position)?
+            .as_any()
+            .downcast_ref::<Self>()?;
+        if !std::ptr::eq(current, self) {
+            return None;
+        }
+        let mut item = self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.retiring.load(Ordering::Relaxed) {
+            return None;
+        }
+        edit(&mut item)
+    }
+
+    /// The block change can move a hopper cart away or retire this jukebox.
+    /// Delay stopping playback until the transfer is final so rollback keeps
+    /// the song at its original position without sending a stop/start pair.
+    pub(crate) fn transfer_record(
+        &self,
+        approved: &ItemStack,
+        offer: impl FnOnce(&ItemStack) -> bool,
+    ) -> Result<bool, ItemStack> {
+        let Some(world) = self.world() else {
+            return Ok(false);
+        };
+        let Some(disc) = self.with_live_item(&world, |item| {
+            (item.item_count == 1 && item.uid == approved.uid && item.are_equal(approved))
+                .then(|| std::mem::replace(item, ItemStack::EMPTY.clone()))
+        }) else {
+            return Ok(false);
+        };
+        self.mark_dirty();
+        self.notify_item_changed_in_jukebox(&world, false);
+        if offer(&disc) {
+            if self
+                .with_live_item(&world, |item| item.is_empty().then_some(()))
+                .is_some()
+            {
+                self.stop(&world);
+            }
+            return Ok(true);
+        }
+
+        let mut leftover = Some(disc);
+        if self
+            .with_live_item(&world, |item| {
+                if !item.is_empty() {
+                    return None;
+                }
+                *item = leftover.take()?;
+                Some(())
+            })
+            .is_some()
+        {
+            self.mark_dirty();
+            self.notify_item_changed_in_jukebox(&world, true);
+        }
+        leftover.map_or(Ok(false), Err)
+    }
+
     pub(crate) fn try_insert_from_slot(
         &self,
         world: &Arc<World>,
@@ -289,29 +360,14 @@ impl JukeboxBlockEntity {
         commit_source: impl FnOnce() -> bool,
     ) -> bool {
         let song = song_from_stack(&stack);
-        let uid = {
-            let Some(entities) = world.block_entities.get(&self.position.chunk_position()) else {
-                return false;
-            };
-            let current = entities
-                .get(&self.position)
-                .and_then(|entity| entity.as_any().downcast_ref::<Self>());
-            if !current.is_some_and(|entity| std::ptr::eq(entity, self)) {
-                return false;
-            }
-            let mut item = self
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.retiring.load(Ordering::Relaxed)
-                || stack.is_empty()
-                || !item.is_empty()
-                || !commit_source()
-            {
-                return false;
+        let Some(uid) = self.with_live_item(world, |item| {
+            if stack.is_empty() || !item.is_empty() || !commit_source() {
+                return None;
             }
             *item = stack;
-            item.uid
+            Some(item.uid)
+        }) else {
+            return false;
         };
         self.notify_item_changed_in_jukebox(world, true);
         // Block-change observers may already have removed this jukebox or its disc.
@@ -731,6 +787,53 @@ mod tests {
         assert!(allay.is_dancing());
         jukebox.remove_stack(0);
         assert!(!allay.is_dancing());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hopper_cart_disc_rollback_preserves_playback_and_rejects_a_replaced_jukebox()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::hopper::HopperBlockEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = BlockPos::new(8, 65, 8);
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 65, 8, Block::JUKEBOX.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let source = Arc::new(JukeboxBlockEntity::new(pos));
+        source.set_world(Arc::downgrade(&world));
+        world.add_block_entity(source.clone());
+        source.set_the_item(&world, ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+        source.tick_song_player(&world);
+        let destination = pumpkin_inventory::SimpleInventory::new(5);
+        let transfer = |replace: bool| {
+            HopperBlockEntity::try_take_from_source_if(&destination, source.as_ref(), || {
+                if !source.is_empty() {
+                    return true;
+                }
+                if replace {
+                    world.remove_block_entity(&pos);
+                    world.add_block_entity(Arc::new(JukeboxBlockEntity::new(pos)));
+                }
+                false
+            })
+        };
+        assert!(matches!(transfer(false), Ok(false)));
+        assert_eq!(source.playback_position(), Some(1));
+        assert_eq!(source.get_the_item().item, &Item::MUSIC_DISC_CAT);
+        let leftover = transfer(true).expect_err("detached jukebox cannot accept the disc");
+        assert_eq!(leftover.item, &Item::MUSIC_DISC_CAT);
+        assert_eq!(leftover.item_count, 1);
+        assert!(source.is_empty());
+        assert!(destination.is_empty());
+        assert!(
+            world
+                .get_block_entity(&pos)
+                .and_then(BlockEntity::get_inventory)
+                .is_some_and(|inventory| inventory.is_empty())
+        );
         world.level.shutdown().await;
         Ok(())
     }

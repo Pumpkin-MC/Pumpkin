@@ -77,8 +77,10 @@ impl PacketWrite for ItemStackResponseInfo {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.result.write(writer)?;
         self.client_request_id.write(writer)?;
-        (!self.containers.is_empty()).write(writer)?;
-        if !self.containers.is_empty() {
+        // The optional is determined by the result, even for a status-only success.
+        let success = self.result == 0;
+        success.write(writer)?;
+        if success {
             VarUInt(self.containers.len() as u32).write(writer)?;
             for info in &self.containers {
                 info.write(writer)?;
@@ -210,6 +212,33 @@ impl PacketWrite for CItemStackResponse {
 mod tests {
     use super::*;
     use crate::bedrock::network_item::ContainerName;
+
+    #[test]
+    fn response_writer_preserves_empty_success_before_failure() -> Result<(), Error> {
+        let response = CItemStackResponse {
+            responses: vec![
+                ItemStackResponseInfo {
+                    result: 0,
+                    client_request_id: VarInt(-1),
+                    containers: Vec::new(),
+                },
+                ItemStackResponseInfo {
+                    result: 1,
+                    client_request_id: VarInt(-2),
+                    containers: Vec::new(),
+                },
+            ],
+        };
+        let mut payload = Vec::new();
+        response.write(&mut payload)?;
+        assert_eq!(payload, [2, 0, 1, 1, 0, 1, 3, 0]);
+        let projected =
+            CItemStackResponse::retain_responses(&payload, 2259, |id, status, has_containers| {
+                id.0 == -1 && status == 0 && !has_containers
+            })?;
+        assert_eq!(projected.as_deref(), Some([1, 0, 1, 1, 0].as_slice()));
+        Ok(())
+    }
 
     #[test]
     fn response_writer_encodes_absent_and_populated_filtered_names() -> Result<(), Error> {

@@ -418,7 +418,7 @@ impl EntityBase for ItemFrameEntity {
         world: Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let position = self.entity.fire_teleport_event(position)?;
+        let position = self.entity.teleport_event_destination(position, cause)?;
         let position =
             super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
         self.entity

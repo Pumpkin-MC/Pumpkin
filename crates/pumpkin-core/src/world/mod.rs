@@ -74,7 +74,7 @@ use crate::{
     entity::{
         Entity, EntityBase, PassengerTree, RemovalReason,
         player::Player,
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{load_saved_entities, load_static_entity_from_nbt},
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -1493,6 +1493,23 @@ impl World {
         };
         for (pos, root) in roots {
             let record = root.serialize();
+            // The vehicle can move between reading its chunk and writing Pos.
+            // Never replace either chunk with half of a crossing.
+            if root.entity.get_entity().is_boat_or_minecart()
+                && let Some([x, _, z]) = record.get_list("Pos")
+                && let (Some(x), Some(z)) = (x.extract_double(), z.extract_double())
+            {
+                let recorded = Vector2::new(
+                    pumpkin_util::math::get_section_cord(x.floor() as i32),
+                    pumpkin_util::math::get_section_cord(z.floor() as i32),
+                );
+                if recorded != pos {
+                    groups.entry(pos).or_default();
+                    incomplete.insert(pos);
+                    incomplete.insert(recorded);
+                    continue;
+                }
+            }
             if root.matches(&record) {
                 groups.entry(pos).or_default().push((root, record));
             } else {
@@ -6607,10 +6624,7 @@ impl World {
         let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
-            let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
-                continue;
-            };
-            for entity in self_and_passengers(&root) {
+            for entity in load_saved_entities(entity_nbt, self) {
                 match entity.get_mob() {
                     Some(mob) => mob.mob_init_data_tracker(),
                     None => entity.init_data_tracker(),
@@ -7690,8 +7704,16 @@ impl World {
         entity: &dyn EntityBase,
         reason: RemovalReason,
     ) -> bool {
-        let _claim = (reason.should_destroy() && entity.has_container_inventory())
-            .then(|| self.claim_vehicle_drop(entity.get_entity().chunk_pos.load()));
+        // Vehicle damage can pass the bare Entity, which has no inventory hooks.
+        // Reserve the registered carrier's drops before publishing removal.
+        let base = entity.get_entity();
+        let _claim = (reason.should_destroy()
+            && base.is_boat_or_minecart()
+            && (entity.has_container_inventory()
+                || self
+                    .get_entity_by_id(base.entity_id)
+                    .is_some_and(|carrier| carrier.has_container_inventory())))
+        .then(|| self.claim_vehicle_drop(base.chunk_pos.load()));
         if !self.claim_removal(entity, reason) {
             return false;
         }
@@ -11071,11 +11093,11 @@ impl World {
                 };
                 (fight.arena_revision, fight.save(), arena)
             };
-            // Busy cargo defers its entity chunk, not the independent arena and fight data.
+            // The arena checkpoint must include its crystal and passenger records.
             let busy = self
                 .snapshot_entities(save_all_entities, retry_busy, &arena)
                 .await?;
-            if retry_busy && !busy.is_empty() {
+            if (retry_busy && !busy.is_empty()) || arena.iter().any(|pos| busy.contains(pos)) {
                 return Ok((None, busy));
             }
             if !arena.is_empty() {
@@ -11086,13 +11108,9 @@ impl World {
             }
             let mut fight = lock();
             if fight.arena_revision == revision && fight.arena_updates == 0 {
-                // Keep the periodic save pending while any arena entity chunk
-                // still has its previous crystal and passenger records.
-                if !arena.iter().any(|pos| busy.contains(pos)) {
-                    fight.arena_revision = 0;
-                    if !fight.is_respawning() {
-                        fight.respawn_crystals.clear();
-                    }
+                fight.arena_revision = 0;
+                if !fight.is_respawning() {
+                    fight.respawn_crystals.clear();
                 }
                 return Ok((Some(data), busy));
             }

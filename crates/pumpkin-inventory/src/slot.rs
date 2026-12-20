@@ -375,14 +375,21 @@ impl Slot for ArmorSlot {
     }
 
     fn set_stack_prev(&self, stack: ItemStack, previous: ItemStack) {
-        // A take has already removed the item. Never clear a replacement
-        // inserted between the take and this empty-slot notification.
+        // A take can already have removed the item. Only clear the original
+        // equipment, never a replacement installed since the take.
         if matches!(
             self.equipment_slot,
             EquipmentSlot::Saddle(_) | EquipmentSlot::Body(_)
         ) && stack.is_empty()
             && !previous.is_empty()
         {
+            self.inventory.update_stack(self.index, &mut |current| {
+                if !crate::mount_screen_handler::same_stack(current, &previous) {
+                    return false;
+                }
+                *current = ItemStack::EMPTY.clone();
+                true
+            });
             self.mark_dirty();
         } else {
             self.set_stack_no_callbacks(stack);

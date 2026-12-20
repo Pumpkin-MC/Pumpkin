@@ -453,6 +453,7 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
 
     client.handle_player_auth_input(&driver, input(2, Some(InputData::Right)), &server);
     client.handle_player_auth_input(&driver, input(1, Some(InputData::Left)), &server);
+    assert_eq!(client.input_tick.load(Ordering::Acquire), 2);
     boat.tick(boat.as_ref(), &server);
     let yaw_after_turn = hull.yaw.load();
     assert!((yaw_after_turn - 91.7226).abs() < 0.001);
@@ -1237,7 +1238,7 @@ async fn explicit_bedrock_boat_impulse_retries_only_the_current_position() -> Te
                 {
                     return;
                 }
-                if self.attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                if self.attempts.fetch_add(1, Ordering::Relaxed) < 2 {
                     if self.move_hull {
                         entity.set_pos(CENTER.add_raw(1.0, 0.0, 0.0));
                     } else {
@@ -1290,12 +1291,14 @@ async fn explicit_bedrock_boat_impulse_retries_only_the_current_position() -> Te
         assert_eq!(observer.attempts.load(Ordering::Relaxed), 1);
         assert_eq!(count_motion(), 0);
         tracker.send_changes(&world);
+        assert_eq!(count_motion(), 0);
+        tracker.send_changes(&world);
         assert_eq!(count_motion(), usize::from(!move_hull));
         tracker.send_changes(&world);
         assert_eq!(count_motion(), 0);
         assert_eq!(
             observer.attempts.load(Ordering::Relaxed),
-            1 + usize::from(!move_hull)
+            1 + 2 * usize::from(!move_hull)
         );
         let client = watcher.client.bedrock().ok_or("Missing Bedrock watcher")?;
         client.clear_player();
@@ -2956,7 +2959,7 @@ impl EventRwHandler<GenericGameEvent> for ObserveBoatMount {
                 assert_mounted(hull, passenger);
                 assert_eq!(passenger.pos.load(), self.entry_position);
                 assert_eq!(passenger.pose.load(), EntityPose::Standing);
-                assert_eq!(passenger.is_leashed(), self.detaches);
+                assert!(!passenger.is_leashed());
                 assert!(!self.mount_event_seen.swap(true, Ordering::Relaxed));
             }
         })
@@ -5940,7 +5943,7 @@ async fn invalidated_boat_mount_does_not_grant_an_advancement_to_another_rider()
         );
 
     let carrier = boat.get_entity();
-    assert!(carrier.add_passenger_forced(boat.clone(), pig.clone()));
+    assert!(!carrier.add_passenger_forced(boat.clone(), pig.clone()));
     assert!(!carrier.has_passenger(pig_id));
     assert!(!pig.get_entity().has_vehicle());
     assert_mounted(carrier, player.get_entity());
@@ -6420,6 +6423,13 @@ impl EventRwHandler<PacketSentEvent> for ObserveCooldown {
                 };
                 if self.clear {
                     event.player.set_item_cooldown("test_boat", 0);
+                    // Expiry cleanup can run before the queued clear is projected.
+                    event
+                        .player
+                        .item_cooldowns
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
                 } else {
                     event.player.tick_counter.fetch_add(5, Ordering::Relaxed);
                     if self.version != CURRENT_MC_VERSION {
@@ -10362,6 +10372,16 @@ async fn saved_vehicle_busy_chest_and_retired_inventory_handle() -> TestResult {
     let inventory = boat.get_container_inventory().ok_or("missing chest")?;
     inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
     let tree = crate::entity::PassengerTree::capture(boat.clone());
+    disk.extract_data_and_save_player(&owner)?;
+    let online = disk.load_data(&id)?.ok_or("missing online save")?;
+    assert!(
+        online
+            .get_compound("RootVehicle")
+            .is_some_and(|root| root.get_compound("Entity").is_none())
+    );
+    inventory.set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+    assert!(!tree.saved_by_player());
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
     assert!(inventory.update_stack(0, &mut |_| {
         disk.extract_data_and_save_player(&owner).expect("save");
         assert!(!tree.saved_by_player());
@@ -11688,6 +11708,13 @@ async fn busy_arena_boat_keeps_the_periodic_save_pending_until_retry() -> TestRe
     })
     .await;
     assert!(result.is_err());
+    assert!(
+        pumpkin_world::world_info::data_files::read_saved_data(
+            &world.level.level_folder.dim_folder,
+            super::dragon_fight::SAVE_FILE,
+        )?
+        .is_none()
+    );
     assert_eq!(
         fight
             .lock()
@@ -12066,4 +12093,110 @@ impl DeparturePath {
         }
         Ok(())
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_vehicle_arrival_retries_a_cancelled_first_teleport() -> TestResult {
+    use super::vehicle_tests::{bedrock_exit_position, bedrock_input_at};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::{bedrock::client::move_player::CMovePlayer, packet::Packet};
+
+    struct CancelFirst(AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for CancelFirst {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CMovePlayer::PACKET_ID
+                    && bedrock_exit_position(&event.payload, event.player.entity_id())
+                        .is_ok_and(|pos| pos.is_some())
+                    && !self.0.swap(true, Ordering::Relaxed)
+                {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
+    let (player, mut packets) = bedrock_rider(&server, &world, "Rider").await?;
+    let client = player.client.bedrock().ok_or("Missing Bedrock client")?;
+    let listener = Arc::new(CancelFirst(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+    player
+        .transfer_with_vehicle(
+            nether.clone(),
+            CENTER,
+            None,
+            None,
+            TeleportCause::Unknown,
+            Some(123),
+            crate::entity::player::VehicleTransfer::capture(
+                &player,
+                &world,
+                player.get_entity().riding_revision(),
+            ),
+        )
+        .ok_or("Missing source session")?
+        .await;
+    assert!(listener.0.load(Ordering::Relaxed));
+    assert!(player.is_awaiting_teleport());
+    let target = player.bedrock_pos().to_f32_lossy();
+    let input = |tick, position| {
+        let mut packet = bedrock_input_at(position);
+        packet.tick.0 = tick;
+        packet
+            .input_data
+            .set(InputData::HandledTeleport as usize, true);
+        client.handle_player_auth_input(&player, packet, &server);
+    };
+    // Even an acknowledgement at the last transmitted position must not
+    // complete an arrival that has never been sent.
+    for tick in 1..=20 {
+        input(tick, client.teleport_sent_pos.load());
+        assert!(player.is_changing_dimension.load(Ordering::Relaxed));
+    }
+    let mut teleports = Vec::new();
+    while let Ok(packet) = packets.try_recv() {
+        if let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data)
+            && i32::from(id) == CMovePlayer::PACKET_ID
+            && let Some(position) = bedrock_exit_position(&data, player.entity_id())?
+        {
+            teleports.push(position);
+        }
+    }
+    assert_eq!(teleports, [target]);
+    input(21, target);
+    assert!(!player.is_awaiting_teleport());
+    assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
+    assert!(player.has_client_loaded());
+    client.clear_player();
+    client.close().await;
+    nether.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn boat_contact_pass_still_ticks_portal_cooldown() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let entity = boat.get_entity();
+    entity.portal_cooldown.store(2, Ordering::Relaxed);
+    entity.base_tick(boat.as_ref());
+    assert_eq!(entity.portal_cooldown.load(Ordering::Relaxed), 1);
+    world.level.shutdown().await;
+    Ok(())
 }

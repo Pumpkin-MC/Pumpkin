@@ -6,7 +6,7 @@ use pumpkin_util::{
     random::{RandomImpl, xoroshiro128::Xoroshiro},
 };
 
-use super::{BEDROCK_BOAT_ORIGIN_Y, BoatEntity, physics::BoatStatus};
+use super::{AbstractBoat, BEDROCK_BOAT_ORIGIN_Y, physics::BoatStatus};
 use crate::entity::EntityBase;
 
 pub(super) struct BedrockBoatWave {
@@ -43,7 +43,7 @@ pub(super) struct BedrockBoatSurface {
     vertical_speed: f32,
 }
 
-impl BoatEntity {
+impl AbstractBoat {
     pub(super) fn tick_bedrock_surface(&self, status: BoatStatus) {
         let hull = self.get_entity();
         let velocity = hull.velocity.load().to_f32_lossy();

@@ -4,7 +4,7 @@ use crate::{
 };
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
@@ -44,6 +44,17 @@ fn sync_marker_directory(marker: &std::path::Path) -> std::io::Result<()> {
         std::fs::File::open(directory)?.sync_all()?;
     }
     Ok(())
+}
+
+fn has_vehicle_cargo(entity: &NbtCompound) -> bool {
+    entity.get_list("Items").is_some()
+        || entity.get_string("LootTable").is_some()
+        || entity
+            .get_list("Passengers")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .any(has_vehicle_cargo)
 }
 
 impl ServerPlayerData {
@@ -291,25 +302,31 @@ impl ServerPlayerData {
     fn write_snapshot(
         player: &Player,
         save: pumpkin_world::data::player_data::PlayerSave,
-        nbt: NbtCompound,
+        mut nbt: NbtCompound,
         stale: &dashmap::DashMap<uuid::Uuid, PathBuf>,
         leaving: bool,
     ) -> Result<bool, PlayerDataError> {
+        // A live cargo inventory can change after an autosave. Keep the
+        // attachment UUID, but leave the only cargo copy in world storage
+        // until disconnect can validate and retire the complete tree.
+        if !leaving
+            && let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle")
+            && root.get_compound("Entity").is_some_and(has_vehicle_cargo)
+        {
+            root.child_tags.remove("Entity");
+        }
         let tree = nbt
             .get_compound("RootVehicle")
             .and_then(|root| root.get_compound("Entity"))
             .cloned()
             .map(Arc::new);
         let mut committed = false;
+        let mut cleanup = Ok(());
         save.write_and_commit(nbt, || {
-            player.record_saved_tree(tree);
             committed = true;
-        })?;
-        if committed {
-            // A superseded autosave must never validate an earlier session's
-            // attachment. Unlink only after replacing the file, outside the
-            // save callback, before the world may relinquish the live graph.
-            let mut cleanup = Ok(());
+            // Keep cleanup and publication ordered with writes for this UUID.
+            // A failed cleanup leaves ownership with the live world.
+            player.record_saved_tree(None);
             let removed = stale.remove_if(&player.gameprofile.id, |_, marker| {
                 if !leaving && player.is_disconnecting() {
                     return false;
@@ -322,23 +339,22 @@ impl ServerPlayerData {
                 }
                 true
             });
-            // The player file is already committed. A failed cleanup still
-            // prevents the ownership transfer: keep the live vehicle and the
-            // recovery marker together until a later save can retire both.
-            let marker_error = |error: std::io::Error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("player saved but vehicle recovery marker cleanup failed: {error}"),
-                )
-            };
-            cleanup.map_err(marker_error)?;
             #[cfg(unix)]
             if let Some((_, marker)) = removed {
-                sync_marker_directory(&marker).map_err(marker_error)?;
+                cleanup = sync_marker_directory(&marker);
             }
             #[cfg(not(unix))]
             drop(removed);
-        }
+            if cleanup.is_ok() && !stale.contains_key(&player.gameprofile.id) {
+                player.record_saved_tree(tree);
+            }
+        })?;
+        cleanup.map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("player saved but vehicle recovery marker cleanup failed: {error}"),
+            )
+        })?;
         Ok(committed)
     }
 }

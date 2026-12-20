@@ -2541,7 +2541,7 @@ async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction()
             EventPriority::Normal,
             None,
         );
-    removed.damage(removed.as_ref(), 5.0, DamageType::GENERIC);
+    assert!(removed.damage(removed.as_ref(), 5.0, DamageType::GENERIC));
     assert!(removed.get_entity().is_removed());
     assert_eq!(removed.vehicle.get_hurt_time(), 0);
     assert_eq!(drops(), 0);
@@ -2937,6 +2937,31 @@ async fn unloaded_hopper_neighbor_does_not_block_final_save() -> TestResult {
     assert!(world.activate_entity_chunk(&chunk).is_some());
     let _neighbor = world.claim_hopper_transfer([Vector2::new(1, 0)]);
     world.save_for_shutdown().await?;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn vehicle_chunk_capture_defers_a_cart_crossing_during_serialization() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, vehicle::minecart::MinecartType};
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    let old = cart.get_entity().chunk_pos.load();
+    let next = Vector2::new(old.x + 1, old.y);
+    // Model a move after sampling the chunk key, before writing Pos.
+    cart.get_entity()
+        .pos
+        .store(CENTER + Vector3::new(16.0, 0.0, 0.0));
+    let live = [old, next].into_iter().collect();
+    world.begin_cargo_capture();
+    let (groups, busy) = world.capture_entity_chunks(&[cart], &live, None, false);
+    assert!(groups.is_empty());
+    assert_eq!(busy, live);
     world.level.shutdown().await;
     Ok(())
 }

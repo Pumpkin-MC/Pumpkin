@@ -801,3 +801,155 @@ async fn hopper_cart_destruction_releases_source_before_cargo_callbacks() -> Tes
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn java_boat_close_survives_its_own_screen_change() -> TestResult {
+    use crate::plugin::server::packet::PacketSentEvent;
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{
+            client::play::{CCloseContainer, CKeepAlive},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        packet::MultiVersionJavaPacket,
+    };
+    struct Observe;
+    impl EventRwHandler<PacketSentEvent> for Observe {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (viewer, wire) = java_player(&server, &world, "BoatClose")?;
+    let client = viewer.client.java().ok_or("Java viewer")?;
+    client.player.store(Arc::new(Some(viewer.clone())));
+    let _boat = open_boat_cargo(&world, &viewer)?;
+    let owner = viewer.screen_owner();
+    let id = owner
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sync_id();
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(Arc::new(Observe), EventPriority::Normal, None);
+    // The single-threaded writer runs only after the close replaces the menu.
+    viewer.close_handled_screen();
+    assert!(!viewer.is_active_screen(&owner.handler));
+    super::vehicle_tests::java_writer_fence(client).await?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(wire));
+    let mut closes = Vec::new();
+    loop {
+        let packet = decoder.get_raw_packet().await?;
+        if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+            break;
+        }
+        if packet.id == CCloseContainer::to_id(CURRENT_MC_VERSION) {
+            let close = CCloseContainer::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+            closes.push(close.sync_id.0);
+        }
+    }
+    assert_eq!(closes, [i32::from(id)]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_shift_click_stops_at_an_identical_replacement() -> TestResult {
+    use pumpkin_inventory::Inventory;
+    use pumpkin_protocol::java::server::play::SlotActionType;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (viewer, _wire) = java_player(&server, &world, "BoatShift")?;
+    let boat = open_boat_cargo(&world, &viewer)?;
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    let screen = viewer.screen_owner().handler;
+    let replacement = ItemStack::new(1, &Item::DIAMOND);
+    let remaining = {
+        let mut menu = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = menu.get_behaviour().slots.len() - 1;
+        menu.get_behaviour().slots[last].set_stack(ItemStack::new(63, &Item::DIAMOND));
+        let next = menu.get_behaviour().slots[last - 1].clone();
+        let other = cargo.clone();
+        let competing = replacement.clone();
+        menu.get_behaviour_mut().slots[last - 1] = Arc::new(ChangeAfterInsertCheck(
+            next,
+            Box::new(move || other.set_stack(0, competing.clone())),
+        ));
+        menu.on_slot_click(0, 0, SlotActionType::QuickMove, viewer.as_ref());
+        cargo.get_stack(0)
+    };
+    assert_eq!(remaining.uid, replacement.uid);
+    assert_eq!(viewer.inventory().count(&Item::DIAMOND), 64);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_rejected_bundle_deposit_keeps_order_and_selection() -> TestResult {
+    use pumpkin_data::data_component_impl::BundleContentsImpl;
+    use pumpkin_protocol::java::server::play::SlotActionType;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (viewer, _wire) = java_player(&server, &world, "BoatReject")?;
+    let boat = open_boat_cargo(&world, &viewer)?;
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    let screen = viewer.screen_owner().handler;
+    let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+    let mut contents = BundleContentsImpl::EMPTY;
+    assert!(contents.try_insert(&mut ItemStack::new(2, &Item::DIAMOND)));
+    assert!(contents.try_insert(&mut ItemStack::new(1, &Item::EMERALD)));
+    contents.toggle_selected_item(1);
+    bundle.set_data_component(contents);
+    let held = {
+        let mut menu = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = menu.get_behaviour().slots[1].clone();
+        menu.get_behaviour_mut().slots[1] = Arc::new(ReplaceReadCargo {
+            slot,
+            replacement: Mutex::new(Some(ItemStack::new(1, &Item::GOLD_INGOT))),
+        });
+        let cursor = menu.get_behaviour().cursor_stack.clone();
+        *cursor.lock().unwrap_or_else(PoisonError::into_inner) = bundle.clone();
+        menu.on_slot_click(1, 1, SlotActionType::Pickup, viewer.as_ref());
+        cursor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    };
+    assert!(held.are_equal(&bundle));
+    assert_eq!(
+        held.get_data_component::<BundleContentsImpl>()
+            .ok_or("missing bundle")?
+            .selected_item,
+        1
+    );
+    assert_eq!(cargo.get_stack(1).item, &Item::GOLD_INGOT);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn mount_equipment_clear_only_removes_the_expected_stack() {
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+    use pumpkin_inventory::{
+        SimpleInventory,
+        slot::{ArmorSlot, Slot},
+    };
+    let slot = ArmorSlot::new(Arc::new(SimpleInventory::new(1)), 0, EquipmentSlot::SADDLE);
+    let saddle = ItemStack::new(1, &Item::SADDLE);
+    slot.set_stack(saddle.clone());
+    slot.set_stack_prev(ItemStack::EMPTY.clone(), saddle.clone());
+    assert!(slot.get_stack().is_empty());
+
+    let replacement = ItemStack::new(1, &Item::SADDLE);
+    slot.set_stack(replacement.clone());
+    slot.set_stack_prev(ItemStack::EMPTY.clone(), saddle);
+    assert_eq!(slot.get_stack().uid, replacement.uid);
+}

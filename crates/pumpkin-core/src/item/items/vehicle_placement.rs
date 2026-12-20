@@ -39,16 +39,21 @@ pub fn publish_placement_cooldown(player: &Player, group: &str, cooldown: ItemCo
         return;
     };
     let group = ItemCooldown::group_key(group);
-    let remaining = move |player: &Player,
-                          group: &str,
-                          cooldowns: &HashMap<String, ItemCooldown>| {
-        let tick = player.tick_counter.load(Ordering::Relaxed);
-        ItemCooldown::find_group(cooldowns, group, tick)
-            .filter(|current| {
-                current.start_tick == cooldown.start_tick && current.duration == cooldown.duration
-            })
-            .map(|current| current.remaining_at(tick).max(0))
-    };
+    let remaining =
+        move |player: &Player, group: &str, cooldowns: &HashMap<String, ItemCooldown>| {
+            let tick = player.tick_counter.load(Ordering::Relaxed);
+            match ItemCooldown::find_group(cooldowns, group, tick) {
+                Some(current)
+                    if current.start_tick == cooldown.start_tick
+                        && current.duration == cooldown.duration =>
+                {
+                    Some(current.remaining_at(tick).max(0))
+                }
+                // Eligibility checks may prune an explicit clear before the writer runs.
+                None if cooldown.duration == 0 => Some(0),
+                _ => None,
+            }
+        };
     // Keep competing cooldown updates in enqueue order, even without listeners.
     let cooldowns = player
         .item_cooldowns
@@ -107,7 +112,7 @@ pub fn publish_placement_cooldown(player: &Player, group: &str, cooldown: ItemCo
             *data = projected.into();
             true
         };
-        if ticks.is_none() || !frames.packet.as_mut().is_some_and(keep) {
+        if !frames.packet.as_mut().is_some_and(keep) {
             frames.packet = None;
         }
         frames.extras.retain_mut(keep);
@@ -123,21 +128,30 @@ pub(super) fn commit_placement_item(
     duration: Option<i32>,
 ) -> Option<(ItemStack, Option<ItemCooldown>)> {
     commit_item_use(player, group, duration, || {
-        let mut consumed = stack.clone();
-        consumed.decrement_unless_creative(gamemode, 1);
-        player
-            .inventory
-            .update_slot_if_same(slot_index, stack, |current| {
-                // Departure marks the player before reading these same slots.
-                // A later snapshot must see this debit or the placement fails.
-                if !placement_session_active(player) {
-                    return false;
-                }
-                *current = consumed.clone();
-                true
-            })
-            .then_some(consumed)
+        debit_vehicle_item(player, slot_index, stack, gamemode)
     })
+}
+
+pub(super) fn debit_vehicle_item(
+    player: &Player,
+    slot_index: usize,
+    stack: &ItemStack,
+    gamemode: GameMode,
+) -> Option<ItemStack> {
+    let mut consumed = stack.clone();
+    consumed.decrement_unless_creative(gamemode, 1);
+    player
+        .inventory
+        .update_slot_if_same(slot_index, stack, |current| {
+            // Departure marks the player before reading these same slots.
+            // A later snapshot must see this debit or the placement fails.
+            if !placement_session_active(player) {
+                return false;
+            }
+            *current = consumed.clone();
+            true
+        })
+        .then_some(consumed)
 }
 
 /// Runs an item debit while its cooldown group is eligible, before publication.
@@ -224,6 +238,19 @@ pub(super) fn commit_vehicle_placement(
     duration: Option<i32>,
     apply_remainder: bool,
 ) -> Option<(PlacementDebit, Option<ItemCooldown>)> {
+    commit_with_remainder(player, slot, stack, mode, apply_remainder, || {
+        commit_placement_item(player, slot, stack, mode, group, duration)
+    })
+}
+
+pub(super) fn commit_with_remainder(
+    player: &Player,
+    slot: usize,
+    stack: &ItemStack,
+    mode: GameMode,
+    apply_remainder: bool,
+    debit: impl FnOnce() -> Option<(ItemStack, Option<ItemCooldown>)>,
+) -> Option<(PlacementDebit, Option<ItemCooldown>)> {
     // Departure must either reject the debit or see the earned remainder.
     // Ordinary vehicles need no queue entry or additional lock.
     let pending = (apply_remainder
@@ -236,7 +263,7 @@ pub(super) fn commit_vehicle_placement(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     });
-    let (consumed, cooldown) = commit_placement_item(player, slot, stack, mode, group, duration)?;
+    let (consumed, cooldown) = debit()?;
     let Some(mut pending) = pending else {
         return Some((PlacementDebit::Plain(consumed), cooldown));
     };
@@ -268,6 +295,25 @@ impl PlacementDebit {
 }
 
 impl PlacementRemainders {
+    /// Keep the swap and the displaced items on the same side of the logout
+    /// snapshot. Overflow drops must run after releasing the guard.
+    pub(super) fn commit_equipment_swap(
+        &self,
+        player: &Player,
+        swap: impl FnOnce() -> Option<(Vec<ItemStack>, Option<ItemCooldown>)>,
+    ) -> Option<(Vec<ItemStack>, Option<ItemCooldown>)> {
+        let _pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !placement_session_active(player) {
+            return None;
+        }
+        let (mut extras, cooldown) = swap()?;
+        extras.retain_mut(|extra| {
+            player.inventory.insert_stack_anywhere(extra);
+            !extra.is_empty()
+        });
+        Some((extras, cooldown))
+    }
+
     pub(crate) fn settle_on_departure(&self, player: &Player) {
         self.settle(player, None);
     }

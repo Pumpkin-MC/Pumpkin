@@ -3,7 +3,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
 use super::super::DEFAULT_GRAVITY;
-use super::{BedrockBoatInput, BedrockBoatSteering, BoatEntity};
+use super::{AbstractBoat, BedrockBoatInput, BedrockBoatSteering};
 use crate::entity::EntityBase;
 
 const WATER_OFFSET: f64 = 0.001;
@@ -30,7 +30,7 @@ pub(super) struct BoatPhysicsStep {
     pub(super) prediction: Option<BedrockBoatInput>,
 }
 
-impl BoatEntity {
+impl AbstractBoat {
     pub(in crate::entity) fn modify_passenger_fluid_interaction_box(
         &self,
         mut bounds: BoundingBox,

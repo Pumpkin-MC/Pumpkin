@@ -549,3 +549,25 @@ mod scoreboard_tests {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn rejected_login_closes_primary_transport_after_try_kick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = crate::world::vehicle_tests::vehicle_world(&directory).await?;
+    let client = test_client(&server).await?;
+    client
+        .be_clients
+        .lock()
+        .await
+        .insert(client.address, client.clone());
+    client.try_kick(
+        crate::net::DisconnectReason::Kicked,
+        "Failed to load player".into(),
+    );
+    client.close().await;
+    assert!(client.session.is_closed());
+    assert!(!client.be_clients.lock().await.contains_key(&client.address));
+    world.level.shutdown().await;
+    Ok(())
+}

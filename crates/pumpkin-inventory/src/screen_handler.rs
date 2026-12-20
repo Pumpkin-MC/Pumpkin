@@ -1145,12 +1145,14 @@ pub trait ScreenHandler: Send + Sync {
 
                 let mut moved_stack = self.quick_move(player, slot_index);
 
-                while !moved_stack.is_empty()
-                    && ItemStack::are_items_and_components_equal(
-                        &slot.get_cloned_stack(),
-                        &moved_stack,
-                    )
-                {
+                while !moved_stack.is_empty() {
+                    let current = slot.get_cloned_stack();
+                    // A second viewer can replace the source between partial moves.
+                    if (self.get_behaviour().vehicle_slots != 0 && current.uid != moved_stack.uid)
+                        || !current.are_items_and_components_equal(&moved_stack)
+                    {
+                        break;
+                    }
                     moved_stack = self.quick_move(player, slot_index);
                 }
             } else {
@@ -1218,19 +1220,23 @@ pub trait ScreenHandler: Send + Sync {
                         slot.mark_dirty();
                         return;
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
-                        if can_put
-                            && let Some(bundle) =
-                                cursor_stack.get_data_component_mut::<BundleContentsImpl>()
-                            && let Some(extracted) = bundle.try_extract()
-                        {
-                            let mut remainder = if slot.can_insert(&extracted) {
+                        if can_put {
+                            // Stage extraction so a rejected deposit cannot reorder the bundle
+                            // or clear its selected entry.
+                            let mut next = cursor_stack.clone();
+                            if let Some(bundle) =
+                                next.get_data_component_mut::<BundleContentsImpl>()
+                                && let Some(extracted) = bundle.try_extract()
+                                && slot.can_insert(&extracted)
+                            {
                                 let count = extracted.item_count;
-                                insert(extracted, count)
-                            } else {
-                                extracted
-                            };
-                            if !remainder.is_empty() {
-                                bundle.try_insert(&mut remainder);
+                                let mut remainder = insert(extracted, count);
+                                if remainder.item_count < count {
+                                    if !remainder.is_empty() {
+                                        bundle.try_insert(&mut remainder);
+                                    }
+                                    *cursor_stack = next;
+                                }
                             }
                         }
                         slot.mark_dirty();

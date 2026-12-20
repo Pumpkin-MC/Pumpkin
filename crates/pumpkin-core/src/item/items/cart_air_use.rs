@@ -19,8 +19,8 @@ use crate::{
 };
 
 use super::vehicle_placement::{
-    block_use_cooldown, commit_item_use, complete_item_use, finish_consumed_inventory,
-    placement_cooldown, publish_placement_cooldown,
+    PlacementDebit, block_use_cooldown, commit_item_use, commit_with_remainder, complete_item_use,
+    debit_vehicle_item, placement_cooldown, publish_placement_cooldown,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,28 +62,15 @@ pub fn use_cart_in_air(
     }
 
     if let Some(consumable) = stack.get_data_component::<ConsumableImpl>() {
-        if stack
-            .get_data_component::<FoodImpl>()
-            .is_some_and(|food| !player.can_eat(food.can_always_eat))
-        {
-            return Pass;
-        }
-        let ticks = consumable.consume_ticks();
-        if ticks > 0 {
-            return if player
-                .living_entity
-                .start_cart_use(hand, slot, live, ticks, world)
-            {
-                Use
-            } else {
-                Pass
-            };
-        }
-        let Some(committed) = commit_cart_consumption(player, slot, stack, false) else {
-            return Pass;
-        };
-        committed.publish(player, slot, stack, false, world);
-        return Use;
+        return consume_cart(
+            player,
+            hand,
+            slot,
+            stack,
+            live,
+            consumable.consume_ticks(),
+            world,
+        );
     }
     if let Some(equippable) = stack.get_data_component::<EquippableImpl>()
         && equippable.swappable
@@ -97,18 +84,30 @@ pub fn use_cart_in_air(
             return Pass;
         }
         let before = player.screen_equipment();
-        let Some((extras, cooldown)) = commit_item_use(player, group, duration, || {
-            if inventory.equipment_slot_index(&hand_equipment_slot(hand)) != Some(slot) {
-                return None;
-            }
-            inventory.swap_equippable(hand, equippable.slot, stack, gamemode == GameMode::Creative)
-        }) else {
+        let Some((overflow, cooldown)) =
+            player
+                .placement_remainders
+                .commit_equipment_swap(player, || {
+                    commit_item_use(player, group, duration, || {
+                        if inventory.equipment_slot_index(&hand_equipment_slot(hand)) != Some(slot)
+                        {
+                            return None;
+                        }
+                        inventory.swap_equippable(
+                            hand,
+                            equippable.slot,
+                            stack,
+                            gamemode == GameMode::Creative,
+                        )
+                    })
+                })
+        else {
             return Pass;
         };
         let committed = player.screen_equipment();
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
-        for extra in extras {
-            inventory.offer(extra, false, player);
+        for extra in overflow {
+            player.drop_item(extra);
         }
         player.publish_committed_screen_equipment(&before, &committed);
         player.send_player_screen_updates();
@@ -142,6 +141,39 @@ pub fn use_cart_in_air(
             1.0,
         );
     }
+    Use
+}
+
+fn consume_cart(
+    player: &Player,
+    hand: Hand,
+    slot: usize,
+    stack: &ItemStack,
+    live: ItemStack,
+    ticks: i32,
+    world: &Arc<World>,
+) -> CartAirUseResult {
+    use CartAirUseResult::{Pass, Use};
+    if stack
+        .get_data_component::<FoodImpl>()
+        .is_some_and(|food| !player.can_eat(food.can_always_eat))
+    {
+        return Pass;
+    }
+    if ticks > 0 {
+        return if player
+            .living_entity
+            .start_cart_use(hand, slot, live, ticks, world)
+        {
+            Use
+        } else {
+            Pass
+        };
+    }
+    let Some(committed) = commit_cart_consumption(player, slot, stack, false) else {
+        return Pass;
+    };
+    committed.publish(player, slot, stack, false, world);
     Use
 }
 
@@ -187,8 +219,7 @@ impl TimedCartUse {
 }
 
 pub struct CartConsumption {
-    remaining: ItemStack,
-    gamemode: GameMode,
+    debit: PlacementDebit,
     cooldown: Option<ItemCooldown>,
 }
 
@@ -207,7 +238,7 @@ impl CartConsumption {
         player
             .living_entity
             .apply_cart_consumption_effects(player, stack, origin);
-        finish_consumed_inventory(player, slot, stack, &self.remaining, self.gamemode);
+        self.debit.finish(player, slot);
         if let Some(cooldown) = self.cooldown {
             publish_placement_cooldown(player, block_use_cooldown(stack).0, cooldown);
         }
@@ -232,22 +263,13 @@ fn commit_cart_consumption(
         return None;
     }
     let (group, duration) = block_use_cooldown(stack);
-    let debit = || {
-        let mut remaining = stack.clone();
-        remaining.decrement_unless_creative(gamemode, 1);
-        player
-            .inventory
-            .replace_slot_if_same(slot, stack, remaining.clone())
-            .then_some(remaining)
-    };
-    let (remaining, cooldown) = if timed {
-        complete_item_use(player, group, duration, debit)
-    } else {
-        commit_item_use(player, group, duration, debit)
-    }?;
-    Some(CartConsumption {
-        remaining,
-        gamemode,
-        cooldown,
-    })
+    let (debit, cooldown) = commit_with_remainder(player, slot, stack, gamemode, true, || {
+        let spend = || debit_vehicle_item(player, slot, stack, gamemode);
+        if timed {
+            complete_item_use(player, group, duration, spend)
+        } else {
+            commit_item_use(player, group, duration, spend)
+        }
+    })?;
+    Some(CartConsumption { debit, cooldown })
 }

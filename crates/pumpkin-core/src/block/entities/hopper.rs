@@ -2,6 +2,7 @@ use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
+use crate::block::entities::jukebox::JukeboxBlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -392,6 +393,11 @@ impl HopperBlockEntity {
             }
             if !ready() {
                 return Ok(false);
+            }
+            if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
+                return jukebox.transfer_record(&item, |disc| {
+                    ready() && Self::add_one_item(source, into, disc)
+                });
             }
             if Self::transfer_one(source, slot, &item, into, &ready)? {
                 return Ok(true);

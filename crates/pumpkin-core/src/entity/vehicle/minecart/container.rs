@@ -54,7 +54,7 @@ impl PendingVehicleDrops {
         let table = self.table;
         if let Some((key, seed)) = table {
             let generated = self.generated.or_else(|| {
-                Some(get_loot_table(&key)?.generate_loot_with_context(
+                Some(world.get_loot_table(&key)?.generate_loot_with_context(
                     seed,
                     &LootContextParameters {
                         world: Some(&world),
@@ -388,7 +388,10 @@ impl MinecartInventory {
 
     pub fn unpack_loot(self: &Arc<Self>, params: &LootContextParameters<'_>) -> bool {
         self.materialize_loot(|key, seed| {
-            Some(get_loot_table(key)?.generate_loot_with_context(seed, params))
+            let table = params
+                .world
+                .map_or_else(|| get_loot_table(key), |world| world.get_loot_table(key))?;
+            Some(table.generate_loot_with_context(seed, params))
         })
     }
 
@@ -747,20 +750,33 @@ mod tests {
         let (player, _peer) =
             crate::world::vehicle_tests::java_rider(&server, &world, "ChestLoot")?;
         let pos = Vector3::new(8.5, 64.0, 8.5);
-        let cart = AbstractMinecart::new(world.clone(), pos, MinecartType::Chest);
+        player.get_entity().set_pos(pos);
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        let cart = std::sync::Arc::new(AbstractMinecart::new(
+            world.clone(),
+            pos,
+            MinecartType::Chest,
+        ));
+        assert!(world.spawn_entity(cart.clone()));
         let boat = BoatEntity::new(Entity::new(world.clone(), pos, &EntityType::OAK_CHEST_BOAT));
         let mut source = NbtCompound::new();
         source.put_string("LootTable", "custom:missing".into());
         source.put_long("LootTableSeed", 42);
         cart.read_custom_nbt(&source);
-        assert!(!super::open(
-            cart.get_entity(),
-            &player,
-            cart.container().ok_or("missing chest")?,
-            pumpkin_util::text::TextComponent::text("Chest"),
-            false
-        ));
-        for vehicle in [&cart as &dyn EntityBase, &boat] {
+        let inventory = cart.container().ok_or("missing chest")?;
+        let open = || {
+            super::open(
+                cart.get_entity(),
+                &player,
+                inventory,
+                pumpkin_util::text::TextComponent::text("Chest"),
+                false,
+            )
+        };
+        assert!(!open());
+        for vehicle in [cart.as_ref() as &dyn EntityBase, &boat] {
             vehicle.read_custom_nbt(&source);
             assert!(vehicle.has_container_inventory());
             assert!(vehicle.get_container_inventory().is_none());
@@ -773,6 +789,67 @@ mod tests {
             vehicle.read_custom_nbt(&NbtCompound::new());
             assert!(vehicle.get_container_inventory().is_some());
         }
+        assert!(open());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vehicle_datapack_loot_on_access_and_unopened_destruction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::data::datapack::loot_table_loader::parse_loot_table;
+        use crate::entity::vehicle::boat::BoatEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+        use crate::entity::{Entity, EntityBase, item::ItemEntity};
+        use crate::world::vehicle_tests::{CENTER, vehicle_world};
+        use pumpkin_data::entity::EntityType;
+        use std::sync::{Arc, PoisonError};
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let key = "custom:vehicle";
+        let table = parse_loot_table(
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}]}"#,
+        ).ok_or("invalid loot table")?;
+        server
+            .datapack_manager
+            .insert_loot_table(key.into(), Arc::new(table));
+        let mut source = NbtCompound::new();
+        source.put_string("LootTable", key.into());
+
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        boat.read_custom_nbt(&source);
+        assert!(world.spawn_entity(boat.clone()));
+        boat.kill(boat.as_ref());
+        let drops: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .map(|item| {
+                item.get_item_stack()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_item()
+            })
+            .collect();
+
+        let cart = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            CENTER,
+            MinecartType::Chest,
+        ));
+        cart.read_custom_nbt(&source);
+        assert!(world.spawn_entity(cart.clone()));
+        let cargo = cart
+            .get_container_inventory()
+            .ok_or("datapack loot unavailable")?;
+        assert!((0..cargo.size()).any(|slot| cargo.get_stack(slot).item == &Item::DIAMOND));
+        assert_eq!(drops, [&Item::DIAMOND]);
         world.level.shutdown().await;
         Ok(())
     }

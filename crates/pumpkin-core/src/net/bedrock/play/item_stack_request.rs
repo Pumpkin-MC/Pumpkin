@@ -1159,8 +1159,10 @@ impl BedrockClient {
             || {
                 let (active, mut handler) = if let Some(owner) = owner {
                     let Some((active, handler)) = player.lock_screen_action(owner) else {
+                        // Closing the menu invalidates its slot payload, but does not
+                        // roll back a transfer committed before the packet observer.
                         invalid.replace(Some((
-                            vec![true; slots.len()],
+                            vec![false; response.responses.len()],
                             StackResponseDelivery::ResyncNow,
                         )));
                         return None;
@@ -2442,6 +2444,75 @@ mod tests {
         entity_equipment::EntityEquipment,
     };
     use std::sync::Mutex;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closed_boat_menu_keeps_committed_status_without_stale_slots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, EntityBase, vehicle::boat::BoatEntity};
+        use crate::world::vehicle_tests::{CENTER, bedrock_rider, vehicle_world};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_protocol::Packet;
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, mut packets) = bedrock_rider(&server, &world, "BoatAck").await?;
+        let client = player.client.bedrock().ok_or("missing client")?;
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        player.get_entity().set_sneaking(true);
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(boat.interact(&player, &mut ItemStack::EMPTY.clone()));
+        let owner = player.screen_owner();
+        let response = CItemStackResponse {
+            responses: vec![
+                ItemStackResponseInfo {
+                    result: 0,
+                    client_request_id: VarInt(-1),
+                    containers: vec![ItemStackResponseContainerInfo {
+                        full_container_name: FullContainerName {
+                            container_name: ContainerName::LevelEntity,
+                            dynamic_id: None,
+                        },
+                        slots: Vec::new(),
+                    }],
+                },
+                ItemStackResponseInfo {
+                    result: 1,
+                    client_request_id: VarInt(-2),
+                    containers: Vec::new(),
+                },
+            ],
+        };
+        player.close_handled_screen();
+        assert!(matches!(
+            client.enqueue_stack_request_response(
+                &player,
+                &owner.handler,
+                &[Vec::new(), Vec::new()],
+                &response,
+                Some(&owner)
+            ),
+            StackResponseDelivery::ResyncNow
+        ));
+        let payload = std::iter::from_fn(|| packets.try_recv().ok())
+            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+            .find_map(|(id, payload)| {
+                (i32::from(id) == CItemStackResponse::PACKET_ID).then_some(payload)
+            })
+            .ok_or("missing acknowledgement")?;
+        // Success with a present, empty list, then failure without a list.
+        assert_eq!(payload.as_ref(), &[2, 0, 1, 1, 0, 1, 3, 0]);
+        client.clear_player();
+        client.close().await;
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn malformed_stack_response_extra_is_not_forwarded() {

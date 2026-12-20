@@ -29,9 +29,10 @@ use crate::entity::{
     velocity_transfer::PUSH_STRENGTH,
 };
 use crate::plugin::api::events::block::{
-    block_break::BlockBreakEvent, block_drop_item::BlockDropItemEvent,
-    block_physics::BlockPhysicsEvent, block_redstone::BlockRedstoneEvent,
-    cauldron_level_change::CauldronLevelChangeEvent, entity_block_form::EntityBlockFormEvent,
+    block_break::BlockBreakEvent, block_destroy::BlockDestroyEvent,
+    block_drop_item::BlockDropItemEvent, block_physics::BlockPhysicsEvent,
+    block_redstone::BlockRedstoneEvent, cauldron_level_change::CauldronLevelChangeEvent,
+    entity_block_form::EntityBlockFormEvent,
 };
 use crate::plugin::api::events::entity::{
     EntityBreedEvent, EntityChangeBlockEvent, EntitySpawnEvent,
@@ -793,6 +794,7 @@ pub fn resolve(
 
 fn observes_vehicle_contact_writes(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<BlockBreakEvent>()
+        || plugins.has_handlers::<BlockDestroyEvent>()
         || plugins.has_handlers::<BlockDropItemEvent>()
         || plugins.has_handlers::<BlockPhysicsEvent>()
         || plugins.has_handlers::<BlockRedstoneEvent>()

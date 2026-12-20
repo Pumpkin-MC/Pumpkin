@@ -733,7 +733,7 @@ enum TeleportKind {
     Passenger,
 }
 
-/// Ownership of a detached passenger while its carrier is recreated in another world.
+/// Ownership of a portal entrant or detached passenger until the dimension changes.
 pub(crate) struct VehicleTransfer {
     destination_vehicle: Option<i32>,
     source: Arc<World>,
@@ -749,11 +749,6 @@ impl VehicleTransfer {
             revision,
             teleport_id: player.teleport_id_count.load(Ordering::Acquire),
         }
-    }
-
-    fn current(&self, player: &Player) -> bool {
-        player.teleport_id_count.load(Ordering::Acquire) == self.teleport_id
-            && player.get_entity().riding_revision() == self.revision
     }
 }
 
@@ -883,7 +878,8 @@ pub struct Player {
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
-    bedrock_mount_input: AtomicCell<Option<MountInput>>,
+    // Clearing an already empty frame must also invalidate pending input callbacks.
+    bedrock_mount_input: AtomicCell<(u64, Option<MountInput>)>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
     /// The `tick_counter` value when the last teleport was issued.
@@ -971,7 +967,6 @@ pub struct Player {
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting: AtomicBool,
     changing_world: AtomicBool,
-    transferring_world: AtomicBool,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1213,7 +1208,6 @@ impl Player {
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting: AtomicBool::new(false),
             changing_world: AtomicBool::new(false),
-            transferring_world: AtomicBool::new(false),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1239,7 +1233,7 @@ impl Player {
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
-            bedrock_mount_input: AtomicCell::new(None),
+            bedrock_mount_input: AtomicCell::new((0, None)),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
@@ -1976,7 +1970,10 @@ impl Player {
 
     pub(super) fn leaving_world(&self) -> bool {
         self.disconnecting.load(Ordering::Acquire)
-            || self.transferring_world.load(Ordering::Acquire)
+            || self
+                .get_entity()
+                .transferring_riders
+                .load(Ordering::Acquire)
     }
 
     pub(super) fn restoring_vehicle(&self, id: Uuid) -> bool {
@@ -2024,10 +2021,9 @@ impl Player {
     }
 
     pub(crate) fn owns_saved_tree(&self, tree: &PassengerTree) -> bool {
-        self.persisted_tree
-            .load()
-            .as_ref()
-            .is_some_and(|saved| tree.matches(saved))
+        self.persisted_tree.load().as_ref().is_some_and(|saved| {
+            tree.matches(saved) && tree.lock_cargo(saved, &mut Vec::new()).is_some()
+        })
     }
 
     /// Only a graph loaded from player storage can replace a world save on login.
@@ -4274,7 +4270,7 @@ impl Player {
         if self.client.java().is_some() {
             return Some(self.last_input.load(Ordering::Relaxed));
         }
-        let input = self.bedrock_mount_input.load()?;
+        let input = self.bedrock_mount_input.load().1?;
         (input.saddle_revision == self.controlled_saddle()
             && self.get_entity().riding_revision() == input.revision
             && self.teleport_id_count.load(Ordering::Acquire) == input.teleport_id
@@ -4308,11 +4304,12 @@ impl Player {
     }
 
     pub(crate) fn take_mount_jump(&self) -> Option<i32> {
-        let mut frame = self.bedrock_mount_input.load()?;
+        let (generation, frame) = self.bedrock_mount_input.load();
+        let mut frame = frame?;
         let previous = frame;
         let (held, _) = frame.released_jump.take()?;
         self.bedrock_mount_input
-            .compare_exchange(Some(previous), Some(frame))
+            .compare_exchange((generation, Some(previous)), (generation, Some(frame)))
             .ok()?;
         if self.is_movement_locked()
             || self.get_entity().riding_revision() != frame.revision
@@ -4335,7 +4332,9 @@ impl Player {
     pub fn set_movement_locked(&self, locked: bool) {
         self.is_movement_locked.store(locked, Ordering::Relaxed);
         if locked {
-            self.bedrock_mount_input.store(None);
+            let _ = self
+                .bedrock_mount_input
+                .fetch_update(|(generation, _)| Some((generation.wrapping_add(1), None)));
         }
     }
 
@@ -6521,6 +6520,25 @@ impl Player {
         .await
     }
 
+    pub(crate) fn schedule_portal_transfer(
+        &self,
+        transition: TeleportTransition,
+        cause: TeleportCause,
+        revision: u64,
+    ) {
+        let source = self.world();
+        let origin = VehicleTransfer::capture(self, &source, revision);
+        if let Some(player) = source.get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player.as_ref(), self)
+        {
+            self.spawn_task(async move {
+                player
+                    .teleport_world_with_vehicle(transition, cause, Some(origin))
+                    .await;
+            });
+        }
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn transfer_with_vehicle(
         &self,
@@ -6716,13 +6734,17 @@ impl Player {
 
         // A veto must leave pairing free to restore a saved source-world ride.
         // Reserve the world-change event separately from the actual detach.
-        let source_generation = self.teleport_id_count.load(Ordering::Acquire);
+        let source_generation = mount.as_ref().map_or_else(
+            || self.teleport_id_count.load(Ordering::Acquire),
+            |origin| origin.teleport_id,
+        );
         let current = |source_generation| {
             self.teleport_id_count.load(Ordering::Acquire) == source_generation
                 && !self.disconnecting.load(Ordering::Acquire)
                 && Arc::ptr_eq(&self.world(), &current_world)
                 && mount.as_ref().is_none_or(|origin| {
-                    Arc::ptr_eq(&origin.source, &current_world) && origin.current(self)
+                    Arc::ptr_eq(&origin.source, &current_world)
+                        && entity.riding_revision() == origin.revision
                 })
                 && current_world
                     .get_online_player_by_uuid(self.gameprofile.id)
@@ -6780,11 +6802,14 @@ impl Player {
                 let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
                 let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
-                self.transferring_world.store(true, Ordering::Release);
-                let transfer = super::RidingGuard(&self.transferring_world);
-                if !current(source_generation) {
-                    return false;
-                }
+                // Exclude boarding on either side until the destination owns the player.
+                let transfer = {
+                    let _commit = current_world.riding_link_commits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !current(source_generation) || entity.transferring_riders.swap(true, Ordering::AcqRel) {
+                        return false;
+                    }
+                    super::RidingGuard(&entity.transferring_riders)
+                };
                 let rider = self.get_entity();
                 if let Some(vehicle) = rider.get_vehicle() {
                     // A transferring carrier already detached its passengers.
@@ -6982,7 +7007,7 @@ impl Player {
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
-    fn next_id(id: i32) -> i32 {
+    const fn next_id(id: i32) -> i32 {
         if id + 1 == i32::MAX { 0 } else { id + 1 }
     }
 
@@ -7013,12 +7038,13 @@ impl Player {
     /// pending teleport always belongs to the newest id, as in vanilla `teleport`.
     /// Java clients before 1.9 have no teleport confirmation and get only the id.
     pub fn start_teleport(&self, position: Vector3<f64>) -> i32 {
-        self.reserve_teleport(position, self.confirms_teleports())
-    }
-
-    /// The riding writer needs the pending target during translation, even on legacy Java.
-    pub(super) fn start_riding_teleport(&self, position: Vector3<f64>) -> i32 {
-        self.reserve_teleport(position, true)
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = self.next_teleport_id();
+        *awaiting = self.confirms_teleports().then_some((id.into(), position));
+        id
     }
 
     fn confirms_teleports(&self) -> bool {
@@ -7029,14 +7055,30 @@ impl Player {
         }
     }
 
-    fn reserve_teleport(&self, position: Vector3<f64>, reserve: bool) -> i32 {
+    pub(super) fn reserve_riding_teleport(
+        &self,
+        position: Vector3<f64>,
+        expected: i32,
+        revision: u64,
+    ) -> Option<i32> {
         let mut awaiting = self
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let teleport_id = self.next_teleport_id();
-        *awaiting = reserve.then_some((teleport_id.into(), position));
-        teleport_id
+        let rider = self.get_entity();
+        let _vehicle = rider
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.teleport_id_count.load(Ordering::Acquire) != expected
+            || rider.riding_revision() != revision
+        {
+            return None;
+        }
+        // The riding writer needs the pending target during translation, even on legacy Java.
+        let id = self.next_teleport_id();
+        *awaiting = Some((id.into(), position));
+        Some(id)
     }
 
     /// Queues the position packet of a teleport from [`Self::start_teleport`]. A teleport
@@ -7219,6 +7261,13 @@ impl Player {
         let world = self.world();
         let generation = self.teleport_id_count.load(Ordering::Acquire);
         let revision = entity.riding_revision();
+        let ride = cause
+            .filter(|_| matches!(kind, TeleportKind::Passenger | TeleportKind::Independent))
+            .map(|cause| entity.teleport_ride_guard(cause));
+        let current = || {
+            ride.as_ref()
+                .map_or_else(|| entity.riding_revision() == revision, |check| check())
+        };
         if world
             .get_online_player_by_uuid(self.gameprofile.id)
             .is_some_and(|registered| !std::ptr::eq(registered.as_ref(), self))
@@ -7229,7 +7278,7 @@ impl Player {
             Some(cause) => self.fire_teleport_event(position, yaw, pitch, cause)?,
             None => (position, yaw, pitch),
         };
-        if entity.riding_revision() != revision
+        if !current()
             || !Arc::ptr_eq(&world, &self.world())
             || self.teleport_id_count.load(Ordering::Acquire) != generation
         {
@@ -7237,7 +7286,7 @@ impl Player {
         }
         let generation = if cause.is_some() && kind == TeleportKind::Independent {
             let expected = self.wake_for_teleport(generation);
-            if entity.riding_revision() != revision || !Arc::ptr_eq(&world, &self.world()) {
+            if !current() || !Arc::ptr_eq(&world, &self.world()) {
                 return None;
             }
             expected
@@ -9500,6 +9549,12 @@ impl Player {
                     let Some(_active) = self.lock_screen_owner(owner) else {
                         return;
                     };
+                    // Closing replaces this owner immediately. The validated close must stay
+                    // in FIFO order even when a listener runs after the menu has changed.
+                    if J::to_id(version) == CCloseContainer::to_id(version) {
+                        client.try_enqueue_packet_data(data);
+                        return;
+                    }
                     let current = self
                         .world()
                         .get_player_by_uuid(self.gameprofile.id)
@@ -9782,7 +9837,7 @@ impl Player {
         }
         if let Some(boat) = vehicle
             .cast_any()
-            .downcast_ref::<crate::entity::vehicle::boat::BoatEntity>()
+            .downcast_ref::<crate::entity::vehicle::boat::AbstractBoat>()
         {
             return boat.open_custom_inventory_screen(self);
         }
@@ -9803,15 +9858,9 @@ impl Player {
         current: impl Fn() -> bool,
     ) -> bool {
         let revision = self.get_entity().riding_revision();
-        let Some(vehicle) = self.get_entity().get_vehicle() else {
+        let Some(vehicle) = self.get_entity().get_controlled_vehicle() else {
             return false;
         };
-        if vehicle
-            .get_controlling_passenger()
-            .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
-        {
-            return false;
-        }
         let Some(mob) = vehicle.get_mob() else {
             return false;
         };

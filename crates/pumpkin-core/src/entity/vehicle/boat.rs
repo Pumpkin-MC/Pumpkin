@@ -93,7 +93,11 @@ pub const fn is_chest_boat(entity_type: &EntityType) -> bool {
         || entity_type.id == EntityType::SPRUCE_CHEST_BOAT.id
 }
 
-pub struct BoatEntity {
+// Preserve the existing public name for plugins and downstream callers.
+pub use AbstractBoat as BoatEntity;
+
+/// Shared hull for boats, rafts and their chest variants.
+pub struct AbstractBoat {
     pub vehicle: VehicleEntity,
     ticks_underwater: AtomicCell<f32>,
     status: AtomicCell<Option<BoatStatus>>,
@@ -280,7 +284,7 @@ pub(in crate::entity) fn local_passenger_seat(
     Some([0.0, seats.ride_height, f64::from(offset)])
 }
 
-impl BoatEntity {
+impl AbstractBoat {
     #[must_use]
     pub fn new(mut entity: Entity) -> Self {
         entity.blocks_building = true;
@@ -709,12 +713,8 @@ impl BoatEntity {
         let ticks = (self.ticks_underwater.load() + 1.0).min(TIME_TO_EJECT);
         self.ticks_underwater.store(ticks);
         if ticks >= TIME_TO_EJECT {
-            self.eject_passengers();
+            self.get_entity().eject_passengers();
         }
-    }
-
-    fn eject_passengers(&self) {
-        self.get_entity().eject_vehicle_passengers();
     }
 
     fn tick_bubble_column(&self) {
@@ -747,7 +747,7 @@ impl BoatEntity {
             let event = match direction {
                 BubbleColumnDirection::Up => EntityStatus::BoatLaunch,
                 BubbleColumnDirection::Down => {
-                    self.eject_passengers();
+                    self.get_entity().eject_passengers();
                     EntityStatus::BoatSink
                 }
             };
@@ -1020,7 +1020,7 @@ impl BoatEntity {
     }
 }
 
-impl EntityBase for BoatEntity {
+impl EntityBase for AbstractBoat {
     fn on_remove(&self, reason: crate::entity::RemovalReason) {
         if let Some(container) = &self.inventory {
             container.drop_on_removal(&self.vehicle.entity, reason);
@@ -1085,7 +1085,7 @@ impl EntityBase for BoatEntity {
         passenger: &dyn EntityBase,
         still_current: &dyn Fn() -> bool,
     ) -> Option<Vector3<f64>> {
-        crate::entity::dismount_helper::boat_dismount_location(
+        crate::entity::dismount_helper::try_boat_dismount_location(
             self.get_entity(),
             passenger,
             still_current,
@@ -1113,12 +1113,8 @@ impl EntityBase for BoatEntity {
 
     fn get_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
+            .get_first_passenger()
             .filter(|passenger| passenger.get_player().is_some())
-            .cloned()
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -1408,9 +1404,11 @@ impl EntityBase for BoatEntity {
         let still_current = || self.vehicle.is_alive_in(&world);
         if entity.is_invulnerable_to(&damage_type, cause)
             || !self.vehicle.damage_event_allows(amount, source)
-            || !still_current()
         {
             return false;
+        }
+        if !still_current() {
+            return entity.is_removed();
         }
         let destroys = self.vehicle.hurt(amount, cause, false);
         let creative = super::vehicle::creative_attacker(cause);
@@ -1418,37 +1416,31 @@ impl EntityBase for BoatEntity {
             return true;
         }
         if !still_current() {
-            return false;
+            return entity.is_removed();
         }
-        if !self.vehicle.destroy_event_allows(source) || !still_current() {
-            return false;
-        }
-        if destroys {
+        let removed = if destroys {
             let item = Item::from_registry_key(entity.entity_type.resource_name);
-            if !self.vehicle.destroy_in(&world, item) {
-                return false;
-            }
-            if self.inventory.is_some()
-                && let Some(player) = source.and_then(EntityBase::get_player)
-            {
-                crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
-            }
+            self.vehicle
+                .destroy(&world, source, item, self.inventory.is_some())
         } else {
-            entity.remove();
-        }
-        true
+            self.vehicle.discard(&world, source)
+        };
+        removed || entity.is_removed()
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
+        let available = || self.ticks_underwater.load() < TIME_TO_EJECT;
         if self.inventory.is_some()
-            && (player.get_entity().is_sneaking() || !self.can_add_passenger(player.as_ref()))
+            && (player.get_entity().is_sneaking()
+                || !available()
+                || !self.can_add_passenger(player.as_ref()))
         {
             let _ = self.open_custom_inventory_screen(player);
             return true;
         }
 
         self.get_entity()
-            .mount_vehicle_by_interaction(player, || self.ticks_underwater.load() < TIME_TO_EJECT)
+            .mount_vehicle_by_interaction(player, available)
     }
 
     fn set_paddle_state(&self, left: bool, right: bool) {
@@ -1472,5 +1464,40 @@ impl EntityBase for BoatEntity {
         } else {
             super::DEFAULT_GRAVITY
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn submerged_chest_boat_opens_instead_of_boarding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        let boat = Arc::new(AbstractBoat::new(Entity::new(
+            world.clone(),
+            player.get_entity().pos.load(),
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        boat.ticks_underwater.store(TIME_TO_EJECT);
+        let screen = || {
+            player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let before = screen();
+        assert!(boat.interact(&player, &mut ItemStack::EMPTY.clone()));
+        assert!(!Arc::ptr_eq(&before, &screen()));
+        assert!(!player.get_entity().has_vehicle());
+        world.level.shutdown().await;
+        Ok(())
     }
 }

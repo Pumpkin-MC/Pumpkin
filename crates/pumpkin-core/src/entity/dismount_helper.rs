@@ -28,7 +28,7 @@ fn try_exit_pose(
     rider: &Entity,
     pose: EntityPose,
     still_current: &dyn Fn() -> bool,
-    fits: impl Fn() -> bool,
+    mut fits: impl FnMut() -> bool,
 ) -> ExitPose {
     if !still_current() {
         return ExitPose::Superseded;
@@ -364,7 +364,16 @@ fn ceiling_from(world: &World, pos: BlockPos, blocks: i32) -> f64 {
 /// `forward` motion, else on top in the first pose that fits under the ceiling.
 ///
 /// A diagonal spot can be past a wall (MC-265604).
-pub(super) fn minecart_dismount_location(
+pub fn minecart_dismount_location(
+    vehicle: &Entity,
+    forward: BlockDirection,
+    passenger: &dyn EntityBase,
+) -> Vector3<f64> {
+    try_minecart_dismount_location(vehicle, forward, passenger, &|| true)
+        .unwrap_or_else(|| vehicle_top(vehicle))
+}
+
+pub(super) fn try_minecart_dismount_location(
     vehicle: &Entity,
     forward: BlockDirection,
     passenger: &dyn EntityBase,
@@ -389,18 +398,19 @@ pub(super) fn minecart_dismount_location(
         for &y in pose_dismount_heights(pose) {
             for (x, z) in offsets {
                 let target = BlockPos::new(base.0.x + x, base.0.y + y, base.0.z + z);
-                let floor = block_floor_height(&world, &target);
-                if !is_block_floor_valid(floor) {
-                    continue;
-                }
-                let location = up_from_bottom_center(target, floor);
+                // The pose event can change the support without obstructing the exit.
+                let mut location = Vector3::default();
                 match try_exit_pose(rider, pose, &usable, || {
+                    let floor = block_floor_height(&world, &target);
+                    if !is_block_floor_valid(floor) {
+                        return false;
+                    }
+                    location = up_from_bottom_center(target, floor);
                     let mut dimensions = rider.get_dimensions(pose);
                     dimensions.width = dimensions.width.min(1.0);
                     let reach_box =
                         BoundingBox::new_from_pos(location.x, location.y, location.z, &dimensions);
-                    block_floor_height(&world, &target).to_bits() == floor.to_bits()
-                        && passenger_fits(&world, passenger, reach_box)
+                    passenger_fits(&world, passenger, reach_box)
                 }) {
                     ExitPose::Applied => return Some(location),
                     ExitPose::Obstructed | ExitPose::Vetoed => {}
@@ -428,7 +438,11 @@ pub(super) fn minecart_dismount_location(
 
 /// Vanilla `AbstractBoat.getDismountLocationForPassenger`: beside the boat towards where the
 /// passenger looks, unless that is over water.
-pub(super) fn boat_dismount_location(
+pub fn boat_dismount_location(vehicle: &Entity, passenger: &dyn EntityBase) -> Vector3<f64> {
+    try_boat_dismount_location(vehicle, passenger, &|| true).unwrap_or_else(|| vehicle_top(vehicle))
+}
+
+pub(super) fn try_boat_dismount_location(
     vehicle: &Entity,
     passenger: &dyn EntityBase,
     still_current: &dyn Fn() -> bool,
@@ -458,15 +472,14 @@ pub(super) fn boat_dismount_location(
     if dry() {
         for &pose in dismount_poses(passenger) {
             for block in [target, below] {
-                let floor = world.get_dismount_height(&block);
-                if !is_block_floor_valid(floor) {
-                    continue;
-                }
-                let location = Vector3::new(x, f64::from(block.0.y) + floor, z);
+                let mut location = Vector3::default();
                 match try_exit_pose(rider, pose, &usable, || {
-                    dry()
-                        && world.get_dismount_height(&block).to_bits() == floor.to_bits()
-                        && passenger_fits(&world, passenger, pose_box(passenger, pose, location))
+                    let floor = world.get_dismount_height(&block);
+                    if !dry() || !is_block_floor_valid(floor) {
+                        return false;
+                    }
+                    location = Vector3::new(x, f64::from(block.0.y) + floor, z);
+                    passenger_fits(&world, passenger, pose_box(passenger, pose, location))
                 }) {
                     ExitPose::Applied => return Some(location),
                     ExitPose::Obstructed => {}

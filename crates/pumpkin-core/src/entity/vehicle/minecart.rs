@@ -394,7 +394,7 @@ impl AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Rideable(_) if powered => {
-                if entity.eject_vehicle_passengers() && self.vehicle.get_hurt_time() == 0 {
+                if entity.eject_passengers() && self.vehicle.get_hurt_time() == 0 {
                     self.vehicle.wobble(50.0);
                 }
             }
@@ -436,11 +436,6 @@ impl AbstractMinecart {
         );
     }
 
-    /// Vanilla `discard`.
-    fn discard(&self) {
-        self.vehicle.entity.remove();
-    }
-
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
     fn destroy(
         &self,
@@ -462,18 +457,12 @@ impl AbstractMinecart {
             return;
         }
 
-        if !self.vehicle.destroy_event_allows(source)
-            || !self
-                .vehicle
-                .destroy_in(world, Some(self.minecart_type().drop_item()))
-        {
-            return;
-        }
-        if self.container().is_some()
-            && let Some(player) = source.and_then(EntityBase::get_player)
-        {
-            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(world, player, true);
-        }
+        self.vehicle.destroy(
+            world,
+            source,
+            Some(self.minecart_type().drop_item()),
+            self.container().is_some(),
+        );
     }
 }
 
@@ -552,7 +541,7 @@ impl EntityBase for AbstractMinecart {
             }
             let direction = self.motion_direction();
             let epoch = entity.vehicle_motion_epoch();
-            let position = crate::entity::dismount_helper::minecart_dismount_location(
+            let position = crate::entity::dismount_helper::try_minecart_dismount_location(
                 entity,
                 direction,
                 passenger,
@@ -843,8 +832,12 @@ impl EntityBase for AbstractMinecart {
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.
         let world = entity.world.load_full();
-        if !self.vehicle.damage_event_allows(amount, source) || !self.vehicle.is_alive_in(&world) {
+        if !self.vehicle.damage_event_allows(amount, source) {
             return false;
+        }
+        if !self.vehicle.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.vehicle.entity.is_removed();
         }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
@@ -874,16 +867,13 @@ impl EntityBase for AbstractMinecart {
             && tnt::damage_source_ignites_tnt(&damage_type, source);
         let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
         if !self.vehicle.is_alive_in(&world) {
-            return false;
+            return entity.is_removed();
         }
         if destroys {
             self.destroy(&world, &damage_type, source, cause);
-        } else if creative_attacker(cause)
-            && self.vehicle.destroy_event_allows(source)
-            && self.vehicle.is_alive_in(&world)
-        {
+        } else if creative_attacker(cause) {
             // A creative player's projectile discards the cart too (MC-21098).
-            self.discard();
+            self.vehicle.discard(&world, source);
         }
         true
     }

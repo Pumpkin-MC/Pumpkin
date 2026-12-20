@@ -59,7 +59,7 @@ impl Player {
     }
 
     pub(crate) fn accepts_mount_input(&self, client_tick: u64) -> bool {
-        self.bedrock_mount_input.load().is_none_or(|frame| {
+        self.bedrock_mount_input.load().1.is_none_or(|frame| {
             frame.revision != self.get_entity().riding_revision()
                 || frame.teleport_id != self.teleport_id_count.load(Ordering::Acquire)
                 || frame.client_tick < client_tick
@@ -88,7 +88,7 @@ impl Player {
         };
         let entity = self.get_entity();
         let mount_input = self.client.bedrock().map(|client| {
-            let previous = self.bedrock_mount_input.load();
+            let (generation, previous) = self.bedrock_mount_input.load();
             let mut frame = super::MountInput {
                 client_tick: client.input_tick.load(Ordering::Acquire),
                 revision: entity.riding_revision(),
@@ -112,7 +112,7 @@ impl Player {
             } else if held > 0 {
                 frame.released_jump = Some((held, frame.client_tick));
             }
-            (frame, previous)
+            (generation, frame, previous)
         });
         if !current() {
             return;
@@ -125,10 +125,11 @@ impl Player {
 
         // A listener can process another packet before returning. Never replace
         // a newer frame or restore input cleared by a movement lock.
-        if let Some((mut frame, previous)) = mount_input
-            && let Err(actual) = self
-                .bedrock_mount_input
-                .compare_exchange(previous, (!self.is_movement_locked()).then_some(frame))
+        if let Some((generation, mut frame, previous)) = mount_input
+            && let Err(actual) = self.bedrock_mount_input.compare_exchange(
+                (generation, previous),
+                (generation, (!self.is_movement_locked()).then_some(frame)),
+            )
         {
             // Travel can consume the previous release during PlayerInputEvent.
             // Accept only that change and never replay the consumed release.
@@ -138,7 +139,7 @@ impl Player {
             let Some(release) = consumed.released_jump.take() else {
                 return;
             };
-            if actual != Some(consumed) || !current() {
+            if actual != (generation, Some(consumed)) || !current() {
                 return;
             }
             // The new release can have the same strength as the consumed one.
@@ -147,7 +148,10 @@ impl Player {
             }
             if self
                 .bedrock_mount_input
-                .compare_exchange(actual, (!self.is_movement_locked()).then_some(frame))
+                .compare_exchange(
+                    actual,
+                    (generation, (!self.is_movement_locked()).then_some(frame)),
+                )
                 .is_err()
             {
                 return;
@@ -177,12 +181,12 @@ impl Player {
                     }
                     entity.set_sneaking(event.is_sneaking);
                     if event.is_sneaking && self.client.bedrock().is_some() && current() {
-                        dismount_if_riding(entity);
+                        entity.stop_riding();
                     }
                 }
             }}
         } else if sneak && self.client.bedrock().is_some() {
-            dismount_if_riding(entity);
+            entity.stop_riding();
         }
     }
 
@@ -736,10 +740,4 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
         pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
         pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
     )
-}
-
-fn dismount_if_riding(entity: &crate::entity::Entity) {
-    if let Some(vehicle) = entity.get_vehicle() {
-        vehicle.get_entity().remove_passenger(entity.entity_id);
-    }
 }

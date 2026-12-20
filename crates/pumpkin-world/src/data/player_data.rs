@@ -32,12 +32,17 @@ impl PlayerSave {
     }
 
     /// Publish ownership in the same order as the atomic file replacements.
-    /// The callback must not perform I/O or acquire a gameplay lock.
+    /// The callback may finalize recovery files for this UUID, but must not acquire gameplay locks.
     pub fn write_and_commit(
         self,
         data: NbtCompound,
         committed_snapshot: impl FnOnce(),
     ) -> Result<(), PlayerDataError> {
+        #[cfg(unix)]
+        let embedded = data
+            .get_compound("RootVehicle")
+            .and_then(|root| root.get_compound("Entity"))
+            .is_some();
         let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(data)
             .map_err(|error| PlayerDataError::Nbt(error.to_string()))?;
         // Never block the simulation thread taking a snapshot on compression or I/O.
@@ -48,6 +53,11 @@ impl PlayerSave {
         if self.generation > *committed {
             crate::chunk::io::write_file_atomically(&self.path, &bytes, true)?;
             *committed = self.generation;
+            // The live vehicle can be retired once the rename is durable.
+            #[cfg(unix)]
+            if embedded && let Some(parent) = self.path.parent() {
+                std::fs::File::open(parent)?.sync_all()?;
+            }
             committed_snapshot();
         }
         Ok(())

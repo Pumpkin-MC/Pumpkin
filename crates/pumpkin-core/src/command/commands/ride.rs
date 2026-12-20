@@ -55,9 +55,9 @@ impl CommandExecutor for RideMountExecutor {
         }
 
         if target.get_entity().entity_id == vehicle.get_entity().entity_id
-            || vehicle
+            || target
                 .get_entity()
-                .rides_through(target.get_entity().entity_id)
+                .has_indirect_passenger(vehicle.get_entity())
         {
             return Err(ERROR_LOOP.create_without_context());
         }
@@ -68,10 +68,7 @@ impl CommandExecutor for RideMountExecutor {
             return Err(ERROR_WRONG_DIMENSION.create_without_context());
         }
 
-        if !vehicle
-            .get_entity()
-            .add_passenger_forced(vehicle.clone(), target.clone())
-        {
+        if !crate::entity::Entity::start_riding(target.clone(), vehicle.clone(), true) {
             return Err(ERROR_MOUNT_FAILED
                 .create_without_context(target.get_display_name(), vehicle.get_display_name()));
         }

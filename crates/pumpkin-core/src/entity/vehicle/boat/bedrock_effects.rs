@@ -1,12 +1,12 @@
 use pumpkin_protocol::bedrock::client::CLevelSoundEvent;
 use pumpkin_protocol::codec::var_int::VarInt;
 
-use super::BoatEntity;
+use super::AbstractBoat;
 use crate::entity::{EntityBase, entity_type_to_bedrock_identifier};
 
 const SPLASH_VOLUME_SCALE: f32 = 16_777_215.0;
 
-impl BoatEntity {
+impl AbstractBoat {
     pub(super) fn splash_into_water(&self, caller: &dyn EntityBase) {
         let hull = self.get_entity();
         let world = hull.world.load_full();

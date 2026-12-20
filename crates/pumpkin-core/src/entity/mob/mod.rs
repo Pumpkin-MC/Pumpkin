@@ -718,13 +718,7 @@ impl MobEntity {
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
-        self.living_entity
-            .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
-            .cloned()
+        self.living_entity.entity.get_first_passenger()
     }
 
     pub fn is_slot_empty(&self, slot: &EquipmentSlot) -> bool {

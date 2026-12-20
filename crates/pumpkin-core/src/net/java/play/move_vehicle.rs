@@ -552,7 +552,7 @@ mod tests {
     use pumpkin_world::chunk::ChunkData;
 
     use super::*;
-    use crate::entity::{Entity, vehicle::boat::BoatEntity};
+    use crate::entity::{Entity, vehicle::boat::AbstractBoat};
     use crate::world::vehicle_tests::{CENTER, TestResult, java_rider, vehicle_world};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(world.get_block(&BlockPos::new(9, 63, 8)), &Block::LAVA);
         let (player, _peer) = java_rider(&server, &world, "Rider")?;
         let start = CENTER.add_raw(-0.25, 0.0, -0.25);
-        let boat = Arc::new(BoatEntity::new(Entity::new(
+        let boat = Arc::new(AbstractBoat::new(Entity::new(
             world.clone(),
             start,
             &EntityType::OAK_BOAT,

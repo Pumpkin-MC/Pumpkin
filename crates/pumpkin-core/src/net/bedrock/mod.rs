@@ -254,6 +254,12 @@ fn inventory_update_scope(data: &Bytes) -> Option<super::InventoryUpdateScope> {
     None
 }
 
+#[derive(Clone, Copy)]
+enum TeleportDelivery {
+    RetryArrival(u64),
+    Sent(u64),
+}
+
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -315,8 +321,8 @@ pub struct BedrockClient {
     last_latency_send: AtomicCell<Instant>,
     /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
-    /// Waiter and riding revision that own the transmitted position. Access under `awaiting_teleport`.
-    sent_teleport: AtomicCell<Option<(VarInt, u64)>>,
+    /// Only a queued teleport owns the transmitted position. Access under `awaiting_teleport`.
+    teleport_delivery: AtomicCell<Option<(VarInt, TeleportDelivery)>>,
     /// Network position of the last own teleport `MovePlayer`, which the client must reach.
     pub teleport_sent_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f32>>,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
@@ -406,7 +412,7 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            sent_teleport: AtomicCell::new(None),
+            teleport_delivery: AtomicCell::new(None),
             teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
@@ -474,7 +480,7 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            sent_teleport: AtomicCell::new(None),
+            teleport_delivery: AtomicCell::new(None),
             teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
@@ -1286,8 +1292,10 @@ impl BedrockClient {
             |data, primary, guard| {
                 (guard.is_some() || (!primary && !matches_packet(&data))).then_some(data)
             },
-            |data, _, guard| {
-                delivered |= guard.is_some() && *data == expected;
+            |data, primary, guard| {
+                // Translators can change both the ID and payload of the primary.
+                delivered |= guard.is_some()
+                    && (*data == expected || (primary && !self.is_current_protocol()));
             },
         );
         delivered
@@ -1327,12 +1335,14 @@ impl BedrockClient {
     }
 
     pub(crate) fn sent_teleport_revision(&self, id: VarInt) -> Option<u64> {
-        self.sent_teleport
-            .load()
-            .and_then(|(sent, revision)| (sent == id).then_some(revision))
+        match self.teleport_delivery.load() {
+            Some((sent, TeleportDelivery::Sent(revision))) if sent == id => Some(revision),
+            _ => None,
+        }
     }
 
-    /// Track the position actually queued after translation and observer replacements.
+    /// Keep the waiter for a queued teleport or a current dimension arrival awaiting
+    /// its first delivery. Only the former can be acknowledged by the client.
     pub(crate) fn try_send_teleport_position(
         &self,
         player: &Player,
@@ -1390,9 +1400,23 @@ impl BedrockClient {
             if let Some(position) = position {
                 self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
                 self.teleport_sent_pos.store(position);
-                self.sent_teleport.store(Some((id, revision)));
+                self.teleport_delivery
+                    .store(Some((id, TeleportDelivery::Sent(revision))));
                 sent = true;
             }
+        }
+        if !sent
+            && owns_teleport
+            && player.is_changing_dimension.load(Ordering::Relaxed)
+            && !self.is_closed()
+            && self.sent_teleport_revision(id).is_none()
+        {
+            // A cancelled first MovePlayer must not leave the player waiting for
+            // an acknowledgement with no destination to retry.
+            self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);
+            self.teleport_delivery
+                .store(Some((id, TeleportDelivery::RetryArrival(revision))));
+            return true;
         }
         sent
     }
@@ -1611,7 +1635,6 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
             // Always detach the slot even when `try_kick()` already cancelled the token.
@@ -1630,11 +1653,16 @@ impl BedrockClient {
         for sub in active_subs {
             sub.close_token.cancel();
         }
-        if already_cancelled {
-            return;
-        }
+        // try_kick stops the writer but does not close the primary transport.
+        // A newer connection may already have reused this address.
         self.session.close().await;
-        self.be_clients.lock().await.remove(&self.address);
+        let mut clients = self.be_clients.lock().await;
+        if clients
+            .get(&self.address)
+            .is_some_and(|client| std::ptr::eq(client.as_ref(), self))
+        {
+            clients.remove(&self.address);
+        }
     }
 
     pub async fn await_tasks(&self) {

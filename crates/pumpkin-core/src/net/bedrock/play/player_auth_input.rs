@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::net::bedrock::TeleportDelivery;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_protocol::bedrock::server::player_auth_input::{InputMode, InteractionModel};
 use pumpkin_protocol::java::server::play::SPlayerInput;
@@ -7,7 +8,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::player::ClientMove;
-use crate::entity::vehicle::boat::{BedrockPaddleInput, BoatEntity};
+use crate::entity::vehicle::boat::{AbstractBoat, BedrockPaddleInput};
 
 impl BedrockClient {
     pub fn handle_player_auth_input(
@@ -62,7 +63,7 @@ impl BedrockClient {
         }
         let boat = vehicle
             .as_ref()
-            .and_then(|vehicle| vehicle.cast_any().downcast_ref::<BoatEntity>());
+            .and_then(|vehicle| vehicle.cast_any().downcast_ref::<AbstractBoat>());
         let attachment = boat.map(|boat| boat.bedrock_attachment(player));
         if !self.claim_input_tick(player, vehicle.as_deref(), packet.tick.0) {
             return;
@@ -275,6 +276,8 @@ impl BedrockClient {
         if vehicle.is_some_and(|vehicle| vehicle.get_mob().is_some()) {
             player.accepts_mount_input(tick)
                 && self.input_tick.fetch_max(tick, Ordering::AcqRel) <= tick
+        } else if vehicle.is_some_and(|vehicle| vehicle.get_entity().entity_type.boat.is_some()) {
+            self.input_tick.fetch_max(tick, Ordering::AcqRel) <= tick
         } else {
             self.input_tick.store(tick, Ordering::Release);
             true
@@ -313,8 +316,12 @@ impl BedrockClient {
         };
         // Detachment reserves a waiter before the unlink reaches the client.
         // Neither the previous position nor its resend counter belongs to it.
-        let Some(revision) = self.sent_teleport_revision(id) else {
-            return true;
+        let (revision, sent) = match self.teleport_delivery.load() {
+            Some((pending, TeleportDelivery::Sent(revision))) if pending == id => (revision, true),
+            Some((pending, TeleportDelivery::RetryArrival(revision))) if pending == id => {
+                (revision, false)
+            }
+            _ => return true,
         };
         let current = player.get_entity().riding_revision();
         let ride_changed = current != revision && player.get_entity().has_vehicle();
@@ -322,13 +329,14 @@ impl BedrockClient {
         // including any replacement made by a packet observer.
         let position = packet.position;
         let target = self.teleport_sent_pos.load();
-        let arrived = packet.input_data.get(InputData::HandledTeleport as usize)
+        let arrived = sent
+            && packet.input_data.get(InputData::HandledTeleport as usize)
             && (position.x - target.x).abs() < TELEPORT_ERROR
             && (position.y - target.y).abs() < TELEPORT_ERROR
             && (position.z - target.z).abs() < TELEPORT_ERROR;
         if ride_changed || arrived {
             *awaiting = None;
-            self.sent_teleport.store(None);
+            self.teleport_delivery.store(None);
             // Under the lock, so a transfer that takes it next keeps its own protection.
             player.is_changing_dimension.store(false, Ordering::Relaxed);
             drop(awaiting);
@@ -345,8 +353,9 @@ impl BedrockClient {
         {
             // A transient seat can end without sending a replacement position.
             // Keep filtering stale inputs until the client reaches the target.
-            if current != revision {
-                self.sent_teleport.store(Some((id, current)));
+            if sent && current != revision {
+                self.teleport_delivery
+                    .store(Some((id, TeleportDelivery::Sent(current))));
             }
             // Cancellation keeps the last sent target, but still costs one retry.
             self.teleport_unconfirmed_inputs.store(0, Ordering::Relaxed);

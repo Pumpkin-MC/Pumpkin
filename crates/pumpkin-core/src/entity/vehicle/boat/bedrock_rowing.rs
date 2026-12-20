@@ -5,7 +5,7 @@ use pumpkin_protocol::bedrock::client::set_actor_data::{
     MetadataValue, SyncedActorDataList, entity_data_key,
 };
 
-use super::{BEDROCK_PADDLE_IMPULSE, BoatDriver, BoatEntity};
+use super::{AbstractBoat, BEDROCK_PADDLE_IMPULSE, BoatDriver};
 use crate::entity::EntityBase;
 
 const ROW_TIME_KEYS: [u32; 2] = [
@@ -14,7 +14,7 @@ const ROW_TIME_KEYS: [u32; 2] = [
 ];
 const ROW_TIME_WRAP: f32 = 1000.0;
 
-impl BoatEntity {
+impl AbstractBoat {
     pub(super) fn tick_bedrock_row_time(
         &self,
         paddles: Option<[f32; 2]>,

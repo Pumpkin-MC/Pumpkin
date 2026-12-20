@@ -175,8 +175,14 @@ impl VehicleEntity {
     }
 
     /// Vanilla `VehicleEntity.destroy` drops the named vehicle at its exact position.
-    pub(super) fn destroy_in(&self, world: &Arc<World>, item: Option<&'static Item>) -> bool {
-        if !self.kill_in(world) {
+    pub(super) fn destroy(
+        &self,
+        world: &Arc<World>,
+        source: Option<&dyn EntityBase>,
+        item: Option<&'static Item>,
+        has_container: bool,
+    ) -> bool {
+        if !self.destroy_event_allows(source) || !self.kill_in(world) {
             return false;
         }
         if world.level_info.load().game_rules.entity_drops
@@ -188,6 +194,19 @@ impl VehicleEntity {
             }
             world.spawn_item_at(self.entity.pos.load(), stack);
         }
+        // Both chest boats and container carts alert piglins even when drops are disabled.
+        if has_container && let Some(player) = source.and_then(EntityBase::get_player) {
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(world, player, true);
+        }
+        true
+    }
+
+    /// Creative hits discard the vehicle without a hull drop or a death event.
+    pub(super) fn discard(&self, world: &Arc<World>, source: Option<&dyn EntityBase>) -> bool {
+        if !self.destroy_event_allows(source) || !self.is_alive_in(world) {
+            return false;
+        }
+        self.entity.remove();
         true
     }
 
@@ -223,25 +242,28 @@ impl VehicleEntity {
             return true;
         }
         let world = self.entity.world.load_full();
-        if !self.damage_event_allows(amount, source) || !self.is_alive_in(&world) {
+        if !self.damage_event_allows(amount, source) {
             return false;
         }
-        // TODO: vanilla also checks `isInvulnerableToBase` and reads the creative attacker from
-        // `source.getEntity()`; boats don't pass the damage type or the cause yet.
+        if !self.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.entity.is_removed();
+        }
+        // This legacy entry point only receives the direct source. The entity
+        // implementations also check the damage type and resolve projectile owners.
         let cause = source;
         let destroys = self.hurt(amount, cause, false);
-        if destroys || creative_attacker(cause) {
+        if destroys {
             if !self.is_alive_in(&world)
                 || !self.destroy_event_allows(source)
                 || !self.is_alive_in(&world)
             {
-                return false;
+                return self.entity.is_removed();
             }
-            if destroys {
-                self.kill_and_drop_self();
-            } else {
-                self.entity.remove();
-            }
+            self.kill_and_drop_self();
+        } else if creative_attacker(cause) {
+            return (self.is_alive_in(&world) && self.discard(&world, source))
+                || self.entity.is_removed();
         }
         true
     }

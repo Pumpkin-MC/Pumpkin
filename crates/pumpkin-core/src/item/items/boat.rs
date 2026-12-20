@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::entity::Entity;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::entity::vehicle::boat::{BoatEntity, is_chest_boat};
+use crate::entity::vehicle::boat::{AbstractBoat, is_chest_boat};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::world::World;
 use pumpkin_data::data_component_impl::EntityDataImpl;
@@ -110,7 +110,7 @@ impl BoatItem {
             return false;
         };
         let entity = Entity::new(world.clone(), hit_vec, entity_type);
-        let boat_entity: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(entity));
+        let boat_entity: Arc<dyn EntityBase> = Arc::new(AbstractBoat::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(
             &stack,
             boat_entity.as_ref(),

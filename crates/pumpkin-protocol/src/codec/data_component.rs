@@ -4555,9 +4555,10 @@ mod tests {
             0,
             usize::from(MAX_ADVENTURE_PREDICATE_DEPTH),
         ));
+        // The shared component depth limit is reached before the Adventure-specific limit.
         assert!(matches!(
             CanPlaceOnImpl::deserialize(&mut wire.as_slice()),
-            Err(ReadingError::TooLarge(_))
+            Err(ReadingError::Message(message)) if message == "Data components are nested too deeply"
         ));
 
         let simple = CanPlaceOnImpl::deserialize(&mut [1, 0, 0, 0, 0, 0].as_slice());

@@ -27,16 +27,17 @@ fn reset_spawner_delay<F: FnOnce()>(
     on_reset: F,
 ) {
     delay.store(
-        if max_delay <= min_delay {
-            min_delay
-        } else {
-            min_delay
-                + world
-                    .random
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .next_bounded_i32(max_delay - min_delay)
-        },
+        max_delay
+            .checked_sub(min_delay)
+            .filter(|span| *span > 0)
+            .map_or(min_delay, |span| {
+                min_delay
+                    + world
+                        .random
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next_bounded_i32(span)
+            }),
         Ordering::Relaxed,
     );
     on_reset();
@@ -87,6 +88,15 @@ pub(super) fn spawn_position(
 }
 
 pub(super) fn equip_spawned_entity(world: &Arc<World>, entity: &dyn EntityBase, equip: &str) {
+    equip_from_table(world, entity, equip, None);
+}
+
+fn equip_from_table(
+    world: &Arc<World>,
+    entity: &dyn EntityBase,
+    equip: &str,
+    config: Option<&NbtCompound>,
+) {
     use pumpkin_data::data_component_impl::EquipmentSlot;
     if let Some(loot_table) = world.get_loot_table(equip)
         && let Some(living) = entity.get_living_entity()
@@ -99,6 +109,10 @@ pub(super) fn equip_spawned_entity(world: &Arc<World>, entity: &dyn EntityBase, 
                 ..Default::default()
             },
         );
+        let mut chances = living
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut equipment = living
             .entity_equipment
             .lock()
@@ -108,10 +122,19 @@ pub(super) fn equip_spawned_entity(world: &Arc<World>, entity: &dyn EntityBase, 
             let slot = item
                 .get_data_component::<pumpkin_data::data_component_impl::EquippableImpl>()
                 .map_or(EquipmentSlot::MAIN_HAND, |eq| eq.slot.clone());
+            if let Some(chance) = config.and_then(|data| {
+                data.get_numeric_float("slot_drop_chances").or_else(|| {
+                    data.get_compound("slot_drop_chances")?
+                        .get_numeric_float(slot.to_name())
+                })
+            }) {
+                chances.insert(slot.clone(), chance);
+            }
             equipment.put(&slot, item.clone());
             equipment_changes.push((slot, item));
         }
         drop(equipment);
+        drop(chances);
         living.send_equipment_changes(&equipment_changes);
     }
 }
@@ -274,12 +297,12 @@ fn tick_spawner<F: Fn()>(
                 None,
             );
         }
-        if let Some(table) = next
+        if let Some(config) = next
             .as_deref()
             .and_then(|data| data.get_compound("equipment"))
-            .and_then(|equipment| equipment.get_string("loot_table"))
+            && let Some(table) = config.get_string("loot_table")
         {
-            equip_spawned_entity(world, entity.as_ref(), table);
+            equip_from_table(world, entity.as_ref(), table, Some(config));
         }
         if !spawn_with_passengers(world, &entities) {
             reset_delay = true;
@@ -323,7 +346,10 @@ fn custom_spawn_allowed(
             "block_light_limit",
             i32::from(world.get_block_light_level(pos).unwrap_or_default()),
         )
-        && allows("sky_light_limit", world.get_effective_sky_brightness(pos))
+        && allows(
+            "sky_light_limit",
+            world.get_effective_sky_brightness(pos).max(0),
+        )
 }
 
 pub struct MobSpawnerBlockEntity {
@@ -355,6 +381,11 @@ impl MobSpawnerBlockEntity {
             != saved
                 .get_numeric_int(DELAY_TAG)
                 .unwrap_or(Self::DEFAULT_DELAY)
+            || self
+                .next
+                .load()
+                .as_deref()
+                .is_some_and(|selected| Some(selected) != saved.get_compound("SpawnData"))
     }
 
     #[must_use]
@@ -507,12 +538,30 @@ impl BlockEntity for MobSpawnerBlockEntity {
         let required_player_range =
             get_num("RequiredPlayerRange").unwrap_or(Self::DEFAULT_REQUIRED_PLAYER_RANGE);
 
-        let entity = nbt.get_compound("SpawnData").and_then(entity_tag);
+        let mut next = nbt
+            .get_compound("SpawnData")
+            .filter(|data| !data.child_tags.is_empty())
+            .cloned();
+        let entity = next.as_ref().and_then(entity_tag);
         let entity_type = entity
             .and_then(|tag| tag.get_string("id"))
             .or_else(|| nbt.get_string("EntityId"))
             .and_then(|id| EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id)));
 
+        // Old saves may identify the selected entity only through EntityId.
+        if entity.is_none()
+            && let Some(kind) = entity_type
+        {
+            let data = next.get_or_insert_with(NbtCompound::new);
+            let id = format!("minecraft:{}", kind.resource_name);
+            if let Some(NbtTag::Compound(tag)) = data.child_tags.get_mut("entity") {
+                tag.put_string("id", id);
+            } else {
+                let mut tag = NbtCompound::new();
+                tag.put_string("id", id);
+                data.put_compound("entity", tag);
+            }
+        }
         Self {
             position,
             delay: AtomicI32::new(delay),
@@ -523,9 +572,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
             max_nearby_entities,
             required_player_range,
             entity_type: AtomicCell::new(entity_type),
-            next: arc_swap::ArcSwapOption::from(
-                nbt.get_compound("SpawnData").cloned().map(Arc::new),
-            ),
+            next: arc_swap::ArcSwapOption::from(next.map(Arc::new)),
             potentials: nbt.get_list("SpawnPotentials").unwrap_or_default().to_vec(),
         }
     }
@@ -577,6 +624,68 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::GameMode;
     use pumpkin_world::chunk::ChunkData;
+
+    #[test]
+    fn legacy_spawner_preserves_selected_entity_and_rules() {
+        let mut tag = NbtCompound::new();
+        tag.put_string("EntityId", "zombie".into());
+        let mut data = NbtCompound::new();
+        for with_rules in [false, true] {
+            if with_rules {
+                data.put_compound("custom_spawn_rules", NbtCompound::new());
+            }
+            tag.put_compound("SpawnData", data.clone());
+            let mut saved = NbtCompound::new();
+            MobSpawnerBlockEntity::from_nbt(&tag, BlockPos::ZERO).write_spawner_nbt(&mut saved);
+            let reloaded = MobSpawnerBlockEntity::from_nbt(&saved, BlockPos::ZERO);
+            assert_eq!(reloaded.entity_type.load(), Some(&EntityType::ZOMBIE));
+            assert_eq!(
+                saved
+                    .get_compound("SpawnData")
+                    .and_then(|entry| entry.get_compound("custom_spawn_rules")),
+                data.get_compound("custom_spawn_rules")
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawner_selects_empty_data_and_detects_a_change_at_equal_delay()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:pig".into());
+        let mut data = NbtCompound::new();
+        data.put_compound("entity", entity);
+        let mut potential = NbtCompound::new();
+        potential.put_compound("data", data);
+        potential.put_int("weight", 1);
+        let mut tag = NbtCompound::new();
+        tag.put_compound("SpawnData", NbtCompound::new());
+        tag.put_list("SpawnPotentials", vec![NbtTag::Compound(potential)]);
+        let spawner = MobSpawnerBlockEntity::from_nbt(&tag, BlockPos::ZERO);
+        spawner.ensure_selected(&world);
+        assert_eq!(spawner.entity_type.load(), Some(&EntityType::PIG));
+        assert!(spawner.delay_changed(&tag));
+        spawner.write_spawner_nbt(&mut tag);
+        assert!(!spawner.delay_changed(&tag));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawner_delay_rejects_an_overflowing_rng_bound()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let delay = AtomicI32::new(0);
+        reset_spawner_delay(&world, &delay, i32::MIN, i32::MAX, || {});
+        assert_eq!(delay.load(Ordering::Relaxed), i32::MIN);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spawn_egg_preserves_selected_spawner_data() -> Result<(), Box<dyn std::error::Error>> {
