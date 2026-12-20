@@ -720,8 +720,35 @@ mod tests {
         assert_eq!(loaded.status, ChunkStatus::Full);
         assert!(needs_relighting(&loaded, LightingEngineConfig::Default));
 
-        let mut relighting =
+        use crate::chunk_system::generation_cache::Cache;
+        use crate::lighting::LightEngine;
+
+        let relighting =
             process_loaded_chunk(Arc::new(loaded), &level).expect("process loaded chunk");
+        assert!(matches!(
+            &relighting,
+            Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features
+        ));
+
+        // Run the real lighting stage with the target chunk at cache index 4.
+        let mut cache = Cache::new(-554, 173, 3);
+        let mut center = Some(relighting);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) == (0, 0) {
+                    cache.chunks.push(center.take().expect("one centre chunk"));
+                } else {
+                    cache.chunks.push(Chunk::Proto(Box::new(ProtoChunk::new(
+                        -553 + x,
+                        174 + z,
+                        &world_gen,
+                    ))));
+                }
+            }
+        }
+        LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
+
+        let mut relighting = cache.chunks.remove(4);
         assert!(matches!(
             &relighting,
             Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features
