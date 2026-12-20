@@ -742,4 +742,93 @@ mod tests {
             .expect("chunk is loaded");
         assert_eq!(after_bounds, before_bounds);
     }
+
+    #[tokio::test]
+    async fn lit_chunk_with_light_only_top_section_stays_level() {
+        use crate::chunk::format::anvil::WORLD_DATA_VERSION;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_nbt::tag::NbtTag;
+
+        fn block_section(y: i32) -> NbtCompound {
+            let mut air = NbtCompound::new();
+            air.put_string("Name", "minecraft:air".to_string());
+            let mut stone = NbtCompound::new();
+            stone.put_string("Name", "minecraft:stone".to_string());
+
+            let mut block_states = NbtCompound::new();
+            block_states.put(
+                "palette",
+                NbtTag::List(vec![NbtTag::Compound(air), NbtTag::Compound(stone)]),
+            );
+            block_states.put("data", NbtTag::LongArray(vec![1i64; 256]));
+
+            let mut biomes = NbtCompound::new();
+            biomes.put(
+                "palette",
+                NbtTag::List(vec![NbtTag::String("minecraft:plains".into())]),
+            );
+
+            let mut section = NbtCompound::new();
+            section.put_int("Y", y);
+            section.put("block_states", NbtTag::Compound(block_states));
+            section.put("biomes", NbtTag::Compound(biomes));
+            section.put(
+                "BlockLight",
+                NbtTag::ByteArray(vec![7i8; LightContainer::ARRAY_SIZE].into_boxed_slice()),
+            );
+            section.put(
+                "SkyLight",
+                NbtTag::ByteArray(vec![15i8; LightContainer::ARRAY_SIZE].into_boxed_slice()),
+            );
+            section
+        }
+
+        let (level, _dir) = overworld_level(42);
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", WORLD_DATA_VERSION);
+        root.put_int("xPos", 0);
+        root.put_int("zPos", 0);
+        root.put_int("yPos", -4);
+        root.put_string("Status", "minecraft:full".to_string());
+        root.put_bool("isLightOn", true);
+
+        let mut sections = Vec::new();
+        for y in -4..=19 {
+            sections.push(NbtTag::Compound(block_section(y)));
+        }
+        let mut light_only = NbtCompound::new();
+        light_only.put_int("Y", 20);
+        light_only.put(
+            "SkyLight",
+            NbtTag::ByteArray(vec![-1i8; LightContainer::ARRAY_SIZE].into_boxed_slice()),
+        );
+        sections.push(NbtTag::Compound(light_only));
+        root.put("sections", NbtTag::List(sections));
+
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let chunk = Arc::new(
+            crate::chunk::ChunkData::internal_from_bytes(
+                &bytes,
+                pumpkin_util::math::vector2::Vector2::new(0, 0),
+            )
+            .expect("decode saved chunk with light-only top section"),
+        );
+
+        assert_eq!(chunk.section.count, 24);
+        assert_eq!(chunk.status, ChunkStatus::Full);
+        assert!(chunk.light_populated.load(Relaxed));
+
+        let Chunk::Level(loaded) = process_loaded_chunk(chunk, &level).expect("load chunk") else {
+            panic!("lit chunk with matching block layout must stay a level chunk");
+        };
+        let sky = loaded
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sky_light
+            .iter()
+            .map(|light| light.get(0, 0, 0))
+            .collect::<Vec<_>>();
+        assert!(sky.iter().any(|&level| level != 0));
+    }
 }
