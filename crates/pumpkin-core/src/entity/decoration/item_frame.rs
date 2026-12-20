@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
@@ -8,6 +8,7 @@ use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::data_component_impl::MapIdImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -15,7 +16,8 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::java::client::play::{CMapItemData, CSetEntityMetadata, MapPatch, Metadata};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -230,6 +232,56 @@ impl ItemFrameEntity {
             0
         } else {
             self.rotation.load(Ordering::Relaxed) % 8 + 1
+        }
+    }
+
+    /// Sends the framed map's colors to every player in the world that has not
+    /// received them yet.
+    pub fn send_map_data(&self, world: &World) {
+        let stack = self.get_item();
+        if !stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS) {
+            return;
+        }
+        let Some(map_id) = stack.get_data_component::<MapIdImpl>().map(|m| m.id) else {
+            return;
+        };
+        let Some(server) = world.server.upgrade() else {
+            return;
+        };
+        let Some(map) = server.map_manager.get_map(map_id) else {
+            return;
+        };
+
+        for player in world.players.load().iter() {
+            let payload = {
+                let mut map_data = map.lock().unwrap_or_else(PoisonError::into_inner);
+                map_data.take_colors_for(player.entity_id()).map(|colors| {
+                    (
+                        map_data.scale,
+                        map_data.tracking_position,
+                        map_data.locked,
+                        map_data.decoration_icons().collect::<Vec<_>>(),
+                        colors,
+                    )
+                })
+            };
+            let Some((scale, tracking_position, locked, icons, colors)) = payload else {
+                continue;
+            };
+            player.try_send_client_packet(&CMapItemData {
+                map_id: VarInt(map_id),
+                scale,
+                tracking_position,
+                locked,
+                icons: Some(&icons),
+                data: Some(MapPatch {
+                    columns: 128,
+                    rows: 128,
+                    x: 0,
+                    z: 0,
+                    data: &*colors,
+                }),
+            });
         }
     }
 

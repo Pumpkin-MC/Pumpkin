@@ -124,6 +124,45 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
     Ok(())
 }
 
+pub(super) async fn test_mining_snow_layers_drops_loot(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let snow = BlockPos::new(2, 1, 2);
+    let miner = test
+        .spawn_simulated_player("SnowMiner", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    miner.set_permission_level(PermissionLvl::Four)?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(miner.entity_id())
+        .ok_or_else(|| test.fail("Snow miner is missing"))?;
+    let position = test.absolute_pos(&snow);
+
+    let shovel = ItemStack::new(1, &Item::IRON_SHOVEL);
+    miner.set_held_item(Hand::Right, shovel.clone())?;
+    test.set_block_default(&snow, &Block::SNOW).await?;
+    test.assert_true(player.break_block(&world, &position), "Snow mining failed")?;
+    test.assert_item_entity_count("minecraft:snowball", &snow, 1.0, 1)
+        .await?;
+
+    let mut silk = shovel;
+    silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+    miner.set_held_item(Hand::Right, silk)?;
+    test.set_block_default(&snow, &Block::SNOW).await?;
+    test.assert_true(
+        player.break_block(&world, &position),
+        "Silk Touch snow mining failed",
+    )?;
+    test.assert_item_entity_count("minecraft:snow", &snow, 1.0, 1)
+        .await?;
+    test.assert_item_entity_count("minecraft:snowball", &snow, 1.0, 1)
+        .await?;
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_mining_infested_stone_releases_silverfish(
     test: GameTestContext,
 ) -> GameTestResult<()> {
