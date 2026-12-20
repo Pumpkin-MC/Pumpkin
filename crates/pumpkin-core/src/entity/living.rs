@@ -5943,14 +5943,14 @@ fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
 /// (`EnchantmentAttributeEffect#idForSlot`).
 fn equipment_slot_serialized_name(slot: &EquipmentSlot) -> &str {
     match slot {
-        EquipmentSlot::MainHand(data) => data.name.as_ref(),
-        EquipmentSlot::OffHand(data) => data.name.as_ref(),
-        EquipmentSlot::Feet(data) => data.name.as_ref(),
-        EquipmentSlot::Legs(data) => data.name.as_ref(),
-        EquipmentSlot::Chest(data) => data.name.as_ref(),
-        EquipmentSlot::Head(data) => data.name.as_ref(),
-        EquipmentSlot::Body(data) => data.name.as_ref(),
-        EquipmentSlot::Saddle(data) => data.name.as_ref(),
+        EquipmentSlot::MainHand(data)
+        | EquipmentSlot::OffHand(data)
+        | EquipmentSlot::Feet(data)
+        | EquipmentSlot::Legs(data)
+        | EquipmentSlot::Chest(data)
+        | EquipmentSlot::Head(data)
+        | EquipmentSlot::Body(data)
+        | EquipmentSlot::Saddle(data) => data.name.as_ref(),
     }
 }
 
