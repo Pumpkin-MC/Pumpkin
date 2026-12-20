@@ -6304,9 +6304,6 @@ impl Player {
                     [
                         yaw.is_none().then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
-                        Some(PositionFlag::DeltaX),
-                        Some(PositionFlag::DeltaY),
-                        Some(PositionFlag::DeltaZ),
                     ]
                     .into_iter()
                     .flatten()
