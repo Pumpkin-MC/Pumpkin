@@ -21,7 +21,6 @@ use crate::{
         TabCompleteEvent as TabCompleteEventData,
     },
 };
-use bytes::Bytes;
 use pumpkin_core::net::ClientPlatform;
 use pumpkin_core::plugin::server::{
     list_ping::ServerListPingEvent,
@@ -43,23 +42,6 @@ use pumpkin_core::plugin::server::{
     tab_complete::TabCompleteEvent,
 };
 use pumpkin_protocol::ConnectionState as ProtoConnectionState;
-
-fn to_wasm_raw_packets(packets: &[(i32, Bytes)]) -> Vec<RawPacket> {
-    packets
-        .iter()
-        .map(|(packet_id, payload)| RawPacket {
-            packet_id: *packet_id,
-            payload: payload.to_vec(),
-        })
-        .collect()
-}
-
-fn from_wasm_raw_packets(packets: Vec<RawPacket>) -> Vec<(i32, Bytes)> {
-    packets
-        .into_iter()
-        .map(|packet| (packet.packet_id, packet.payload.into()))
-        .collect()
-}
 
 impl ToFromWasmEvent for PacketReceivedEvent {
     type Wit = PacketReceivedEventData;
@@ -94,7 +76,6 @@ impl ToFromWasmEvent for PacketReceivedEvent {
             packet,
             packet_id: self.packet_id,
             raw_payload: self.payload.to_vec(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
             cancelled: self.cancelled,
         }
     }
@@ -103,7 +84,6 @@ impl ToFromWasmEvent for PacketReceivedEvent {
         data.cleanup_event(state);
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
         self.cancelled = data.cancelled;
     }
 
@@ -137,7 +117,14 @@ impl ToFromWasmEvent for PacketSentEvent {
             packet,
             packet_id: self.packet_id,
             raw_payload: self.payload.iter().copied().collect(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
+            extra_packets: self
+                .extra_packets
+                .iter()
+                .map(|(id, payload)| RawPacket {
+                    packet_id: *id,
+                    payload: payload.to_vec(),
+                })
+                .collect(),
             cancelled: self.cancelled,
         }
     }
@@ -146,7 +133,11 @@ impl ToFromWasmEvent for PacketSentEvent {
         data.cleanup_event(state);
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
+        self.extra_packets = data
+            .extra_packets
+            .into_iter()
+            .map(|p| (p.packet_id, p.payload.into()))
+            .collect();
         self.cancelled = data.cancelled;
     }
 
@@ -175,7 +166,6 @@ impl ToFromWasmEvent for JavaConnectionPacketReceivedEvent {
             state: to_wasm_java_connection_state(self.state),
             packet_id: self.packet_id,
             raw_payload: self.payload.to_vec(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
             cancelled: self.cancelled,
         }
     }
@@ -185,7 +175,6 @@ impl ToFromWasmEvent for JavaConnectionPacketReceivedEvent {
 
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
         self.cancelled = data.cancelled;
     }
 
@@ -204,7 +193,14 @@ impl ToFromWasmEvent for JavaConnectionPacketSentEvent {
             state: to_wasm_java_connection_state(self.state),
             packet_id: self.packet_id,
             raw_payload: self.payload.to_vec(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
+            extra_packets: self
+                .extra_packets
+                .iter()
+                .map(|(id, payload)| RawPacket {
+                    packet_id: *id,
+                    payload: payload.to_vec(),
+                })
+                .collect(),
             cancelled: self.cancelled,
         }
     }
@@ -214,7 +210,11 @@ impl ToFromWasmEvent for JavaConnectionPacketSentEvent {
 
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
+        self.extra_packets = data
+            .extra_packets
+            .into_iter()
+            .map(|p| (p.packet_id, p.payload.into()))
+            .collect();
         self.cancelled = data.cancelled;
     }
 
@@ -233,7 +233,6 @@ impl ToFromWasmEvent for BedrockConnectionPacketReceivedEvent {
             version: crate::player::to_wasm_bedrock_version(self.version),
             packet_id: self.packet_id,
             raw_payload: self.payload.to_vec(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
             cancelled: self.cancelled,
         }
     }
@@ -243,7 +242,6 @@ impl ToFromWasmEvent for BedrockConnectionPacketReceivedEvent {
 
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
         self.cancelled = data.cancelled;
     }
 
@@ -262,7 +260,14 @@ impl ToFromWasmEvent for BedrockConnectionPacketSentEvent {
             version: crate::player::to_wasm_bedrock_version(self.version),
             packet_id: self.packet_id,
             raw_payload: self.payload.to_vec(),
-            extra_packets: to_wasm_raw_packets(&self.extra_packets),
+            extra_packets: self
+                .extra_packets
+                .iter()
+                .map(|(id, payload)| RawPacket {
+                    packet_id: *id,
+                    payload: payload.to_vec(),
+                })
+                .collect(),
             cancelled: self.cancelled,
         }
     }
@@ -272,7 +277,11 @@ impl ToFromWasmEvent for BedrockConnectionPacketSentEvent {
 
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
-        self.extra_packets = from_wasm_raw_packets(data.extra_packets);
+        self.extra_packets = data
+            .extra_packets
+            .into_iter()
+            .map(|p| (p.packet_id, p.payload.into()))
+            .collect();
         self.cancelled = data.cancelled;
     }
 
@@ -664,17 +673,12 @@ mod tests {
             state: JavaConnectionState::Login,
             packet_id: 0x05,
             raw_payload: vec![9, 8, 7],
-            extra_packets: vec![RawPacket {
-                packet_id: 0x03,
-                payload: vec![60],
-            }],
             cancelled: true,
         };
 
         event.apply_wasm_event(modified_event, &mut state);
         assert_eq!(event.packet_id, 0x05);
         assert_eq!(&event.payload[..], &[9, 8, 7]);
-        assert_eq!(event.extra_packets, [(0x03, vec![60].into())]);
         assert!(event.cancelled);
     }
 
@@ -821,15 +825,10 @@ mod tests {
             version: crate::pumpkin::plugin::player::BedrockMinecraftVersion::V121,
             packet_id: 1,
             raw_payload: vec![0xCC, 0xDD, 0xEE],
-            extra_packets: vec![RawPacket {
-                packet_id: 2,
-                payload: vec![0xFF],
-            }],
             cancelled: false,
         };
         event.apply_wasm_event(modified, &mut state);
         assert_eq!(&event.payload[..], &[0xCC, 0xDD, 0xEE]);
-        assert_eq!(event.extra_packets, [(2, vec![0xFF].into())]);
         assert!(!event.cancelled);
     }
 

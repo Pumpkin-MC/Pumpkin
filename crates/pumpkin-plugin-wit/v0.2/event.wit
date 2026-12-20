@@ -429,21 +429,19 @@ interface event {
         cancelled: bool
     }
 
-    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
-    /// packets, the server's current one for received packets.
-    record raw-packet {
-        packet-id: s32,
-        payload: list<u8>,
-    }
-
     record packet-received-event {
         player: player,
         packet: serverbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
-        /// Handled right after this packet as if the client had sent them, even when it is cancelled.
-        extra-packets: list<raw-packet>,
         cancelled: bool
+    }
+
+    /// A packet no event fires for, so already in the format of its receiver: the client's for sent
+    /// packets, the server's current one for received packets.
+    record raw-packet {
+        packet-id: s32,
+        payload: list<u8>,
     }
 
     record packet-sent-event {
@@ -470,8 +468,6 @@ interface event {
         state: java-connection-state,
         packet-id: s32,
         raw-payload: list<u8>,
-        /// As for packet-received-event, but dropped once a packet ends the login.
-        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -491,9 +487,6 @@ interface event {
         version: bedrock-minecraft-version,
         packet-id: s32,
         raw-payload: list<u8>,
-        /// As for packet-received-event, but dropped once a packet ends the login.
-        /// Network settings requests are ignored, as the client negotiated its own before.
-        extra-packets: list<raw-packet>,
         cancelled: bool
     }
 
@@ -2524,6 +2517,15 @@ interface event {
 
         get-bedrock-connection-packet-received: func() -> result<bedrock-connection-packet-received-event>;
         set-bedrock-connection-packet-received: func(data: bedrock-connection-packet-received-event) -> result;
+
+        /// Adds a packet to handle after the received one as if the client had sent it, even when the
+        /// received one is cancelled. Packets are handled in the order they were added.
+        ///
+        /// For packet-received, java-connection-packet-received and bedrock-connection-packet-received.
+        /// The connection events drop the packets left once one ends the login, and Bedrock ignores
+        /// network settings requests, as the client negotiated its own before.
+        @since(version = 0.2.1)
+        add-received-packet: func(packet: raw-packet) -> result;
 
         get-bedrock-connection-packet-sent: func() -> result<bedrock-connection-packet-sent-event>;
         set-bedrock-connection-packet-sent: func(data: bedrock-connection-packet-sent-event) -> result;

@@ -28,7 +28,9 @@
 
 use std::{fmt, marker::PhantomData, sync::Arc};
 
-pub use crate::host::event::{Event, EventPriority, EventType, TeleportCause, TeleportDetails};
+pub use crate::host::event::{
+    Event, EventPriority, EventType, RawPacket, TeleportCause, TeleportDetails,
+};
 use crate::{
     Context, Server,
     registry::{LocalBoxFuture, Registry},
@@ -100,6 +102,28 @@ impl EventRef<'_, PlayerTeleportEvent> {
     pub fn set_teleport_details(&self, details: TeleportDetails) -> Result<(), EventAccessError> {
         self.event
             .set_teleport_details(details)
+            .map_err(|()| EventAccessError)
+    }
+}
+
+/// The events for a packet the server received
+pub trait ReceivedPacketEvent: EventKind {}
+
+impl ReceivedPacketEvent for PacketReceivedEvent {}
+impl ReceivedPacketEvent for JavaConnectionPacketReceivedEvent {}
+impl ReceivedPacketEvent for BedrockConnectionPacketReceivedEvent {}
+
+impl<E: ReceivedPacketEvent> EventRef<'_, E> {
+    /// Adds a packet to handle after the received one as if the client had sent it
+    ///
+    /// No event fires for it, so it has to be in the server's current format. It is handled even
+    /// when the received one is cancelled, and [`set`](Self::set) keeps it.
+    ///
+    /// # Errors
+    /// Returns [`EventAccessError`] when this handler was registered as a notification
+    pub fn add_received_packet(&self, packet: &RawPacket) -> Result<(), EventAccessError> {
+        self.event
+            .add_received_packet(packet)
             .map_err(|()| EventAccessError)
     }
 }

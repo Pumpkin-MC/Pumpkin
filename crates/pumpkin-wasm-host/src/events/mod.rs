@@ -11,10 +11,16 @@ use wasmtime::component::Resource;
 
 use crate::pumpkin::{
     self,
-    plugin::event::{Event as WasmEvent, TeleportDetails},
+    plugin::event::{Event as WasmEvent, RawPacket, TeleportDetails},
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
-use pumpkin_core::plugin::events::player::PlayerTeleportEvent;
+use pumpkin_core::plugin::events::{
+    player::PlayerTeleportEvent,
+    server::{
+        BedrockConnectionPacketReceivedEvent, JavaConnectionPacketReceivedEvent,
+        PacketReceivedEvent,
+    },
+};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
@@ -445,6 +451,27 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_bedrock_connection_packet_received,
         set_bedrock_connection_packet_received
     );
+    fn add_received_packet(
+        &mut self,
+        event: Resource<WasmEvent>,
+        packet: RawPacket,
+    ) -> wasmtime::Result<Result<(), ()>> {
+        let Some(handle) = self.get_mut(&event)?.as_mut() else {
+            return Ok(Err(()));
+        };
+        let extra_packets = if let Some(value) = handle.write::<PacketReceivedEvent>() {
+            &mut value.extra_packets
+        } else if let Some(value) = handle.write::<JavaConnectionPacketReceivedEvent>() {
+            &mut value.extra_packets
+        } else if let Some(value) = handle.write::<BedrockConnectionPacketReceivedEvent>() {
+            &mut value.extra_packets
+        } else {
+            return Ok(Err(()));
+        };
+        extra_packets.push((packet.packet_id, packet.payload.into()));
+        Ok(Ok(()))
+    }
+
     impl_event_getter_setter!(
         pumpkin_core::plugin::events::server::BedrockConnectionPacketSentEvent,
         get_bedrock_connection_packet_sent,
@@ -1834,5 +1861,95 @@ impl DynEventHandler for WasmPluginEventHandler {
 
     fn source(&self) -> Option<&str> {
         Some(&self.source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pumpkin::plugin::event::HostEvent;
+    use bytes::Bytes;
+    use pumpkin_core::plugin::events::server::JavaConnectionPacketSentEvent;
+    use pumpkin_protocol::ConnectionState;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    /// Adds a packet to a received event, then writes the record back as a plugin would.
+    struct AddPacket;
+
+    impl DynEventHandler for AddPacket {
+        fn handle_dyn<'a>(&'a self, _: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let received = event.read::<JavaConnectionPacketReceivedEvent>().is_some();
+                let mut state = PluginHostState::new();
+                let owned = state.add::<WasmEvent>(Some(event)).expect("event resource");
+                let event = || Resource::new_borrow(owned.rep());
+                let packet = RawPacket {
+                    packet_id: 3,
+                    payload: vec![60],
+                };
+                let added = state
+                    .add_received_packet(event(), packet)
+                    .expect("live event");
+                assert_eq!(added.is_ok(), received);
+                if received {
+                    let data = state
+                        .get_java_connection_packet_received(event())
+                        .expect("live event")
+                        .expect("received event");
+                    state
+                        .set_java_connection_packet_received(event(), data)
+                        .expect("live event")
+                        .expect("editable event");
+                }
+            })
+        }
+
+        fn is_blocking(&self) -> bool {
+            true
+        }
+
+        fn get_priority(&self) -> &EventPriority {
+            &EventPriority::Normal
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plugins_add_packets_only_to_received_events() {
+        let world = tempfile::tempdir().expect("world folder");
+        let basic = pumpkin_config::BasicConfiguration {
+            default_level_name: world.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let server = Server::new(
+            basic,
+            pumpkin_config::AdvancedConfiguration::default(),
+            pumpkin_config::TelemetryConfig::default(),
+            pumpkin_core::data::VanillaData::default(),
+            Vec::new(),
+        )
+        .await
+        .expect("a fresh world sets up");
+        let handler: Arc<dyn DynEventHandler> = Arc::new(AddPacket);
+        let plugins = &server.plugin_manager;
+        plugins.register_dyn(
+            JavaConnectionPacketReceivedEvent::get_name_static(),
+            &handler,
+        );
+        plugins.register_dyn(JavaConnectionPacketSentEvent::get_name_static(), &handler);
+
+        let (version, state) = (JavaMinecraftVersion::V_1_20_2, ConnectionState::Login);
+        let received = JavaConnectionPacketReceivedEvent::new(1, version, state, 0, Bytes::new());
+        let received = plugins.fire(&server, received).await;
+        assert_eq!(received.extra_packets, [(3, vec![60].into())]);
+
+        let sent = JavaConnectionPacketSentEvent::new(1, version, state, 0, Bytes::new());
+        let sent = plugins.fire(&server, sent).await;
+        assert!(sent.extra_packets.is_empty());
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
     }
 }
