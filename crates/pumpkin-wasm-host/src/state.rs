@@ -10,7 +10,7 @@ use wasmtime_wasi_http::{
 };
 
 use crate::plugin::WasmPlugin;
-use pumpkin_core::{entity::player::Player, server::Server, world::World};
+use pumpkin_core::server::Server;
 
 pub struct WasmCommand {
     pub names: Vec<String>,
@@ -95,11 +95,7 @@ impl WasmCommandNode {
     }
 }
 
-#[derive(Clone)]
-pub enum ScoreboardProvider {
-    World(Arc<World>),
-    Player(Arc<Player>),
-}
+pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
@@ -284,6 +280,17 @@ impl PluginHostState {
         let _ = self
             .resource_table
             .delete::<T::Internal>(Resource::new_own(res.rep()));
+    }
+
+    pub(crate) fn map_optional<T, U: Into<Option<R>>, R>(
+        &mut self,
+        value: Option<T>,
+        convert: impl FnOnce(&mut Self, T) -> wasmtime::Result<U>,
+    ) -> wasmtime::Result<Option<R>> {
+        value
+            .map(|item| convert(self, item))
+            .transpose()
+            .map(|item| item.and_then(Into::into))
     }
 
     pub(crate) fn api_context(&self) -> pumpkin_plugin_host::HostContext<'_> {

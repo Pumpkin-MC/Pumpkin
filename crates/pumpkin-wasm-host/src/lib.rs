@@ -57,7 +57,6 @@ pub mod player;
 pub mod plugin;
 mod runtime;
 pub mod scheduler;
-pub mod scoreboard;
 pub mod server;
 pub mod signature;
 pub mod state;
@@ -777,7 +776,7 @@ mod resource_with {
     use super::pumpkin::plugin;
     use crate::{
         args::OwnedArg,
-        state::{ChunkBuffer, FromResource, ScoreboardProvider, WasmCommand, WasmCommandNode},
+        state::{ChunkBuffer, FromResource, WasmCommand, WasmCommandNode},
     };
     use pumpkin_core::{
         command::CommandSender,
@@ -818,12 +817,6 @@ mod resource_with {
         type Internal = Arc<World>;
     }
 
-    impl FromResource for plugin::scoreboard::Scoreboard {
-        type Internal = ScoreboardProvider;
-    }
-    impl FromResource for plugin::scoreboard::BedrockScoreboard {
-        type Internal = Arc<Player>;
-    }
     impl FromResource for plugin::gui::Gui {
         type Internal = Arc<Mutex<PluginGui>>;
     }

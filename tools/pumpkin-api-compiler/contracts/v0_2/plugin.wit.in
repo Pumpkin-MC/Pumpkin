@@ -17,8 +17,6 @@ world plugin {
 
     /// Provides GUI creation and management.
     import gui;
-    /// Provides scoreboard management.
-    import scoreboard;
     /// Provides global server information and player lookup.
     import server;
     /// Provides command registration and argument parsing.

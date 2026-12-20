@@ -59,14 +59,6 @@ macro_rules! sdk_exports {
     (gui) => {
         sdk_exports!(types gui);
     };
-    (types scoreboard) => {
-        pub use $crate::host::scoreboard:: { RenderType, NumberFormat, DisplaySlot,
-        NametagVisibility, CollisionRule, TeamSettings, Scoreboard, BedrockSortOrder,
-        BedrockDisplaySlot, BedrockScoreboard };
-    };
-    (scoreboard) => {
-        sdk_exports!(types scoreboard);
-    };
     (types block_entity) => {
         pub use $crate::host::block_entity:: { BlockEntity, ContainerBlockEntity,
         CommandBlockEntity, DyeColor, SignText, SignBlockEntity, JukeboxBlockEntity,
@@ -89,6 +81,14 @@ macro_rules! sdk_exports {
     };
     (block_entity) => {
         sdk_exports!(types block_entity);
+    };
+    (types scoreboard) => {
+        pub use $crate::host::scoreboard:: { RenderType, NumberFormat, DisplaySlot,
+        NametagVisibility, CollisionRule, TeamSettings, BedrockSortOrder,
+        BedrockDisplaySlot, BedrockScoreboard, Scoreboard };
+    };
+    (scoreboard) => {
+        sdk_exports!(types scoreboard);
     };
     (types particles) => {
         pub use $crate::host::particles:: { Particle };
