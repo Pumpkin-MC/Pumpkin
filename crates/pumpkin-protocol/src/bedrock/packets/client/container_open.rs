@@ -7,7 +7,7 @@ use crate::{bedrock::types::ActorUniqueID, serial::PacketWrite};
 
 /// Sent by the server to open an inventory container screen (chest, furnace, anvil) on the client.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/container-open-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/container-open-packet/>
 #[derive(PacketWrite)]
 #[packet(46)]
 pub struct CContainerOpen {

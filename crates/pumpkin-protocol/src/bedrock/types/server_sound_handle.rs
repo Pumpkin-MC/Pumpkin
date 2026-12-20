@@ -7,7 +7,7 @@ pub struct ServerSoundHandle(pub u64);
 
 impl From<u64> for ServerSoundHandle {
     fn from(value: u64) -> Self {
-        ServerSoundHandle(value)
+        Self(value)
     }
 }
 

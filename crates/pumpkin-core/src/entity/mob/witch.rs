@@ -347,9 +347,7 @@ impl WitchEntity {
         entity.world.load().emit_game_event_with_context(
             GameEvent::Drink.name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
         living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
             speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
@@ -406,14 +404,13 @@ impl Goal for NearestHealableRaiderTargetGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        self.target_goal.start(mob);
-        if mob.get_mob_entity().get_target().is_some()
-            && let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>()
-        {
+        // Even when a plugin cancels the target.
+        if let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>() {
             witch
                 .heal_cooldown
                 .store(to_goal_ticks(HEAL_RAIDERS_COOLDOWN), Ordering::Relaxed);
         }
+        self.target_goal.start(mob);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {

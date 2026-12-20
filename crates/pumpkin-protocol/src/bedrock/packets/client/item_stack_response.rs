@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Sent by the server to approve or reject item stack requests and sync modified slots.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/item-stack-response-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/item-stack-response-packet/>
 #[derive(Debug, Clone, PacketWrite)]
 #[packet(148)]
 pub struct CItemStackResponse {

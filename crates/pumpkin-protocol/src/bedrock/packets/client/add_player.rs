@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// Sent by the server to spawn another player client-side into the world.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-player-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-player-packet/>
 #[derive(PacketWrite)]
 #[packet(12)]
 pub struct CAddPlayer {

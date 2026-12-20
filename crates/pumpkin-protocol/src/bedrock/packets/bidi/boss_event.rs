@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to make a specific 'boss event' occur in the world.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/boss-event-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/boss-event-packet/>
 #[derive(PacketWrite, PacketRead, Clone, Debug, PartialEq)]
 #[packet(74)]
 pub struct BBossEvent {

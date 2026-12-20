@@ -7,7 +7,7 @@ use crate::{bedrock::types::DimensionType, serial::PacketWrite};
 
 /// Transitions the player to a different dimension with a loading screen.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/change-dimension-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/change-dimension-packet/>
 #[derive(PacketWrite)]
 #[packet(61)]
 pub struct CChangeDimension {

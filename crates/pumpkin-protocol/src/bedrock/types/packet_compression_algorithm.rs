@@ -12,6 +12,6 @@ pub enum PacketCompressionAlgorithm {
 
 impl From<PacketCompressionAlgorithm> for u16 {
     fn from(value: PacketCompressionAlgorithm) -> Self {
-        value as u16
+        value as Self
     }
 }

@@ -4,5 +4,5 @@ use crate::serial::PacketWrite;
 #[repr(u8)]
 pub enum RewindType {
     Player,
-    Vechicle,
+    Vehicle,
 }

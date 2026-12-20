@@ -12,7 +12,7 @@ use pumpkin_util::math::vector3::Vector3;
 
 /// Sent by the server to spawn a dropped item entity in the world.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-item-actor-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-item-actor-packet/>
 #[derive(PacketWrite)]
 #[packet(15)]
 pub struct CAddItemActor {

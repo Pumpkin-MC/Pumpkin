@@ -11,7 +11,7 @@ use crate::{
 
 /// Ends a connection with a reason code and optional messages.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/disconnect-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/disconnect-packet/>
 #[derive(Debug, PartialEq, Eq)]
 #[packet(5)]
 pub struct BDisconnect {

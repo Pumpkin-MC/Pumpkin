@@ -6,7 +6,7 @@ use crate::{bedrock::types::ItemData, serial::PacketWrite};
 
 /// Sent by the server to register custom and vanilla item identifiers with their component definitions.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/item-registry-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/item-registry-packet/>
 #[derive(PacketWrite)]
 #[packet(162)]
 pub struct CItemRegistry {

@@ -7,7 +7,7 @@ use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
 /// Updates a client-side block animation, such as a chest lid opening or closing.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-event-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-event-packet/>
 #[derive(PacketWrite)]
 #[packet(26)]
 pub struct CBlockEvent {

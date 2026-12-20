@@ -12,7 +12,7 @@ use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
 /// Sent by the server to spawn non-player entities (mobs, projectiles, vehicles, items) on the client.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-actor-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/add-actor-packet/>
 #[derive(PacketWrite)]
 #[packet(13)]
 pub struct CAddActor {

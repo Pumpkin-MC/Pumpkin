@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Bandwidth-optimized delta movement packet for updating an entity's position and rotation.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-actor-delta-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-actor-delta-packet/>
 #[derive(PacketWrite)]
 #[packet(111)]
 pub struct CMoveActorDelta {

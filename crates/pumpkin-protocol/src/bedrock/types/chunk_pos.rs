@@ -10,7 +10,7 @@ pub struct ChunkPos {
 
 impl From<Vector2<i32>> for ChunkPos {
     fn from(value: Vector2<i32>) -> Self {
-        ChunkPos {
+        Self {
             x: value.x.into(),
             z: value.y.into(),
         }

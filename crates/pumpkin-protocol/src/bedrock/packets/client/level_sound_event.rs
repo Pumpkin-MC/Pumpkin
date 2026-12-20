@@ -7,7 +7,7 @@ use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
 /// Plays a sound effect at a designated world position or associated with an actor.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/level-event-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/level-event-packet/>
 #[derive(PacketWrite)]
 #[packet(123)]
 pub struct CLevelSoundEvent {

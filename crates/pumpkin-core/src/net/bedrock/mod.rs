@@ -37,7 +37,7 @@ use pumpkin_protocol::{
                 SMatchmakingCancel, SModalFormResponse, SPacketViolationWarning, SPlayerAction,
                 SPlayerAuthInput, SRegisterAudioContent, SRequestAbility, SRequestChunkRadius,
                 SRequestNetworkSettings, SResourcePackClientResponse, SSetLocalPlayerAsInitialized,
-                SSetPlayerInventoryOptions, SStonecutterSetRecipe, SSubClientLogin,
+                SSetPlayerInventoryOptions, SShowCredits, SStonecutterSetRecipe, SSubClientLogin,
             },
         },
         types::{DisconnectPacketMessages, MissingBlobData},
@@ -229,10 +229,8 @@ pub struct BedrockClient {
     pending_latencies: std::sync::Mutex<VecDeque<(u64, Instant)>>,
     next_latency_id: AtomicU64,
     last_latency_send: AtomicCell<Instant>,
-    /// Inputs since the last teleport without reaching it. Resent past a threshold.
+    /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
-    /// Network position of the last own teleport `MovePlayer`, which the client must reach.
-    pub teleport_sent_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f32>>,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
@@ -297,7 +295,6 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
@@ -364,7 +361,6 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
@@ -622,9 +618,7 @@ impl BedrockClient {
         warn!(
             "Closing connection for {}: {}",
             self.address,
-            messages
-                .as_ref()
-                .map_or_default(|msgs| msgs.message.as_str())
+            messages.as_ref().map_or("", |msgs| msgs.message.as_str())
         );
         if send_packet {
             self.send_disconnect_and_close(BDisconnect {
@@ -1060,24 +1054,17 @@ impl BedrockClient {
         }
     }
 
-    pub(crate) fn try_enqueue_temporary_list_entry<T>(
+    pub(crate) fn try_enqueue_with_replacement<T>(
         &self,
         data: Bytes,
         lock_if_current: impl FnOnce() -> Option<T>,
-        replaces_entry: impl Fn(&Bytes) -> bool,
+        replaces_packet: impl Fn(&Bytes) -> bool,
         filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
-        // Foreign IDs are opaque. A translator can cancel ADD and send its replacement as an extra.
         self.try_enqueue_packet_data_inner(
             data,
             true,
-            |extras| {
-                if self.is_current_protocol() {
-                    extras.iter().any(&replaces_entry)
-                } else {
-                    !extras.is_empty()
-                }
-            },
+            |extras| extras.iter().any(replaces_packet),
             |_| lock_if_current(),
             filter_stale,
         )
@@ -1839,6 +1826,7 @@ impl BedrockClient {
                 let client = self.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
+                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
                 player.spawn_task(async move {
                     client.handle_chat_command(&player_c, &server_c, req).await;
                 });
@@ -1848,6 +1836,9 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
+            }
+            SShowCredits::PACKET_ID => {
+                self.handle_show_credits(player, &SShowCredits::read(reader)?);
             }
             SSetPlayerInventoryOptions::PACKET_ID => {
                 let _ = SSetPlayerInventoryOptions::read(reader)?;

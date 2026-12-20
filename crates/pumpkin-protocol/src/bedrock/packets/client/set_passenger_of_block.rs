@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to attach or detach an entity to/from a block.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-passenger-of-block-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-passenger-of-block-packet/>
 #[derive(Clone, Debug, PartialEq, PacketWrite)]
 #[packet(357)]
 pub struct CSetPassengerOfBlock {

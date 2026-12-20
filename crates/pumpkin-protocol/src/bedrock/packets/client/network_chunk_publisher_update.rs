@@ -7,7 +7,7 @@ use crate::{bedrock::types::ChunkPos, codec::var_uint::VarUInt, serial::PacketWr
 
 /// Sent by the server to update the center anchor position and radius around which chunks remain loaded on the client.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/network-chunk-publisher-update-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/network-chunk-publisher-update-packet/>
 #[derive(PacketWrite)]
 #[packet(121)]
 pub struct CNetworkChunkPublisherUpdate {

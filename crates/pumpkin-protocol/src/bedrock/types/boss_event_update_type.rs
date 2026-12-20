@@ -18,6 +18,6 @@ pub enum BossEventUpdateType {
 
 impl From<BossEventUpdateType> for u8 {
     fn from(value: BossEventUpdateType) -> Self {
-        value as u8
+        value as Self
     }
 }

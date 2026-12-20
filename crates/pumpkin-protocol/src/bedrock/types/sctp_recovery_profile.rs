@@ -12,6 +12,6 @@ pub enum SctpRecoveryProfile {
 
 impl From<SctpRecoveryProfile> for u8 {
     fn from(value: SctpRecoveryProfile) -> Self {
-        value as u8
+        value as Self
     }
 }

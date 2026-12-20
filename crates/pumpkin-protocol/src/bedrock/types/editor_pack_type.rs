@@ -12,6 +12,6 @@ pub enum EditorPackType {
 
 impl From<EditorPackType> for u8 {
     fn from(value: EditorPackType) -> Self {
-        value as u8
+        value as Self
     }
 }

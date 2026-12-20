@@ -9,7 +9,7 @@ use pumpkin_macros::packet;
 
 /// Advertises available console and chat commands, arguments, overloads, and auto-completion structures.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/available-commands-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/available-commands-packet/>
 #[derive(PacketWrite)]
 #[packet(76)]
 pub struct CAvailableCommands {
@@ -34,7 +34,7 @@ pub struct CAvailableCommands {
 
 /// A fixed command enum and its allowed option indices.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-enum-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-enum-data/>
 #[derive(PacketWrite)]
 pub struct EnumData {
     /// Name of the enumeration.
@@ -45,7 +45,7 @@ pub struct EnumData {
 
 /// Represents a subcommand that can chain commands, e.g. `/execute`.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-chained-subcommand-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-chained-subcommand-data/>
 #[derive(PacketWrite)]
 pub struct ChainedSubcommandData {
     /// Name of the chained subcommand.
@@ -58,7 +58,7 @@ pub struct ChainedSubcommandData {
 
 /// Relationship between a chained subcommand value and argument flags.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-chained-subcommand-relationship/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-chained-subcommand-relationship/>
 #[derive(PacketWrite)]
 pub struct ChainedSubcommandRelationship {
     /// Index into the `ChainedSubcommandValues` flat list.
@@ -69,7 +69,7 @@ pub struct ChainedSubcommandRelationship {
 
 /// Metadata, permissions, aliases, and argument overloads for a single registered command.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-command-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-command-data/>
 #[derive(PacketWrite)]
 pub struct CommandData {
     /// Canonical command name (without leading slash).
@@ -94,7 +94,7 @@ pub struct CommandData {
 
 /// An overload variant describing a sequence of expected arguments.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-overload-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-overload-data/>
 #[derive(PacketWrite)]
 pub struct OverloadData {
     /// Whether this overload is part of a chained command invocation.
@@ -105,7 +105,7 @@ pub struct OverloadData {
 
 /// An individual parameter definition within a command overload.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-param-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-param-data/>
 #[derive(Clone, PacketWrite)]
 pub struct ParamData {
     /// Parameter name shown in command hints.
@@ -154,7 +154,7 @@ pub mod arg_types {
 
 /// A dynamic command enumeration whose choices can update without resending all commands.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-soft-enum-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-soft-enum-data/>
 #[derive(Clone, PacketWrite)]
 pub struct SoftEnumData {
     /// Name of the dynamic enumeration.
@@ -166,7 +166,7 @@ pub struct SoftEnumData {
 
 /// Restricts specific enum values based on constraints.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-constrained-value-data/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/available-commands-packet-constrained-value-data/>
 #[derive(Clone, PacketWrite)]
 pub struct ConstrainedValueData {
     /// Symbol of the enum value being constrained.

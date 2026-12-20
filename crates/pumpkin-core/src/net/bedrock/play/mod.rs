@@ -23,7 +23,7 @@ use pumpkin_protocol::{
                 BActorEvent, BAnimate, BContainerClose, BEmote, BEmoteList, BMobEquipment,
                 BPlayerHotbar, BRespawn, BText,
             },
-            client::{CChunkRadiusUpdated, CContainerOpen, CInventoryContent, CUpdateBlock},
+            client::{CChunkRadiusUpdated, CContainerOpen, CInventoryContent},
             server::{
                 SBlockPickRequest, SCommandRequest, SInteract, SInventoryTransaction,
                 SPlayerAction, SPlayerAuthInput, SRequestChunkRadius, SSetLocalPlayerAsInitialized,
@@ -46,14 +46,10 @@ use pumpkin_protocol::{
 use pumpkin_util::{GameMode, Hand, math::position::BlockPos, text::TextComponent};
 
 use pumpkin_inventory::Inventory;
-use pumpkin_world::world::BlockFlags;
 
 use crate::{
     block::{BlockHitResult, registry::BlockActionResult},
-    entity::{
-        EntityBase,
-        player::{MINE_BLOCK_EXHAUSTION, Player},
-    },
+    entity::{EntityBase, player::Player},
     net::{DisconnectReason, bedrock::BedrockClient},
     plugin::player::{
         item_held::PlayerItemHeldEvent,
@@ -236,6 +232,7 @@ pub mod request_ability;
 pub mod request_chunk_radius;
 pub mod respawn;
 pub mod set_local_player_as_initialized;
+pub mod show_credits;
 pub mod stonecutter;
 
 #[cfg(test)]

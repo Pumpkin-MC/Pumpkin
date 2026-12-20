@@ -51,11 +51,11 @@ impl ItemBehaviour for MapItem {
         );
 
         let map_id = server.next_map_id();
-        let _ = server.map_manager.create_map(
+        let _ = server.map_manager.create_fresh_map(
             map_id,
             player.world().dimension.clone(),
-            pos.x.floor() as i32,
-            pos.z.floor() as i32,
+            pos.x,
+            pos.z,
             0, // Default scale
         );
 

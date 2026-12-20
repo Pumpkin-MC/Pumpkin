@@ -23,6 +23,7 @@ pub mod request_network_settings;
 pub mod resource_pack_client_response;
 pub mod set_local_player_as_initialized;
 pub mod set_player_inventory_options;
+pub mod show_credits;
 pub mod stonecutter_set_recipe;
 pub mod sub_client_login;
 
@@ -49,5 +50,6 @@ pub use request_network_settings::*;
 pub use resource_pack_client_response::*;
 pub use set_local_player_as_initialized::*;
 pub use set_player_inventory_options::*;
+pub use show_credits::*;
 pub use stonecutter_set_recipe::*;
 pub use sub_client_login::*;

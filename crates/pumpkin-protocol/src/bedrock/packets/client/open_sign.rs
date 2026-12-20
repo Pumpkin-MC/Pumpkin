@@ -7,7 +7,7 @@ use crate::serial::PacketWrite;
 
 /// Sent by the server to open the sign text editor on the Bedrock client.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/open-sign-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/open-sign-packet/>
 #[derive(PacketWrite)]
 #[packet(303)]
 pub struct COpenSign {

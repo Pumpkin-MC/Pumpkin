@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Configures and displays a scoreboard objective in a specific UI slot.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-display-objective-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-display-objective-packet/>
 #[derive(PacketWrite)]
 #[packet(107)]
 pub struct CSetDisplayObjective {

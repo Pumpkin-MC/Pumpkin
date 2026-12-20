@@ -1,6 +1,6 @@
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
-use crate::block_properties::{COLLISION_SHAPES, NoteblockInstrument, SOUND_TYPES};
+use crate::block_properties::{COLLISION_SHAPES, SOUND_TYPES};
 use crate::blocks::SuffocationPredicate;
 use crate::sound::Sound;
 use crate::tag::{self, Taggable};
@@ -19,14 +19,8 @@ pub struct BlockState {
     pub state_flags: u16,
     /// Cached flags for each of the 6 sides to speed up ambient occlusion and face culling.
     pub side_flags: u8,
-    /// The note block instrument produced when this block is placed underneath one.
-    pub instrument: NoteblockInstrument,
     /// The light level emitted by this block, ranging from 0 to 15.
     pub luminance: u8,
-    /// Defines how the block reacts to being pushed or pulled by a piston.
-    pub piston_behavior: PistonBehavior,
-    /// Overrides the base block hardness for this specific state if necessary.
-    pub hardness: f32,
     /// Indices into a global voxel-shape registry for physical entity collisions.
     pub collision_shapes: &'static [u16],
     /// Indices into a global voxel-shape registry for the selection highlight box.
@@ -35,9 +29,6 @@ pub struct BlockState {
     pub opacity: u8,
     /// Index into [`SOUND_TYPES`], or `u8::MAX` for a silent state. See [`Self::get_sound_type`].
     pub sound_type: u8,
-    /// The ID of the block entity associated with this state.
-    /// Set to `u16::MAX` if the block does not hold NBT data.
-    pub block_entity_type: u16,
 }
 
 /// Helper struct to ensure the validity of `BlockStateIds` parsed from external sources.
@@ -73,7 +64,7 @@ impl SoundType {
     };
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PistonBehavior {
     Normal,
@@ -105,9 +96,10 @@ impl Eq for BlockState {}
 
 impl BlockState {
     /// Vanilla `BlockState.hasBlockEntity`.
+    #[inline]
     #[must_use]
-    pub const fn has_block_entity(&self) -> bool {
-        self.block_entity_type != u16::MAX
+    pub fn has_block_entity(&self) -> bool {
+        Block::from_state_id(self.id).has_block_entity()
     }
 
     #[must_use]

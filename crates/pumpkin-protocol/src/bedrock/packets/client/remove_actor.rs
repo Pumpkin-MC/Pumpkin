@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Sent by the server to despawn an entity from the client's world.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/remove-actor-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/remove-actor-packet/>
 #[derive(PacketWrite)]
 #[packet(14)]
 pub struct CRemoveActor {

@@ -8,7 +8,7 @@ use pumpkin_macros::packet;
 
 /// Synchronizes the item equipped by a player or mob.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-equipment-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-equipment-packet/>
 #[derive(PacketRead, PacketWrite, Debug)]
 #[packet(31)]
 pub struct BMobEquipment {

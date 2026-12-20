@@ -9,7 +9,7 @@ use pumpkin_macros::packet;
 
 /// Sent by the server to update a single item slot within an open inventory container.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/inventory-slot-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/inventory-slot-packet/>
 #[derive(PacketWrite)]
 #[packet(50)]
 pub struct CInventorySlot {
@@ -19,12 +19,12 @@ pub struct CInventorySlot {
     /// (both reflect on Cereal)
     ///
     /// Docs say `u8` (+ compression), while actual implementations
-    /// (gophertunnel, bedrock-rs) use VarUInt.
+    /// (gophertunnel, bedrock-rs) use `VarUInt`.
     ///
-    /// `CInventoryContent` is documented with a VarUInt as `container_id`.
+    /// `CInventoryContent` is documented with a `VarUInt` as `container_id`.
     ///
     /// Until more changes to the protocol(/docs) are made to clarify this,
-    /// VarUInt seems to make more sense.
+    /// `VarUInt` seems to make more sense.
     pub container_id: VarUInt,
     /// Slot index within the container.
     pub slot: VarUInt,

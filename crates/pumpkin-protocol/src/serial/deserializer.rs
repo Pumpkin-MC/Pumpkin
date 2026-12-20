@@ -178,7 +178,7 @@ impl PacketRead for String {
 
 impl<T: PacketRead> PacketCollectionRead for Vec<T> {
     fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error> {
-        let mut items = Vec::with_capacity(len.min(1024));
+        let mut items = Self::with_capacity(len.min(1024));
         for _ in 0..len {
             items.push(T::read(reader)?);
         }

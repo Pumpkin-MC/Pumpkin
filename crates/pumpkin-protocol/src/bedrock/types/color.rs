@@ -6,7 +6,7 @@ pub struct Color(pub [u8; 4]); // ARGB
 
 impl From<[u8; 4]> for Color {
     fn from(value: [u8; 4]) -> Self {
-        Color(value)
+        Self(value)
     }
 }
 
@@ -18,6 +18,6 @@ impl PacketWrite for Color {
 
 impl PacketRead for Color {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(Color(<[u8; 4]>::read(reader)?))
+        Ok(Self(<[u8; 4]>::read(reader)?))
     }
 }

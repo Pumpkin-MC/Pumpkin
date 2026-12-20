@@ -50,12 +50,13 @@ pub fn create(
                         }) {
                             break;
                         }
-                        towards_target_pos = default_random_pos::get_pos_towards(
+                        towards_target_pos = default_random_pos::get_pos_towards_with_brain(
                             tick.mob,
                             15,
                             7,
                             target_pos.pos.to_f64(),
                             FRAC_PI_2,
+                            Some(&*tick.state),
                         );
                         tries += 1;
                         if tries == MAX_TRIES {

@@ -10,7 +10,7 @@ use crate::{
 
 /// Sent by the server to set the movement velocity of an entity (e.g. knockback or explosion velocity).
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-actor-motion-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-actor-motion-packet/>
 #[derive(PacketWrite)]
 #[packet(40)]
 pub struct CSetActorMotion {

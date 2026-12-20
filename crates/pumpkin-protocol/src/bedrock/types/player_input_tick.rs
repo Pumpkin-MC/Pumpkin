@@ -7,7 +7,7 @@ pub struct PlayerInputTick(pub u64);
 
 impl From<u64> for PlayerInputTick {
     fn from(value: u64) -> Self {
-        PlayerInputTick(value)
+        Self(value)
     }
 }
 

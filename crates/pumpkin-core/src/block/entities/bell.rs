@@ -9,7 +9,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{BlockDirection, HorizontalFacingExt};
+use pumpkin_data::{Block, BlockDirection, HorizontalFacingExt};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -61,6 +61,7 @@ impl BellBlockEntity {
         }
         world.add_synced_block_event(
             self.position,
+            &Block::BELL,
             Self::EVENT_RING,
             direction.to_block_direction().to_index(),
         );
@@ -315,6 +316,8 @@ mod tests {
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::empty());
         let bell = Arc::new(BellBlockEntity::new(pos));
         world.add_block_entity(bell.clone());
@@ -369,6 +372,11 @@ mod tests {
                 );
             }
         }
+        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+            (-3..=3)
+                .flat_map(|x| (-3..=3).map(move |z| Vector2::new(x, z)))
+                .collect(),
+        );
 
         let pos = BlockPos::new(0, 64, 0);
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::NOTIFY_ALL);

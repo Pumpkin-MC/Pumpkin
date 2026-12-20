@@ -82,85 +82,148 @@ impl AttributeModifierSlot {
     }
 }
 
+fn parse_attribute_operation(operation: &str) -> TokenStream {
+    match operation {
+        "add_value" => quote! { Operation::AddValue },
+        "add_multiplied_base" => quote! { Operation::AddMultipliedBase },
+        "add_multiplied_total" => quote! { Operation::AddMultipliedTotal },
+        other => panic!("unknown attribute operation {other:?}"),
+    }
+}
+
+fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
+    let effects: Vec<TokenStream> = val
+        .and_then(serde_json::Value::as_array)
+        .map(|effects| {
+            effects
+                .iter()
+                .map(|effect| {
+                    let attribute = format_ident!(
+                        "{}",
+                        effect["attribute"]
+                            .as_str()
+                            .unwrap()
+                            .strip_prefix("minecraft:")
+                            .unwrap()
+                            .to_uppercase()
+                    );
+                    let id = effect["id"].as_str().unwrap();
+                    let amount =
+                        parse_level_based_value(effect.get("amount").unwrap_or_else(|| {
+                            panic!("attribute effect needs `amount`: {effect}")
+                        }));
+                    let operation =
+                        parse_attribute_operation(effect["operation"].as_str().unwrap());
+                    quote! {
+                        EnchantmentAttributeEffect {
+                            attribute: &Attributes::#attribute,
+                            id: #id,
+                            amount: #amount,
+                            operation: #operation,
+                        }
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    quote! { &[#(#effects),*] }
+}
+
+/// Reads a required float field of a level-based value; missing data fails generation.
+fn level_based_f32(obj: &serde_json::Map<String, serde_json::Value>, key: &str, ty: &str) -> f32 {
+    obj.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("{ty} level-based value needs a numeric `{key}`: {obj:?}"))
+        as f32
+}
+
+/// Parses a required nested level-based value field.
+fn level_based_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    ty: &str,
+) -> TokenStream {
+    parse_level_based_value(
+        obj.get(key)
+            .unwrap_or_else(|| panic!("{ty} level-based value needs `{key}`: {obj:?}")),
+    )
+}
+
+/// Vanilla `LevelBasedValue`: a bare number or one of the typed forms below. Missing fields
+/// and unknown forms fail generation instead of silently becoming zero.
 fn parse_level_based_value(val: &serde_json::Value) -> TokenStream {
     if let Some(num) = val.as_f64() {
         let num_f32 = num as f32;
         return quote! { LevelBasedValue::Constant(#num_f32) };
     }
 
-    if let Some(obj) = val.as_object() {
-        let val_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        match val_type {
-            "minecraft:linear" => {
-                let base = obj.get("base").and_then(|b| b.as_f64()).unwrap_or(0.0) as f32;
-                let per_level = obj
-                    .get("per_level_above_first")
-                    .and_then(|p| p.as_f64())
-                    .unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::Linear {
-                        base: #base,
-                        per_level_above_first: #per_level,
-                    }
+    let Some(obj) = val.as_object() else {
+        panic!("level-based value must be a number or an object: {val}");
+    };
+    let val_type = obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("level-based value needs a `type`: {val}"));
+    match val_type {
+        "minecraft:linear" => {
+            let base = level_based_f32(obj, "base", val_type);
+            let per_level = level_based_f32(obj, "per_level_above_first", val_type);
+            quote! {
+                LevelBasedValue::Linear {
+                    base: #base,
+                    per_level_above_first: #per_level,
                 }
             }
-            "minecraft:clamped" => {
-                let inner =
-                    parse_level_based_value(obj.get("value").unwrap_or(&serde_json::Value::Null));
-                let min = obj.get("min").and_then(|m| m.as_f64()).unwrap_or(0.0) as f32;
-                let max = obj.get("max").and_then(|m| m.as_f64()).unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::Clamped {
-                        value: &#inner,
-                        min: #min,
-                        max: #max,
-                    }
-                }
-            }
-            "minecraft:fraction" => {
-                let num = parse_level_based_value(
-                    obj.get("numerator").unwrap_or(&serde_json::Value::Null),
-                );
-                let denom = parse_level_based_value(
-                    obj.get("denominator").unwrap_or(&serde_json::Value::Null),
-                );
-                quote! {
-                    LevelBasedValue::Fraction {
-                        numerator: &#num,
-                        denominator: &#denom,
-                    }
-                }
-            }
-            "minecraft:levels_squared" => {
-                let added = obj.get("added").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::LevelsSquared { added: #added }
-                }
-            }
-            "minecraft:lookup" => {
-                let values: Vec<f32> = obj
-                    .get("values")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| x.as_f64().map(|f| f as f32))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let fallback = parse_level_based_value(
-                    obj.get("fallback").unwrap_or(&serde_json::Value::Null),
-                );
-                quote! {
-                    LevelBasedValue::Lookup {
-                        values: &[#(#values),*],
-                        fallback: &#fallback,
-                    }
-                }
-            }
-            _ => quote! { LevelBasedValue::Constant(0.0) },
         }
-    } else {
-        quote! { LevelBasedValue::Constant(0.0) }
+        "minecraft:clamped" => {
+            let inner = level_based_field(obj, "value", val_type);
+            let min = level_based_f32(obj, "min", val_type);
+            let max = level_based_f32(obj, "max", val_type);
+            quote! {
+                LevelBasedValue::Clamped {
+                    value: &#inner,
+                    min: #min,
+                    max: #max,
+                }
+            }
+        }
+        "minecraft:fraction" => {
+            let num = level_based_field(obj, "numerator", val_type);
+            let denom = level_based_field(obj, "denominator", val_type);
+            quote! {
+                LevelBasedValue::Fraction {
+                    numerator: &#num,
+                    denominator: &#denom,
+                }
+            }
+        }
+        "minecraft:levels_squared" => {
+            let added = level_based_f32(obj, "added", val_type);
+            quote! {
+                LevelBasedValue::LevelsSquared { added: #added }
+            }
+        }
+        "minecraft:lookup" => {
+            let values: Vec<f32> = obj
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .unwrap_or_else(|| panic!("lookup level-based value needs a `values` list: {val}"))
+                .iter()
+                .map(|x| {
+                    x.as_f64()
+                        .unwrap_or_else(|| panic!("lookup `values` must be numbers: {val}"))
+                        as f32
+                })
+                .collect();
+            let fallback = level_based_field(obj, "fallback", val_type);
+            quote! {
+                LevelBasedValue::Lookup {
+                    values: &[#(#values),*],
+                    fallback: &#fallback,
+                }
+            }
+        }
+        other => panic!("unsupported level-based value type {other}: {val}"),
     }
 }
 
@@ -329,6 +392,28 @@ pub(crate) fn parse_entity_effect(val: &serde_json::Value) -> TokenStream {
                     }
                 }
             }
+            "minecraft:attribute" => {
+                let id = obj.get("id").and_then(|s| s.as_str()).unwrap_or("");
+                let attribute = obj.get("attribute").and_then(|s| s.as_str()).unwrap_or("");
+                let attribute = attribute.strip_prefix("minecraft:").unwrap_or(attribute);
+                let attribute =
+                    format_ident!("{}", attribute.replace('.', "_").to_shouty_snake_case());
+                let amount =
+                    parse_level_based_value(obj.get("amount").unwrap_or(&serde_json::Value::Null));
+                let operation = parse_attribute_operation(
+                    obj.get("operation")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default(),
+                );
+                quote! {
+                    EnchantmentEntityEffect::Attribute {
+                        id: #id,
+                        attribute: &crate::attributes::Attributes::#attribute,
+                        amount: #amount,
+                        operation: #operation,
+                    }
+                }
+            }
             "minecraft:change_item_damage" => {
                 let amount =
                     parse_level_based_value(obj.get("amount").unwrap_or(&serde_json::Value::Null));
@@ -339,8 +424,23 @@ pub(crate) fn parse_entity_effect(val: &serde_json::Value) -> TokenStream {
                 }
             }
             "minecraft:play_sound" => {
-                let sound = obj.get("sound").and_then(|s| s.as_str()).unwrap_or("");
-                quote! { EnchantmentEntityEffect::PlaySound { sound: #sound } }
+                let sounds: Vec<&str> = match obj.get("sound") {
+                    Some(serde_json::Value::String(sound)) => vec![sound.as_str()],
+                    Some(serde_json::Value::Array(sounds)) => {
+                        sounds.iter().filter_map(|sound| sound.as_str()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let one = serde_json::Value::from(1.0);
+                let volume = parse_float_provider(obj.get("volume").unwrap_or(&one));
+                let pitch = parse_float_provider(obj.get("pitch").unwrap_or(&one));
+                quote! {
+                    EnchantmentEntityEffect::PlaySound {
+                        sounds: &[#(#sounds),*],
+                        volume: #volume,
+                        pitch: #pitch,
+                    }
+                }
             }
             "minecraft:replace_block" => {
                 let offset_x = obj
@@ -750,7 +850,10 @@ fn parse_value_effect(val: &serde_json::Value) -> TokenStream {
     }
 }
 
-fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStream {
+fn parse_conditional_entity_effects(
+    val: Option<&serde_json::Value>,
+    generator: &mut LootConditionGenerator,
+) -> TokenStream {
     let effects: Vec<TokenStream> = val
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -758,7 +861,8 @@ fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStr
                 .map(|item| {
                     let eff = item.get("effect").unwrap_or(item);
                     let eff_tokens = parse_entity_effect(eff);
-                    quote! { ConditionalEffect { effect: #eff_tokens } }
+                    let requirements = parse_requirements(item, generator);
+                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements } }
                 })
                 .collect()
         })
@@ -832,7 +936,7 @@ fn parse_conditional_value_effects(val: Option<&serde_json::Value>) -> TokenStre
                 .map(|item| {
                     let eff = item.get("effect").unwrap_or(item);
                     let eff_tokens = parse_value_effect(eff);
-                    quote! { ConditionalEffect { effect: #eff_tokens } }
+                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: None } }
                 })
                 .collect()
         })
@@ -1108,10 +1212,16 @@ pub fn build() -> TokenStream {
         let translate = translate.to_string();
 
         let effects_map = enchantment.effects;
-        let projectile_spawned =
-            parse_conditional_entity_effects(effects_map.get("minecraft:projectile_spawned"));
+        let projectile_spawned = parse_conditional_entity_effects(
+            effects_map.get("minecraft:projectile_spawned"),
+            &mut requirements_generator,
+        );
         let post_attack = parse_targeted_conditional_entity_effects(
             effects_map.get("minecraft:post_attack"),
+            &mut requirements_generator,
+        );
+        let post_piercing_attack = parse_conditional_entity_effects(
+            effects_map.get("minecraft:post_piercing_attack"),
             &mut requirements_generator,
         );
         let projectile_count =
@@ -1127,7 +1237,10 @@ pub fn build() -> TokenStream {
             parse_conditional_value_effects(effects_map.get("minecraft:armor_effectiveness"));
         let damage_protection =
             parse_conditional_value_effects(effects_map.get("minecraft:damage_protection"));
-        let hit_block = parse_conditional_entity_effects(effects_map.get("minecraft:hit_block"));
+        let hit_block = parse_conditional_entity_effects(
+            effects_map.get("minecraft:hit_block"),
+            &mut requirements_generator,
+        );
         let item_damage = parse_conditional_value_effects(effects_map.get("minecraft:item_damage"));
         let equipment_drops = parse_targeted_conditional_value_effects(
             effects_map.get("minecraft:equipment_drops"),
@@ -1153,8 +1266,15 @@ pub fn build() -> TokenStream {
             parse_optional_value_effect(effects_map.get("minecraft:trident_spin_attack_strength"));
         let crossbow_charge_time =
             parse_optional_value_effect(effects_map.get("minecraft:crossbow_charge_time"));
-        let location_changed =
-            parse_conditional_entity_effects(effects_map.get("minecraft:location_changed"));
+        let location_changed = parse_conditional_entity_effects(
+            effects_map.get("minecraft:location_changed"),
+            &mut requirements_generator,
+        );
+        let tick = parse_conditional_entity_effects(
+            effects_map.get("minecraft:tick"),
+            &mut requirements_generator,
+        );
+        let attributes = parse_attribute_effects(effects_map.get("minecraft:attributes"));
         let prevent_armor_change = effects_map.contains_key("minecraft:prevent_armor_change");
         let prevent_equipment_drop = effects_map.contains_key("minecraft:prevent_equipment_drop");
 
@@ -1162,6 +1282,7 @@ pub fn build() -> TokenStream {
             EnchantmentEffects {
                 projectile_spawned: #projectile_spawned,
                 post_attack: #post_attack,
+                post_piercing_attack: #post_piercing_attack,
                 projectile_count: #projectile_count,
                 projectile_spread: #projectile_spread,
                 projectile_piercing: #projectile_piercing,
@@ -1183,6 +1304,8 @@ pub fn build() -> TokenStream {
                 trident_spin_attack_strength: #trident_spin_attack_strength,
                 crossbow_charge_time: #crossbow_charge_time,
                 location_changed: #location_changed,
+                tick: #tick,
+                attributes: #attributes,
                 prevent_armor_change: #prevent_armor_change,
                 prevent_equipment_drop: #prevent_equipment_drop,
             }
@@ -1275,7 +1398,9 @@ pub fn build() -> TokenStream {
         use crate::tag::DamageType as DamageTypeTag;
         use crate::tag::EntityType as EntityTypeTag;
         use crate::tag::{RegistryKey, Tag, Taggable};
+        use crate::attributes::Attributes;
         use crate::data_component_impl::EnchantmentsImpl;
+        use crate::data_component_impl::Operation;
         use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
         use pumpkin_util::text::TextComponent;
         use pumpkin_util::text::color::NamedColor;
@@ -1357,9 +1482,10 @@ pub fn build() -> TokenStream {
             pub requirements: Option<LootCondition>,
         }
 
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Clone, Debug)]
         pub struct ConditionalEffect<T> {
             pub effect: T,
+            pub requirements: Option<LootCondition>,
         }
 
         #[derive(Clone, Debug, PartialEq)]
@@ -1383,6 +1509,12 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Debug, PartialEq)]
         pub enum EnchantmentEntityEffect {
+            Attribute {
+                id: &'static str,
+                attribute: &'static crate::attributes::Attributes,
+                amount: LevelBasedValue,
+                operation: Operation,
+            },
             Ignite {
                 duration: LevelBasedValue,
             },
@@ -1395,7 +1527,9 @@ pub fn build() -> TokenStream {
                 amount: LevelBasedValue,
             },
             PlaySound {
-                sound: &'static str,
+                sounds: &'static [&'static str],
+                volume: pumpkin_util::math::float_provider::FloatProvider,
+                pitch: pumpkin_util::math::float_provider::FloatProvider,
             },
             ReplaceBlock {
                 offset_x: i32,
@@ -1625,6 +1759,7 @@ pub fn build() -> TokenStream {
         pub struct EnchantmentEffects {
             pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
             pub post_attack: &'static [TargetedConditionalEffect<EnchantmentEntityEffect>],
+            pub post_piercing_attack: &'static [ConditionalEffect<EnchantmentEntityEffect>],
             pub projectile_count: &'static [ConditionalEffect<EnchantmentValueEffect>],
             pub projectile_spread: &'static [ConditionalEffect<EnchantmentValueEffect>],
             pub projectile_piercing: &'static [ConditionalEffect<EnchantmentValueEffect>],
@@ -1646,8 +1781,21 @@ pub fn build() -> TokenStream {
             pub trident_spin_attack_strength: Option<EnchantmentValueEffect>,
             pub crossbow_charge_time: Option<EnchantmentValueEffect>,
             pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+            pub tick: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+            /// Attribute modifiers while the item is in one of the enchantment's slots.
+            pub attributes: &'static [EnchantmentAttributeEffect],
             pub prevent_armor_change: bool,
             pub prevent_equipment_drop: bool,
+        }
+
+        /// Vanilla `EnchantmentAttributeEffect`: a modifier whose amount depends on the level.
+        #[derive(Clone, Debug)]
+        pub struct EnchantmentAttributeEffect {
+            pub attribute: &'static Attributes,
+            /// Gets a `/<slot>` suffix per equipment slot, like vanilla's `idForSlot`.
+            pub id: &'static str,
+            pub amount: LevelBasedValue,
+            pub operation: Operation,
         }
 
         pub struct Enchantment {

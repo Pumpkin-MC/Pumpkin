@@ -10,6 +10,8 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_protocol::bedrock::packets::client::CSetActorData;
+use pumpkin_protocol::bedrock::packets::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::packets::client::move_actor_delta::CMoveActorDelta;
 use pumpkin_protocol::bedrock::packets::client::player_list::CPlayerList;
 use pumpkin_protocol::bedrock::packets::client::remove_actor::CRemoveActor;
@@ -20,6 +22,7 @@ use pumpkin_protocol::bedrock::types::move_actor_delta_data::{
     MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
     MOVE_ACTOR_DELTA_FLAG_HAS_Z, MOVE_ACTOR_DELTA_FLAG_ON_GROUND, MoveActorDeltaData,
 };
+use pumpkin_protocol::bedrock::types::{PropertySyncData, SyncedActorDataList};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -41,12 +44,16 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
+
+/// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
+const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -134,7 +141,129 @@ impl BedrockUpdate {
     }
 }
 
+/// Replaceable metadata belongs to one pairing. A new pairing gets a complete
+/// snapshot from `AddActor`, even if the previous client rejected an update.
+#[derive(Default)]
+pub(crate) struct PendingActorData {
+    updates: Mutex<FxHashMap<Uuid, PendingUpdate>>,
+}
+
+struct PendingUpdate {
+    viewer: std::sync::Weak<TrackingViewer>,
+    packet: Arc<CSetActorData>,
+    retries: u8,
+    skip_ticks: u8,
+}
+
+impl PendingActorData {
+    fn updates(&self) -> std::sync::MutexGuard<'_, FxHashMap<Uuid, PendingUpdate>> {
+        self.updates.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn retry(&self, world: &World, id: i32) {
+        if self.updates().is_empty() {
+            return;
+        }
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(id) {
+            self.send(&tracked, None);
+        } else {
+            self.updates().clear();
+        }
+    }
+
+    pub(crate) fn send(&self, tracked: &TrackedEntity, data: Option<&SyncedActorDataList>) {
+        let packet_for = |actor_data| {
+            Arc::new(CSetActorData {
+                target_runtime_id: (tracked.entity_id as u64).into(),
+                actor_data,
+                synced_properties: PropertySyncData::default(),
+                tick: 0.into(),
+            })
+        };
+        let fresh = data.cloned().map(packet_for);
+        let viewers = tracked.bedrock_viewers();
+        let mut pending = self.updates();
+        pending.retain(|_, entry| entry.viewer.strong_count() > 0);
+        let mut sends = Vec::new();
+        for viewer in viewers {
+            let id = viewer.player.gameprofile.id;
+            let spawn_queued = viewer.bedrock_spawn_queued.load(Ordering::Acquire);
+            let pairing = Arc::downgrade(&viewer);
+            let previous = pending
+                .get_mut(&id)
+                .filter(|old| old.viewer.ptr_eq(&pairing));
+            let packet = if let Some(fresh) = &fresh {
+                let packet = previous.map_or_else(
+                    || fresh.clone(),
+                    |old| {
+                        let mut merged = old.packet.actor_data.clone();
+                        merged.0.extend(fresh.actor_data.0.clone());
+                        packet_for(merged)
+                    },
+                );
+                pending.insert(
+                    id,
+                    PendingUpdate {
+                        viewer: pairing,
+                        packet: packet.clone(),
+                        retries: 0,
+                        skip_ticks: 0,
+                    },
+                );
+                packet
+            } else if let Some(old) = previous {
+                if !spawn_queued {
+                    continue;
+                }
+                // Retry promptly after transient rejection. A persistent veto
+                // should cost at most one attempt per second after two retries.
+                if old.skip_ticks > 0 {
+                    old.skip_ticks -= 1;
+                    continue;
+                }
+                old.retries = old.retries.saturating_add(1);
+                if old.retries >= 2 {
+                    old.skip_ticks = 19;
+                }
+                old.packet.clone()
+            } else {
+                continue;
+            };
+            // An AddActor observer can synchronously publish newer metadata.
+            // Keep it pending until this pairing has actually queued the actor.
+            if spawn_queued {
+                sends.push((viewer, packet));
+            }
+        }
+        drop(pending);
+        for (viewer, packet) in sends {
+            let id = viewer.player.gameprofile.id;
+            let current = |updates: &FxHashMap<Uuid, PendingUpdate>| {
+                updates
+                    .get(&id)
+                    .is_some_and(|update| Arc::ptr_eq(&update.packet, &packet))
+            };
+            if !current(&self.updates()) {
+                continue;
+            }
+            // Observers run before the guard is acquired. A nested update
+            // supersedes the older packet through enqueue and acknowledgment.
+            let sent = tracked.send_bedrock_viewer(&viewer, packet.as_ref(), || {
+                let updates = self.updates();
+                current(&updates).then_some(updates)
+            });
+            if sent {
+                let mut updates = self.updates();
+                if current(&updates) {
+                    updates.remove(&id);
+                }
+            }
+        }
+    }
+}
+
 struct TrackingViewer {
+    bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
     player: Arc<Player>,
 }
@@ -170,7 +299,7 @@ impl TrackedEntity {
     ) -> Self {
         let base = entity.get_entity();
         let entity_id = base.entity_id;
-        let pos = base.pos.load();
+        let pos = entity.tracking_position();
         let on_ground = base.on_ground.load(Relaxed);
         let bedrock_pos = entity.bedrock_pos();
         let rot = [
@@ -232,6 +361,11 @@ impl TrackedEntity {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
+        if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
+            && let Some(frame) = self.entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        {
+            frame.send_map_data(world);
+        }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
@@ -249,7 +383,7 @@ impl TrackedEntity {
                     entity.last_sent_yaw.store(yaw, Relaxed);
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
-                entity.last_sent_pos.store(entity.pos.load());
+                entity.last_sent_pos.store(self.entity.tracking_position());
                 entity.send_dirty_entity_data();
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
@@ -257,7 +391,7 @@ impl TrackedEntity {
                 entity.last_sent_yaw.store(yaw, Relaxed);
                 entity.last_sent_pitch.store(pitch, Relaxed);
             } else {
-                let pos = entity.pos.load();
+                let pos = self.entity.tracking_position();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
                     self.send_motion(entity, world, self.entity.projectile_acceleration_power());
@@ -464,7 +598,7 @@ impl TrackedEntity {
                 self.send_to_tracking_players(
                     &CEntityPositionSync::new(
                         id,
-                        entity.pos.load(),
+                        self.entity.tracking_position(),
                         entity.velocity.load(),
                         entity.yaw.load(),
                         entity.pitch.load(),
@@ -760,11 +894,17 @@ impl TrackedEntity {
             }
             ClientPlatform::Bedrock(client) => {
                 if lock_if_current().is_some() {
-                    client.try_enqueue_packet_data_filtering(
+                    let spawn = self.entity.get_entity().entity_type == &EntityType::WARDEN
+                        && self.is_bedrock_actor_spawn(&data);
+                    let queued = client.try_enqueue_with_replacement(
                         data,
-                        |_| lock_if_current(),
+                        lock_if_current,
+                        |extra| spawn && self.is_bedrock_actor_spawn(extra),
                         filter_stale,
                     );
+                    if spawn && queued {
+                        viewer.bedrock_spawn_queued.store(true, Ordering::Release);
+                    }
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
@@ -774,13 +914,11 @@ impl TrackedEntity {
                 self.entity.send_java_spawn_packets(client, &mut enqueue);
             }
             ClientPlatform::Bedrock(client) => {
-                let simulated = self.entity.get_player().filter(|target| {
-                    matches!(target.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                });
+                let target_player = self.entity.get_player();
                 let entries = &client.temporary_list_entries;
                 let mut owner = None;
                 self.entity.send_bedrock_spawn_packets(client, &mut |data| {
-                    let Some(target) = simulated else {
+                    let Some(target) = target_player else {
                         return enqueue(data);
                     };
                     let uuid = target.gameprofile.id;
@@ -788,7 +926,7 @@ impl TrackedEntity {
                         // Only an accepted ADD transfers cleanup to a newer pairing.
                         let mut pending = None;
                         if lock_if_current().is_some()
-                            && client.try_enqueue_temporary_list_entry(
+                            && client.try_enqueue_with_replacement(
                                 data,
                                 || {
                                     let viewer = lock_if_current()?;
@@ -798,7 +936,13 @@ impl TrackedEntity {
                                     Some(viewer)
                                 },
                                 |extra| {
-                                    Self::player_list_entry(extra, uuid, player_list::Type::Add)
+                                    // Legacy player-list packet IDs belong to the translator.
+                                    !client.is_current_protocol()
+                                        || Self::player_list_entry(
+                                            extra,
+                                            uuid,
+                                            player_list::Type::Add,
+                                        )
                                 },
                                 |extra| {
                                     Self::without_list_entry(extra, uuid, player_list::Type::Add)
@@ -823,7 +967,7 @@ impl TrackedEntity {
                         enqueue(data);
                     }
                 });
-                if let (Some(target), Some(token)) = (simulated, owner) {
+                if let (Some(target), Some(token)) = (target_player, owner) {
                     let mut pending = entries.lock().unwrap_or_else(PoisonError::into_inner);
                     if token.strong_count() != 0 {
                         pending.remove(&target.gameprofile.id);
@@ -1132,7 +1276,11 @@ impl TrackedEntity {
             .is_some_and(|mut entries| entries.any(|(kind, id, _)| kind == action && id == uuid))
     }
 
-    fn without_list_entry(data: Bytes, uuid: Uuid, action: player_list::Type) -> Option<Bytes> {
+    pub(super) fn without_list_entry(
+        data: Bytes,
+        uuid: Uuid,
+        action: player_list::Type,
+    ) -> Option<Bytes> {
         if !Self::player_list_entry(&data, uuid, action) {
             return Some(data);
         }
@@ -1396,6 +1544,16 @@ impl TrackedEntity {
         }
     }
 
+    // A cancelled AddActor may be replaced by an observer. Neither motion
+    // nor a spawn for another actor makes this viewer ready for metadata.
+    fn is_bedrock_actor_spawn(&self, mut payload: &[u8]) -> bool {
+        use pumpkin_protocol::bedrock::packets::client::CAddActor;
+
+        VarUInt::read(&mut payload).is_ok_and(|id| id.0 as i32 == CAddActor::PACKET_ID)
+            && VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id))
+            && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
+    }
+
     fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
         use pumpkin_protocol::bedrock::packets::{
             bidi::BMobEquipment,
@@ -1422,6 +1580,13 @@ impl TrackedEntity {
         }
         if id == CAddActor::PACKET_ID || id == CAddItemActor::PACKET_ID {
             return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
+        }
+        if id == CVibrationSignal::PACKET_ID {
+            return CVibrationSignal::actor_target(payload) == Some(i64::from(self.entity_id));
+        }
+        if id == pumpkin_protocol::bedrock::packets::bidi::BActorEvent::PACKET_ID {
+            return self.entity.get_entity().entity_type == &EntityType::WARDEN
+                && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64);
         }
         [
             CMoveActorDelta::PACKET_ID,
@@ -1550,6 +1715,7 @@ impl TrackedEntity {
             return None;
         };
         let viewer = Arc::new(TrackingViewer {
+            bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
             player: player.clone(),
         });
@@ -1589,6 +1755,10 @@ impl TrackedEntity {
         packet: &P,
         _world: &World,
     ) {
+        if self.entity.get_entity().entity_type == &EntityType::WARDEN {
+            self.send_bedrock_if(packet, |_| true);
+            return;
+        }
         if !self.has_bedrock_watchers() {
             return;
         }
@@ -1602,12 +1772,95 @@ impl TrackedEntity {
         World::broadcast_bedrock_grouped(packet, recipients);
     }
 
+    fn bedrock_viewers(&self) -> Vec<Arc<TrackingViewer>> {
+        if !self.has_bedrock_watchers() {
+            return Vec::new();
+        }
+        self.seen_by
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|v| v.player.client.bedrock().is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// Observers run synchronously and may remove an actor or replace its pairing.
+    /// Snapshot recipients, then validate the exact pairing through enqueue.
+    fn send_bedrock_viewer<P: BClientPacket + Sync, G>(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        packet: &P,
+        lock_update: impl FnOnce() -> Option<G>,
+    ) -> bool {
+        let Some(client) = viewer.player.client.bedrock() else {
+            return false;
+        };
+        if self.lock_current_viewer(viewer).is_none() {
+            return false;
+        }
+        client.serialize_packet(packet).is_ok_and(|bytes| {
+            let lock_current = || Some((lock_update()?, self.lock_current_viewer(viewer)?));
+            // A translator can deliberately omit an unsupported update. Unlike
+            // actor pairing, this needs no replacement to finish the send.
+            if !client.is_current_protocol() {
+                return client.try_enqueue_packet_data_filtering(
+                    bytes,
+                    |_| lock_current(),
+                    |_| None,
+                );
+            }
+            let original = bytes.clone();
+            let replaces = |extra: &Bytes| {
+                if *extra == original {
+                    return true;
+                }
+                let mut payload = extra.as_ref();
+                matches!(
+                    P::PACKET_ID,
+                    CSetActorData::PACKET_ID | CVibrationSignal::PACKET_ID
+                ) && VarUInt::read(&mut payload).is_ok_and(|id| id.0 as i32 == P::PACKET_ID)
+                    && self.is_bedrock_pairing_actor(extra)
+            };
+            client.try_enqueue_with_replacement(bytes, lock_current, replaces, |extra| {
+                (extra != original && !self.is_bedrock_pairing_actor(&extra)).then_some(extra)
+            })
+        })
+    }
+
+    pub(crate) fn send_warden_vibration(
+        &self,
+        signal: &CVibrationSignal,
+        nearby: impl Fn(&Player) -> bool,
+    ) -> bool {
+        self.send_bedrock_if(signal, |viewer| nearby(&viewer.player))
+    }
+
+    fn send_bedrock_if<P: BClientPacket + Sync>(
+        &self,
+        packet: &P,
+        include: impl Fn(&TrackingViewer) -> bool,
+    ) -> bool {
+        let mut any = false;
+        for viewer in self.bedrock_viewers() {
+            if viewer.bedrock_spawn_queued.load(Ordering::Acquire) && include(&viewer) {
+                any |= self.send_bedrock_viewer(&viewer, packet, || Some(()));
+            }
+        }
+        any
+    }
+
     pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
         je_packet: &J,
         be_packet: &B,
-        _world: &World,
+        world: &World,
     ) {
+        if self.entity.get_entity().entity_type == &EntityType::WARDEN {
+            self.send_to_tracking_players(je_packet, world);
+            self.send_bedrock_if(be_packet, |_| true);
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -2110,8 +2363,9 @@ mod tests {
             .entries
             .into_iter()
             .map(|entry| match entry {
-                player_list::Entry::Add { uuid, .. } => player_list::Entry::Remove { uuid },
-                player_list::Entry::Remove { uuid } => player_list::Entry::Remove { uuid },
+                player_list::Entry::Add { uuid, .. } | player_list::Entry::Remove { uuid } => {
+                    player_list::Entry::Remove { uuid }
+                }
             })
             .collect();
 

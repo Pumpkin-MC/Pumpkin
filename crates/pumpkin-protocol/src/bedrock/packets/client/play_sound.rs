@@ -11,7 +11,7 @@ use crate::{
 
 /// Sound playback options for signed audio content.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/play-sound-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/play-sound-packet/>
 #[derive(Clone, Debug, PartialEq, PacketWrite)]
 #[packet(86)]
 pub struct CPlaySound {

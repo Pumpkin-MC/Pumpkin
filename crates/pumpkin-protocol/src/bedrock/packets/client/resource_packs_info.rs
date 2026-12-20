@@ -8,7 +8,7 @@ use pumpkin_macros::packet;
 
 /// Sent by the server to list all resource and behavior packs required or available to download.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/resource-packs-info-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/resource-packs-info-packet/>
 #[derive(PacketWrite)]
 #[packet(6)]
 pub struct CResourcePacksInfo {

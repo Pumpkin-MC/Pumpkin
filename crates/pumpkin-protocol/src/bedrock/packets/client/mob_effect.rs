@@ -10,7 +10,7 @@ use crate::{
 
 /// Sent by the server to add, modify, or remove potion/status effects on an entity.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-effect-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-effect-packet/>
 #[derive(PacketWrite)]
 #[packet(28)]
 pub struct CMobEffect {
@@ -43,6 +43,6 @@ pub enum Event {
 
 impl From<Event> for u8 {
     fn from(value: Event) -> Self {
-        value as u8
+        value as Self
     }
 }

@@ -12,7 +12,7 @@ pub struct DimensionType(pub i64);
 
 impl From<i64> for DimensionType {
     fn from(value: i64) -> Self {
-        DimensionType(value)
+        Self(value)
     }
 }
 

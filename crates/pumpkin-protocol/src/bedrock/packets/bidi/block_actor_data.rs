@@ -8,7 +8,7 @@ use crate::serial::{PacketRead, PacketWrite};
 
 /// Synchronizes the complete block-actor data for a block position.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-actor-data-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-actor-data-packet/>
 #[derive(PacketRead, PacketWrite)]
 #[packet(56)]
 pub struct BBlockActorData {

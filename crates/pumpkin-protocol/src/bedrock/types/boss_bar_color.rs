@@ -17,6 +17,6 @@ pub enum BossBarColor {
 
 impl From<BossBarColor> for u8 {
     fn from(value: BossBarColor) -> Self {
-        value as u8
+        value as Self
     }
 }

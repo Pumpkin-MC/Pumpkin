@@ -32,6 +32,21 @@ pub struct PluginMetadata {
     pub permissions: Vec<String>,
 }
 
+impl PluginMetadata {
+    const MAX_NAME_LEN: usize = 64;
+
+    /// Whether the name is safe to use as a single path component and namespace.
+    #[must_use]
+    pub fn has_valid_name(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.len() <= Self::MAX_NAME_LEN
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+}
+
 /// This type represents a future for the plugin.
 pub type PluginFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

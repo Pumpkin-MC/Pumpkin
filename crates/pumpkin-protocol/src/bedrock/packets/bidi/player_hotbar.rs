@@ -9,7 +9,7 @@ use crate::{
 
 /// Synchronizes the player's selected hotbar slot.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-hotbar-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-hotbar-packet/>
 #[derive(PacketRead, PacketWrite)]
 #[packet(48)]
 pub struct BPlayerHotbar {

@@ -6,8 +6,8 @@ use crate::serial::PacketWrite;
 
 /// Sent by the server to inform the client of login results, version compatibility, or player spawn readiness.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/play-status-packet/
-/// Inlines: https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/play-status/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/play-status-packet/>
+/// Inlines: <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/play-status>/
 #[derive(Clone, Copy, PacketWrite)]
 #[repr(i32)]
 #[serial(big_endian)]

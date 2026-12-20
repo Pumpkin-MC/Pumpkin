@@ -6,7 +6,7 @@ use crate::{bedrock::types::MissingBlobData, serial::PacketWrite};
 
 /// Sent by the server in response to [`SClientCacheBlobStatus`](crate::bedrock::packets::server::client_cache_blob_status::SClientCacheBlobStatus) with requested chunk blobs.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/client-cache-miss-response-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/client-cache-miss-response-packet/>
 #[derive(PacketWrite)]
 #[packet(136)]
 pub struct CClientCacheMissResponse {

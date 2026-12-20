@@ -9,7 +9,7 @@ use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
 /// Sent by the server to update a player's movement, teleport, or view angle.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-player-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-player-packet/>
 #[derive(PacketWrite, Debug)]
 #[packet(19)]
 pub struct CMovePlayer {
@@ -33,7 +33,7 @@ pub struct CMovePlayer {
 }
 
 /// Field `Position Mode` of:
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-player-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/move-player-packet/>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite, TryFromRepr)]
 #[repr(u8)]
 pub enum PositionMode {
@@ -45,6 +45,6 @@ pub enum PositionMode {
 
 impl From<PositionMode> for u8 {
     fn from(value: PositionMode) -> Self {
-        value as u8
+        value as Self
     }
 }

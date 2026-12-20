@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to inform the client of matchmaking status.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/clientbound-matchmaking-state-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/clientbound-matchmaking-state-packet/>
 #[derive(Clone, Debug, PartialEq, Eq, PacketWrite)]
 #[packet(353)]
 pub struct CMatchmakingState {

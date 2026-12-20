@@ -10,7 +10,7 @@ use crate::{
 
 /// Sent by the server to correct the client's predicted movement under server authoritative movement.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/correct-player-move-prediction-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/correct-player-move-prediction-packet/>
 #[derive(PacketWrite)]
 #[packet(161)]
 pub struct CCorrectPlayerMovePrediction {

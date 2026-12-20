@@ -13,7 +13,7 @@ use crate::{
 
 /// Sent by the server to instruct the client to play signed audio content.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/clientbound-play-audio-content-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/clientbound-play-audio-content-packet/>
 #[derive(PacketWrite)]
 #[packet(359)]
 pub struct CPlayAudioContent {

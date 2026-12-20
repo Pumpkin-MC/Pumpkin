@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// Sent by the server to add or remove players from the in-game pause screen player list.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-list-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-list-packet/>
 #[derive(PacketWrite)]
 #[packet(63)]
 pub struct CPlayerList {
@@ -24,12 +24,16 @@ pub struct CPlayerList {
 
 /// Split type of the array elements in the `Entries` field of `PlayerListPacket`
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-list-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-list-packet/>
+#[expect(
+    clippy::large_enum_variant,
+    reason = "short-lived packet entries; boxing would complicate construction"
+)]
 pub enum Entry {
-    /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-remove-entry/
+    /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-remove-entry/>
     Remove { uuid: Uuid },
 
-    /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-add-entry/
+    /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-add-entry/>
     Add {
         uuid: Uuid,
         actor_unique_id: ActorUniqueID,
@@ -100,6 +104,17 @@ impl PacketWrite for Entry {
     }
 }
 
+impl CPlayerList {
+    /// The action of the first entry. A packet only ever carries one kind.
+    #[must_use]
+    pub fn action(&self) -> Type {
+        match self.entries.first() {
+            Some(Entry::Remove { .. }) => Type::Remove,
+            _ => Type::Add,
+        }
+    }
+}
+
 impl Entry {
     /// Advances over one encoded list entry without allocating its skin or strings.
     pub fn read_entry_key(data: &mut &[u8]) -> Option<(Type, Uuid)> {
@@ -125,8 +140,8 @@ impl Entry {
     }
 }
 
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-packet-type/
-#[derive(Copy, Clone, PartialEq, Eq, PacketRead, PacketWrite)]
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-packet-type/>
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PacketRead, PacketWrite)]
 #[repr(u8)]
 pub enum Type {
     Add,

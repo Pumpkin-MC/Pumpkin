@@ -29,6 +29,10 @@ pub enum PluginInitError {
     CallInitPluginFailed(wasmtime::Error),
     #[error("Calling `get_metadata` failed: {0}")]
     CallGetMetadataFailed(wasmtime::Error),
+    #[error(
+        "Invalid plugin name {0:?}: only ASCII letters, digits, '_' and '-' are allowed (max 64)"
+    )]
+    InvalidPluginName(String),
     #[error("Failed to get absolute path: {0}")]
     PathResolutionFailed(std::io::Error),
     #[error("Failed to create cache: {0}")]
@@ -40,7 +44,7 @@ pub enum PluginInitError {
 /// The metadata interface identifies the API version before the component is compiled.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ComponentNames {
-    /// The version of the exported `pumpkin:plugin/metadata` interface, such as `0.2.0`.
+    /// The version of the exported `pumpkin:plugin/metadata` interface, such as `0.2.1`.
     pub metadata_version: Option<String>,
     /// The guest binding language inferred from the WebAssembly `producers` custom section.
     pub binding_language: Option<String>,

@@ -8,7 +8,7 @@ use pumpkin_macros::packet;
 
 /// Sent by the server to define the order in which resource and behavior packs are applied by the client.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/resource-pack-stack-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/resource-pack-stack-packet/>
 #[derive(PacketWrite)]
 #[packet(7)]
 pub struct CResourcePackStackPacket {

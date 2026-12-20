@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to populate the creative inventory menu with item categories, groups, and items.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/creative-content-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/creative-content-packet/>
 #[derive(PacketWrite)]
 #[packet(145)]
 pub struct CCreativeContent<'a> {

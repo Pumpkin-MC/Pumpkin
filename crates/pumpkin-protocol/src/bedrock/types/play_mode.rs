@@ -1,4 +1,3 @@
-
 /// Client rendering / gameplay mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]

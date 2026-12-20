@@ -12,7 +12,7 @@ pub struct ActorRuntimeID(pub u64);
 
 impl From<u64> for ActorRuntimeID {
     fn from(value: u64) -> Self {
-        ActorRuntimeID(value)
+        Self(value)
     }
 }
 

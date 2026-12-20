@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Updates the player's active game mode (e.g. Survival, Creative, Spectator).
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-player-game-type-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-player-game-type-packet/>
 #[derive(PacketWrite)]
 #[packet(62)]
 pub struct CSetPlayerGameType {

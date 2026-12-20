@@ -126,7 +126,7 @@ impl<T: PacketWrite> PacketCollectionWrite for &'_ [T] {
     }
 
     fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        for item in self.iter() {
+        for item in *self {
             item.write(writer)?;
         }
         Ok(())

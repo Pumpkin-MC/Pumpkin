@@ -5,7 +5,7 @@ use pumpkin_macros::packet;
 
 /// Updates player health (legacy packet; attribute updates are typically preferred).
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-health-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/set-health-packet/>
 #[derive(PacketWrite)]
 #[packet(42)]
 pub struct CSetHealth {

@@ -285,7 +285,9 @@ impl SnifferEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for idx in 0..5 {
-            if let Some(target_vec) = land_random_pos::get_pos(self, 10 + 2 * idx, 3) {
+            if let Some(target_vec) =
+                land_random_pos::get_pos_with_brain(self, 10 + 2 * idx, 3, Some(state))
+            {
                 let containing = BlockPos::floored_v(target_vec);
                 if border.contains(f64::from(containing.0.x), f64::from(containing.0.z)) {
                     let below = containing.down();
@@ -465,9 +467,7 @@ impl Mob for SnifferEntity {
                 world.emit_game_event_with_context(
                     GameEvent::EntityAction.name(),
                     head_block.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(source),
-                    },
+                    &GameEventContext::new(Some(source), None),
                 );
             }
             self.drop_seed();

@@ -442,6 +442,7 @@ fn is_string_like_type(ty: &syn::Type) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
 struct SerialValidationOptions {
     is_enum: bool,
     is_vec_or_slice: bool,
@@ -519,22 +520,25 @@ fn validate_serial(
     Ok(())
 }
 
+fn emit_max_len_const(
+    max_bound_expr: Option<&syn::Expr>,
+    default_bound: u32,
+) -> proc_macro2::TokenStream {
+    max_bound_expr.map_or_else(
+        || quote! { const MAX_LEN: u32 = #default_bound; },
+        |max_expr| quote! { const MAX_LEN: u32 = #max_expr; },
+    )
+}
+
 fn emit_bounded_read_field(
     ident: &syn::Ident,
     max_bound_expr: Option<&syn::Expr>,
     default_bound: u32,
-    read_len_expr: proc_macro2::TokenStream,
-    read_collection_expr: proc_macro2::TokenStream,
+    read_len_expr: &proc_macro2::TokenStream,
+    read_collection_expr: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let field_name = ident.to_string();
-    let max_bound = match max_bound_expr {
-        Some(max_expr) => quote! {
-            const MAX_LEN: u32 = #max_expr;
-        },
-        None => quote! {
-            const MAX_LEN: u32 = #default_bound;
-        },
-    };
+    let max_bound = emit_max_len_const(max_bound_expr, default_bound);
 
     quote! {
         #ident: {
@@ -552,6 +556,32 @@ fn emit_bounded_read_field(
                 }
             }
             #read_collection_expr
+        }
+    }
+}
+
+fn emit_bounded_write_check(
+    ident: &syn::Ident,
+    max_bound_expr: Option<&syn::Expr>,
+    default_bound: u32,
+) -> proc_macro2::TokenStream {
+    let field_name = ident.to_string();
+    let max_bound = emit_max_len_const(max_bound_expr, default_bound);
+    quote! {
+        let len = <_ as crate::serial::PacketCollectionWrite>::collection_len(&self.#ident);
+        {
+            #max_bound
+            if len > (MAX_LEN as usize) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "{} length {} exceeds maximum {}",
+                        #field_name,
+                        len,
+                        MAX_LEN
+                    ),
+                ));
+            }
         }
     }
 }
@@ -586,42 +616,12 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
             )?;
 
             if is_vec_or_slice || is_string_like {
-                let field_name = ident.to_string();
-                let bound_choice = if is_vec_or_slice {
-                    serial.max_items.as_ref()
+                let (bound_choice, default_val) = if is_vec_or_slice {
+                    (serial.max_items.as_ref(), DEFAULT_MAX_VEC_ITEMS)
                 } else {
-                    serial.max_length.as_ref()
+                    (serial.max_length.as_ref(), DEFAULT_MAX_STRING_LEN)
                 };
-                let default_val = if is_vec_or_slice {
-                    DEFAULT_MAX_VEC_ITEMS
-                } else {
-                    DEFAULT_MAX_STRING_LEN
-                };
-                let max_bound = match bound_choice {
-                    Some(max_expr) => quote! {
-                        const MAX_LEN: u32 = #max_expr;
-                    },
-                    None => quote! {
-                        const MAX_LEN: u32 = #default_val;
-                    },
-                };
-                let max_check = quote! {
-                    let len = <_ as crate::serial::PacketCollectionWrite>::collection_len(&self.#ident);
-                    {
-                        #max_bound
-                        if len > (MAX_LEN as usize) {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                format!(
-                                    "{} length {} exceeds maximum {}",
-                                    #field_name,
-                                    len,
-                                    MAX_LEN
-                                ),
-                            ));
-                        }
-                    }
-                };
+                let max_check = emit_bounded_write_check(ident, bound_choice, default_val);
 
                 if is_vec_or_slice && serial.no_prefix {
                     Ok(quote! {
@@ -725,16 +725,16 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
                     ident,
                     serial.max_items.as_ref(),
                     DEFAULT_MAX_VEC_ITEMS,
-                    read_len,
-                    quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
+                    &read_len,
+                    &quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
                 ))
             } else if is_string_like {
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_length.as_ref(),
                     DEFAULT_MAX_STRING_LEN,
-                    quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
-                    quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
+                    &quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
+                    &quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
                 ))
             } else if serial.is_big_endian {
                 Ok(quote! {
@@ -819,16 +819,16 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
                     ident,
                     serial.max_items.as_ref(),
                     DEFAULT_MAX_VEC_ITEMS,
-                    read_len,
-                    quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
+                    &read_len,
+                    &quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
                 ))
             } else if is_string_like {
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_length.as_ref(),
                     DEFAULT_MAX_STRING_LEN,
-                    quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
-                    quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
+                    &quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
+                    &quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
                 ))
             } else {
                 Ok(quote! {
@@ -935,7 +935,7 @@ fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
             other => {
                 return Err(syn::Error::new(
                     ty.span(),
-                    format!("No variable-length encoding exists for `{}`", other),
+                    format!("No variable-length encoding exists for `{other}`"),
                 ));
             }
         })

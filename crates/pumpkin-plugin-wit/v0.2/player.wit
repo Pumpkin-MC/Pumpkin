@@ -1,4 +1,5 @@
 /// Represents a player connected to the Minecraft server.
+@since(version = 0.1.0)
 interface player {
     use common.{hand, position, game-mode, block-pos};
     use item-stack.{item-stack};
@@ -473,6 +474,7 @@ interface player {
         v-26-2,
         v-26-3,
         v-26-4,
+        v-26-4-1,
         unknown,
     }
 

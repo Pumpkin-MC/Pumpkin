@@ -14,6 +14,6 @@ pub enum BossBarOverlay {
 
 impl From<BossBarOverlay> for u8 {
     fn from(value: BossBarOverlay) -> Self {
-        value as u8
+        value as Self
     }
 }

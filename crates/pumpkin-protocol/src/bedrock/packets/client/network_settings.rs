@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server in response to [`SRequestNetworkSettings`](crate::bedrock::packets::server::request_network_settings::SRequestNetworkSettings) to configure packet compression and client throttling.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/network-settings-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/network-settings-packet/>
 #[derive(PacketWrite)]
 #[packet(143)]
 pub struct CNetworkSettings {

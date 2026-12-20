@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to synchronize the armor and body equipment worn by an actor.
 ///
-/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-armor-equipment-packet/
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-armor-equipment-packet/>
 #[derive(PacketWrite, Debug)]
 #[packet(32)]
 pub struct CMobArmorEquipment {
