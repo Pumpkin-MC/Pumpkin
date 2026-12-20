@@ -508,6 +508,24 @@ impl SpawnState {
                     <= cost.energy_budget
             })
     }
+
+    pub fn after_spawn(
+        &self,
+        entity_type: &'static EntityType,
+        pos: &BlockPos,
+        chunk_pos: Vector2<i32>,
+        world: &Arc<World>,
+    ) {
+        self.mob_category_counts.add(entity_type.category);
+        self.local_mob_cap_calculator
+            .add_mob(chunk_pos, world.as_ref(), entity_type.category);
+        if let Some(cost) = world
+            .environment_attributes()
+            .get_natural_mob_spawn_cost(entity_type, pos)
+        {
+            self.spawn_potential.add_charge(pos, cost.charge);
+        }
+    }
 }
 
 #[must_use]
@@ -921,6 +939,7 @@ pub fn spawn_category_for_position(
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         entity.init_data_tracker();
                         world.spawn_entity_non_save(entity);
+                        spawn_state.after_spawn(entity_type, &check_pos, *chunk_pos, world);
                         if cluster_size >= entity_type.limit_per_chunk {
                             return;
                         }
