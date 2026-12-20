@@ -400,18 +400,28 @@ type ImportTargets = BTreeMap<String, (String, String)>;
 static IMPORT_TARGETS: std::sync::OnceLock<Result<ImportTargets, String>> =
     std::sync::OnceLock::new();
 
+fn insert_import_target(
+    targets: &mut ImportTargets,
+    path: String,
+    target: (String, String),
+) -> Result<(), String> {
+    if let Some(other) = targets.get(&path)
+        && *other != target
+    {
+        return Err(format!(
+            "{path}: conflicting WIT types {}.{} and {}.{}",
+            other.0, other.1, target.0, target.1
+        ));
+    }
+    targets.insert(path, target);
+    Ok(())
+}
+
 fn merge_import_targets(interfaces: &[Interface]) -> Result<ImportTargets, String> {
     let mut targets = BTreeMap::new();
     for interface in interfaces {
         for (path, target) in &interface.import_targets {
-            if let Some(other) = targets.insert(path.clone(), target.clone())
-                && other != *target
-            {
-                return Err(format!(
-                    "{path}: conflicting WIT types {}.{} and {}.{}",
-                    other.0, other.1, target.0, target.1
-                ));
-            }
+            insert_import_target(&mut targets, path.clone(), target.clone())?;
         }
     }
     Ok(targets)
@@ -1566,7 +1576,11 @@ fn analyze(
                     if !opts.mapped
                         && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
                     {
-                        import_targets.insert(path, (source.clone(), wire.to_kebab_case()));
+                        insert_import_target(
+                            &mut import_targets,
+                            path,
+                            (source.clone(), wire.to_kebab_case()),
+                        )?;
                     }
                     if !opts.structural && !opts.mapped {
                         let concrete = resolver.names.lower(&alias.ty)?;
@@ -1617,7 +1631,11 @@ fn analyze(
                     if constants.is_none()
                         && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
                     {
-                        import_targets.insert(path, (source.clone(), id.to_kebab_case()));
+                        insert_import_target(
+                            &mut import_targets,
+                            path,
+                            (source.clone(), id.to_kebab_case()),
+                        )?;
                     }
                     resolver.imported_enums.insert(
                         id,

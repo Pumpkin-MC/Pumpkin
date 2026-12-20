@@ -101,17 +101,19 @@ impl Names {
                 let Some(target) = self.imports.get(first) else {
                     break;
                 };
-                if target == &current {
+                let next = match rest {
+                    Some(rest) => format!("{target}::{rest}"),
+                    None => target.clone(),
+                };
+                // `use a::{self, B}` maps `a` to itself, which changes nothing.
+                if next == current {
                     break;
                 }
                 if !seen.insert(first.to_owned()) {
                     self.ambiguous.insert(key.clone());
                     break;
                 }
-                current = match rest {
-                    Some(rest) => format!("{target}::{rest}"),
-                    None => target.clone(),
-                };
+                current = next;
             }
             self.imports.insert(key, current);
         }

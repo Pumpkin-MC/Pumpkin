@@ -145,6 +145,17 @@ pub(super) fn resolve_event<'a>(name: &str, core: &'a Event) -> Result<ResolvedE
     }
 
     for field in &core.fields {
+        if field.extension.is_some()
+            && !event
+                .extensions
+                .iter()
+                .any(|e| e.fields.iter().any(|f| f.sources == [field.name.as_str()]))
+        {
+            return Err(format!(
+                "{}: extensions are unsupported on a projected field",
+                field.name
+            ));
+        }
         if field.default.is_some() && !event.defaults.contains_key(field.name.as_str()) {
             return Err(format!(
                 "{}: unsupported default on a projected field",

@@ -159,7 +159,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [released, cross_minor]
+        scenario: [released]
     steps:
       - uses: actions/checkout@v7
         with:

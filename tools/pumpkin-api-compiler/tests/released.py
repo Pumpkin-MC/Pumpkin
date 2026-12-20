@@ -6,16 +6,17 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from cross_minor import ROOT, TARGET, copy_workspace, run_server
+from scenario import ROOT, TARGET, copy_workspace, run_server
 
 RELEASE = "6f6321a824462476d958f854b29c11bf005e6993"
 FIXTURES = Path(__file__).with_name("released")
 
 
-def build_guest(work, target, version, destination):
+def build_guest(work, target, version, name, destination):
     # Only replace the example. Both SDKs generate bindings from their own WIT.
     example = work / "crates/pumpkin-plugin-api/tests/fixture/component.rs"
-    shutil.copy(FIXTURES / f"v{version.replace('.', '_')}.rs", example)
+    fixture = (FIXTURES / f"v{version.replace('.', '_')}.rs").read_text()
+    example.write_text(fixture.replace("releasedprobe", name))
     subprocess.run(
         ["cargo", "build", "--locked", "--target-dir", target, "-p", "pumpkin-plugin-api",
          "--target", TARGET, "--example", "component_fixture"],
@@ -54,10 +55,10 @@ def run(work):
     server = work / "run"
     plugins = server / "plugins"
     plugins.mkdir(parents=True)
-    build_guest(old, work / "target", "0.2", plugins / "releasedprobe.wasm")
+    build_guest(old, work / "target", "0.2", "releasedprobe", plugins / "releasedprobe.wasm")
     current = work / "current"
     copy_workspace(current)
-    build_guest(current, work / "current-target", "0.2", plugins / "currentprobe.wasm")
+    build_guest(current, work / "current-target", "0.2", "currentprobe", plugins / "currentprobe.wasm")
     subprocess.run(["cargo", "build", "--locked", "-p", "pumpkin", "--target-dir",
                     ROOT / "target"], cwd=ROOT, check=True)
     check(server, ROOT / "target/debug/pumpkin")

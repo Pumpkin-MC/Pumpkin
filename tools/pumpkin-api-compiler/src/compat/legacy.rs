@@ -246,6 +246,14 @@ pub(super) fn wire_type(resolve: &Resolve, ty: Type) -> Result<TokenStream, Stri
             let err = result_type(resolve, result.err)?;
             Ok(quote!(Result<#ok,#err>))
         }
+        TypeDefKind::Tuple(tuple) => {
+            let types = tuple
+                .types
+                .iter()
+                .map(|ty| wire_type(resolve, *ty))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(quote!((#(#types,)*)))
+        }
         _ => Err("unsupported anonymous historical type".into()),
     }
 }

@@ -100,7 +100,7 @@ impl JavaConnectionPacketReceivedEvent {
     }
 }
 
-/// A Java packet to a client below `CURRENT_MC_VERSION` before play, in the 26.3 format.
+/// A Java packet to a client below `CURRENT_MC_VERSION` before play, in the current server format.
 #[cancellable]
 #[derive(Event, Clone)]
 #[event(writeback = "selective")]

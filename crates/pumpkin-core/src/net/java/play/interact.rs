@@ -53,7 +53,6 @@ impl JavaClient {
                 );
 
                 'after: {
-                    let final_id = event.target.get_entity().entity_id;
                     if !valid_target(player, &target, &event.target) {
                         return;
                     }
@@ -104,7 +103,7 @@ impl JavaClient {
                             {
                                 let mut at_event = crate::plugin::api::events::player::player_interact_at_entity::PlayerInteractAtEntityEvent::new(
                                     player.clone(),
-                                    final_id,
+                                    entity_id.0,
                                     pos.x,
                                     pos.y,
                                     pos.z,
@@ -203,7 +202,7 @@ pub(super) fn valid_target(
     entity.entity_id != player.entity_id()
         && Arc::ptr_eq(&world, &entity.world.load_full())
         && world
-            .get_entity_by_id(entity.entity_id)
+            .get_entity_or_part(entity.entity_id)
             .is_some_and(|live| Arc::ptr_eq(&live, target))
         && target
             .get_living_entity()
