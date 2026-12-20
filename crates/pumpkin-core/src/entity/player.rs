@@ -6295,18 +6295,18 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                // TODO: vanilla sends the entity's delta movement here, so
-                // portals and similar transitions keep the velocity.
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
-                    Vector3::new(0.0, 0.0, 0.0),
+                    entity.velocity.load(),
                     yaw.unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
-                    // TODO: relative position and delta flags.
                     [
                         yaw.is_none().then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
+                        Some(PositionFlag::DeltaX),
+                        Some(PositionFlag::DeltaY),
+                        Some(PositionFlag::DeltaZ),
                     ]
                     .into_iter()
                     .flatten()
