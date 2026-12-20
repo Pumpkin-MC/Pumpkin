@@ -2528,12 +2528,13 @@ impl Player {
 
     pub fn set_respawn_point(
         &self,
-        dimension: Dimension,
+        world: &World,
         block_pos: BlockPos,
         yaw: f32,
         pitch: f32,
         forced: bool,
     ) -> bool {
+        let dimension = world.dimension.clone();
         if !forced
             && let Some(respawn_point) = self
                 .respawn_point
@@ -2574,12 +2575,7 @@ impl Player {
         // The client compares this key with the one of its level: inside a created world that
         // is the world's own key, not the name of its dimension. The saved point keeps the
         // dimension.
-        let current_world = self.world();
-        let announced_key = if current_world.dimension == dimension {
-            current_world.world_key().to_owned()
-        } else {
-            dimension.minecraft_name.to_owned()
-        };
+        let announced_key = world.world_key().to_owned();
         self.client.try_enqueue_packet_editioned(
             &CPlayerSpawnPosition::new(final_block_pos, yaw, pitch, announced_key),
             &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
@@ -11629,6 +11625,49 @@ mod tests {
         let position =
             index_of(CPlayerPosition::to_id(CURRENT_MC_VERSION)).ok_or("No position packet")?;
         assert!(respawn < position);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_respawn_point_announces_the_key_of_the_world_it_is_set_in()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+        use pumpkin_protocol::{java::client::play::CPlayerSpawnPosition, ser::NetworkReadExt};
+
+        let timeout = Duration::from_secs(60);
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let default_world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let created = server.create_world("arena".into(), default_world.dimension.clone());
+        let (player, peer) = java_sound_recipient(&server, &created, "SpawnKey")?;
+        let client = player.client.java().ok_or("No Java client")?;
+
+        assert!(player.set_respawn_point(&default_world, BlockPos::new(1, 80, 2), 0.0, 0.0, true));
+        assert!(client.try_send_packet(&CKeepAlive::new(2)));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let announced = tokio::time::timeout(timeout, async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == CPlayerSpawnPosition::to_id(CURRENT_MC_VERSION) {
+                    let mut payload = packet.payload.as_ref();
+                    return Ok::<_, Box<dyn std::error::Error>>(payload.get_str()?.to_string());
+                }
+                if packet.id == KEEP_ALIVE.0 && packet.payload.as_ref() == 2i64.to_be_bytes() {
+                    return Err("No spawn position packet".into());
+                }
+            }
+        })
+        .await??;
+        assert_eq!(announced, default_world.world_key());
+        let saved = player
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|point| point.dimension.clone())
+            .ok_or("No respawn point")?;
+        assert_eq!(saved, default_world.dimension);
+        server.shutdown().await;
         Ok(())
     }
 

@@ -3162,7 +3162,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         run_blocking(accessor, move || {
             player.set_respawn_point(
-                world.dimension.clone(),
+                &world,
                 pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
                 yaw,
                 pitch,
