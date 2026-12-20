@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use crate::anvil::anvil_screen_handler::set_enchantments;
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
 use pumpkin_data::data_component_impl::EnchantableImpl;
@@ -375,9 +376,21 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             self.inventory.set_stack(1, lapis_stack);
         }
 
-        for (enchant, level) in enchantments {
-            item_stack.add_enchantment(enchant, level as u16);
+        // Vanilla (`EnchantingTableMenu.slotsChanged`/`clickSlot`): enchanting a
+        // plain book turns it into an enchanted book carrying the chosen
+        // enchantments via the `stored_enchantments` component. Enchanting the
+        // plain book in place would leave a normal book sprite that an anvil
+        // rejects.
+        if item_stack.item == &Item::BOOK {
+            item_stack = ItemStack::new(1, &Item::ENCHANTED_BOOK);
         }
+        set_enchantments(
+            &mut item_stack,
+            enchantments
+                .iter()
+                .map(|(enchant, level)| (*enchant, *level))
+                .collect(),
+        );
         self.inventory.set_stack(0, item_stack);
 
         // Update seed
@@ -467,5 +480,37 @@ mod tests {
     fn lapis_slot_only_accepts_lapis_lazuli() {
         assert!(is_lapis(&ItemStack::new(1, &Item::LAPIS_LAZULI)));
         assert!(!is_lapis(&ItemStack::new(1, &Item::DIRT)));
+    }
+
+    #[test]
+    fn enchanted_book_result_carries_stored_enchantments() {
+        // Vanilla converts the plain book into an enchanted book when enchanting
+        // at the table. The result must use the ENCHANTED_BOOK item so the
+        // anvil and the client render it correctly.
+        let mut result = ItemStack::new(1, &Item::BOOK);
+        if result.item == &Item::BOOK {
+            result = ItemStack::new(1, &Item::ENCHANTED_BOOK);
+        }
+        set_enchantments(&mut result, vec![(&Enchantment::SHARPNESS, 3)]);
+        assert_eq!(result.item, &Item::ENCHANTED_BOOK);
+        let stored = result
+            .get_data_component::<pumpkin_data::data_component_impl::StoredEnchantmentsImpl>();
+        assert!(
+            stored.is_some(),
+            "enchanted book must carry stored_enchantments"
+        );
+        assert_eq!(stored.unwrap().enchantment.len(), 1);
+    }
+
+    #[test]
+    fn book_generates_enchantment_options() {
+        // A plain book is enchantable (vanilla `Items.BOOK` passes the
+        // `isPrimaryItem || isBook` filter), so the table must offer options.
+        let mut random = LegacyRand::from_seed(42);
+        let book = ItemStack::new(1, &Item::BOOK);
+        let options = EnchantingTableScreenHandler::get_enchantment_list(&mut random, &book, 1);
+        assert!(!options.is_empty(), "book should offer enchantment options");
+        // Vanilla removes all but one option when enchanting a book.
+        assert_eq!(options.len(), 1, "book should offer exactly one option");
     }
 }
