@@ -204,6 +204,25 @@ impl PluginHostState {
         Ok(())
     }
 
+    pub(crate) fn add_many<T: FromResource>(
+        &mut self,
+        items: Vec<T::Internal>,
+    ) -> wasmtime::Result<Vec<Resource<T>>> {
+        let mut handles = Vec::with_capacity(items.len());
+        for item in items {
+            match self.add(item) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    for handle in handles {
+                        self.discard(handle);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(handles)
+    }
+
     pub(crate) fn take_many<T: FromResource>(
         &mut self,
         handles: Vec<Resource<T>>,

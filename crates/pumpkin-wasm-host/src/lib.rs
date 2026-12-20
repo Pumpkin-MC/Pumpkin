@@ -851,9 +851,6 @@ mod resource_with {
     impl FromResource for plugin::command::CommandNode {
         type Internal = WasmCommandNode;
     }
-    impl FromResource for plugin::item_stack::ItemStack {
-        type Internal = Arc<Mutex<pumpkin_data::item_stack::ItemStack>>;
-    }
     impl FromResource for plugin::recipe::RecipeManager {
         type Internal = Arc<RecipeManager>;
     }

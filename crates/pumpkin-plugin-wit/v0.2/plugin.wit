@@ -59,6 +59,7 @@ world plugin {
     import inventory;
     /// Provides datapack inspection and management.
     import datapack;
+    import item-stack;
     import text;
     import uuid;
     /// Provides custom enchantment registration and management.

@@ -11,10 +11,12 @@ pumpkin-core.workspace = true
 pumpkin-data.workspace = true
 pumpkin-inventory.workspace = true
 pumpkin-macros.workspace = true
+pumpkin-nbt.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 ref-cast.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [lints]
