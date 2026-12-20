@@ -525,18 +525,18 @@ macro_rules! sdk_exports {
     (boss_bar) => {
         sdk_exports!(types boss_bar);
     };
-    (types ipc) => {
-        pub use $crate::host::ipc:: { PluginId, IpcMessage };
-    };
-    (ipc) => {
-        sdk_exports!(types ipc); pub use $crate::host::ipc:: { send_ipc_message };
-    };
     (types i18n) => {
         pub use $crate::host::i18n:: {};
     };
     (i18n) => {
         sdk_exports!(types i18n); pub use $crate::host::i18n:: { translate,
         load_translations };
+    };
+    (types ipc) => {
+        pub use $crate::host::ipc:: { PluginId, IpcMessage };
+    };
+    (ipc) => {
+        sdk_exports!(types ipc); pub use $crate::host::ipc:: { send_ipc_message };
     };
     (types logging) => {
         pub use $crate::host::logging:: { Level };

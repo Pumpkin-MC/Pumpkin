@@ -253,6 +253,33 @@ impl PluginHostState {
             .resource_table
             .delete::<T::Internal>(Resource::new_own(res.rep()));
     }
+
+    pub(crate) fn api_snapshot(&self) -> ApiSnapshot {
+        ApiSnapshot {
+            server: self.server.clone(),
+            name: self.name.clone(),
+            plugin_context: None,
+            permissions: self.permissions.clone(),
+        }
+    }
+}
+
+pub(crate) struct ApiSnapshot {
+    server: Option<Arc<Server>>,
+    name: Option<String>,
+    plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
+    permissions: Vec<String>,
+}
+
+impl ApiSnapshot {
+    pub(crate) fn context(&self) -> pumpkin_plugin_host::HostContext<'_> {
+        pumpkin_plugin_host::HostContext {
+            server: self.server.as_ref(),
+            name: self.name.as_deref(),
+            plugin_context: self.plugin_context.as_ref(),
+            permissions: &self.permissions,
+        }
+    }
 }
 
 /// This trait could also be replaced with a bunch of `with: {}` definitions in the-

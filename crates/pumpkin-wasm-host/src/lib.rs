@@ -49,7 +49,6 @@ pub mod gametest;
 pub mod generated_packets;
 pub mod gui;
 pub mod inventory;
-pub mod ipc;
 pub mod item_stack;
 pub mod java_dialogs;
 pub mod living_entity;

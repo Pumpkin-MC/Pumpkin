@@ -9960,6 +9960,7 @@ interface inventory {
 }
 
 // ipc.wit
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface ipc {
     type plugin-id = string;
@@ -15117,8 +15118,6 @@ world plugin {
     import java-dialogs;
     /// Provides block entity types and instances.
     import block-entity;
-    /// Provides 1 : 1 inter-plugin communication
-    import ipc;
     /// Provides entity attribute types and modifiers.
     import attributes;
     /// Provides player management.
@@ -15129,6 +15128,7 @@ world plugin {
     import inventory;
     import datapack;
     import i18n;
+    import ipc;
     import item-stack;
     import logging;
     import permission;
