@@ -429,7 +429,7 @@ pub(crate) fn wit_group(apis: &[&Interface]) -> String {
     let mut value_imports = BTreeSet::new();
     let mut handle_imports = BTreeSet::new();
     for api in apis {
-        for (module, ty) in &api.imports {
+        for (module, ty) in api.imports.iter().chain(&api.reexports) {
             if module != &first.name {
                 value_imports.insert((module.as_str(), ty.as_str()));
             }

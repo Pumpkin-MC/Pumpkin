@@ -11,6 +11,7 @@ use std::{borrow::Cow, sync::Arc};
 use tokio::sync::Mutex;
 
 pub const API_SINCE: &str = "0.1.0";
+pub const API_REEXPORTS: &[&str] = &["common.nbt-entry", "common.nbt-tree", "common.nbt-tag"];
 
 #[api(import = "attributes", constants = pumpkin_data::attributes::Attributes)]
 pub type Attribute = &'static pumpkin_data::attributes::Attributes;

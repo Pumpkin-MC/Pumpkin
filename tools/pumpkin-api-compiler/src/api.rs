@@ -361,6 +361,8 @@ pub struct Interface {
     pub name: String,
     pub types: Vec<Definition>,
     pub imports: BTreeSet<(String, String)>,
+    /// Published `use` items kept in the interface even when nothing in it refers to them.
+    pub reexports: BTreeSet<(String, String)>,
     #[serde(skip)]
     pub sibling_refs: BTreeSet<String>,
     pub resources: BTreeMap<String, String>,
@@ -1493,6 +1495,7 @@ fn analyze(
         resources: BTreeMap::new(),
     };
     let mut since = None;
+    let mut reexports = BTreeSet::new();
     let mut import_targets = BTreeMap::new();
     let mut types = Vec::new();
     let mut operations = Vec::new();
@@ -1501,6 +1504,42 @@ fn analyze(
         reject_unsupported(item, &resolver.names, sources, false)?;
         let (attrs, ident, vis, generics) = match item {
             Item::Const(c) if c.ident == "API_INTERFACE" => continue,
+            Item::Const(c) if c.ident == "API_REEXPORTS" => {
+                unconditional(&c.attrs)?;
+                let syn::Expr::Reference(syn::ExprReference { expr, .. }) = c.expr.as_ref() else {
+                    return Err(
+                        "API_REEXPORTS requires a slice of \"interface.type\" literals".into(),
+                    );
+                };
+                let syn::Expr::Array(array) = expr.as_ref() else {
+                    return Err(
+                        "API_REEXPORTS requires a slice of \"interface.type\" literals".into(),
+                    );
+                };
+                for element in &array.elems {
+                    let syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(entry),
+                        ..
+                    }) = element
+                    else {
+                        return Err("API_REEXPORTS requires string literals".into());
+                    };
+                    let entry = entry.value();
+                    let Some((owner, ty)) = entry.split_once('.').filter(|(owner, ty)| {
+                        [owner, ty]
+                            .iter()
+                            .all(|part| valid_identifier(part) && part.to_kebab_case() == **part)
+                    }) else {
+                        return Err(format!(
+                            "API_REEXPORTS: expected interface.type, got {entry}"
+                        ));
+                    };
+                    if !reexports.insert((owner.to_owned(), ty.to_upper_camel_case())) {
+                        return Err(format!("API_REEXPORTS: duplicate {entry}"));
+                    }
+                }
+                continue;
+            }
             Item::Const(c) if c.ident == "API_SINCE" => {
                 unconditional(&c.attrs)?;
                 let syn::Expr::Lit(syn::ExprLit {
@@ -2088,6 +2127,7 @@ fn analyze(
         handle_owners,
         handle_imports: handles,
         imports,
+        reexports,
         sibling_refs: resolver.sibling_refs.into_inner(),
         since,
         module: module.clone(),

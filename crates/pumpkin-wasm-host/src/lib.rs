@@ -678,6 +678,10 @@ pub(crate) async fn in_active_context<R>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     future: impl std::future::Future<Output = R>,
 ) -> wasmtime::Result<R> {
+    // `init_plugin` and `get_metadata` run before the instance is attached, outside any chain.
+    if accessor.with(|mut host| host.get().plugin.is_none()) {
+        return Ok(future.await);
+    }
     active_plugin(accessor)?
         .store
         .in_active_context(async {

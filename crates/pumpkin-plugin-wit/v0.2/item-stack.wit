@@ -3,6 +3,8 @@
 interface item-stack {
     use attributes.{attribute};
     use attributes.{attribute-modifier};
+    use common.{nbt-entry};
+    use common.{nbt-tag};
     use common.{nbt-tree};
     use data-components.{data-component};
     use enchantments.{attribute-modifier-slot};
