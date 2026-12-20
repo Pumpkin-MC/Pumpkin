@@ -88,6 +88,12 @@ pub struct PendingConnection {
     pub pending_stream_keys: Option<StreamKeys>,
     /// Compression announced to the client, switched on at login acknowledgement.
     pub requested_compression: Option<CompressionInfo>,
+    /// Whether the known packs exchange was started. It runs once, like a vanilla config task.
+    pub known_packs_started: bool,
+    /// Whether `CKnownPacks` was sent and its answer is still awaited.
+    pub awaiting_known_packs: bool,
+    /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
+    pub finish_config_sent: bool,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -137,6 +143,9 @@ impl PendingConnection {
             packet_limiter,
             login_started: false,
             login_success_sent: false,
+            known_packs_started: false,
+            awaiting_known_packs: false,
+            finish_config_sent: false,
             pending_stream_keys: None,
             requested_compression: None,
             verify_token: None,
@@ -228,12 +237,34 @@ impl PendingConnection {
         self.server.upgrade()
     }
 
-    /// Encoded as 26.3. `JavaConnectionPacketSentEvent` can rewrite it.
+    /// Clients before 26.4 log in with RSA and a verify token instead of the key exchange.
+    pub(super) fn uses_rsa_login(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_26_4
+    }
+
+    /// The layout of the encryption request and response. The current packets have no field for
+    /// the RSA verify token, so an RSA login uses 26.3's.
+    pub(super) fn encryption_layout(&self) -> JavaMinecraftVersion {
+        if self.uses_rsa_login() {
+            JavaMinecraftVersion::V_26_3
+        } else {
+            CURRENT_MC_VERSION
+        }
+    }
+
+    /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+    }
+
+    /// [`Self::send_packet_now`] with the packet encoded as `layout`.
+    pub(super) async fn send_packet_now_as<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+    ) {
         let mut packet_buf = Vec::new();
-        if let Err(err) =
-            JavaClient::write_packet_for_version(packet, CURRENT_MC_VERSION, &mut packet_buf)
-        {
+        if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
             return;
         }
@@ -550,7 +581,7 @@ impl PendingConnection {
                         server,
                         pumpkin_protocol::java::server::login::SEncryptionResponse::read(
                             &mut payload,
-                            &version,
+                            &self.encryption_layout(),
                         )?,
                     )
                     .await)
@@ -618,6 +649,11 @@ impl PendingConnection {
                 Ok(None)
             }
             id if id == SAcknowledgeFinishConfig::to_id(version) => {
+                if !self.finish_config_sent {
+                    return Err(ReadingError::Message(
+                        "Unexpected finish configuration acknowledgement".into(),
+                    ));
+                }
                 let Some(profile) = self.gameprofile.clone() else {
                     return Ok(Some(PacketHandlerResult::Stop));
                 };
@@ -631,6 +667,11 @@ impl PendingConnection {
                 }
             }
             id if id == SKnownPacks::to_id(version) => {
+                if !std::mem::take(&mut self.awaiting_known_packs) {
+                    return Err(ReadingError::Message(
+                        "Unexpected known packs response".into(),
+                    ));
+                }
                 self.handle_known_packs(server).await;
                 Ok(None)
             }

@@ -1986,7 +1986,6 @@ impl Server {
 
         for world in worlds.iter() {
             world.flush_block_updates();
-            world.flush_synced_block_events();
 
             let players = world.players.load();
             players.par_iter().for_each(|player| {
