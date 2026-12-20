@@ -2202,7 +2202,9 @@ fn analyze(
         }
     }
     // Resources of this interface, including those of sibling modules sharing it, are in scope.
-    let local = explicit_interface.clone().unwrap_or_else(|| name.to_kebab_case());
+    let local = explicit_interface
+        .clone()
+        .unwrap_or_else(|| name.to_kebab_case());
     handles.retain(|(owner, _)| *owner != local);
     // A reference to a type already declared in this interface requires its WIT prefix.
     let interface = explicit_interface.unwrap_or_else(|| name.to_kebab_case());
