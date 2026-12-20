@@ -10,6 +10,7 @@ use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
+use pumpkin_data::dimension::Dimension;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -93,11 +94,37 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
     crate::lighting::SkyLightHeightMigration::discard_persisted(chunk);
 }
 
+/// Refuses a saved chunk whose vertical span is not contained in the active dimension.
+/// Rebuilding it would copy only the overlap, so a later save would permanently discard
+/// the blocks and ticks outside it. This applies to every status, not only `Full`.
+fn ensure_layout_within_active_span(
+    chunk: &crate::chunk::ChunkData,
+    dimension: &Dimension,
+) -> Result<(), String> {
+    let expected_sections = dimension.height as usize / BlockPalette::SIZE;
+    if chunk.section.min_y == dimension.min_y && chunk.section.count == expected_sections {
+        return Ok(());
+    }
+    let saved_bottom = chunk.section.min_y;
+    let saved_height = i32::try_from(chunk.section.count.saturating_mul(16)).unwrap_or(i32::MAX);
+    let saved_top = saved_bottom.saturating_add(saved_height);
+    let active_bottom = dimension.min_y;
+    let active_top = active_bottom.saturating_add(dimension.height);
+    if saved_bottom < active_bottom || saved_top > active_top {
+        return Err(format!(
+            "Chunk ({}, {}) vertical layout (y {saved_bottom}..{saved_top}) extends outside active dimension (y {active_bottom}..{active_top}); refusing lossy rebuild",
+            chunk.x, chunk.z
+        ));
+    }
+    Ok(())
+}
+
 fn process_loaded_chunk(
     chunk: Arc<crate::chunk::ChunkData>,
     level: &Level,
 ) -> Result<Chunk, String> {
     let pos = ChunkPos::new(chunk.x, chunk.z);
+    ensure_layout_within_active_span(&chunk, level.world_gen.load().dimension())?;
     if chunk.status == ChunkStatus::Full {
         let generator = level.world_gen.load();
         let dimension = generator.dimension();

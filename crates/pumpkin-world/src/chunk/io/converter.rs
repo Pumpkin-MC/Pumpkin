@@ -26,11 +26,7 @@ pub enum ChunkConversionError {
     Write(#[from] ChunkWritingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
-    #[error(
-        "Legacy chunk ({chunk_x}, {chunk_z}) in {path} cannot be upgraded: {source}. \
-         No region was modified; move that region file out of the world folder to \
-         isolate it, then restart"
-    )]
+    #[error("Legacy chunk ({chunk_x}, {chunk_z}) in {path} cannot be upgraded: {source}")]
     IncompatibleLegacyChunk {
         path: String,
         chunk_x: i32,
@@ -38,6 +34,11 @@ pub enum ChunkConversionError {
         #[source]
         source: ChunkParsingError,
     },
+    #[error(
+        "{0}. No region was modified; move that region file out of the world folder to \
+         isolate it, then restart"
+    )]
+    LegacyUpgradePreflight(Box<Self>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,7 +419,7 @@ pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkCo
             collect_pump_region_upgrades(&file, path, *region).map(drop)
         })
         .collect();
-    preflight?;
+    preflight.map_err(|err| ChunkConversionError::LegacyUpgradePreflight(Box::new(err)))?;
 
     let counts: Result<Vec<usize>, ChunkConversionError> = pump_regions
         .into_par_iter()
@@ -924,7 +925,7 @@ mod tests {
         let err = upgrade_pump_world(dir.path()).unwrap_err();
         assert!(matches!(
             err,
-            ChunkConversionError::IncompatibleLegacyChunk { .. }
+            ChunkConversionError::LegacyUpgradePreflight(_)
         ));
         assert_eq!(std::fs::read(&pump_path).unwrap(), before);
     }

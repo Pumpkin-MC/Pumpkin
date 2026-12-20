@@ -657,6 +657,11 @@ impl GenerationSchedule {
 
         for pos in &failed_positions {
             if pending_disk_read_positions.contains(pos) {
+                // The refused chunk may lie outside this position's own read area, so keep
+                // the error for the read's completion instead of re-deriving it there.
+                if let Some(holder) = self.chunk_map.get_mut(pos) {
+                    holder.deferred_dependency_error = Some(error.to_string());
+                }
                 continue;
             }
             self.listener.fail_single_chunk_listeners(*pos, error);
@@ -700,7 +705,11 @@ impl GenerationSchedule {
     /// `ProtoChunk`, nothing is left to publish it or to answer the listeners, so fail them
     /// here instead of letting the fetch (and its force ticket) wait forever. Work that is
     /// still queued, or that was never blocked by a refused neighbor, is left alone.
-    fn fail_fetch_stranded_by_refused_dependency(&mut self, pos: ChunkPos) {
+    fn fail_fetch_stranded_by_refused_dependency(
+        &mut self,
+        pos: ChunkPos,
+        deferred_error: Option<String>,
+    ) {
         let Some(holder) = self.chunk_map.get(&pos) else {
             return;
         };
@@ -719,15 +728,18 @@ impl GenerationSchedule {
         if has_live_work {
             return;
         }
-        let refused = (first..=last).find_map(|i| {
-            let stage = u8::try_from(i).ok().map(StagedChunkEnum::from)?;
-            self.refused_dependency(pos, stage)
+        let error = deferred_error.or_else(|| {
+            (first..=last)
+                .find_map(|i| {
+                    let stage = u8::try_from(i).ok().map(StagedChunkEnum::from)?;
+                    self.refused_dependency(pos, stage)
+                })
+                .map(|refused_pos| {
+                    format!("Dependency chunk {refused_pos:?} has an unsupported version")
+                })
         });
-        if let Some(refused_pos) = refused {
-            self.listener.fail_single_chunk_listeners(
-                pos,
-                &format!("Dependency chunk {refused_pos:?} has an unsupported version"),
-            );
+        if let Some(error) = error {
+            self.listener.fail_single_chunk_listeners(pos, &error);
             // Same as the immediate-failure path: later fetches fail through the refused
             // branch, and the idle `debug_check` accepts a target above the current stage.
             if let Some(holder) = self.chunk_map.get_mut(&pos) {
@@ -1532,10 +1544,11 @@ impl GenerationSchedule {
                     }
                 }
                 let loaded_proto = matches!(chunk, Chunk::Proto(_));
+                let deferred_error = holder.deferred_dependency_error.take();
                 holder.chunk = Some(chunk);
                 self.chunk_map.insert(pos, holder);
                 if loaded_proto {
-                    self.fail_fetch_stranded_by_refused_dependency(pos);
+                    self.fail_fetch_stranded_by_refused_dependency(pos, deferred_error);
                 }
 
                 // A new chunk arrived — unblock any waiting generation tasks
