@@ -47,8 +47,6 @@ world plugin {
     import player;
     /// Provides advancement definitions and progress types.
     import advancement;
-    /// Provides custom recipe registration and management.
-    import recipe;
     /// Provides inventory manipulation and management.
     import inventory;
     import datapack;
@@ -56,6 +54,7 @@ world plugin {
     import item-stack;
     import logging;
     import permission;
+    import recipe;
     import status-effect;
     import text;
     import uuid;

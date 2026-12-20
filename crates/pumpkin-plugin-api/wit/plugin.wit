@@ -15125,8 +15125,6 @@ world plugin {
     import player;
     /// Provides advancement definitions and progress types.
     import advancement;
-    /// Provides custom recipe registration and management.
-    import recipe;
     /// Provides inventory manipulation and management.
     import inventory;
     import datapack;
@@ -15134,6 +15132,7 @@ world plugin {
     import item-stack;
     import logging;
     import permission;
+    import recipe;
     import status-effect;
     import text;
     import uuid;
@@ -15279,6 +15278,7 @@ interface potions {
 }
 
 // recipe.wit
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface recipe {
     use item-stack.{item-stack};
@@ -15305,7 +15305,7 @@ interface recipe {
 
     /// Represents a shaped crafting recipe.
     record shaped-recipe {
-        /// The pattern of the recipe (e.g., ["# #", " s ", "# #"]).
+        /// The pattern of the recipe (e.g., `["# #", " s ", "# #"]`).
         pattern: list<string>,
         /// Mapping of characters in the pattern to ingredients.
         key: list<tuple<string, ingredient>>,
@@ -15355,19 +15355,15 @@ interface recipe {
         campfire,
     }
 
-    /// Common interface for registering recipes.
     resource recipe-manager {
         /// Registers a shaped crafting recipe.
         register-shaped: async func(id: string, recipe: shaped-recipe);
-
         /// Registers a shapeless crafting recipe.
         register-shapeless: async func(id: string, recipe: shapeless-recipe);
-
         /// Registers a cooking recipe.
         register-cooking: async func(id: string, station-type: cooking-type, recipe: cooking-recipe);
     }
 }
-
 
 // scheduler.wit
 /// Provides functionality to schedule tasks to be executed later on the server.

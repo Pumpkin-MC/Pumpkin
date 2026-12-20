@@ -58,7 +58,6 @@ pub mod mob;
 pub mod permission;
 pub mod player;
 pub mod plugin;
-pub mod recipe;
 mod runtime;
 pub mod scheduler;
 pub mod scoreboard;
@@ -790,7 +789,7 @@ mod resource_with {
         command::CommandSender,
         entity::{EntityBase, player::Player},
         plugin::{Context, QueuedEvent, api::gui::PluginGui},
-        server::{RecipeManager, Server},
+        server::Server,
         world::World,
     };
     use std::collections::HashMap;
@@ -848,9 +847,6 @@ mod resource_with {
     }
     impl FromResource for plugin::command::CommandNode {
         type Internal = WasmCommandNode;
-    }
-    impl FromResource for plugin::recipe::RecipeManager {
-        type Internal = Arc<RecipeManager>;
     }
     impl FromResource for plugin::server::OpManager {
         type Internal = Arc<Server>;

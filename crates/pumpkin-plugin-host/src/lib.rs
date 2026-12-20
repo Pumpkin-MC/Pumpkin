@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod item_stack;
 pub mod logging;
 pub mod permission;
+pub mod recipe;
 pub mod status_effect;
 pub mod text;
 pub mod uuid;
