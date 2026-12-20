@@ -502,12 +502,12 @@ mod tests {
 
     const ROOF_Y: i32 = 100;
 
-    fn overworld_level() -> (Arc<Level>, tempfile::TempDir) {
+    fn overworld_level(seed: i64) -> (Arc<Level>, tempfile::TempDir) {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let level = Level::from_root_folder(
             &pumpkin_config::world::LevelConfig::default(),
             dir.path().to_path_buf(),
-            42,
+            seed,
             pumpkin_data::dimension::Dimension::OVERWORLD,
         )
         .expect("open test level");
@@ -540,7 +540,7 @@ mod tests {
         use crate::chunk_system::generation_cache::Cache;
         use crate::lighting::LightEngine;
 
-        let (level, _dir) = overworld_level();
+        let (level, _dir) = overworld_level(42);
         let chunk = roofed_chunk_with_stale_heightmaps();
         let count = chunk.section.count;
         // Saved fullbright, so the load path decides to relight it.
@@ -603,7 +603,7 @@ mod tests {
         use crate::chunk::ChunkHeightmapType;
         use crate::lighting::SkyLightHeightMigration;
 
-        let (level, _dir) = overworld_level();
+        let (level, _dir) = overworld_level(42);
         let chunk = roofed_chunk_with_stale_heightmaps();
         chunk.light_populated.store(true, Relaxed);
         chunk.mark_dirty(false);
@@ -661,5 +661,85 @@ mod tests {
             light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
         };
         assert!(needs_relighting(&chunk, LightingEngineConfig::Default));
+    }
+
+    #[tokio::test]
+    async fn relighting_a_saved_full_chunk_rebuilds_structure_spawn_bounds() {
+        use crate::chunk::ChunkData;
+        use crate::chunk_system::chunk_state::Chunk;
+        use crate::generation::generator::WorldGenerator;
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::structures::StructureKeys;
+        use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+
+        let seed = 1_782_124_772_053_846_960;
+        let (level, _dir) = overworld_level(seed);
+        let world_gen = level.world_gen.load();
+        let WorldGenerator::Noise(generator) = &**world_gen else {
+            unreachable!()
+        };
+
+        // This chunk contains the far edge of a monument starting at (-553, 173).
+        let mut proto = ProtoChunk::new(-553, 174, &world_gen);
+        proto.step_to_biomes(generator);
+        proto.set_structure_starts(generator);
+        proto.set_structure_references(generator);
+        assert!(proto.has_structure(StructureKeys::Monument));
+        proto.stage = StagedChunkEnum::Full;
+
+        let mut before = Chunk::Proto(Box::new(proto));
+        before.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(before) = before else {
+            unreachable!()
+        };
+        before.light_populated.store(false, Relaxed);
+        level
+            .loaded_chunks
+            .insert(Vector2::new(-553, 174), before.clone());
+
+        let position = BlockPos::new(-553 * 16, 0, 174 * 16);
+        let before_bounds = level
+            .with_structure_spawn_bounds(&position, |bounds| {
+                bounds
+                    .iter()
+                    .map(|bound| (bound.structure, bound.bounding_box, bound.pieces.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .expect("chunk is loaded");
+        assert!(
+            before_bounds
+                .iter()
+                .any(|(structure, _, _)| *structure == StructureKeys::Monument),
+            "fixture must include non-empty monument spawn bounds"
+        );
+
+        // Exercise the real chunk codec so transient proto maps and caches are discarded.
+        let bytes = before.internal_to_pump_bytes().expect("save full chunk");
+        let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(-553, 174))
+            .expect("reload full chunk");
+        assert_eq!(loaded.status, ChunkStatus::Full);
+        assert!(needs_relighting(&loaded, LightingEngineConfig::Default));
+
+        let mut relighting =
+            process_loaded_chunk(Arc::new(loaded), &level).expect("process loaded chunk");
+        assert!(matches!(
+            &relighting,
+            Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features
+        ));
+        relighting.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(after) = relighting else {
+            unreachable!()
+        };
+        level.loaded_chunks.insert(Vector2::new(-553, 174), after);
+
+        let after_bounds = level
+            .with_structure_spawn_bounds(&position, |bounds| {
+                bounds
+                    .iter()
+                    .map(|bound| (bound.structure, bound.bounding_box, bound.pieces.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .expect("chunk is loaded");
+        assert_eq!(after_bounds, before_bounds);
     }
 }
