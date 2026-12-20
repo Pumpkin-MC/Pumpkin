@@ -4,6 +4,7 @@ use pumpkin_core::server::Server;
 use std::sync::Arc;
 
 pub mod event_types;
+pub mod uuid;
 
 /// Failure to access the host traps the call. Guest-visible errors stay inside the result.
 pub type HostResult<T, E = &'static str> = Result<T, E>;

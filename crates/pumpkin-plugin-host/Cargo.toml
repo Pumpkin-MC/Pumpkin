@@ -13,6 +13,7 @@ pumpkin-inventory.workspace = true
 pumpkin-macros.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

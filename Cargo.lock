@@ -3389,6 +3389,7 @@ dependencies = [
  "pumpkin-macros",
  "pumpkin-protocol",
  "pumpkin-util",
+ "uuid",
 ]
 
 [[package]]
