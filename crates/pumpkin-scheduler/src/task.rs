@@ -100,9 +100,9 @@ impl<T> TaskRequest<T> {
 
     /// Adds the size of heap allocations the request keeps alive.
     ///
-    /// The initial estimate covers the closure and future themselves. For a
-    /// captured buffer, include the storage behind the buffer as well. Region
-    /// queues enforce this estimate in addition to their task limit.
+    /// The estimate starts with the size of the closure and its future. For a
+    /// captured buffer, add the size of its backing allocation. This estimate
+    /// is for region queues. Global and world queues limit only the task count.
     #[must_use]
     pub const fn with_retained_bytes(mut self, bytes: usize) -> Self {
         self.retained_bytes = self.retained_bytes.saturating_add(bytes);
