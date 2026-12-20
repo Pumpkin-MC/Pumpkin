@@ -47,6 +47,16 @@ pub enum ChunkConversionError {
         #[source]
         source: ChunkParsingError,
     },
+    #[error(
+        "Entity chunk ({chunk_x}, {chunk_z}) in region {path} cannot be force-upgraded: {source}"
+    )]
+    IncompatibleForceUpgradeEntityChunk {
+        path: String,
+        chunk_x: i32,
+        chunk_z: i32,
+        #[source]
+        source: ChunkReadingError,
+    },
     #[error("Failed to preflight force-upgrade region {path}: {source}")]
     ForceUpgradeRegion {
         path: String,
@@ -437,6 +447,7 @@ fn discover_force_upgrade_targets(
 fn preflight_force_upgrade_pump_region(
     path: &Path,
     region: Vector2<i32>,
+    is_entities: bool,
 ) -> Result<(), ChunkConversionError> {
     let file = PumpFile::open(path, region)?;
     for index in 0..CHUNK_COUNT {
@@ -448,7 +459,16 @@ fn preflight_force_upgrade_pump_region(
             region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
             region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
         );
-        if payload.starts_with(&PUMP_CHUNK_MAGIC) {
+        if is_entities {
+            ChunkEntityData::from_bytes(&payload, chunk_pos).map_err(|source| {
+                ChunkConversionError::IncompatibleForceUpgradeEntityChunk {
+                    path: path.display().to_string(),
+                    chunk_x: chunk_pos.x,
+                    chunk_z: chunk_pos.y,
+                    source,
+                }
+            })?;
+        } else if payload.starts_with(&PUMP_CHUNK_MAGIC) {
             ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(|source| {
                 ChunkConversionError::IncompatibleForceUpgradeChunk {
                     path: path.display().to_string(),
@@ -594,12 +614,13 @@ pub fn force_upgrade_world(
     let targets = discover_force_upgrade_targets(root_folder)?;
     let preflight: Result<Vec<()>, ChunkConversionError> = targets
         .par_iter()
-        .filter(|(_, _, format, is_entities)| *format == RegionFormat::Pump && !is_entities)
-        .map(|(path, region, _, _)| {
-            preflight_force_upgrade_pump_region(path, *region).map_err(|source| {
+        .filter(|(_, _, format, _)| *format == RegionFormat::Pump)
+        .map(|(path, region, _, is_entities)| {
+            preflight_force_upgrade_pump_region(path, *region, *is_entities).map_err(|source| {
                 if matches!(
                     &source,
                     ChunkConversionError::IncompatibleForceUpgradeChunk { .. }
+                        | ChunkConversionError::IncompatibleForceUpgradeEntityChunk { .. }
                 ) {
                     source
                 } else {
