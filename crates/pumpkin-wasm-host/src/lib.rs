@@ -68,7 +68,6 @@ pub mod server;
 pub mod signature;
 pub mod state;
 pub mod status_effect;
-pub mod text;
 pub mod uuid;
 pub mod world;
 pub mod worldgen_worker;
@@ -796,7 +795,6 @@ mod resource_with {
         server::{RecipeManager, Server},
         world::World,
     };
-    use pumpkin_util::text::TextComponent;
     use std::collections::HashMap;
     use std::sync::{Arc, Weak};
     use tokio::sync::Mutex;
@@ -840,9 +838,6 @@ mod resource_with {
     }
     impl FromResource for plugin::boss_bar::BossBar {
         type Internal = Arc<crate::boss_bar::PluginBossBarHandle>;
-    }
-    impl FromResource for plugin::text::TextComponent {
-        type Internal = TextComponent;
     }
     impl FromResource for plugin::command::Command {
         type Internal = WasmCommand;

@@ -270,6 +270,7 @@ rand = { version = "0.10.5", default-features = false, features = [
     "std_rng",
     "thread_rng",
 ] }
+ref-cast = "1.0"
 rsa = { version = "0.10", default-features = false, features = [
     "std",
     "encoding",

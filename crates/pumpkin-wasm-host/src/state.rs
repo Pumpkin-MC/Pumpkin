@@ -204,6 +204,26 @@ impl PluginHostState {
         Ok(())
     }
 
+    pub(crate) fn take_many<T: FromResource>(
+        &mut self,
+        handles: Vec<Resource<T>>,
+    ) -> wasmtime::Result<Vec<T::Internal>> {
+        let mut handles = handles.into_iter();
+        let mut items = Vec::with_capacity(handles.len());
+        while let Some(handle) = handles.next() {
+            match self.take(handle) {
+                Ok(item) => items.push(item),
+                Err(error) => {
+                    for remaining in handles {
+                        self.discard(remaining);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(items)
+    }
+
     pub fn discard<T: FromResource>(&mut self, res: Resource<T>) {
         let _ = self.drop(res);
     }

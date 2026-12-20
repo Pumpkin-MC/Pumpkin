@@ -23,8 +23,6 @@ world plugin {
     import scoreboard;
     /// Provides global server information and player lookup.
     import server;
-    /// Provides text component building and formatting.
-    import text;
     /// Provides command registration and argument parsing.
     import command;
     /// Provides the plugin execution context.

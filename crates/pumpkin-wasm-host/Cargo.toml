@@ -42,6 +42,7 @@ crossbeam.workspace = true
 flate2.workspace = true
 rustc-hash.workspace = true
 rand.workspace = true
+ref-cast.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
