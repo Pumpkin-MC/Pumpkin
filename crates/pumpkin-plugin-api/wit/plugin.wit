@@ -10127,13 +10127,11 @@ interface item-stack {
 }
 
 // java-dialogs.wit
-/// Provides types and utilities for displaying rich dialogs to Java Edition players.
-/// These dialogs support various layouts, body elements (text and items),
-/// and interactive inputs (checkboxes, text fields, sliders).
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface java-dialogs {
-    use text.{text-component};
     use item-stack.{item-stack};
+    use text.{text-component};
 
     /// Represents the layout and button configuration of a dialog.
     enum dialog-type {
@@ -10162,7 +10160,7 @@ interface java-dialogs {
         /// A checkbox for true/false states.
         %bool(dialog-input-bool),
         /// A simple string input field.
-        %text(dialog-input-text),
+        text(dialog-input-text),
         /// A slider for numerical input within a range.
         number-range(dialog-input-number-range),
         /// A multiple-choice selection button.
@@ -15099,8 +15097,6 @@ world plugin {
     import %world;
     /// Provides entity types and manipulation.
     import entity;
-    /// Provides Java Edition dialogs.
-    import java-dialogs;
     /// Provides block entity types and instances.
     import block-entity;
     /// Provides entity attribute types and modifiers.
@@ -15119,6 +15115,7 @@ world plugin {
     import inventory;
     import ipc;
     import item-stack;
+    import java-dialogs;
     import logging;
     import permission;
     import recipe;

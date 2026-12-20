@@ -46,7 +46,6 @@ pub mod forms;
 pub mod gametest;
 pub mod generated_packets;
 pub mod item_stack;
-pub mod java_dialogs;
 pub mod living_entity;
 pub use pumpkin_plugin_host::logging;
 pub mod mob;

@@ -18,6 +18,7 @@ pub mod i18n;
 pub mod inventory;
 pub mod ipc;
 pub mod item_stack;
+pub mod java_dialogs;
 pub mod logging;
 pub mod permission;
 pub mod recipe;
