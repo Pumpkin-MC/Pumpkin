@@ -55,8 +55,9 @@ pub enum SchedulerState {
 
 /// The number of ready, running and pending tasks in one queue.
 ///
-/// A task that wakes itself during a poll counts as running until the poll
-/// returns. The slow poll count accumulates over the lifetime of the queue.
+/// A task counts as running until its poll returns, even if it wakes itself
+/// or the scheduler stops. The slow poll count accumulates over the lifetime
+/// of the queue.
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerSnapshot {
     pub(crate) ready: usize,
