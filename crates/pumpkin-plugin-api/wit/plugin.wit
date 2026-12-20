@@ -15104,8 +15104,6 @@ world plugin {
     import command;
     /// Provides the plugin execution context.
     import context;
-    /// Provides task scheduling for delayed or repeating logic.
-    import scheduler;
     /// Provides world information and block manipulation.
     import %world;
     /// Provides entity types and manipulation.
@@ -15133,6 +15131,7 @@ world plugin {
     import logging;
     import permission;
     import recipe;
+    import scheduler;
     import status-effect;
     import text;
     import uuid;
@@ -15366,7 +15365,7 @@ interface recipe {
 }
 
 // scheduler.wit
-/// Provides functionality to schedule tasks to be executed later on the server.
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface scheduler {
     /// Schedules a task to be executed once after the specified number of ticks.

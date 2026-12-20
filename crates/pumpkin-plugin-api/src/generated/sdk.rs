@@ -505,13 +505,6 @@ macro_rules! sdk_exports {
     (context) => {
         sdk_exports!(types context);
     };
-    (types scheduler) => {
-        pub use $crate::host::scheduler:: {};
-    };
-    (scheduler) => {
-        sdk_exports!(types scheduler); pub use $crate::host::scheduler:: {
-        schedule_delayed_task, schedule_repeating_task, cancel_task };
-    };
     (types entity) => {
         pub use $crate::host::entity:: {};
     };
@@ -544,6 +537,13 @@ macro_rules! sdk_exports {
     (logging) => {
         sdk_exports!(types logging); pub use $crate::host::logging:: { log, log_tracing
         };
+    };
+    (types scheduler) => {
+        pub use $crate::host::scheduler:: {};
+    };
+    (scheduler) => {
+        sdk_exports!(types scheduler); pub use $crate::host::scheduler:: {
+        schedule_delayed_task, schedule_repeating_task, cancel_task };
     };
     (types display) => {
         pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,

@@ -12,6 +12,7 @@ pub mod item_stack;
 pub mod logging;
 pub mod permission;
 pub mod recipe;
+pub mod scheduler;
 pub mod status_effect;
 pub mod text;
 pub mod uuid;
@@ -23,6 +24,7 @@ pub struct HostContext<'a> {
     pub server: Option<&'a Arc<Server>>,
     pub name: Option<&'a str>,
     pub plugin_context: Option<&'a std::sync::Weak<pumpkin_core::plugin::Context>>,
+    pub task_owner: Option<std::sync::Weak<dyn scheduler::TaskOwner>>,
     pub permissions: &'a [String],
 }
 

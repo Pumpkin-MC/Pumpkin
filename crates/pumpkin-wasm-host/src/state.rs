@@ -254,11 +254,28 @@ impl PluginHostState {
             .delete::<T::Internal>(Resource::new_own(res.rep()));
     }
 
+    pub(crate) fn api_context(&self) -> pumpkin_plugin_host::HostContext<'_> {
+        pumpkin_plugin_host::HostContext {
+            server: self.server.as_ref(),
+            name: self.name.as_deref(),
+            plugin_context: None,
+            task_owner: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>),
+            permissions: &self.permissions,
+        }
+    }
+
     pub(crate) fn api_snapshot(&self) -> ApiSnapshot {
         ApiSnapshot {
             server: self.server.clone(),
             name: self.name.clone(),
             plugin_context: None,
+            task_owner: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>),
             permissions: self.permissions.clone(),
         }
     }
@@ -268,6 +285,7 @@ pub(crate) struct ApiSnapshot {
     server: Option<Arc<Server>>,
     name: Option<String>,
     plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
+    task_owner: Option<Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>>,
     permissions: Vec<String>,
 }
 
@@ -277,6 +295,7 @@ impl ApiSnapshot {
             server: self.server.as_ref(),
             name: self.name.as_deref(),
             plugin_context: self.plugin_context.as_ref(),
+            task_owner: self.task_owner.clone(),
             permissions: &self.permissions,
         }
     }
