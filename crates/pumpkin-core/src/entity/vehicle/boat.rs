@@ -17,7 +17,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::tag;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
@@ -418,6 +418,45 @@ impl BoatEntity {
             None,
         );
     }
+
+    /// Vanilla `AbstractBoat.tick`: living entities near the boat may climb aboard
+    /// when no player is steering it.
+    ///
+    /// The vanilla `else` branch (`push`) is not implemented yet — a pre-existing
+    /// gap, not a regression: candidates failing the mount checks are skipped.
+    fn try_auto_mount_passengers(&self, add_new_passengers: bool) {
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        let Some(boat) = world.get_entity_by_id(entity.entity_id) else {
+            return;
+        };
+        let bounding_box = entity.bounding_box.load().expand(0.2, -0.01, 0.2);
+        for candidate in world.get_entities_at_box(&bounding_box) {
+            let candidate_entity = candidate.get_entity();
+            if candidate_entity.entity_id == entity.entity_id
+                || !add_new_passengers
+                || candidate_entity.has_passenger(entity.entity_id)
+                || candidate.is_passenger()
+                || candidate.get_living_entity().is_none()
+                || candidate_entity
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_CANNOT_BE_PUSHED_ONTO_BOATS)
+                || candidate_entity.width() >= entity.width()
+            {
+                continue;
+            }
+            let seats_free = entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+                < self.max_passengers();
+            if !seats_free {
+                continue;
+            }
+            entity.add_passenger_with_force(boat.clone(), candidate.clone(), false);
+        }
+    }
 }
 
 impl EntityBase for BoatEntity {
@@ -589,6 +628,12 @@ impl EntityBase for BoatEntity {
         entity.apply_effects_from_blocks(caller);
         entity.apply_effects_from_blocks(caller);
 
+        // Vanilla `AbstractBoat.tick`: nearby living entities may climb aboard.
+        let controlling_is_player = self
+            .get_controlling_passenger()
+            .is_some_and(|passenger| passenger.get_player().is_some());
+        self.try_auto_mount_passengers(!caller.is_client_authoritative() && !controlling_is_player);
+
         let underwater = self.ticks_underwater.load();
         if self.vehicle.entity.touching_water.load(Ordering::Relaxed) {
             self.ticks_underwater.store((underwater + 1.0).min(60.0));
@@ -735,5 +780,107 @@ impl EntityBase for BoatEntity {
     // (another boat: below its top) push it.
     fn is_pushable(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    use super::*;
+    use crate::entity::passive::cow::CowEntity;
+
+    /// Vanilla `AbstractBoat.tick` invites nearby living entities to ride the boat
+    /// when no player is steering it (issue #4580).
+    #[tokio::test]
+    async fn boat_auto_mounts_nearby_cow() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::OAK_BOAT,
+        )));
+        world.add_entity_silent(boat.clone());
+
+        let cow: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.9, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        world.add_entity_silent(cow.clone());
+
+        boat.tick(boat.as_ref(), &server);
+
+        assert!(
+            cow.get_entity().has_vehicle(),
+            "cow should have auto-mounted the boat"
+        );
+        assert_eq!(
+            boat.get_entity()
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// The boat only fills its seats: with three cows inside the query box and
+    /// `max_passengers == 2`, only two should mount (issue #4580).
+    #[tokio::test]
+    async fn boat_respects_max_passengers() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::OAK_BOAT,
+        )));
+        world.add_entity_silent(boat.clone());
+
+        let cows: Vec<Arc<dyn EntityBase>> = [0.1, 0.5, 0.9]
+            .into_iter()
+            .map(|x| {
+                let cow: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+                    world.clone(),
+                    Vector3::new(x, 64.0, 0.5),
+                    &EntityType::COW,
+                ));
+                world.add_entity_silent(cow.clone());
+                cow
+            })
+            .collect();
+
+        boat.tick(boat.as_ref(), &server);
+
+        let mounted = cows
+            .iter()
+            .filter(|cow| cow.get_entity().has_vehicle())
+            .count();
+        assert_eq!(
+            mounted, 2,
+            "only max_passengers (2) cows should have mounted"
+        );
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }
