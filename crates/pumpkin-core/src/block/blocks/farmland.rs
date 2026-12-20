@@ -25,7 +25,7 @@ pub struct FarmlandBlock;
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         if !can_place_at(args.world.as_ref(), args.position) {
-            turn_to_dirt(&args.world, args.position);
+            turn_to_dirt(args.world, args.position);
         }
     }
 
@@ -71,7 +71,7 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample && dim.width * dim.width * dim.height > 0.512 {
-                    turn_to_dirt(&args.world, &pos);
+                    turn_to_dirt(args.world, &pos);
                 }
             }
         }
@@ -111,7 +111,7 @@ impl BlockBehaviour for FarmlandBlock {
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
             {
-                turn_to_dirt(&args.world, args.position);
+                turn_to_dirt(args.world, args.position);
             }
         } else {
             let event =
