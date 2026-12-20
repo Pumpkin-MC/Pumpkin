@@ -2,46 +2,77 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use tracing::warn;
+
 pub fn load_test_functions<S: std::hash::BuildHasher>(
     functions: &mut HashMap<String, Vec<String>, S>,
 ) -> usize {
     let before = functions.len();
     for &id in pumpkin_data::test_function::all_test_function_names() {
         if let Some(content) = pumpkin_data::test_function::get_test_function_source(id) {
-            functions.insert(id.to_owned(), parse_function_content(content));
+            match parse_function_content(content) {
+                Ok(commands) => {
+                    functions.insert(id.to_owned(), commands);
+                }
+                Err(err) => {
+                    warn!("Skipping embedded test function {id}: {err}");
+                }
+            }
         }
     }
     functions.len() - before
 }
 
-fn parse_function_content(content: &str) -> Vec<String> {
+const MAX_COMMAND_LENGTH: usize = 2_000_000;
+
+fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
     let mut commands = Vec::new();
     let mut pending = String::new();
+    let mut pending_utf16_len: usize = 0;
     let mut joining = false;
     for raw in content.lines() {
         let line = raw.trim();
-        if !joining && (line.is_empty() || line.starts_with('#')) {
-            continue;
-        }
-        // A line ending in a backslash continues into the next line.
+        // Strip a leading slash only from the first physical line of a logical command.
         let chunk = if joining {
             line
         } else {
             line.strip_prefix('/').unwrap_or(line)
         };
         if let Some(head) = chunk.strip_suffix('\\') {
+            // A line ending in a backslash continues into the next line.
             pending.push_str(head);
+            pending_utf16_len += head.encode_utf16().count();
+            if pending_utf16_len > MAX_COMMAND_LENGTH {
+                return Err(format!(
+                    "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
+                ));
+            }
             joining = true;
         } else {
             pending.push_str(chunk);
-            commands.push(std::mem::take(&mut pending));
+            pending_utf16_len += chunk.encode_utf16().count();
+            if pending_utf16_len > MAX_COMMAND_LENGTH {
+                return Err(format!(
+                    "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
+                ));
+            }
+            let command = std::mem::take(&mut pending);
+            pending_utf16_len = 0;
             joining = false;
+            // Join continuation lines before deciding whether the logical line is a comment.
+            // Vanilla does this after joining, so `# ... \\` followed by `say hi` becomes a
+            // single commented-out logical line, while `say hi \\` followed by `#foo` stays a
+            // command. Skipping comments earlier would split these cases incorrectly.
+            if command.is_empty() || command.starts_with('#') {
+                continue;
+            }
+            commands.push(command);
         }
     }
     if joining {
-        commands.push(pending);
+        return Err("Line continuation at end of file".to_string());
     }
-    commands
+    Ok(commands)
 }
 
 pub fn load_functions_from_dir<S: std::hash::BuildHasher>(
@@ -81,7 +112,17 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let function_id = format!("{namespace}:{stem_path}");
             if let Ok(content) = fs::read_to_string(&path) {
-                functions.insert(function_id, parse_function_content(&content));
+                match parse_function_content(&content) {
+                    Ok(commands) => {
+                        functions.insert(function_id, commands);
+                    }
+                    Err(err) => {
+                        warn!(
+                            "Skipping function {function_id} ({}): {err}",
+                            path.display()
+                        );
+                    }
+                }
             }
         }
     }
@@ -144,7 +185,7 @@ mod tests {
     #[test]
     fn parse_mcfunction_content() {
         let content = "# This is a comment\nsay Hello world\n/give @p diamond 1\n\n# Another comment\ngive @p stick 5\n";
-        let lines = super::parse_function_content(content);
+        let lines = super::parse_function_content(content).unwrap();
 
         assert_eq!(
             lines,
@@ -159,11 +200,66 @@ mod tests {
     #[test]
     fn parse_mcfunction_line_continuation() {
         let content = "say one \\\n  two\nsay three\n";
-        let lines = super::parse_function_content(content);
+        let lines = super::parse_function_content(content).unwrap();
 
         assert_eq!(
             lines,
             vec!["say one two".to_string(), "say three".to_string()]
         );
+    }
+
+    #[test]
+    fn parse_mcfunction_line_continuation_at_eof_errors() {
+        let content = "say before\nsay unfinished\\\n";
+        let err = super::parse_function_content(content).unwrap_err();
+        assert_eq!(err, "Line continuation at end of file");
+    }
+
+    #[test]
+    fn parse_mcfunction_line_continuation_at_eof_without_newline_errors() {
+        let content = "say unfinished\\";
+        let err = super::parse_function_content(content).unwrap_err();
+        assert_eq!(err, "Line continuation at end of file");
+    }
+
+    #[test]
+    fn parse_mcfunction_comment_continuation_hides_joined_line() {
+        // Vanilla joins physical lines before checking for comments, so a continued comment
+        // hides the whole logical line.
+        let content = "# This is a comment \\\nsay hidden\nsay after\n";
+        let lines = super::parse_function_content(content).unwrap();
+        assert_eq!(lines, vec!["say after".to_string()]);
+    }
+
+    #[test]
+    fn parse_mcfunction_continuation_into_comment_text() {
+        let content = "say Hello \\\n#everyone\n";
+        let lines = super::parse_function_content(content).unwrap();
+        assert_eq!(lines, vec!["say Hello #everyone".to_string()]);
+    }
+
+    #[test]
+    fn parse_mcfunction_command_length_limit_utf16() {
+        let max = "a".repeat(super::MAX_COMMAND_LENGTH);
+        let lines = super::parse_function_content(&max).unwrap();
+        assert_eq!(lines, vec![max]);
+
+        let too_long = "a".repeat(super::MAX_COMMAND_LENGTH + 1);
+        let err = super::parse_function_content(&too_long).unwrap_err();
+        assert!(err.contains("Command too long"));
+
+        // A non-BMP char counts as 2 UTF-16 code units.
+        let mut almost = "a".repeat(super::MAX_COMMAND_LENGTH - 1);
+        almost.push('😀');
+        let err = super::parse_function_content(&almost).unwrap_err();
+        assert!(err.contains("Command too long"));
+    }
+
+    #[test]
+    fn parse_mcfunction_command_length_limit_across_continuation() {
+        let first = "a".repeat(super::MAX_COMMAND_LENGTH - 2);
+        let content = format!("{first}\\\nbbb");
+        let err = super::parse_function_content(&content).unwrap_err();
+        assert!(err.contains("Command too long"));
     }
 }
