@@ -9,8 +9,12 @@ license.workspace = true
 [lib]
 doctest = false
 
+[build-dependencies]
+pumpkin-api-compiler.workspace = true
+
 [dependencies]
 pumpkin-core.workspace = true
+pumpkin-plugin-host.workspace = true
 pumpkin-native-wit.workspace = true
 pumpkin-plugin-runtime.workspace = true
 tokio = { workspace = true, features = [

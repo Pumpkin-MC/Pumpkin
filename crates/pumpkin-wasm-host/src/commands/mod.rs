@@ -45,8 +45,6 @@ use pumpkin_core::command::{
 
 pub mod executor;
 
-impl pumpkin::plugin::command::Host for PluginHostState {}
-
 impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
     #[expect(clippy::too_many_lines)]
     fn get_value(

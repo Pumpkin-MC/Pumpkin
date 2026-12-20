@@ -1,12 +1,10 @@
 use crate::pumpkin::plugin::forms::{
-    CustomForm, CustomFormElement, Host, ImageType, ModalForm, SimpleForm,
+    CustomForm, CustomFormElement, ImageType, ModalForm, SimpleForm,
 };
 use crate::state::PluginHostState;
 use pumpkin_util::translation::Locale;
 use serde_json::{Value, json};
 use wasmtime::component::Resource;
-
-impl Host for PluginHostState {}
 
 pub trait FormsHostStateExt {
     fn translate_res(

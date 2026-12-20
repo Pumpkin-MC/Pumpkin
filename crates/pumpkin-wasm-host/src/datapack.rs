@@ -1,15 +1,12 @@
 use super::run_blocking;
 use crate::pumpkin::plugin::datapack::{
     DatapackInfo as WitDatapackInfo, DatapackManager as WitDatapackManager,
-    EnablePosition as WitEnablePosition, Host as DatapackHost, HostDatapackManager,
-    HostDatapackManagerWithStore,
+    EnablePosition as WitEnablePosition, HostDatapackManager, HostDatapackManagerWithStore,
 };
 use crate::state::PluginHostState;
 use crate::{AccessorExt, RequireServer};
 use pumpkin_core::data::datapack::DatapackManager;
 use wasmtime::component::{Accessor, HasSelf, Resource};
-
-impl DatapackHost for PluginHostState {}
 
 impl HostDatapackManager for PluginHostState {
     fn list_all_packs(

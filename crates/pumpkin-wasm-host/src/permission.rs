@@ -1,11 +1,5 @@
 use crate::player::to_wit_permission_level;
-use crate::pumpkin::{
-    self,
-    plugin::permission::{Permission, PermissionChild, PermissionDefault},
-};
-use crate::state::PluginHostState;
-
-impl pumpkin::plugin::permission::Host for PluginHostState {}
+use crate::pumpkin::plugin::permission::{Permission, PermissionChild, PermissionDefault};
 
 pub(crate) fn to_wit_permission(permission: pumpkin_util::permission::Permission) -> Permission {
     Permission {

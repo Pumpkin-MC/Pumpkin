@@ -1,0 +1,18 @@
+[package]
+name = "pumpkin-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pumpkin-core.workspace = true
+pumpkin-data.workspace = true
+pumpkin-inventory.workspace = true
+pumpkin-macros.workspace = true
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+
+[lints]
+workspace = true

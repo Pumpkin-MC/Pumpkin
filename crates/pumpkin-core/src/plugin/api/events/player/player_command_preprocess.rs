@@ -4,14 +4,17 @@ use std::sync::Arc;
 use super::PlayerEvent;
 use crate::entity::player::Player;
 
-/// An event that occurs before a player command is executed.
+/// Fired before a player command is executed, allowing a blocking handler
+/// to modify or cancel it.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerCommandPreprocessEvent {
     /// The player sending the command.
     pub player: Arc<Player>,
 
     /// The raw command string.
+    #[event(writable)]
     pub command: String,
 }
 

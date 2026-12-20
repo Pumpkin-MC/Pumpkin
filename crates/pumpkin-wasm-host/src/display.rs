@@ -10,7 +10,7 @@ use crate::state::PluginHostState;
 use crate::{
     pumpkin::plugin::{
         display::{
-            BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayTransformation, Host,
+            BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayTransformation,
             HostBlockDisplayEntity, HostDisplayEntity, HostInteractionEntity,
             HostItemDisplayEntity, HostTextDisplayEntity, InteractionEntity, ItemDisplayEntity,
             ItemDisplayMode, Quaternionf, TextAlignment, TextDisplayEntity, Vector3f,
@@ -26,8 +26,6 @@ use pumpkin_core::entity::decoration::display::{
     BlockDisplayEntity as InternalBlockDisplayEntity, DisplayEntity as InternalDisplayEntity,
     ItemDisplayEntity as InternalItemDisplayEntity, TextDisplayEntity as InternalTextDisplayEntity,
 };
-
-impl Host for PluginHostState {}
 
 const fn map_billboard_mode(mode: u8) -> BillboardMode {
     match mode {

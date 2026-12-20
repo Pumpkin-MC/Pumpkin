@@ -7,6 +7,7 @@ use crate::{entity::EntityBase, world::World};
 /// An event that occurs when a block receives a game event (e.g. sculk sensor).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockReceiveGameEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

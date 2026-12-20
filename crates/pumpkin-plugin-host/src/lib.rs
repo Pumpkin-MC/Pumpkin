@@ -1,0 +1,22 @@
+//! Host side of the plugin API. `pumpkin-api-compiler` reads the `#[api]` declarations in
+//! this crate to generate the public WIT, the Wasm host bindings and the SDK.
+use pumpkin_core::server::Server;
+use std::sync::Arc;
+
+pub mod event_types;
+
+/// Failure to access the host traps the call. Guest-visible errors stay inside the result.
+pub type HostResult<T, E = &'static str> = Result<T, E>;
+
+pub struct HostContext<'a> {
+    pub server: Option<&'a Arc<Server>>,
+    pub name: Option<&'a str>,
+    pub plugin_context: Option<&'a std::sync::Weak<pumpkin_core::plugin::Context>>,
+    pub permissions: &'a [String],
+}
+
+impl<'a> HostContext<'a> {
+    pub fn require_server(&self) -> HostResult<&'a Arc<Server>> {
+        self.server.ok_or("Server not available")
+    }
+}

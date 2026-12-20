@@ -673,8 +673,6 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         )
     }
 }
-impl pumpkin::plugin::particles::Host for PluginHostState {}
-impl pumpkin::plugin::sounds::Host for PluginHostState {}
 
 impl pumpkin::plugin::world::HostWorld for PluginHostState {
     fn get_id(&mut self, world: Resource<World>) -> wasmtime::Result<String> {

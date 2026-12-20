@@ -78,8 +78,6 @@ pub const fn from_wit_screen(screen: WitScreen) -> WindowType {
     }
 }
 
-impl gui::Host for PluginHostState {}
-
 impl gui::HostGui for PluginHostState {
     fn new(
         &mut self,

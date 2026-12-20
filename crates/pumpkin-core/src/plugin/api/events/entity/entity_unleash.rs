@@ -3,10 +3,12 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when an entity is unleashed.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityUnleashEvent {
     /// Entity ID being unleashed.
     pub entity_id: i32,
     /// Unleash reason.
+    #[event(writable)]
     pub reason: String,
 }
 

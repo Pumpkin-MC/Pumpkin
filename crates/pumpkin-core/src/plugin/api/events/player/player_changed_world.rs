@@ -8,6 +8,7 @@ use crate::world::World;
 /// An event that occurs after a player has changed worlds.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerChangedWorldEvent {
     /// The player who changed worlds.
     pub player: Arc<Player>,

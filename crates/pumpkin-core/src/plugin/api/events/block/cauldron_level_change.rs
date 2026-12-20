@@ -19,10 +19,12 @@ pub enum CauldronChangeReason {
 /// An event that occurs when a cauldron's level changes.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct CauldronLevelChangeEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub old_level: i32,
+    #[event(writable)]
     pub new_level: i32,
     pub reason: CauldronChangeReason,
     pub entity: Option<Arc<dyn EntityBase>>,

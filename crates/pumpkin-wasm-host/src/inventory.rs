@@ -8,7 +8,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 use crate::pumpkin::plugin::{
     common::Hand as WitHand,
     inventory::{
-        Host as InventoryHost, HostInventory, HostPlayerInventory, Inventory as WitInventory,
+        HostInventory, HostPlayerInventory, Inventory as WitInventory,
         PlayerInventory as WitPlayerInventory,
     },
     item_stack::ItemStack as WitHostItemStack,
@@ -143,8 +143,6 @@ fn insert_into_provider(
 
     if stack.is_empty() { None } else { Some(stack) }
 }
-
-impl InventoryHost for PluginHostState {}
 
 impl HostInventory for PluginHostState {
     fn get_size(&mut self, res: Resource<WitInventory>) -> wasmtime::Result<u32> {

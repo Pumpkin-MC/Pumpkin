@@ -134,8 +134,6 @@ fn remove_all_players(handle: &PluginBossBarHandle) {
     }
 }
 
-impl boss_bar::Host for PluginHostState {}
-
 impl boss_bar::HostBossBar for PluginHostState {
     fn new(
         &mut self,

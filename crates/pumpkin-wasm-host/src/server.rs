@@ -37,8 +37,6 @@ use pumpkin_core::data::SaveJSONConfiguration;
 use pumpkin_core::data::datapack::dynamic_registry_manager::RegisterEntryError;
 use pumpkin_core::plugin::permissions;
 
-impl pumpkin::plugin::server::Host for PluginHostState {}
-
 impl pumpkin::plugin::server::HostServer for PluginHostState {
     fn get_sys_info(&mut self, _res: Resource<Server>) -> wasmtime::Result<SysInfo> {
         let has_perm = |p: &str| self.permissions.iter().any(|perm| perm == p);

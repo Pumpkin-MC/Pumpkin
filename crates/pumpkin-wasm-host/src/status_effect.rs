@@ -1,7 +1,4 @@
 use crate::pumpkin::plugin::status_effect;
-use crate::state::PluginHostState;
-
-impl status_effect::Host for PluginHostState {}
 
 #[must_use]
 #[allow(clippy::too_many_lines)]

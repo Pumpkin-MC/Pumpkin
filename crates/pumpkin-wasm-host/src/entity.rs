@@ -12,7 +12,6 @@ use crate::{
     events::to_wasm_position,
     pumpkin::plugin::{
         common::{EntityPose, NbtTree as WitNbtTree, Position},
-        entity::Host,
         entity_types,
         text::TextComponent,
         uuid::Uuid,
@@ -28,9 +27,6 @@ use crate::{
     world::to_wasm_block_direction,
 };
 use pumpkin_data::entity::EntityPose as InternalEntityPose;
-
-impl Host for PluginHostState {}
-impl entity_types::Host for PluginHostState {}
 
 const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
     match pose {

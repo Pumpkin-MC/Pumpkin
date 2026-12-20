@@ -688,3 +688,15 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         .await
     }
 }
+
+impl From<pumpkin_data::damage::DamageType> for WitDamageType {
+    fn from(value: pumpkin_data::damage::DamageType) -> Self {
+        to_wit_damage_type(&value)
+    }
+}
+
+impl From<WitDamageType> for pumpkin_data::damage::DamageType {
+    fn from(value: WitDamageType) -> Self {
+        from_wit_damage_type(value)
+    }
+}

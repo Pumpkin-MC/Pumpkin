@@ -1,12 +1,9 @@
 use crate::pumpkin;
-use crate::state::PluginHostState;
 pub use pumpkin::plugin::common::{
     NbtEntry as WitNbtEntry, NbtTag as WitNbtTag, NbtTree as WitNbtTree,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-
-impl pumpkin::plugin::common::Host for PluginHostState {}
 
 pub fn push_wit_nbt_tag(tag: NbtTag, tags: &mut Vec<WitNbtTag>) -> u32 {
     let index = tags.len() as u32;

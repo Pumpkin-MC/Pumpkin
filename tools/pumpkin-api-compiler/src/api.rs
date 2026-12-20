@@ -1,0 +1,2084 @@
+//! Opt-in Rust operations. Rust execution and the exposed WIT call kind are separate.
+mod sources;
+use crate::{
+    events::{Type, types::Names},
+    extract_doc_comments,
+};
+use heck::{ToKebabCase, ToSnakeCase, ToUpperCamelCase};
+use serde::Serialize;
+use sources::Sources;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::{fs, path::Path};
+use syn::{Attribute, FnArg, ImplItem, Item, Pat, ReturnType, Signature, Visibility};
+
+fn valid_identifier(name: &str) -> bool {
+    wit_parser::validate_id(&name.to_kebab_case()).is_ok()
+        && syn::parse_str::<syn::Ident>(&name.to_snake_case()).is_ok()
+        && !name.starts_with("r#")
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+}
+
+#[derive(Default)]
+struct Attr {
+    structural: bool,
+    constants: Option<String>,
+    renames: BTreeMap<String, String>,
+    mapped: bool,
+    import: Option<String>,
+    owner: Option<String>,
+    resource: Option<String>,
+    name: Option<String>,
+    skip: bool,
+    blocking: bool,
+    constructor: bool,
+    static_method: bool,
+    resource_method: bool,
+    method: Option<Option<String>>,
+    guest_allocation_error: bool,
+    mirror: bool,
+}
+
+impl Attr {
+    fn operation_only(&self) -> bool {
+        self.method.is_some()
+            || self.resource_method
+            || self.guest_allocation_error
+            || self.blocking
+            || self.constructor
+            || self.static_method
+    }
+}
+
+fn resolve_attr(
+    attrs: &[Attribute],
+    names: &Names,
+    sources: Option<&RefCell<Sources>>,
+) -> Result<Option<Attr>, String> {
+    if attrs.iter().any(|a| a.path().is_ident("cfg_attr")) {
+        return Err("conditional API metadata is unsupported".into());
+    }
+    let mut found = None;
+    for attr in attrs {
+        let mut path = names.path(attr.path())?;
+        if let Some(sources) = sources
+            && path.starts_with("pumpkin_plugin_host::")
+        {
+            path = sources.borrow_mut().resolve_macro(path)?;
+        }
+        if matches!(path.as_str(), "api" | "pumpkin_macros::api") {
+            if found.replace(attr).is_some() {
+                return Err("duplicate #[api]".into());
+            }
+        } else if names.glob
+            && let Some(ident) = attr.path().get_ident()
+            && *ident == path
+            && !matches!(
+                path.as_str(),
+                "allow"
+                    | "warn"
+                    | "deny"
+                    | "forbid"
+                    | "expect"
+                    | "doc"
+                    | "cfg"
+                    | "cfg_attr"
+                    | "derive"
+                    | "deprecated"
+                    | "must_use"
+                    | "inline"
+                    | "cold"
+                    | "repr"
+                    | "test"
+                    | "ignore"
+                    | "should_panic"
+                    | "serde"
+            )
+            && attr
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .is_ok_and(|args| {
+                    !args.is_empty()
+                        && args.iter().all(|arg| {
+                            arg.path().get_ident().is_some_and(|id| {
+                                matches!(
+                                    id.to_string().as_str(),
+                                    "skip"
+                                        | "blocking"
+                                        | "constructor"
+                                        | "static_method"
+                                        | "resource_method"
+                                        | "method"
+                                        | "name"
+                                        | "resource"
+                                        | "owner"
+                                        | "import"
+                                        | "mapped"
+                                        | "structural"
+                                        | "constants"
+                                        | "guest_allocation_error"
+                                        | "mirror"
+                                )
+                            })
+                        })
+                        && args.iter().any(|arg| arg.path().is_ident("skip"))
+                })
+        {
+            return Err(format!(
+                "{path}: import the API macro explicitly instead of using a glob"
+            ));
+        }
+    }
+    let Some(attr) = found else { return Ok(None) };
+    let mut opts = Attr::default();
+    if !matches!(attr.meta, syn::Meta::Path(_)) {
+        let mut seen = BTreeSet::new();
+        attr.parse_nested_meta(|meta| {
+            let key = meta.path.require_ident()?.to_string();
+            if !seen.insert(key.clone()) {
+                return Err(meta.error("duplicate API option"));
+            }
+            match key.as_str() {
+                "resource" | "name" | "import" | "owner" => {
+                    let value = meta.value()?.parse::<syn::LitStr>()?.value();
+                    if !valid_identifier(&value) || value.to_kebab_case() != value {
+                        return Err(meta.error("expected a kebab-case identifier"));
+                    }
+                    match key.as_str() {
+                        "import" => opts.import = Some(value),
+                        "owner" => opts.owner = Some(value),
+                        "name" => opts.name = Some(value),
+                        _ => opts.resource = Some(value),
+                    }
+                }
+                "constants" => {
+                    opts.constants = Some(
+                        names
+                            .path(&meta.value()?.parse::<syn::Path>()?)
+                            .map_err(|e| meta.error(e))?,
+                    )
+                }
+                "structural" => {
+                    opts.structural = true;
+                    if meta.input.peek(syn::token::Paren) {
+                        meta.parse_nested_meta(|field| {
+                            let rust = field.path.require_ident()?.to_string();
+                            let wire = field.value()?.parse::<syn::LitStr>()?.value();
+                            if !valid_identifier(&wire) || wire.to_kebab_case() != wire {
+                                return Err(field.error("expected a kebab-case identifier"));
+                            }
+                            if opts.renames.insert(rust, wire).is_some() {
+                                return Err(field.error("duplicate structural member"));
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                "resource_method" => opts.resource_method = true,
+                "method" => {
+                    opts.method = Some(if meta.input.peek(syn::Token![=]) {
+                        let name = meta.value()?.parse::<syn::LitStr>()?.value();
+                        if name != name.to_snake_case()
+                            || syn::parse_str::<syn::Ident>(&name).is_err()
+                        {
+                            return Err(meta.error("expected a Rust method name in snake_case"));
+                        }
+                        Some(name)
+                    } else {
+                        None
+                    });
+                }
+                "mapped" => opts.mapped = true,
+                "mirror" => {
+                    meta.value()?.parse::<syn::LitStr>()?.parse::<syn::Path>()?;
+                    opts.mirror = true;
+                }
+                "skip" => opts.skip = true,
+                "guest_allocation_error" => opts.guest_allocation_error = true,
+                "blocking" => opts.blocking = true,
+                "constructor" => opts.constructor = true,
+                "static_method" => opts.static_method = true,
+                _ => return Err(meta.error("unknown API option")),
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        if opts.mirror && seen.len() != 1 {
+            return Err("mirror cannot be combined with other API options".into());
+        }
+        if opts.owner.is_some() && seen.len() != 1 {
+            return Err("owner cannot be combined with other API options".into());
+        }
+        if opts.resource_method
+            && seen.iter().any(|option| {
+                !matches!(
+                    option.as_str(),
+                    "resource_method" | "name" | "blocking" | "guest_allocation_error"
+                )
+            })
+        {
+            return Err("conflicting resource method options".into());
+        }
+        if opts.structural
+            && seen.len() != 1
+            && (opts.import.is_none() || opts.name.is_none() || seen.len() != 3)
+        {
+            return Err("structural requires a standalone alias or named WIT import".into());
+        }
+        if opts.constants.is_some() && (seen.len() != 2 || opts.import.is_none()) {
+            return Err("constants requires an enum import".into());
+        }
+        let mapping = opts.structural
+            || opts.constants.is_some()
+            || seen.len() == 2
+                && ((opts.mapped && (opts.resource.is_some() || opts.import.is_some()))
+                    || (opts.import.is_some() && opts.name.is_some()));
+        if ((opts.skip || opts.mapped || opts.import.is_some()) && seen.len() != 1 && !mapping)
+            || (opts.constructor && (opts.static_method || opts.name.is_some()))
+        {
+            return Err("conflicting API options".into());
+        }
+    }
+    Ok(Some(opts))
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+pub enum Kind {
+    Function,
+    Method { mutable: bool },
+    Static,
+    Constructor,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+pub enum Execution {
+    Sync,
+    Blocking,
+    Async,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub enum Value {
+    Unit,
+    Scalar(String),
+    Str,
+    Named(String),
+    Alias(String),
+    Pair(Box<Value>, Box<Value>),
+    OwnedField {
+        module: String,
+        name: String,
+    },
+    BorrowedField {
+        module: String,
+        name: String,
+    },
+    Mapped {
+        module: Option<String>,
+        name: String,
+    },
+    OwnedRecord(String),
+    Imported {
+        module: String,
+        name: String,
+    },
+    Resource {
+        name: String,
+        borrowed: bool,
+    },
+    List(Box<Value>),
+    Slice(Box<Value>),
+    Option(Box<Value>),
+    Result(Box<Value>, Box<Value>),
+}
+
+#[derive(Debug, Serialize)]
+pub enum Parameter {
+    Context { snapshot: bool },
+    Guest(String, Value),
+}
+
+#[derive(Debug, Serialize)]
+pub struct Operation {
+    /// Explicit Rust SDK convenience method. Does not change the wire signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk_method: Option<String>,
+    pub resource_method: Option<(String, String)>,
+    pub path: String,
+    pub name: String,
+    pub resource: Option<String>,
+    pub kind: Kind,
+    pub docs: Option<String>,
+    pub execution: Execution,
+    pub params: Vec<Parameter>,
+    pub result: Value,
+    pub host_result: bool,
+    pub guest_allocation_error: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Field {
+    pub rust_name: Option<String>,
+    pub name: String,
+    pub docs: Option<String>,
+    pub ty: Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Definition {
+    pub rust: Option<String>,
+    pub name: String,
+    pub docs: Option<String>,
+    pub variant: bool,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EnumImport {
+    pub owner: String,
+    /// A constant namespace only defines guest-to-host conversion. Values need not be unique.
+    pub constants: Option<(String, bool)>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Interface {
+    pub structural: Vec<(String, Definition)>,
+    pub owned_types: Vec<(String, Definition)>,
+    pub external_wit: bool,
+    pub aliases: Vec<Field>,
+    pub mapped_imports: BTreeSet<(String, String)>,
+    /// WIT resource name to Rust wrapper constructor, resolved through type aliases.
+    pub mapped_resources: BTreeMap<String, String>,
+    pub imported_enums: BTreeMap<String, EnumImport>,
+    /// Rust types outside the host crate that convert to a WIT type through `From`.
+    pub import_targets: BTreeMap<String, (String, String)>,
+    pub handle_types: BTreeMap<String, Type>,
+    pub handle_owners: BTreeMap<String, String>,
+    pub handle_imports: BTreeSet<(String, String)>,
+    pub since: Option<String>,
+    pub module: String,
+    pub name: String,
+    pub types: Vec<Definition>,
+    pub imports: BTreeSet<(String, String)>,
+    #[serde(skip)]
+    pub sibling_refs: BTreeSet<String>,
+    pub resources: BTreeMap<String, String>,
+    pub operations: Vec<Operation>,
+}
+
+impl Interface {
+    /// Returns whether this Rust module emits declarations in its own WIT interface.
+    pub fn has_local_wit(&self) -> bool {
+        self.external_wit
+            || !self.types.is_empty()
+            || !self.aliases.is_empty()
+            || !self.resources.is_empty()
+            || self
+                .operations
+                .iter()
+                .any(|op| op.resource_method.is_none())
+    }
+}
+
+fn external_target(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Named { path, args }
+            if args.is_empty()
+                && path.contains("::")
+                && !path.starts_with("pumpkin_plugin_host::") =>
+        {
+            Some(path.clone())
+        }
+        _ => None,
+    }
+}
+
+/// WIT owner interface and type name, keyed by Rust path.
+type ImportTargets = BTreeMap<String, (String, String)>;
+
+static IMPORT_TARGETS: std::sync::OnceLock<Result<ImportTargets, String>> =
+    std::sync::OnceLock::new();
+
+fn merge_import_targets(interfaces: &[Interface]) -> Result<ImportTargets, String> {
+    let mut targets = BTreeMap::new();
+    for interface in interfaces {
+        for (path, target) in &interface.import_targets {
+            if let Some(other) = targets.insert(path.clone(), target.clone())
+                && other != *target
+            {
+                return Err(format!(
+                    "{path}: conflicting WIT types {}.{} and {}.{}",
+                    other.0, other.1, target.0, target.1
+                ));
+            }
+        }
+    }
+    Ok(targets)
+}
+
+/// Rust types the host converts to WIT through `From`, keyed by Rust path.
+/// Reuses the host crate already parsed by [`collect`] when it ran first.
+pub(crate) fn import_targets() -> Result<&'static ImportTargets, String> {
+    IMPORT_TARGETS
+        .get_or_init(|| merge_import_targets(&collect_modules(Path::new(SOURCE))?))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn unconditional(attrs: &[Attribute]) -> Result<(), String> {
+    if attrs
+        .iter()
+        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+    {
+        return Err("conditional API declaration".into());
+    }
+    Ok(())
+}
+
+pub const SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/pumpkin-plugin-host/src"
+);
+
+/// Only reachable, public modules with explicit exports contribute interfaces.
+pub fn collect(root: &Path) -> Result<Vec<Interface>, String> {
+    let interfaces = collect_modules(root)?;
+    let merged = merge_import_targets(&interfaces)?;
+    if root == Path::new(SOURCE) {
+        let _ = IMPORT_TARGETS.set(Ok(merged));
+    }
+    Ok(interfaces)
+}
+
+fn collect_modules(root: &Path) -> Result<Vec<Interface>, String> {
+    let read =
+        |path: &Path| fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let file = syn::parse_file(&read(&root.join("lib.rs"))?).map_err(|e| e.to_string())?;
+    let sources = RefCell::new(Sources::new(root)?);
+    let mut interfaces = Vec::new();
+    let names = Names::new("pumpkin_plugin_host", &file.items);
+    let mut parsed = Vec::new();
+    let mut module_interfaces = BTreeMap::new();
+    for item in file.items {
+        reject_unsupported(&item, &names, Some(&sources), true)?;
+        let Item::Mod(module) = item else { continue };
+        if !matches!(module.vis, Visibility::Public(_)) {
+            continue;
+        }
+        let name = module.ident.to_string();
+        unconditional(&module.attrs).map_err(|e| format!("{name}: {e}"))?;
+        if module.attrs.iter().any(|a| a.path().is_ident("path")) {
+            return Err(format!("{name}: unsupported module path override"));
+        }
+        let path = root.join(format!("{name}.rs"));
+        let items = if let Some((_, items)) = module.content {
+            items
+        } else {
+            let dir = root.join(&name).join("mod.rs");
+            let path = if path.is_file() { path } else { dir };
+            syn::parse_file(&read(&path)?)
+                .map_err(|e| e.to_string())?
+                .items
+        };
+        let iface = parse_api_interface(&items)
+            .map_err(|e| format!("{name}: {e}"))?
+            .unwrap_or_else(|| name.to_kebab_case());
+        module_interfaces.insert(name.clone(), iface);
+        parsed.push((name, items));
+    }
+    for (name, items) in parsed {
+        let interface = analyze(
+            &name,
+            &items,
+            Some(&sources),
+            Some(&names),
+            Some(&module_interfaces),
+        )
+        .map_err(|e| format!("{name}: {e}"))?;
+        if !interface.has_local_wit()
+            && interface.import_targets.is_empty()
+            && interface.operations.is_empty()
+            && interface.owned_types.is_empty()
+            && interface.structural.is_empty()
+        {
+            continue;
+        }
+        interfaces.push(interface);
+    }
+    // A type used only through another interface still needs a WIT re-export.
+    let requested = interfaces
+        .iter()
+        .flat_map(|api| api.imports.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    for (provider, ty) in requested {
+        for api in interfaces.iter_mut().filter(|api| api.name == provider) {
+            if let Some(import) = api.imported_enums.get(&ty) {
+                api.imports.insert((import.owner.clone(), ty.clone()));
+            }
+        }
+    }
+    // Validate cross-module collisions when multiple Rust modules share an API_INTERFACE.
+    let mut group_since = BTreeMap::<&str, Option<&str>>::new();
+    let mut group_types = BTreeMap::<(&str, String), &str>::new();
+    let mut group_ops = BTreeMap::<(&str, Option<&str>, String), &str>::new();
+    for interface in &interfaces {
+        if let Some(prev) = group_since.get(interface.name.as_str()) {
+            if prev.is_some() && interface.since.is_some() && *prev != interface.since.as_deref() {
+                return Err(format!(
+                    "{}: conflicting API_SINCE values across modules",
+                    interface.name
+                ));
+            }
+            if prev.is_none() && interface.since.is_some() {
+                group_since.insert(&interface.name, interface.since.as_deref());
+            }
+        } else {
+            group_since.insert(&interface.name, interface.since.as_deref());
+        }
+        for name in interface
+            .types
+            .iter()
+            .map(|d| d.name.to_kebab_case())
+            .chain(interface.aliases.iter().map(|a| a.name.to_kebab_case()))
+            .chain(interface.resources.values().cloned())
+        {
+            if let Some(prev) =
+                group_types.insert((&interface.name, name.clone()), &interface.module)
+            {
+                return Err(format!(
+                    "{}.{name}: duplicate declaration across {prev} and {}",
+                    interface.name, interface.module
+                ));
+            }
+        }
+        for op in interface
+            .operations
+            .iter()
+            .filter(|o| o.resource_method.is_none())
+        {
+            let binding = if op.kind == Kind::Constructor {
+                "new".to_owned()
+            } else {
+                op.name.clone()
+            };
+            if let Some(prev) = group_ops.insert(
+                (&interface.name, op.resource.as_deref(), binding.clone()),
+                &op.path,
+            ) {
+                return Err(format!(
+                    "{}.{binding}: duplicate operation declared by {prev} and {}",
+                    interface.name, op.path
+                ));
+            }
+        }
+    }
+    let mut enum_bindings = BTreeSet::new();
+    for interface in &interfaces {
+        for (ty, import) in &interface.imported_enums {
+            let source = &import.owner;
+            if !enum_bindings.insert((source, ty)) {
+                return Err(format!(
+                    "duplicate enum mapping for {source}.{ty}, reuse the existing alias"
+                ));
+            }
+        }
+        for (source, ty) in &interface.imports {
+            let exported = interfaces.iter().any(|other| {
+                other
+                    .owned_types
+                    .iter()
+                    .any(|(owner, d)| owner == source && d.name == *ty)
+                    || (other.name == *source
+                        && (other.aliases.iter().any(|a| a.name == *ty)
+                            || other.imported_enums.contains_key(ty)
+                            || other.structural.iter().any(|(owner, d)| {
+                                d.name == *ty
+                                    && other.imports.contains(&(owner.clone(), ty.clone()))
+                            })
+                            || other.types.iter().any(|d| {
+                                d.name == *ty
+                                    && !d
+                                        .fields
+                                        .iter()
+                                        .any(|f| matches!(f.ty, Value::OwnedField { .. }))
+                            })))
+            });
+            if !exported
+                && interface.imported_enums.get(ty).map(|i| &i.owner) != Some(source)
+                && !interface
+                    .mapped_imports
+                    .contains(&(source.clone(), ty.clone()))
+            {
+                return Err(format!(
+                    "{}: {source} does not export API value {ty}",
+                    interface.name
+                ));
+            }
+        }
+        for ty in &interface.sibling_refs {
+            let exported = interfaces.iter().any(|other| {
+                other.name == interface.name
+                    && other.module != interface.module
+                    && (other.aliases.iter().any(|a| a.name == *ty)
+                        || other.types.iter().any(|d| {
+                            d.name == *ty
+                                && !d
+                                    .fields
+                                    .iter()
+                                    .any(|f| matches!(f.ty, Value::OwnedField { .. }))
+                        }))
+            });
+            if !exported {
+                return Err(format!(
+                    "{}: sibling modules do not export API value {ty}",
+                    interface.name
+                ));
+            }
+        }
+    }
+    if std::env::var_os("OUT_DIR").is_some() {
+        for path in sources.into_inner().files {
+            println!("cargo::rerun-if-changed={}", path.display());
+        }
+    }
+    Ok(interfaces)
+}
+
+pub fn discover(name: &str, src: &str) -> Result<Interface, String> {
+    let file = syn::parse_file(src).map_err(|e| e.to_string())?;
+    analyze(name, &file.items, None, None, None)
+}
+
+struct Resolver<'a> {
+    sources: Option<&'a RefCell<Sources>>,
+    reached: RefCell<BTreeMap<String, Definition>>,
+    structural_names: BTreeMap<String, String>,
+    visiting: RefCell<BTreeSet<String>>,
+    names: Names,
+    module: &'a str,
+    interface_name: String,
+    module_interfaces: Option<&'a BTreeMap<String, String>>,
+    sibling_refs: RefCell<BTreeSet<String>>,
+    values: BTreeMap<String, String>,
+    handles: BTreeMap<String, String>,
+    mapped: BTreeSet<String>,
+    aliases: Vec<Field>,
+    mapped_resources: BTreeMap<String, String>,
+    mapped_imports: BTreeMap<String, (String, String)>,
+    concrete_imports: Vec<(Type, String, String)>,
+    imported_enums: BTreeMap<String, EnumImport>,
+    owned_records: BTreeSet<String>,
+    resources: BTreeMap<String, String>,
+}
+
+impl Value {
+    pub(crate) fn owned_aggregate(&self) -> Option<&str> {
+        match self {
+            Self::OwnedRecord(name) => Some(name),
+            Self::Option(inner) if matches!(**inner, Self::OwnedRecord(_)) => {
+                inner.owned_aggregate()
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn owned_handle(&self) -> Option<(&String, &String)> {
+        let element = match self {
+            Self::List(t) => match t.as_ref() {
+                Self::Option(inner) => inner.as_ref(),
+                other => other,
+            },
+            Self::Option(t) => t.as_ref(),
+            _ => self,
+        };
+        if let Self::OwnedField { module, name } = element {
+            Some((module, name))
+        } else {
+            None
+        }
+    }
+
+    fn imports(&self, result: &mut BTreeSet<(String, String)>) {
+        match self {
+            Self::Mapped {
+                module: Some(module),
+                name,
+            }
+            | Self::Imported { module, name } => {
+                result.insert((module.clone(), name.clone()));
+            }
+            Self::List(t) | Self::Slice(t) | Self::Option(t) => t.imports(result),
+            Self::Pair(a, b) => {
+                a.imports(result);
+                b.imports(result);
+            }
+            Self::Result(ok, err) => {
+                ok.imports(result);
+                err.imports(result);
+            }
+            _ => {}
+        }
+    }
+
+    // Container elements cannot borrow a temporary value or transfer a handle
+    // without a cleanup plan for failures partway through the container.
+    fn data(&self) -> Result<(), String> {
+        match self {
+            Self::Pair(a, b) => {
+                a.data()?;
+                b.data()
+            }
+            Self::Mapped { .. } | Self::OwnedRecord(_) | Self::OwnedField { .. } => {
+                Err("nested mapped values require a cleanup adapter".into())
+            }
+            Self::Unit => Err("unit is only valid as a return or result arm".into()),
+            Self::BorrowedField { .. } | Self::Resource { .. } => {
+                Err("nested resource ownership requires an adapter".into())
+            }
+            Self::Slice(_) => Err("borrowed slices are only valid as input parameters".into()),
+            Self::Str => Err("borrowed strings are supported only as input parameters".into()),
+            Self::Option(inner) | Self::List(inner) => inner.data(),
+            Self::Result(ok, err) => {
+                for arm in [ok, err] {
+                    if **arm != Self::Unit {
+                        arm.data()?;
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_output(&self, execution: Execution) -> Result<(), String> {
+        match self {
+            Self::OwnedRecord(_) => Ok(()),
+            Self::Result(ok, err) if matches!(**ok, Self::OwnedField { .. }) => {
+                if **err != Self::Unit {
+                    err.data()?;
+                }
+                Ok(())
+            }
+            Self::List(inner)
+                if execution == Execution::Sync && matches!(**inner, Self::Mapped { .. }) =>
+            {
+                Ok(())
+            }
+            Self::Mapped { .. } if execution != Execution::Blocking => Ok(()),
+            Self::Option(t) if matches!(**t, Self::Mapped { .. } | Self::OwnedRecord(_)) => {
+                t.check_output(execution)
+            }
+            Self::Unit => Ok(()),
+            Self::Resource { borrowed: true, .. } => {
+                Err("borrowed resource return is unsupported".into())
+            }
+            Self::Resource {
+                borrowed: false, ..
+            } if execution == Execution::Sync => Ok(()),
+            Self::Option(t) if matches!(**t, Self::Resource { .. }) => t.check_output(execution),
+            _ => self.data(),
+        }
+    }
+}
+
+impl Resolver<'_> {
+    fn definition(&self, item: &Item, names: &Names) -> Result<Definition, String> {
+        match item {
+            Item::Struct(s) => {
+                let mut fields = Vec::new();
+                for field in &s.fields {
+                    unconditional(&field.attrs)?;
+                    let Some(id) = &field.ident else {
+                        return Err("expected a named field".into());
+                    };
+                    if !valid_identifier(&id.to_string()) {
+                        return Err(format!("{}.{id}: unsupported API field name", s.ident));
+                    }
+                    if !matches!(field.vis, Visibility::Public(_)) {
+                        return Err(format!("{}.{id}: private API field", s.ident));
+                    }
+                    fields.push(Field {
+                        rust_name: None,
+                        name: id.to_string(),
+                        docs: extract_doc_comments(&field.attrs),
+                        ty: self.value(&names.lower(&field.ty)?, None)?,
+                    });
+                }
+                Ok(Definition {
+                    rust: None,
+                    name: s.ident.to_string(),
+                    docs: extract_doc_comments(&s.attrs),
+                    variant: false,
+                    fields,
+                })
+            }
+            Item::Enum(e) => {
+                let mut fields = Vec::new();
+                for case in &e.variants {
+                    unconditional(&case.attrs)?;
+                    let payload = match &case.fields {
+                        syn::Fields::Unit => Value::Unit,
+                        syn::Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                            let field = &f.unnamed[0];
+                            unconditional(&field.attrs)?;
+                            let value = self.value(&names.lower(&field.ty)?, None)?;
+                            if value == Value::Unit {
+                                return Err(format!(
+                                    "{}: use a unit variant without a payload",
+                                    case.ident
+                                ));
+                            }
+                            value
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{}: expected unit or single-value variant",
+                                case.ident
+                            ));
+                        }
+                    };
+                    fields.push(Field {
+                        rust_name: None,
+                        name: case.ident.to_string(),
+                        docs: extract_doc_comments(&case.attrs),
+                        ty: payload,
+                    });
+                }
+                Ok(Definition {
+                    rust: None,
+                    name: e.ident.to_string(),
+                    docs: extract_doc_comments(&e.attrs),
+                    variant: true,
+                    fields,
+                })
+            }
+            _ => Err("expected a record, enum or variant".into()),
+        }
+    }
+
+    fn reachable(&self, path: &str) -> Result<Value, String> {
+        let sources = self.sources.ok_or("type discovery requires a workspace")?;
+        let (canonical, module, item) = sources.borrow_mut().lookup(path)?;
+        if let Some(name) = self.structural_names.get(&canonical) {
+            return Ok(Value::Named(name.clone()));
+        }
+        if let Some(def) = self.reached.borrow().get(&canonical) {
+            return Ok(Value::Named(def.name.clone()));
+        }
+        if !self.visiting.borrow_mut().insert(canonical.clone()) {
+            return Err(format!("{path}: recursive WIT value"));
+        }
+        let result = if let Item::Type(alias) = item {
+            self.value(&module.names.lower(&alias.ty)?, None)?
+        } else {
+            let mut def = self.definition(&item, &module.names)?;
+            def.rust = Some(path.into());
+            let value = Value::Named(def.name.clone());
+            self.reached.borrow_mut().insert(canonical.clone(), def);
+            value
+        };
+        self.visiting.borrow_mut().remove(&canonical);
+        Ok(result)
+    }
+
+    fn value(&self, ty: &Type, owner: Option<&str>) -> Result<Value, String> {
+        let lower = |inner: &Type| self.value(inner, owner).map(Box::new);
+        match ty {
+            Type::Tuple(items) if items.len() == 2 => {
+                return Ok(Value::Pair(lower(&items[0])?, lower(&items[1])?));
+            }
+            Type::Tuple(items) if items.is_empty() => return Ok(Value::Unit),
+            Type::Reference {
+                lifetime: None,
+                mutable: false,
+                target,
+            } if crate::named(target, "str") => return Ok(Value::Str),
+            Type::Reference {
+                lifetime: None,
+                mutable: false,
+                target,
+            } => {
+                if let Type::Slice(item) = target.as_ref() {
+                    let value = lower(item)?;
+                    if !matches!(
+                        *value,
+                        Value::Scalar(_) | Value::Imported { .. } | Value::Named(_)
+                    ) {
+                        return Err("borrowed slices require scalar or plain value elements".into());
+                    }
+                    return Ok(Value::Slice(value));
+                }
+                match self.value(target, owner)? {
+                    Value::OwnedField { module, name } => {
+                        return Ok(Value::BorrowedField { module, name });
+                    }
+                    Value::Resource {
+                        name,
+                        borrowed: false,
+                    } => {
+                        return Ok(Value::Resource {
+                            name,
+                            borrowed: true,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Type::Named { path, args } => {
+                let path = if path == "Self" {
+                    owner.ok_or("Self outside a resource impl")?
+                } else {
+                    path
+                };
+                // Imports such as `use core::f32` name both the numeric module and the primitive.
+                let path = path
+                    .strip_prefix("core::")
+                    .or_else(|| path.strip_prefix("std::"))
+                    .filter(|name| crate::primitive(name).is_some())
+                    .unwrap_or(path);
+                match (path, args.as_slice()) {
+                    ("Vec" | "std::vec::Vec", [inner]) => return Ok(Value::List(lower(inner)?)),
+                    ("Option" | "std::option::Option" | "core::option::Option", [inner]) => {
+                        return Ok(Value::Option(lower(inner)?));
+                    }
+                    ("Result" | "std::result::Result" | "core::result::Result", [ok, err]) => {
+                        return Ok(Value::Result(lower(ok)?, lower(err)?));
+                    }
+                    ("std::string::String", []) => return Ok(Value::Scalar("String".into())),
+                    (_, []) if crate::primitive(path).is_some() => {
+                        return Ok(Value::Scalar(path.into()));
+                    }
+                    (_, []) => {
+                        if let Some((module, name)) = self.mapped_imports.get(path) {
+                            if self.mapped.contains(path) {
+                                return Ok(Value::Mapped {
+                                    module: Some(module.clone()),
+                                    name: name.clone(),
+                                });
+                            }
+                            return Ok(Value::Imported {
+                                module: module.clone(),
+                                name: name.clone(),
+                            });
+                        }
+                        if let Some(module) = self.handles.get(path) {
+                            return Ok(Value::OwnedField {
+                                module: module.clone(),
+                                name: path.rsplit("::").next().unwrap().into(),
+                            });
+                        }
+                        if let Some(name) = self.values.get(path) {
+                            if let Some(import) = self.imported_enums.get(name) {
+                                return Ok(Value::Imported {
+                                    module: import.owner.clone(),
+                                    name: name.clone(),
+                                });
+                            }
+                            if self.aliases.iter().any(|a| a.name == *name) {
+                                return Ok(Value::Alias(name.clone()));
+                            }
+                            if self.owned_records.contains(name) {
+                                return Ok(Value::OwnedRecord(name.clone()));
+                            }
+                            if self.mapped.contains(path) {
+                                return Ok(Value::Mapped {
+                                    module: None,
+                                    name: name.clone(),
+                                });
+                            }
+                            return Ok(Value::Named(name.clone()));
+                        }
+                        if let Some((module, name)) = path.rsplit_once("::")
+                            && module != self.module
+                            && let Some(module) = module.strip_prefix("pumpkin_plugin_host::")
+                            && !module.contains("::")
+                        {
+                            let target = self
+                                .module_interfaces
+                                .and_then(|map| map.get(module))
+                                .cloned()
+                                .unwrap_or_else(|| module.to_kebab_case());
+                            if target == self.interface_name {
+                                self.sibling_refs.borrow_mut().insert(name.into());
+                                return Ok(Value::Named(name.into()));
+                            }
+                            return Ok(Value::Imported {
+                                module: target,
+                                name: name.into(),
+                            });
+                        }
+                        if let Some(name) = self.resources.get(path) {
+                            return Ok(Value::Resource {
+                                name: name.clone(),
+                                borrowed: false,
+                            });
+                        }
+                        if self.sources.is_some() && path.contains("::") {
+                            return self.reachable(path);
+                        }
+                    }
+                    _ => {
+                        // External records use the underlying type, not our local
+                        // alias. Only reuse an exact, unambiguous instantiation.
+                        let mut imports = self
+                            .concrete_imports
+                            .iter()
+                            .filter(|(target, _, _)| target == ty);
+                        if let Some((_, module, name)) = imports.next() {
+                            if imports.any(|(_, other, wire)| (other, wire) != (module, name)) {
+                                return Err(format!("ambiguous API imports for {ty:?}"));
+                            }
+                            return Ok(Value::Imported {
+                                module: module.clone(),
+                                name: name.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Err(format!("unsupported API type {ty:?}"))
+    }
+
+    fn operation(
+        &self,
+        sig: &Signature,
+        attrs: &[Attribute],
+        vis: &Visibility,
+        opts: Attr,
+        owner: Option<&str>,
+    ) -> Result<Operation, String> {
+        unconditional(attrs)?;
+        if !matches!(vis, Visibility::Public(_))
+            || matches!(sig.safety, syn::Safety::Unsafe(_))
+            || sig.abi.is_some()
+            || sig.variadic.is_some()
+            || !sig.generics.params.is_empty()
+            || sig.generics.where_clause.is_some()
+        {
+            return Err("expected public safe non-generic Rust function".into());
+        }
+        let execution = match (opts.blocking, sig.asyncness.is_some()) {
+            (true, true) => return Err("async functions cannot be blocking".into()),
+            (true, false) => Execution::Blocking,
+            (false, true) => Execution::Async,
+            _ => Execution::Sync,
+        };
+        let resource = owner.and_then(|o| self.resources.get(o)).cloned();
+        if opts.owner.is_some() {
+            return Err("owner requires a struct or enum".into());
+        }
+        if opts.structural {
+            return Err("structural requires a type alias".into());
+        }
+        if opts.import.is_some() {
+            return Err("import requires a type alias".into());
+        }
+        if opts.mapped {
+            return Err("mapped requires a type alias".into());
+        }
+        if opts.resource.is_some() && opts.resource != resource {
+            return Err("resource must be declared on the enclosing impl".into());
+        }
+        let mapped = resource
+            .as_ref()
+            .is_some_and(|r| self.mapped_resources.contains_key(r));
+        let mut params = Vec::new();
+        let mut receiver = None;
+        let mut has_context = false;
+        for arg in &sig.inputs {
+            match arg {
+                FnArg::Receiver(r) => {
+                    unconditional(&r.attrs)?;
+                    let syn::ReceiverKind::Reference(_, None, mutable) = &r.kind else {
+                        return Err("consuming or explicitly typed self is unsupported, use &self or &mut self".into());
+                    };
+                    receiver = Some(mutable.is_some());
+                }
+                FnArg::Typed(p) => {
+                    unconditional(&p.attrs)?;
+                    let Pat::Ident(id) = p.pat.as_ref() else {
+                        return Err("expected a named argument".into());
+                    };
+                    if let syn::Type::Reference(r) = p.ty.as_ref()
+                        && let syn::Type::Path(target) = r.elem.as_ref()
+                        && self.names.path(&target.path)? == "pumpkin_plugin_host::HostContext"
+                    {
+                        let args = &target
+                            .path
+                            .segments
+                            .last()
+                            .ok_or("invalid context path")?
+                            .arguments;
+                        let inferred = match args {
+                            syn::PathArguments::None => true,
+                            syn::PathArguments::AngleBracketed(a) => {
+                                a.args.len() == 1
+                                    && matches!(a.args.first(),Some(syn::GenericArgument::Lifetime(l)) if l.ident=="_")
+                            }
+                            _ => false,
+                        };
+                        if !inferred
+                            || has_context
+                            || r.mutability.is_some()
+                            || r.lifetime.is_some()
+                        {
+                            return Err("expected one borrowed HostContext".into());
+                        }
+                        has_context = true;
+                        params.push(Parameter::Context {
+                            snapshot: execution != Execution::Sync || receiver == Some(true),
+                        });
+                        continue;
+                    }
+                    let ty = self
+                        .names
+                        .lower(&p.ty)
+                        .and_then(|ty| self.value(&ty, owner))
+                        .map_err(|e| format!("{}: {e}", id.ident))?;
+                    let name = id.ident.to_string();
+                    let wire = name.to_kebab_case();
+                    if name.starts_with("r#")
+                        || wit_parser::validate_id(&wire).is_err()
+                        || params
+                            .iter()
+                            .any(|p| matches!(p,Parameter::Guest(other,_) if *other==wire))
+                    {
+                        return Err(format!("invalid or duplicate argument {name}"));
+                    }
+                    params.push(Parameter::Guest(wire, ty));
+                }
+            }
+        }
+        let kind = match (&resource, receiver) {
+            (None, None) if owner.is_none() && !opts.constructor && !opts.static_method => {
+                Kind::Function
+            }
+            (None, _) => return Err("missing resource declaration".into()),
+            (Some(_), Some(_)) if opts.static_method || opts.constructor => {
+                return Err("static operations and constructors cannot borrow self".into());
+            }
+            (Some(_), Some(mutable)) => Kind::Method { mutable },
+            (Some(_), None) if opts.constructor => Kind::Constructor,
+            (Some(_), None) => Kind::Static,
+        };
+        let ty = match &sig.output {
+            ReturnType::Default => Type::Tuple(Vec::new()),
+            ReturnType::Type(_, ty) => self.names.lower(ty)?,
+        };
+        let (host_result, ty) = match &ty {
+            Type::Named { path, args } if path == "pumpkin_plugin_host::HostResult" => {
+                match args.as_slice() {
+                    [inner] => (true, inner),
+                    [inner, error] if crate::named(error, "String") => (true, inner),
+                    _ => {
+                        return Err(
+                            "HostResult requires one return type and an optional String error"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            _ => (false, &ty),
+        };
+        let result = self.value(ty, owner)?;
+        if opts.guest_allocation_error
+            && !matches!(&result,
+                Value::Result(ok, error) if matches!(**ok, Value::OwnedField { .. })
+                    && matches!(error.as_ref(), Value::Scalar(s) if s == "String")
+            )
+        {
+            return Err("guest_allocation_error requires Result<owned handle, String>".into());
+        }
+        let own_resource =
+            |ty: &Value| matches!(ty,Value::Resource{name,..} if Some(name)==resource.as_ref());
+        let shared = execution != Execution::Sync && mapped;
+        let shared_output = shared
+            && own_resource(&result)
+            && matches!(
+                result,
+                Value::Resource {
+                    borrowed: false,
+                    ..
+                }
+            );
+        if !shared_output && result.owned_handle().is_none() {
+            result.check_output(execution)?;
+        }
+        if !shared
+            && params.iter().any(|param| {
+                matches!(param, Parameter::Guest(_, Value::Resource { name, .. })
+                if mapped || self.mapped_resources.contains_key(name))
+            })
+        {
+            return Err("mapped resource arguments require an async or blocking operation".into());
+        }
+        if shared && receiver == Some(true) {
+            return Err("mapped resources require an async or blocking shared receiver".into());
+        }
+        let mut owned = false;
+        let mut sync_aggregate = false;
+        for param in &params {
+            if let Parameter::Guest(name, ty) = param {
+                if (shared || execution == Execution::Sync) && ty.owned_handle().is_some() {
+                    if owned {
+                        return Err(format!(
+                            "{name}: multiple owned handles require a cleanup adapter"
+                        ));
+                    }
+                    owned = true;
+                    continue;
+                }
+                match ty {
+                    ty if execution == Execution::Sync && ty.owned_aggregate().is_some() => {
+                        sync_aggregate = true;
+                    }
+                    Value::List(inner) if matches!(**inner, Value::Mapped { .. }) => {
+                        if execution != Execution::Sync || receiver.is_some() || owned {
+                            return Err(format!(
+                                "{name}: mapped lists require a sync function with a single owned argument"
+                            ));
+                        }
+                        owned = true;
+                    }
+                    Value::Mapped { .. } | Value::OwnedRecord(_) => {
+                        if execution != Execution::Async {
+                            return Err(format!(
+                                "{name}: resource conversion requires an async function"
+                            ));
+                        }
+                        if owned {
+                            return Err(format!(
+                                "{name}: multiple owned arguments require a cleanup adapter"
+                            ));
+                        }
+                        owned = true;
+                    }
+                    Value::Option(inner)
+                        if matches!(**inner, Value::BorrowedField { .. })
+                            && receiver != Some(true) => {}
+                    Value::BorrowedField { .. } if receiver != Some(true) => {}
+                    Value::BorrowedField { .. } => {
+                        return Err(format!(
+                            "{name}: borrowed imports cannot alias a mutable receiver"
+                        ));
+                    }
+                    Value::Resource { borrowed: true, .. } if receiver == Some(true) => {
+                        return Err(format!(
+                            "{name}: mutable receiver cannot alias another borrowed resource"
+                        ));
+                    }
+                    Value::Resource {
+                        borrowed: false, ..
+                    } if owned => {
+                        return Err(format!(
+                            "{name}: multiple owned handles require a cleanup adapter"
+                        ));
+                    }
+                    Value::Resource {
+                        borrowed: false, ..
+                    } => owned = true,
+                    Value::Resource { .. } | Value::Str | Value::Slice(_) => {}
+                    _ => ty.data().map_err(|e| format!("{name}: {e}"))?,
+                }
+            }
+        }
+        if sync_aggregate
+            && params.iter().any(|param| match param {
+                Parameter::Guest(
+                    _,
+                    Value::Resource {
+                        borrowed: false, ..
+                    },
+                ) => true,
+                Parameter::Guest(_, Value::List(inner)) => matches!(**inner, Value::Mapped { .. }),
+                _ => false,
+            })
+        {
+            return Err("mixed resource conversions require a cleanup adapter".into());
+        }
+        if kind == Kind::Constructor
+            && (execution != Execution::Sync
+                || !matches!(&result,Value::Resource{name,borrowed:false} if Some(name)==resource.as_ref()))
+        {
+            return Err("a constructor must synchronously return its own resource".into());
+        }
+        if shared
+            && params
+                .iter()
+                .any(|p| matches!(p,Parameter::Guest(_,v@Value::Resource{..}) if !own_resource(v)))
+        {
+            return Err("unmapped resource across an async boundary".into());
+        }
+        if execution != Execution::Sync
+            && !shared
+            && (receiver.is_some()
+                || params
+                    .iter()
+                    .any(|p| matches!(p, Parameter::Guest(_, Value::Resource { .. }))))
+        {
+            return Err(
+                "resource access across an execution boundary requires an owned adapter".into(),
+            );
+        }
+        let name = if opts.constructor {
+            "constructor".into()
+        } else {
+            opts.name
+                .unwrap_or_else(|| sig.ident.to_string().to_kebab_case())
+        };
+        if sig.ident.to_string().starts_with("r#") || !valid_identifier(&name) {
+            return Err(format!("invalid operation name {name}"));
+        }
+        let sdk_method = if let Some(custom) = opts.method {
+            if !matches!(kind, Kind::Function | Kind::Static) {
+                return Err("method requires a free or static function".into());
+            }
+            let Some(Parameter::Guest(
+                _,
+                Value::OwnedField { .. } | Value::BorrowedField { .. } | Value::Resource { .. },
+            )) = params.iter().find(|p| matches!(p, Parameter::Guest(..)))
+            else {
+                return Err("method requires a resource as its first guest parameter".into());
+            };
+            Some(custom.unwrap_or_else(|| name.to_snake_case()))
+        } else {
+            None
+        };
+        let resource_method = if opts.resource_method {
+            let Some(Parameter::Guest(_, Value::BorrowedField { module, name })) =
+                params.iter().find(|p| matches!(p, Parameter::Guest(..)))
+            else {
+                return Err(
+                    "resource_method requires a borrowed resource as the first guest parameter"
+                        .into(),
+                );
+            };
+            if kind != Kind::Function {
+                return Err("resource_method requires a free Rust function".into());
+            }
+            Some((module.clone(), name.to_kebab_case()))
+        } else {
+            None
+        };
+        Ok(Operation {
+            resource_method,
+            sdk_method,
+            path: format!("{}::{}", owner.unwrap_or(self.module), sig.ident),
+            name,
+            resource,
+            kind,
+            docs: extract_doc_comments(attrs),
+            execution,
+            params,
+            result,
+            host_result,
+            guest_allocation_error: opts.guest_allocation_error,
+        })
+    }
+}
+
+fn reject_unsupported(
+    item: &Item,
+    names: &Names,
+    sources: Option<&RefCell<Sources>>,
+    root: bool,
+) -> Result<(), String> {
+    let attrs = match item {
+        Item::Fn(i) if root => &i.attrs,
+        Item::Enum(i) if root => &i.attrs,
+        Item::Struct(i) if root => &i.attrs,
+        Item::Impl(i) if root => &i.attrs,
+        Item::Mod(i) => &i.attrs,
+        Item::Type(i) if root => &i.attrs,
+        Item::Const(i) => &i.attrs,
+        Item::Static(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Trait(i) => &i.attrs,
+        _ => return Ok(()),
+    };
+    if resolve_attr(attrs, names, sources)?.is_some() {
+        return Err("expected #[api] on a function, record, enum or resource impl in a public interface module".into());
+    }
+    Ok(())
+}
+
+fn parse_api_interface(items: &[Item]) -> Result<Option<String>, String> {
+    let mut explicit = None;
+    for item in items {
+        let Item::Const(c) = item else { continue };
+        if c.ident != "API_INTERFACE" {
+            continue;
+        }
+        unconditional(&c.attrs)?;
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(iface),
+            ..
+        }) = c.expr.as_ref()
+        else {
+            return Err("API_INTERFACE requires a kebab-case string literal".into());
+        };
+        let iface = iface.value();
+        if iface.is_empty()
+            || iface != iface.to_kebab_case()
+            || !valid_identifier(&iface.to_snake_case())
+            || matches!(iface.as_str(), "plugin" | "event")
+        {
+            return Err(format!("invalid API_INTERFACE {iface}"));
+        }
+        if explicit.replace(iface).is_some() {
+            return Err("duplicate API_INTERFACE declaration".into());
+        }
+    }
+    Ok(explicit)
+}
+
+fn analyze(
+    name: &str,
+    items: &[Item],
+    sources: Option<&RefCell<Sources>>,
+    parent: Option<&Names>,
+    module_interfaces: Option<&BTreeMap<String, String>>,
+) -> Result<Interface, String> {
+    if !valid_identifier(name) {
+        return Err(format!("invalid interface name {name}"));
+    }
+    let explicit_interface = parse_api_interface(items)?;
+    let interface_name = explicit_interface
+        .clone()
+        .unwrap_or_else(|| name.to_kebab_case());
+    let module = format!("pumpkin_plugin_host::{name}");
+    let mut names = Names::new(&module, items);
+    if let Some(parent) = parent {
+        names.expand_parent(parent);
+    }
+    let mut external_wit = false;
+    let mut structural = Vec::new();
+    let mut owned_types = Vec::new();
+    let mut owned_type_owners = BTreeMap::new();
+    let mut handle_types = BTreeMap::new();
+    let mut handle_owners = BTreeMap::new();
+    let mut local_types = BTreeMap::new();
+    let mut resolver = Resolver {
+        sources,
+        reached: RefCell::default(),
+        structural_names: BTreeMap::new(),
+        visiting: RefCell::default(),
+        names,
+        module: &module,
+        interface_name,
+        module_interfaces,
+        sibling_refs: RefCell::default(),
+        values: BTreeMap::new(),
+        handles: BTreeMap::new(),
+        mapped: BTreeSet::new(),
+        aliases: Vec::new(),
+        mapped_imports: BTreeMap::new(),
+        concrete_imports: Vec::new(),
+        mapped_resources: BTreeMap::new(),
+        imported_enums: BTreeMap::new(),
+        owned_records: BTreeSet::new(),
+        resources: BTreeMap::new(),
+    };
+    let mut since = None;
+    let mut import_targets = BTreeMap::new();
+    let mut types = Vec::new();
+    let mut operations = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in items {
+        reject_unsupported(item, &resolver.names, sources, false)?;
+        let (attrs, ident, vis, generics) = match item {
+            Item::Const(c) if c.ident == "API_INTERFACE" => continue,
+            Item::Const(c) if c.ident == "API_SINCE" => {
+                unconditional(&c.attrs)?;
+                let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(version),
+                    ..
+                }) = c.expr.as_ref()
+                else {
+                    return Err("API_SINCE requires a version string literal".into());
+                };
+                let version = version.value();
+                if version.split('.').count() != 3
+                    || !version
+                        .split('.')
+                        .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
+                {
+                    return Err("API_SINCE requires MAJOR.MINOR.PATCH".into());
+                }
+                if since.replace(version).is_some() {
+                    return Err("duplicate API_SINCE declaration".into());
+                }
+                continue;
+            }
+            Item::Type(alias) => {
+                let Some(opts) = resolve_attr(&alias.attrs, &resolver.names, sources)? else {
+                    continue;
+                };
+                if opts.operation_only() || opts.owner.is_some() || opts.mirror {
+                    return Err("operation and owner options are invalid on a type alias".into());
+                }
+                unconditional(&alias.attrs)?;
+                if !matches!(alias.vis, Visibility::Public(_)) || !alias.generics.params.is_empty()
+                {
+                    return Err("expected public non-generic API type alias".into());
+                }
+                let id = alias.ident.to_string();
+                if opts.structural {
+                    let Type::Named { path, args } = resolver.names.lower(&alias.ty)? else {
+                        return Err(format!("{id}: expected a concrete Rust type"));
+                    };
+                    if !args.is_empty() {
+                        return Err(format!("{id}: generic structural import"));
+                    }
+                    let (Some(source), Some(wire)) = (&opts.import, &opts.name) else {
+                        if !seen.insert(id.to_kebab_case()) {
+                            return Err(format!("duplicate type {id}"));
+                        }
+                        resolver
+                            .values
+                            .insert(format!("{module}::{id}"), id.clone());
+                        let (canonical, _, _) = sources
+                            .ok_or("structural alias requires a workspace")?
+                            .borrow_mut()
+                            .lookup(&path)?;
+                        if let Some(other) = resolver.structural_names.insert(canonical, id.clone())
+                        {
+                            return Err(format!(
+                                "{path}: conflicting structural aliases {other} and {id}"
+                            ));
+                        }
+                        local_types.insert(id, (path, opts.renames));
+                        continue;
+                    };
+                    structural.push((
+                        source.clone(),
+                        wire.to_upper_camel_case(),
+                        opts.renames,
+                        path,
+                        format!("{module}::{id}"),
+                    ));
+                }
+                if let (Some(source), Some(wire)) = (&opts.import, &opts.name) {
+                    // Mapped aliases convert through adapters, not `From`.
+                    if !opts.mapped
+                        && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
+                    {
+                        import_targets.insert(path, (source.clone(), wire.to_kebab_case()));
+                    }
+                    if !opts.structural && !opts.mapped {
+                        let concrete = resolver.names.lower(&alias.ty)?;
+                        if matches!(&concrete,Type::Named{path,args} if path.contains("::") && !args.is_empty())
+                        {
+                            resolver.concrete_imports.push((
+                                concrete,
+                                source.clone(),
+                                wire.to_upper_camel_case(),
+                            ));
+                        }
+                    }
+                    resolver.mapped_imports.insert(
+                        format!("{module}::{id}"),
+                        (source.clone(), wire.to_upper_camel_case()),
+                    );
+                } else if opts.mapped {
+                    if opts.resource.is_some() {
+                        return Err("mapped resource requires an impl".into());
+                    }
+                    resolver
+                        .values
+                        .insert(format!("{module}::{id}"), id.clone());
+                    if let Some(source) = opts.import {
+                        resolver
+                            .mapped_imports
+                            .insert(format!("{module}::{id}"), (source, id.clone()));
+                    } else {
+                        external_wit = true;
+                    }
+                    resolver.mapped.insert(format!("{module}::{id}"));
+                } else if let Some(owner) = opts.resource
+                    && !opts.blocking
+                    && opts.name.is_none()
+                    && !opts.constructor
+                    && !opts.static_method
+                {
+                    handle_types.insert(id.clone(), resolver.names.lower(&alias.ty)?);
+                    handle_owners.insert(id.clone(), owner.clone());
+                    resolver.handles.insert(format!("{module}::{id}"), owner);
+                } else if let Some(source) = opts.import {
+                    resolver
+                        .values
+                        .insert(format!("{module}::{id}"), id.clone());
+                    let constants = opts
+                        .constants
+                        .map(|path| (path, matches!(&*alias.ty, syn::Type::Reference(_))));
+                    if constants.is_none()
+                        && let Some(path) = external_target(&resolver.names.lower(&alias.ty)?)
+                    {
+                        import_targets.insert(path, (source.clone(), id.to_kebab_case()));
+                    }
+                    resolver.imported_enums.insert(
+                        id,
+                        EnumImport {
+                            owner: source,
+                            constants,
+                        },
+                    );
+                } else if !opts.blocking
+                    && !opts.skip
+                    && opts.name.is_none()
+                    && !opts.constructor
+                    && !opts.static_method
+                {
+                    let value = resolver.value(&resolver.names.lower(&alias.ty)?, None)?;
+                    if !(matches!(value, Value::Scalar(_))
+                        || matches!(&value,Value::List(t) if matches!(**t,Value::Scalar(_))))
+                    {
+                        return Err(format!(
+                            "{id}: API aliases require a scalar or a list of scalars"
+                        ));
+                    }
+                    if !seen.insert(id.to_kebab_case()) {
+                        return Err(format!("duplicate type {id}"));
+                    }
+                    resolver
+                        .values
+                        .insert(format!("{module}::{id}"), id.clone());
+                    resolver.aliases.push(Field {
+                        rust_name: None,
+                        name: id,
+                        docs: extract_doc_comments(&alias.attrs),
+                        ty: value,
+                    });
+                } else {
+                    return Err("invalid API type alias options".into());
+                }
+                continue;
+            }
+            Item::Struct(v) => {
+                if resolve_attr(&v.attrs, &resolver.names, sources)?.is_some_and(|o| o.mirror) {
+                    return Err(format!("{}: mirror requires an enum", v.ident));
+                }
+                (&v.attrs, &v.ident, &v.vis, &v.generics)
+            }
+            Item::Enum(v) => (&v.attrs, &v.ident, &v.vis, &v.generics),
+            Item::Impl(i) => {
+                let Some(opts) = resolve_attr(&i.attrs, &resolver.names, sources)? else {
+                    continue;
+                };
+                if opts.name.is_some()
+                    || opts.skip
+                    || opts.operation_only()
+                    || opts.owner.is_some()
+                    || opts.mirror
+                {
+                    return Err("invalid resource options".into());
+                }
+                let Some(resource) = opts.resource else {
+                    return Err("impl requires #[api(resource = ...)]".into());
+                };
+                unconditional(&i.attrs)?;
+                let Type::Named { path, args } = resolver.names.lower(&i.self_ty)? else {
+                    return Err("expected resource type".into());
+                };
+                if opts.mapped {
+                    resolver
+                        .mapped_resources
+                        .insert(resource.clone(), path.clone());
+                }
+                if !args.is_empty()
+                    || !path.starts_with(&format!("{module}::"))
+                    || !seen.insert(resource.clone())
+                    || resolver.resources.insert(path, resource).is_some()
+                {
+                    return Err("expected a unique local resource type".into());
+                }
+                continue;
+            }
+            Item::Mod(m)
+                if !m.attrs.iter().any(|a| {
+                    a.path().is_ident("cfg")
+                        && a.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
+                }) =>
+            {
+                return Err(format!("{}: nested API modules are unsupported", m.ident));
+            }
+            _ => continue,
+        };
+        let Some(opts) = resolve_attr(attrs, &resolver.names, sources)? else {
+            continue;
+        };
+        unconditional(attrs)?;
+        if !matches!(vis, Visibility::Public(_))
+            || !generics.params.is_empty()
+            || opts.mapped
+            || opts.structural
+            || opts.import.is_some()
+            || opts.resource.is_some()
+            || opts.skip
+            || opts.operation_only()
+            || opts.name.is_some()
+        {
+            return Err(format!("{ident}: expected a public, non-generic API value"));
+        }
+        let value = ident.to_string();
+        if let Some(owner) = opts.owner {
+            let target_iface = explicit_interface
+                .clone()
+                .unwrap_or_else(|| name.to_kebab_case());
+            if owner == target_iface {
+                return Err(format!(
+                    "{ident}: omit owner when declaring a type in its own interface"
+                ));
+            }
+            resolver
+                .mapped_imports
+                .insert(format!("{module}::{ident}"), (owner.clone(), value.clone()));
+            owned_type_owners.insert(value, owner);
+            continue;
+        }
+        if !seen.insert(value.to_kebab_case()) {
+            return Err(format!("duplicate type {value}"));
+        }
+        resolver.values.insert(format!("{module}::{ident}"), value);
+    }
+    for (owner, resource) in &resolver.resources {
+        let Some((attrs, vis, generics, alias)) = items.iter().find_map(|item| match item {
+            Item::Struct(s) if format!("{module}::{}", s.ident) == *owner => {
+                Some((&s.attrs, &s.vis, &s.generics, None))
+            }
+            Item::Type(t)
+                if resolver.mapped_resources.contains_key(resource)
+                    && format!("{module}::{}", t.ident) == *owner =>
+            {
+                Some((&t.attrs, &t.vis, &t.generics, Some(&t.ty)))
+            }
+            _ => None,
+        }) else {
+            return Err(format!("{owner}: missing resource struct"));
+        };
+        unconditional(attrs)?;
+        if !matches!(vis, Visibility::Public(_))
+            || !generics.params.is_empty()
+            || resolver.values.contains_key(owner)
+        {
+            return Err(format!(
+                "{owner}: expected a public non-generic resource distinct from an API value"
+            ));
+        }
+        if let Some(alias) = alias {
+            // Rust type aliases can call inherent methods, but cannot construct tuple structs.
+            let Type::Named { path, .. } = resolver.names.lower(alias)? else {
+                return Err(format!("{owner}: expected a mapped tuple struct"));
+            };
+            let Some(wrapper) = items.iter().find_map(|item| match item {
+                Item::Struct(s) if format!("{module}::{}", s.ident) == path => Some(s),
+                _ => None,
+            }) else {
+                return Err(format!("{owner}: mapped alias must name a local wrapper"));
+            };
+            unconditional(&wrapper.attrs)?;
+            if !matches!(wrapper.vis, Visibility::Public(_))
+                || !matches!(&wrapper.fields, syn::Fields::Unnamed(fields) if fields.unnamed.len()==1 && matches!(fields.unnamed[0].vis, Visibility::Public(_)))
+            {
+                return Err(format!(
+                    "{owner}: expected a public single-field tuple wrapper"
+                ));
+            }
+            resolver.mapped_resources.insert(resource.clone(), path);
+        }
+    }
+    // Mark aggregates that transfer resource handles before resolving signatures.
+    for item in items {
+        let (ident, fields): (_, Vec<_>) = match item {
+            Item::Struct(s) => (&s.ident, s.fields.iter().collect()),
+            Item::Enum(e) => (
+                &e.ident,
+                e.variants.iter().flat_map(|v| &v.fields).collect(),
+            ),
+            _ => continue,
+        };
+        if !resolver.values.contains_key(&format!("{module}::{ident}")) {
+            continue;
+        }
+        for field in fields {
+            if let Type::Named { path, .. } = resolver.names.lower(&field.ty)?
+                && resolver.handles.contains_key(&path)
+            {
+                resolver.owned_records.insert(ident.to_string());
+                break;
+            }
+        }
+    }
+    let resolve_definition = |path: &str, mut renames: BTreeMap<String, String>| {
+        let (_, owner, item) = sources
+            .ok_or("structural alias requires a workspace")?
+            .borrow_mut()
+            .lookup(path)?;
+        let mut def = resolver.definition(&item, &owner.names)?;
+        let mut names = BTreeSet::new();
+        for field in &mut def.fields {
+            if let Some(wire) = renames.remove(&field.name) {
+                field.rust_name = Some(std::mem::replace(&mut field.name, wire));
+            }
+            if !names.insert(field.name.to_kebab_case()) {
+                return Err(format!(
+                    "{path}: duplicate structural member {}",
+                    field.name
+                ));
+            }
+        }
+        if let Some(name) = renames.keys().next() {
+            return Err(format!("{path}: unknown structural member {name}"));
+        }
+        Ok(def)
+    };
+    let mut ids = BTreeSet::new();
+    let mut add = |sig: &Signature,
+                   attrs: &[Attribute],
+                   vis: &Visibility,
+                   opts: Attr,
+                   owner: Option<&str>|
+     -> Result<(), String> {
+        if opts.mirror {
+            return Err(format!("{}: mirror requires an enum", sig.ident));
+        }
+        if opts.skip {
+            return Ok(());
+        }
+        let op = resolver
+            .operation(sig, attrs, vis, opts, owner)
+            .map_err(|e| format!("{}: {e}", sig.ident))?;
+        let binding = if op.kind == Kind::Constructor {
+            "new"
+        } else {
+            &op.name
+        };
+        if (op.resource.is_some() || op.resource_method.is_some())
+            && matches!(binding, "drop" | "handle" | "take-handle" | "from-handle")
+        {
+            return Err(format!("{binding} is reserved for resource cleanup"));
+        }
+        if !ids.insert((
+            op.resource.clone(),
+            op.resource_method.clone(),
+            binding.to_owned(),
+        )) {
+            return Err(format!("duplicate operation {}", op.name));
+        }
+        operations.push(op);
+        Ok(())
+    };
+    for item in items {
+        match item {
+            Item::Fn(f) => {
+                if let Some(opts) = resolve_attr(&f.attrs, &resolver.names, sources)? {
+                    add(&f.sig, &f.attrs, &f.vis, opts, None)?
+                }
+            }
+            Item::Impl(i) => {
+                let parent = resolve_attr(&i.attrs, &resolver.names, sources)?.is_some();
+                for entry in &i.items {
+                    let ImplItem::Fn(f) = entry else { continue };
+                    let opts = resolve_attr(&f.attrs, &resolver.names, sources)?;
+                    if opts.is_none() && (!parent || !matches!(f.vis, Visibility::Public(_))) {
+                        continue;
+                    }
+                    unconditional(&i.attrs)?;
+                    if i.trait_.is_some() || !i.generics.params.is_empty() {
+                        return Err(format!(
+                            "{}: expected non-generic inherent impl",
+                            f.sig.ident
+                        ));
+                    }
+                    let Type::Named { path, .. } = resolver.names.lower(&i.self_ty)? else {
+                        return Err("expected resource type".into());
+                    };
+                    add(
+                        &f.sig,
+                        &f.attrs,
+                        &f.vis,
+                        opts.unwrap_or_default(),
+                        Some(&path),
+                    )?;
+                }
+            }
+            Item::Type(alias) => {
+                let name = alias.ident.to_string();
+                if let Some((path, renames)) = local_types.remove(&name) {
+                    let mut def = resolve_definition(&path, renames)?;
+                    def.name = name;
+                    def.docs = extract_doc_comments(&alias.attrs);
+                    types.push(def);
+                }
+            }
+            Item::Struct(s) if owned_type_owners.contains_key(&s.ident.to_string()) => {
+                let owner = owned_type_owners[&s.ident.to_string()].clone();
+                let mut def = resolver.definition(item, &resolver.names)?;
+                def.rust = Some(format!("{module}::{}", s.ident));
+                owned_types.push((owner, def));
+            }
+            Item::Enum(e) if owned_type_owners.contains_key(&e.ident.to_string()) => {
+                let owner = owned_type_owners[&e.ident.to_string()].clone();
+                let mut def = resolver.definition(item, &resolver.names)?;
+                def.rust = Some(format!("{module}::{}", e.ident));
+                owned_types.push((owner, def));
+            }
+            Item::Struct(s)
+                if resolver
+                    .values
+                    .contains_key(&format!("{module}::{}", s.ident)) =>
+            {
+                types.push(resolver.definition(item, &resolver.names)?)
+            }
+            Item::Enum(e)
+                if resolver
+                    .values
+                    .contains_key(&format!("{module}::{}", e.ident)) =>
+            {
+                types.push(resolver.definition(item, &resolver.names)?)
+            }
+            _ => {}
+        }
+    }
+    for (_, def) in resolver.reached.take() {
+        if !seen.insert(def.name.to_kebab_case()) {
+            return Err(format!("ambiguous reachable type {}", def.name));
+        }
+        types.push(def);
+    }
+    let mut imported = Vec::new();
+    let mut projections = BTreeSet::new();
+    for (source, wire, renames, path, alias) in structural {
+        let mut def = resolve_definition(&path, renames)?;
+        def.name = wire;
+        def.rust = Some(alias);
+        for nested in resolver.reached.take().into_values().chain([def]) {
+            if projections.insert((source.clone(), nested.name.clone(), nested.rust.clone())) {
+                imported.push((source.clone(), nested));
+            }
+        }
+    }
+    // Conversion-only enum aliases and projected resource methods should not add
+    // guest-visible WIT imports to the implementing module.
+    let mut imports = BTreeSet::new();
+    for operation in operations.iter().filter(|op| op.resource_method.is_none()) {
+        operation.result.imports(&mut imports);
+        for p in &operation.params {
+            if let Parameter::Guest(_, value) = p {
+                value.imports(&mut imports);
+            }
+        }
+    }
+    let mut handles = BTreeSet::new();
+    for def in &types {
+        for Field { name, ty, .. } in &def.fields {
+            if def.variant && *ty == Value::Unit {
+                continue;
+            }
+            if let Value::OwnedField { module, name } = ty {
+                handles.insert((module.clone(), name.clone()));
+                continue;
+            }
+            ty.imports(&mut imports);
+            ty.data().map_err(|e| format!("{}.{name}: {e}", def.name))?;
+        }
+    }
+    for (_, def) in &owned_types {
+        for Field { name, ty, .. } in &def.fields {
+            if def.variant && *ty == Value::Unit {
+                continue;
+            }
+            if matches!(ty, Value::OwnedField { .. }) {
+                return Err(format!(
+                    "{}.{name}: projected owned types cannot contain owned resource handles",
+                    def.name
+                ));
+            }
+            ty.data().map_err(|e| format!("{}.{name}: {e}", def.name))?;
+        }
+    }
+    for op in operations.iter().filter(|op| op.resource_method.is_none()) {
+        for ty in op
+            .params
+            .iter()
+            .filter_map(|p| {
+                if let Parameter::Guest(_, ty) = p {
+                    Some(ty)
+                } else {
+                    None
+                }
+            })
+            .chain([&op.result])
+        {
+            let imported = match ty {
+                Value::BorrowedField { module, name } => Some((module, name)),
+                Value::Option(inner) => match inner.as_ref() {
+                    Value::BorrowedField { module, name } => Some((module, name)),
+                    _ => ty.owned_handle(),
+                },
+                Value::Result(ok, _) if matches!(**ok, Value::OwnedField { .. }) => {
+                    ok.owned_handle()
+                }
+                _ => ty.owned_handle(),
+            };
+            if let Some((module, handle)) = imported {
+                let target_iface = explicit_interface
+                    .as_deref()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| name.to_kebab_case());
+                // The backing type of a local mapped resource is already in scope.
+                if *module == target_iface
+                    && resolver
+                        .mapped_resources
+                        .contains_key(&handle.to_kebab_case())
+                {
+                    continue;
+                }
+                handles.insert((module.clone(), handle.clone()));
+            }
+        }
+    }
+    // A reference to a type already declared in this interface requires its WIT prefix.
+    let interface = explicit_interface.unwrap_or_else(|| name.to_kebab_case());
+    external_wit |= resolver
+        .imported_enums
+        .values()
+        .any(|i| i.owner == interface)
+        || imports
+            .iter()
+            .chain(&handles)
+            .any(|(owner, _)| owner == &interface);
+    for (_, name) in imports.iter().chain(&handles) {
+        if !seen.insert(name.to_kebab_case()) {
+            return Err(format!("ambiguous imported value {name}"));
+        }
+    }
+
+    Ok(Interface {
+        structural: imported,
+        owned_types,
+        external_wit,
+        aliases: resolver.aliases,
+        mapped_resources: resolver.mapped_resources,
+        mapped_imports: resolver.mapped_imports.into_values().collect(),
+        imported_enums: resolver.imported_enums,
+        import_targets,
+        handle_types,
+        handle_owners,
+        handle_imports: handles,
+        imports,
+        sibling_refs: resolver.sibling_refs.into_inner(),
+        since,
+        module: module.clone(),
+        name: interface,
+        types,
+        resources: resolver.resources,
+        operations,
+    })
+}
+
+#[cfg(test)]
+mod tests;

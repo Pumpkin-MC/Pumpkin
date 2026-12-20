@@ -28,9 +28,11 @@ pub struct InventoryClickEvent {
     pub raw_slot: i16,
 
     /// The item stack that was in the slot being clicked.
+    #[event(default = "none")]
     pub clicked_item: Option<ItemStack>,
 
     /// The current `ItemStack` on the cursor.
+    #[event(default = "none")]
     pub cursor: Option<ItemStack>,
 
     /// If the `ClickType` is `NUMBER_KEY`, this field will return the index of the pressed key (0-8).

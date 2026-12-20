@@ -73,6 +73,8 @@ pub mod uuid;
 pub mod world;
 pub mod worldgen_worker;
 
+include!(concat!(env!("OUT_DIR"), "/api_host.rs"));
+
 /// The plugin handed to the plugin manager for a loaded wasm plugin.
 struct WasmPluginHandle(Arc<WasmPlugin>);
 
@@ -1081,21 +1083,6 @@ mod resource_with {
         type Internal = Option<QueuedEvent>;
     }
 }
-
-impl pumpkin::plugin::java_packets::Host for PluginHostState {}
-impl pumpkin::plugin::bedrock_packets::Host for PluginHostState {}
-impl pumpkin::plugin::data_components::Host for PluginHostState {}
-impl pumpkin::plugin::enchantments::Host for PluginHostState {}
-impl pumpkin::plugin::biomes::Host for PluginHostState {}
-impl pumpkin::plugin::attributes::Host for PluginHostState {}
-impl pumpkin::plugin::advancement::Host for PluginHostState {}
-impl pumpkin::plugin::damage_types::Host for PluginHostState {}
-impl pumpkin::plugin::screens::Host for PluginHostState {}
-impl pumpkin::plugin::statistics::Host for PluginHostState {}
-impl pumpkin::plugin::game_rules::Host for PluginHostState {}
-impl pumpkin::plugin::game_events::Host for PluginHostState {}
-impl pumpkin::plugin::potions::Host for PluginHostState {}
-impl pumpkin::plugin::entity_statuses::Host for PluginHostState {}
 
 pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
     bindings::Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;

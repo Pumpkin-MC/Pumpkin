@@ -47,8 +47,6 @@ fn bedrock_scoreboard(
     }
 }
 
-impl scoreboard::Host for PluginHostState {}
-
 impl scoreboard::HostScoreboard for PluginHostState {
     fn add_objective(
         &mut self,

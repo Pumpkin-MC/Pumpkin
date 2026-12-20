@@ -6,56 +6,50 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
-use crate::pumpkin::{
-    self,
-    plugin::{
-        block_entity::{
-            BannerBlockEntity, BarrelBlockEntity, BeaconBlockEntity, BedBlockEntity,
-            BeehiveBlockEntity, BellBlockEntity, BlastingFurnaceBlockEntity, BlockEntity,
-            BrewingStandBlockEntity, BrushableBlockBlockEntity, CalibratedSculkSensorBlockEntity,
-            CampfireBlockEntity, ChestBlockEntity, ChiseledBookshelfBlockEntity,
-            CommandBlockEntity, ComparatorBlockEntity, ConduitBlockEntity, ContainerBlockEntity,
-            CopperGolemStatueBlockEntity, CrafterBlockEntity, CreakingHeartBlockEntity,
-            DaylightDetectorBlockEntity, DecoratedPotBlockEntity, DispenserBlockEntity,
-            DropperBlockEntity, DyeColor, EnchantingTableBlockEntity, EndGatewayBlockEntity,
-            EndPortalBlockEntity, EnderChestBlockEntity, FurnaceBlockEntity,
-            HangingSignBlockEntity, HopperBlockEntity, HostBannerBlockEntity,
-            HostBarrelBlockEntity, HostBeaconBlockEntity, HostBedBlockEntity,
-            HostBeehiveBlockEntity, HostBellBlockEntity, HostBlastingFurnaceBlockEntity,
-            HostBlockEntity, HostBrewingStandBlockEntity, HostBrushableBlockBlockEntity,
-            HostCalibratedSculkSensorBlockEntity, HostCampfireBlockEntity, HostChestBlockEntity,
-            HostChiseledBookshelfBlockEntity, HostCommandBlockEntity, HostComparatorBlockEntity,
-            HostConduitBlockEntity, HostContainerBlockEntity, HostCopperGolemStatueBlockEntity,
-            HostCrafterBlockEntity, HostCreakingHeartBlockEntity, HostDaylightDetectorBlockEntity,
-            HostDecoratedPotBlockEntity, HostDispenserBlockEntity, HostDropperBlockEntity,
-            HostEnchantingTableBlockEntity, HostEndGatewayBlockEntity, HostEndPortalBlockEntity,
-            HostEnderChestBlockEntity, HostFurnaceBlockEntity, HostHangingSignBlockEntity,
-            HostHopperBlockEntity, HostJigsawBlockEntity, HostJukeboxBlockEntity,
-            HostLecternBlockEntity, HostMapBlockEntity, HostMobSpawnerBlockEntity,
-            HostPistonBlockEntity, HostPotentSulfurBlockEntity, HostSculkCatalystBlockEntity,
-            HostSculkSensorBlockEntity, HostSculkShriekerBlockEntity, HostShelfBlockEntity,
-            HostShulkerBoxBlockEntity, HostSignBlockEntity, HostSkullBlockEntity,
-            HostSmokerBlockEntity, HostStructureBlockBlockEntity, HostTestBlockBlockEntity,
-            HostTestInstanceBlockBlockEntity, HostTrappedChestBlockEntity,
-            HostTrialSpawnerBlockEntity, HostVaultBlockEntity, JigsawBlockEntity,
-            JukeboxBlockEntity, LecternBlockEntity, MapBlockEntity, MobSpawnerBlockEntity,
-            PistonBlockEntity, PotentSulfurBlockEntity, SculkCatalystBlockEntity,
-            SculkSensorBlockEntity, SculkShriekerBlockEntity, ShelfBlockEntity,
-            ShulkerBoxBlockEntity, SignBlockEntity, SignText, SkullBlockEntity, SmokerBlockEntity,
-            StructureBlockBlockEntity, TestBlockBlockEntity, TestInstanceBlockBlockEntity,
-            TrappedChestBlockEntity, TrialSpawnerBlockEntity, VaultBlockEntity,
-        },
-        common::BlockPos as WitBlockPos,
-        item_stack::ItemStack as WitHostItemStack,
+use crate::pumpkin::plugin::{
+    block_entity::{
+        BannerBlockEntity, BarrelBlockEntity, BeaconBlockEntity, BedBlockEntity,
+        BeehiveBlockEntity, BellBlockEntity, BlastingFurnaceBlockEntity, BlockEntity,
+        BrewingStandBlockEntity, BrushableBlockBlockEntity, CalibratedSculkSensorBlockEntity,
+        CampfireBlockEntity, ChestBlockEntity, ChiseledBookshelfBlockEntity, CommandBlockEntity,
+        ComparatorBlockEntity, ConduitBlockEntity, ContainerBlockEntity,
+        CopperGolemStatueBlockEntity, CrafterBlockEntity, CreakingHeartBlockEntity,
+        DaylightDetectorBlockEntity, DecoratedPotBlockEntity, DispenserBlockEntity,
+        DropperBlockEntity, DyeColor, EnchantingTableBlockEntity, EndGatewayBlockEntity,
+        EndPortalBlockEntity, EnderChestBlockEntity, FurnaceBlockEntity, HangingSignBlockEntity,
+        HopperBlockEntity, HostBannerBlockEntity, HostBarrelBlockEntity, HostBeaconBlockEntity,
+        HostBedBlockEntity, HostBeehiveBlockEntity, HostBellBlockEntity,
+        HostBlastingFurnaceBlockEntity, HostBlockEntity, HostBrewingStandBlockEntity,
+        HostBrushableBlockBlockEntity, HostCalibratedSculkSensorBlockEntity,
+        HostCampfireBlockEntity, HostChestBlockEntity, HostChiseledBookshelfBlockEntity,
+        HostCommandBlockEntity, HostComparatorBlockEntity, HostConduitBlockEntity,
+        HostContainerBlockEntity, HostCopperGolemStatueBlockEntity, HostCrafterBlockEntity,
+        HostCreakingHeartBlockEntity, HostDaylightDetectorBlockEntity, HostDecoratedPotBlockEntity,
+        HostDispenserBlockEntity, HostDropperBlockEntity, HostEnchantingTableBlockEntity,
+        HostEndGatewayBlockEntity, HostEndPortalBlockEntity, HostEnderChestBlockEntity,
+        HostFurnaceBlockEntity, HostHangingSignBlockEntity, HostHopperBlockEntity,
+        HostJigsawBlockEntity, HostJukeboxBlockEntity, HostLecternBlockEntity, HostMapBlockEntity,
+        HostMobSpawnerBlockEntity, HostPistonBlockEntity, HostPotentSulfurBlockEntity,
+        HostSculkCatalystBlockEntity, HostSculkSensorBlockEntity, HostSculkShriekerBlockEntity,
+        HostShelfBlockEntity, HostShulkerBoxBlockEntity, HostSignBlockEntity, HostSkullBlockEntity,
+        HostSmokerBlockEntity, HostStructureBlockBlockEntity, HostTestBlockBlockEntity,
+        HostTestInstanceBlockBlockEntity, HostTrappedChestBlockEntity, HostTrialSpawnerBlockEntity,
+        HostVaultBlockEntity, JigsawBlockEntity, JukeboxBlockEntity, LecternBlockEntity,
+        MapBlockEntity, MobSpawnerBlockEntity, PistonBlockEntity, PotentSulfurBlockEntity,
+        SculkCatalystBlockEntity, SculkSensorBlockEntity, SculkShriekerBlockEntity,
+        ShelfBlockEntity, ShulkerBoxBlockEntity, SignBlockEntity, SignText, SkullBlockEntity,
+        SmokerBlockEntity, StructureBlockBlockEntity, TestBlockBlockEntity,
+        TestInstanceBlockBlockEntity, TrappedChestBlockEntity, TrialSpawnerBlockEntity,
+        VaultBlockEntity,
     },
+    common::BlockPos as WitBlockPos,
+    item_stack::ItemStack as WitHostItemStack,
 };
 use crate::state::PluginHostState;
 use crate::state::{self, FromResource};
 use pumpkin_core::block::entities::BlockEntity as InternalBlockEntity;
 use pumpkin_core::block::entities::furnace_like_block_entity::CookingBlockEntityBase;
 use pumpkin_core::block::entities::sign::{DyeColor as InternalDyeColor, Text as InternalText};
-
-impl pumpkin::plugin::block_entity::Host for PluginHostState {}
 
 const fn from_wasm_dye_color(color: DyeColor) -> InternalDyeColor {
     match color {

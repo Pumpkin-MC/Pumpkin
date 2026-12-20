@@ -229,6 +229,12 @@ pub(crate) const fn from_wasm_java_version(
     }
 }
 
+impl From<BedrockMinecraftVersion> for pumpkin::plugin::player::BedrockMinecraftVersion {
+    fn from(value: BedrockMinecraftVersion) -> Self {
+        to_wasm_bedrock_version(value)
+    }
+}
+
 pub(crate) const fn to_wasm_bedrock_version(
     version: BedrockMinecraftVersion,
 ) -> pumpkin::plugin::player::BedrockMinecraftVersion {
@@ -623,16 +629,6 @@ const fn from_wasm_bedrock_status_flag(flag: pumpkin::plugin::player::BedrockSta
             entity_data_flag::ROTATION_LOCKED_TO_VEHICLE
         }
     }
-}
-
-pub(crate) fn text_component_from_resource(
-    state: &PluginHostState,
-    text: &Resource<pumpkin::plugin::text::TextComponent>,
-) -> pumpkin_util::text::TextComponent {
-    state
-        .get(text)
-        .expect("invalid text-component resource handle")
-        .clone()
 }
 
 pub(crate) const fn to_wit_permission_level(
@@ -4294,7 +4290,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         let (player, protocol_dialog) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let player = state.get(&player)?.clone();
-            let protocol_dialog = super::events::dialog::protocol_dialog_from_wasm(state, &dialog);
+            let protocol_dialog = super::events::dialog::protocol_dialog_from_wasm(state, &dialog)?;
             Ok((player, protocol_dialog))
         })?;
 

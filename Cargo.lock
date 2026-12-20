@@ -3051,6 +3051,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-api-compiler"
+version = "0.3.0+26.4-26.70"
+dependencies = [
+ "heck",
+ "hex",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "syn 3.0.10",
+ "tempfile",
+ "toml",
+ "wit-bindgen-core",
+ "wit-component 0.264.0",
+ "wit-encoder",
+ "wit-parser 0.264.0",
+]
+
+[[package]]
 name = "pumpkin-api-macros"
 version = "0.3.0+26.4-26.70"
 dependencies = [
@@ -3098,6 +3119,7 @@ dependencies = [
  "indexmap",
  "md5",
  "proc-macro2",
+ "pumpkin-api-compiler",
  "pumpkin-nbt",
  "pumpkin-util",
  "quote",
@@ -3358,6 +3380,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-plugin-host"
+version = "0.3.0+26.4-26.70"
+dependencies = [
+ "pumpkin-core",
+ "pumpkin-data",
+ "pumpkin-inventory",
+ "pumpkin-macros",
+ "pumpkin-protocol",
+ "pumpkin-util",
+]
+
+[[package]]
 name = "pumpkin-plugin-runtime"
 version = "0.3.0+26.4-26.70"
 dependencies = [
@@ -3450,6 +3484,7 @@ dependencies = [
  "hex",
  "hyper",
  "postcard",
+ "pumpkin-api-compiler",
  "pumpkin-auth",
  "pumpkin-config",
  "pumpkin-core",
@@ -3458,6 +3493,7 @@ dependencies = [
  "pumpkin-macros",
  "pumpkin-native-wit",
  "pumpkin-nbt",
+ "pumpkin-plugin-host",
  "pumpkin-plugin-runtime",
  "pumpkin-protocol",
  "pumpkin-util",
