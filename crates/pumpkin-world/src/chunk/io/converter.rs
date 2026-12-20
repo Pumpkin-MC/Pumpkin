@@ -26,6 +26,18 @@ pub enum ChunkConversionError {
     Write(#[from] ChunkWritingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "Legacy chunk ({chunk_x}, {chunk_z}) in {path} cannot be upgraded: {source}. \
+         No region was modified; move that region file out of the world folder to \
+         isolate it, then restart"
+    )]
+    IncompatibleLegacyChunk {
+        path: String,
+        chunk_x: i32,
+        chunk_z: i32,
+        #[source]
+        source: ChunkParsingError,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,8 +313,12 @@ fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
 }
 
-fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
-    let mut file = PumpFile::open(path, region)?;
+/// Decodes every legacy chunk of a region into its v4 payload without writing anything.
+fn collect_pump_region_upgrades(
+    file: &PumpFile,
+    path: &Path,
+    region: Vector2<i32>,
+) -> Result<Vec<(usize, Bytes)>, ChunkConversionError> {
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
         if let Some(raw) = file.read_chunk(index)? {
@@ -321,13 +337,24 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
                 region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
                 region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
             );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                .map_err(ChunkReadingError::ParsingError)?;
+            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(
+                |source| ChunkConversionError::IncompatibleLegacyChunk {
+                    path: path.display().to_string(),
+                    chunk_x: chunk_pos.x,
+                    chunk_z: chunk_pos.y,
+                    source,
+                },
+            )?;
             let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
             Ok(Some((index, encoded)))
         })
         .collect();
-    let upgraded: Vec<(usize, Bytes)> = upgraded?.into_iter().flatten().collect();
+    Ok(upgraded?.into_iter().flatten().collect())
+}
+
+fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
+    let mut file = PumpFile::open(path, region)?;
+    let upgraded = collect_pump_region_upgrades(&file, path, region)?;
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
@@ -380,6 +407,17 @@ pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkCo
     if pump_regions.is_empty() {
         return Ok(ConversionStats::default());
     }
+
+    // Preflight every region read-only first, so one incompatible chunk cannot leave the
+    // world half-upgraded and startup failing after other regions were already rewritten.
+    let preflight: Result<Vec<()>, ChunkConversionError> = pump_regions
+        .par_iter()
+        .map(|(path, region)| {
+            let file = PumpFile::open(path, *region)?;
+            collect_pump_region_upgrades(&file, path, *region).map(drop)
+        })
+        .collect();
+    preflight?;
 
     let counts: Result<Vec<usize>, ChunkConversionError> = pump_regions
         .into_par_iter()
@@ -856,6 +894,38 @@ mod tests {
             ))
         ));
         assert!(mca_path.exists());
+    }
+
+    #[test]
+    fn legacy_pump_upgrade_preflight_reports_bad_chunk_without_writing() {
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir
+            .path()
+            .join("dimensions")
+            .join("minecraft")
+            .join("overworld")
+            .join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+
+        // A legacy header with no body cannot be decoded.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&PUMP_CHUNK_MAGIC);
+        truncated.push(2);
+
+        let pump_path = region_dir.join(PumpFile::file_name(region_coords));
+        let mut pump = PumpFile::open(&pump_path, region_coords).unwrap();
+        pump.stage_chunk(0, PumpFile::encode_chunk(truncated.into(), &()).unwrap());
+        pump.flush(true).unwrap();
+        drop(pump);
+        let before = std::fs::read(&pump_path).unwrap();
+
+        let err = upgrade_pump_world(dir.path()).unwrap_err();
+        assert!(matches!(
+            err,
+            ChunkConversionError::IncompatibleLegacyChunk { .. }
+        ));
+        assert_eq!(std::fs::read(&pump_path).unwrap(), before);
     }
 
     #[test]

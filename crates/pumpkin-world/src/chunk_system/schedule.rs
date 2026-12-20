@@ -701,6 +701,42 @@ impl GenerationSchedule {
         }
     }
 
+    /// A refused-dependency cancellation keeps a position's pending Empty read (and its
+    /// listeners) but deletes the generation nodes above it. If that read comes back as a
+    /// `ProtoChunk`, nothing is left to publish it or to answer the listeners, so fail them
+    /// here instead of letting the fetch (and its force ticket) wait forever. Work that is
+    /// still queued, or that was never blocked by a refused neighbor, is left alone.
+    fn fail_fetch_stranded_by_refused_dependency(&mut self, pos: ChunkPos) {
+        let Some(holder) = self.chunk_map.get(&pos) else {
+            return;
+        };
+        if holder.refused {
+            return;
+        }
+        let first = holder.current_stage as usize + 1;
+        let last = holder.target_stage.max(holder.dependency_stage) as usize;
+        if first > last {
+            return;
+        }
+        let has_live_work = (first..=last).any(|i| {
+            let task = holder.tasks[i];
+            !task.is_null() && self.graph.nodes.contains_key(task)
+        });
+        if has_live_work {
+            return;
+        }
+        let refused = (first..=last).find_map(|i| {
+            let stage = u8::try_from(i).ok().map(StagedChunkEnum::from)?;
+            self.refused_dependency(pos, stage)
+        });
+        if let Some(refused_pos) = refused {
+            self.listener.fail_single_chunk_listeners(
+                pos,
+                &format!("Dependency chunk {refused_pos:?} has an unsupported version"),
+            );
+        }
+    }
+
     /// After a chunk is refused, fail any parked generation tasks that required it.
     fn fail_dependents_of_refused_chunk(&mut self, refused_pos: ChunkPos, error: &str) {
         let waiting_keys: Vec<NodeKey> = self.waiting_for_chunks.iter().copied().collect();
@@ -1498,8 +1534,12 @@ impl GenerationSchedule {
                         }
                     }
                 }
+                let loaded_proto = matches!(chunk, Chunk::Proto(_));
                 holder.chunk = Some(chunk);
                 self.chunk_map.insert(pos, holder);
+                if loaded_proto {
+                    self.fail_fetch_stranded_by_refused_dependency(pos);
+                }
 
                 // A new chunk arrived — unblock any waiting generation tasks
                 self.check_waiting_tasks();
