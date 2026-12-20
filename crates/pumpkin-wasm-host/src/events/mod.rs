@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use pumpkin_data::{Block, entity::EntityType};
 use pumpkin_inventory::screen_handler::ClickType;
-use pumpkin_util::{
-    GameMode, Hand,
-    math::{position::BlockPos, vector3::Vector3},
-};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use wasmtime::component::Resource;
 
 use crate::pumpkin::{
@@ -369,31 +366,6 @@ impl From<pumpkin::plugin::common::ClickType> for ClickType {
             Wit::NumberKey => Self::NumberKey(0),
             Wit::Unknown => Self::Unknown,
         }
-    }
-}
-
-pub(super) const fn from_wasm_hand(hand: pumpkin::plugin::common::Hand) -> Hand {
-    match hand {
-        pumpkin::plugin::common::Hand::Left => Hand::Left,
-        pumpkin::plugin::common::Hand::Right => Hand::Right,
-    }
-}
-
-pub(super) const fn to_wasm_game_mode(game_mode: GameMode) -> pumpkin::plugin::common::GameMode {
-    match game_mode {
-        GameMode::Survival => pumpkin::plugin::common::GameMode::Survival,
-        GameMode::Creative => pumpkin::plugin::common::GameMode::Creative,
-        GameMode::Adventure => pumpkin::plugin::common::GameMode::Adventure,
-        GameMode::Spectator => pumpkin::plugin::common::GameMode::Spectator,
-    }
-}
-
-pub(super) const fn from_wasm_game_mode(game_mode: pumpkin::plugin::common::GameMode) -> GameMode {
-    match game_mode {
-        pumpkin::plugin::common::GameMode::Survival => GameMode::Survival,
-        pumpkin::plugin::common::GameMode::Creative => GameMode::Creative,
-        pumpkin::plugin::common::GameMode::Adventure => GameMode::Adventure,
-        pumpkin::plugin::common::GameMode::Spectator => GameMode::Spectator,
     }
 }
 
