@@ -3400,9 +3400,10 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CNetworkSettings(data) => {
+            let compression_algorithm_raw: u16 = data.compression_algorithm.try_into().unwrap();
             let p = pumpkin_protocol::bedrock::packets::client::CNetworkSettings {
                 compression_threshold: data.compression_threshold.try_into().unwrap(),
-                compression_algorithm: data.compression_algorithm.try_into().unwrap(),
+                compression_algorithm: compression_algorithm_raw.try_into().unwrap(),
                 client_throttle_enabled: data.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: data.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: data.client_throttle_scalar.try_into().unwrap(),
@@ -3414,12 +3415,12 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::COpenSign(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::COpenSign {
-                position: pumpkin_util::math::position::BlockPos::new(
+                pos: pumpkin_util::math::position::BlockPos::new(
                     data.position.0,
                     data.position.1,
                     data.position.2,
                 ),
-                front_side: data.front_side.try_into().unwrap(),
+                is_front_side: data.front_side.try_into().unwrap(),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3843,16 +3844,16 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMo
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMoveActorAbsolute(
             crate::pumpkin::plugin::bedrock_packets::CMoveActorAbsolute {
-                actor_runtime_id: self.actor_runtime_id.0.try_into().unwrap(),
-                header: self.header.try_into().unwrap(),
+                actor_runtime_id: self.move_data.actor_runtime_id.0.try_into().unwrap(),
+                header: self.move_data.header.try_into().unwrap(),
                 position: (
-                    self.position.x as _,
-                    self.position.y as _,
-                    self.position.z as _,
+                    self.move_data.position.x as _,
+                    self.move_data.position.y as _,
+                    self.move_data.position.z as _,
                 ),
-                rotation_x: self.rotation_x.try_into().unwrap(),
-                rotation_y: self.rotation_y.try_into().unwrap(),
-                rotation_y_head: self.rotation_y_head.try_into().unwrap(),
+                rotation_x: self.move_data.rotation_x.try_into().unwrap(),
+                rotation_y: self.move_data.rotation_y.try_into().unwrap(),
+                rotation_y_head: self.move_data.rotation_y_head.try_into().unwrap(),
             },
         )
     }
@@ -3862,15 +3863,15 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMo
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CMoveActorDelta(
             crate::pumpkin::plugin::bedrock_packets::CMoveActorDelta {
-                entity_runtime_id: self.entity_runtime_id.0.try_into().unwrap(),
-                flags: self.flags.try_into().unwrap(),
-                x: self.x.try_into().unwrap(),
-                y: self.y.try_into().unwrap(),
-                z: self.z.try_into().unwrap(),
-                pitch: self.pitch.try_into().unwrap(),
-                yaw: self.yaw.try_into().unwrap(),
-                head_yaw: self.head_yaw.try_into().unwrap(),
-                tick: self.tick.0.try_into().unwrap(),
+                entity_runtime_id: self.move_data.entity_runtime_id.0.try_into().unwrap(),
+                flags: self.move_data.flags.try_into().unwrap(),
+                x: self.move_data.x.try_into().unwrap(),
+                y: self.move_data.y.try_into().unwrap(),
+                z: self.move_data.z.try_into().unwrap(),
+                pitch: self.move_data.pitch.try_into().unwrap(),
+                yaw: self.move_data.yaw.try_into().unwrap(),
+                head_yaw: self.move_data.head_yaw.try_into().unwrap(),
+                tick: self.move_data.tick.0.try_into().unwrap(),
             },
         )
     }
@@ -3885,14 +3886,20 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMo
                 self.position.y as _,
                 self.position.z as _,
             ),
-            pitch: self.pitch.try_into().unwrap(),
-            yaw: self.yaw.try_into().unwrap(),
+            pitch: self.rotation.x.try_into().unwrap(),
+            yaw: self.rotation.y.try_into().unwrap(),
             head_yaw: self.y_head_rotation.try_into().unwrap(),
             mode: self.position_mode.try_into().unwrap(),
             on_ground: self.on_ground.try_into().unwrap(),
             riding_runtime_id: self.riding_runtime_id.0.try_into().unwrap(),
-            teleport_cause: self.teleport_cause.try_into().unwrap(),
-            teleport_source_entity_type: self.teleport_source_entity_type.try_into().unwrap(),
+            teleport_cause: self
+                .teleport_data
+                .as_ref()
+                .map_or_default(|data| data.teleport_cause),
+            teleport_source_entity_type: self
+                .teleport_data
+                .as_ref()
+                .map_or_default(|data| data.teleport_source_entity_type),
             tick: self.tick.0.try_into().unwrap(),
         })
     }
@@ -3903,7 +3910,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CNe
         BClientboundPacket::CNetworkSettings(
             crate::pumpkin::plugin::bedrock_packets::CNetworkSettings {
                 compression_threshold: self.compression_threshold.try_into().unwrap(),
-                compression_algorithm: self.compression_algorithm.try_into().unwrap(),
+                compression_algorithm: (self.compression_algorithm as u16).try_into().unwrap(),
                 client_throttle_enabled: self.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: self.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: self.client_throttle_scalar.try_into().unwrap(),
@@ -3916,8 +3923,8 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CNe
 impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::COpenSign {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::COpenSign(crate::pumpkin::plugin::bedrock_packets::COpenSign {
-            position: (self.position.0.x, self.position.0.y, self.position.0.z),
-            front_side: self.front_side.try_into().unwrap(),
+            position: (self.pos.0.x, self.pos.0.y, self.pos.0.z),
+            front_side: self.is_front_side.try_into().unwrap(),
         })
     }
 }

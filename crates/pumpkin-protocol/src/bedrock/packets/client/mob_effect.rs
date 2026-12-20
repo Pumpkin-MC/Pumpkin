@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use pumpkin_macros::packet;
+use pumpkin_macros::{TryFromRepr, packet};
 
 use crate::{
     bedrock::types::{ActorRuntimeID, PlayerInputTick},
@@ -32,11 +32,17 @@ pub struct CMobEffect {
     pub ambient: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite, TryFromRepr)]
 #[repr(u8)]
 pub enum Event {
     Invalid,
     Add,
     Update,
     Remove,
+}
+
+impl From<Event> for u8 {
+    fn from(value: Event) -> Self {
+        value as u8
+    }
 }
