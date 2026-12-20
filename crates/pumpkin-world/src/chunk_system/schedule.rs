@@ -716,16 +716,20 @@ impl GenerationSchedule {
         if holder.refused {
             return;
         }
+        let deferred_error = deferred_error.or_else(|| holder.deferred_dependency_error.clone());
         let first = holder.current_stage as usize + 1;
         let last = holder.target_stage.max(holder.dependency_stage) as usize;
-        if first > last {
-            return;
-        }
-        let has_live_work = (first..=last).any(|i| {
-            let task = holder.tasks[i];
-            !task.is_null() && self.graph.nodes.contains_key(task)
-        });
+        let has_live_work = first <= last
+            && (first..=last).any(|i| {
+                let task = holder.tasks[i];
+                !task.is_null() && self.graph.nodes.contains_key(task)
+            });
         if has_live_work {
+            if let Some(error) = deferred_error
+                && let Some(holder) = self.chunk_map.get_mut(&pos)
+            {
+                holder.deferred_dependency_error = Some(error);
+            }
             return;
         }
         let error = deferred_error.or_else(|| {
@@ -740,11 +744,22 @@ impl GenerationSchedule {
         });
         if let Some(error) = error {
             self.listener.fail_single_chunk_listeners(pos, &error);
-            // Same as the immediate-failure path: later fetches fail through the refused
-            // branch, and the idle `debug_check` accepts a target above the current stage.
             if let Some(holder) = self.chunk_map.get_mut(&pos) {
+                holder.deferred_dependency_error = None;
                 holder.refused = true;
             }
+        }
+    }
+
+    fn recheck_deferred_dependency_errors(&mut self) {
+        let positions: Vec<ChunkPos> = self
+            .chunk_map
+            .iter()
+            .filter(|(_, holder)| holder.deferred_dependency_error.is_some())
+            .map(|(key, _)| *key)
+            .collect();
+        for pos in positions {
+            self.fail_fetch_stranded_by_refused_dependency(pos, None);
         }
     }
 
@@ -1544,7 +1559,10 @@ impl GenerationSchedule {
                     }
                 }
                 let loaded_proto = matches!(chunk, Chunk::Proto(_));
-                let deferred_error = holder.deferred_dependency_error.take();
+                if matches!(chunk, Chunk::Level(_)) {
+                    holder.deferred_dependency_error = None;
+                }
+                let deferred_error = holder.deferred_dependency_error.clone();
                 holder.chunk = Some(chunk);
                 self.chunk_map.insert(pos, holder);
                 if loaded_proto {
@@ -1553,6 +1571,7 @@ impl GenerationSchedule {
 
                 // A new chunk arrived — unblock any waiting generation tasks
                 self.check_waiting_tasks();
+                self.recheck_deferred_dependency_errors();
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
@@ -2479,6 +2498,42 @@ mod refused_dependency_tests {
             panic!("the second fetch was not answered");
         };
         assert_eq!(error, "Chunk has an unsupported DataVersion");
+    }
+
+    #[test]
+    fn proto_read_rechecks_deferred_error_after_remaining_work_finishes() {
+        let mut schedule = test_schedule();
+        let pos = ChunkPos::new(0, 0);
+        let mut listener = schedule.listener.add_single_chunk_listener(pos);
+        let live_task = schedule
+            .graph
+            .nodes
+            .insert(Node::new(pos, StagedChunkEnum::Biomes));
+        let mut holder = ChunkHolder {
+            target_stage: StagedChunkEnum::Full,
+            current_stage: StagedChunkEnum::Empty,
+            deferred_dependency_error: Some(DEPENDENCY_ERROR.to_string()),
+            ..Default::default()
+        };
+        holder.tasks[StagedChunkEnum::Biomes as usize] = live_task;
+        schedule.chunk_map.insert(pos, holder);
+
+        schedule.recheck_deferred_dependency_errors();
+        assert!(matches!(listener.try_recv(), Err(TryRecvError::Empty)));
+        assert!(schedule.chunk_map[&pos].deferred_dependency_error.is_some());
+
+        let mut holder = schedule.chunk_map.remove(&pos).expect("holder");
+        holder.tasks[StagedChunkEnum::Biomes as usize] = NodeKey::null();
+        holder.current_stage = StagedChunkEnum::Biomes;
+        schedule.graph.nodes.remove(live_task);
+        schedule.chunk_map.insert(pos, holder);
+        schedule.recheck_deferred_dependency_errors();
+
+        let Ok(Err(error)) = listener.try_recv() else {
+            panic!("the fetch was not failed after remaining work finished");
+        };
+        assert_eq!(error, DEPENDENCY_ERROR);
+        assert!(schedule.chunk_map[&pos].refused);
     }
 
     #[test]
