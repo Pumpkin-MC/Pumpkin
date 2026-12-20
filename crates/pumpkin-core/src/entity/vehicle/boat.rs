@@ -542,6 +542,10 @@ impl EntityBase for BoatEntity {
         Some(container.clone() as Arc<dyn Inventory>)
     }
 
+    fn get_vehicle_entity(&self) -> Option<&VehicleEntity> {
+        Some(&self.vehicle)
+    }
+
     /// Vanilla `AbstractBoat.tick`, without paddling and bubble columns.
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
         let entity = &self.vehicle.entity;
