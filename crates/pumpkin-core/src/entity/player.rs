@@ -6660,7 +6660,7 @@ impl Player {
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
-            &pumpkin_protocol::bedrock::packets::client::set_player_gamemode::CSetPlayerGameType {
+            &pumpkin_protocol::bedrock::packets::client::set_player_game_type::CSetPlayerGameType {
                 player_game_type: gamemode.into(),
             },
         );
