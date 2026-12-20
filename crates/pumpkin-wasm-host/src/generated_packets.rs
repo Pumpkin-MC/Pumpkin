@@ -3457,7 +3457,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CRemoveActor(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CRemoveActor {
-                target_actor_id: pumpkin_protocol::codec::var_long::VarLong(
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.target_actor_id.try_into().unwrap(),
                 ),
             };

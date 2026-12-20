@@ -5052,7 +5052,7 @@ impl World {
         if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
             self.broadcast_to_chunk_bedrock(
                 subject.chunk_pos.load(),
-                &CRemoveActor::new(VarLong(subject.entity_id.into())),
+                &CRemoveActor::new((subject.entity_id as i64).into()),
             );
         }
     }
@@ -5063,7 +5063,7 @@ impl World {
         }
 
         let (player_list, add_player) = subject.bedrock_spawn_packets();
-        let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
+        let remove = CRemoveActor::new((subject.entity_id() as i64).into());
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
             return;
@@ -6133,7 +6133,7 @@ impl World {
 
             self.broadcast_editioned(
                 &CRemoveEntities::new(&[entity_id.into()]),
-                &CRemoveActor::new(VarLong(entity_id as i64)),
+                &CRemoveActor::new((entity_id as i64).into()),
             );
 
             if fire_event {

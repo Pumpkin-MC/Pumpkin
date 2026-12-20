@@ -1467,7 +1467,7 @@ impl TrackedEntity {
             return;
         };
         // A synchronous observer may re-pair this viewer, even on a replacement tracker.
-        client.try_enqueue_client_packet(&CRemoveActor::new(VarLong(i64::from(self.entity_id))));
+        client.try_enqueue_client_packet(&CRemoveActor::new(i64::from(self.entity_id).into()));
         let transition = self.lock_pairing_transitions();
         client.pending_actor_removals().remove(&self.entity_id);
         let current = world.entity_tracker.get_tracked_entity(self.entity_id);
