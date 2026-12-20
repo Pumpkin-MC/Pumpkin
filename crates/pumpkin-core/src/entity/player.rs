@@ -3934,7 +3934,7 @@ impl Player {
 
         if let Some(batch) = prepared_batch {
             match self.client.as_ref() {
-                ClientPlatform::Java(_) => {
+                ClientPlatform::Java(client) => {
                     let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
@@ -3942,9 +3942,14 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
+                    let anti_xray = world
+                        .anti_xray
+                        .as_deref()
+                        .filter(|rules| rules.should_modify(client, server));
+                    let encoded = crate::net::ChunkSender::encode_batch_for(
                         &batch,
                         &world.encoded_chunk_cache,
+                        anti_xray,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(

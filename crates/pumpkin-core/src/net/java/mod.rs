@@ -470,6 +470,7 @@ impl JavaClient {
             return outcome;
         };
 
+        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
         let valid_chunks = ChunkSend::filter(&server, &world, chunks).await;
         outcome.record_cancelled(chunks, &valid_chunks);
         if valid_chunks.is_empty() {
@@ -480,6 +481,11 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
+        let anti_xray = world
+            .anti_xray
+            .as_ref()
+            .filter(|rules| rules.should_modify(self, &server))
+            .cloned();
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
@@ -487,22 +493,12 @@ impl JavaClient {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
-                let mut buf = Vec::with_capacity(32 * 1024);
-                if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                {
-                    error!("Failed to write chunk data id: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
-                    error!("Failed to write chunk data: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
-                serialized.push((pos, Some(Bytes::from(buf))));
+                let payload = CChunkData::new(&chunk, &biomes, has_skylight)
+                    .encode(&level.loaded_chunks, anti_xray.as_deref())
+                    .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
+                    .ok();
+                serialized.push((pos, payload));
             }
             let _ = tx.send(serialized);
         });
@@ -516,6 +512,9 @@ impl JavaClient {
             );
             return outcome;
         };
+        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+            return outcome;
+        }
         if serialized.iter().all(|(_, data)| data.is_none()) {
             outcome.failed.extend(
                 serialized

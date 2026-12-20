@@ -1,10 +1,10 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{chunk::ChunkConfig, lighting::LightingEngineConfig};
 
 /// Configuration for world and level-specific settings.
-///
-/// Currently, it includes chunk-related options; more settings may be added later.
 #[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct LevelConfig {
@@ -15,6 +15,10 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().lighting)]
     pub lighting: LightingEngineConfig,
+    /// Hides enclosed blocks in outgoing Java chunk packets.
+    #[serde(default)]
+    #[toml(default)]
+    pub anti_xray: AntiXrayConfig,
     /// Number of ticks between autosave checks. If 0, autosave is disabled.
     #[serde(default = "default_autosave_ticks")]
     #[toml(default = Self::default().autosave_ticks)]
@@ -29,6 +33,122 @@ pub struct LevelConfig {
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
     // TODO: More options
+}
+
+/// Paper Anti-Xray settings for the Java chunk view.
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+pub struct AntiXrayConfig {
+    /// Whether to hide enclosed blocks.
+    #[toml(default)]
+    pub enabled: bool,
+    /// Exclusive upper Y limit, rounded down to a multiple of 16.
+    #[toml(default = Self::default().max_block_height)]
+    pub max_block_height: i32,
+    /// Manhattan distance for revealing nearby blocks, clamped to 0–2. Zero disables reveals.
+    #[toml(default = Self::default().update_radius)]
+    pub update_radius: i32,
+    /// Whether lava source blocks conceal adjacent blocks.
+    #[toml(default)]
+    pub lava_obscures: bool,
+    /// Whether to check the player's Anti-Xray bypass permission.
+    #[toml(default)]
+    pub use_permission: bool,
+    /// Block names to hide, including all state variants.
+    #[toml(default = Self::default().hidden_blocks)]
+    pub hidden_blocks: Vec<String>,
+    /// Per-dimension settings, e.g. `[world.anti_xray.overrides."minecraft:the_nether"]`.
+    #[toml(default)]
+    pub overrides: HashMap<String, AntiXrayOverride>,
+}
+
+impl Default for AntiXrayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_block_height: 64,
+            update_radius: 2,
+            lava_obscures: false,
+            use_permission: false,
+            hidden_blocks: [
+                "copper_ore",
+                "deepslate_copper_ore",
+                "raw_copper_block",
+                "gold_ore",
+                "deepslate_gold_ore",
+                "iron_ore",
+                "deepslate_iron_ore",
+                "raw_iron_block",
+                "coal_ore",
+                "deepslate_coal_ore",
+                "lapis_ore",
+                "deepslate_lapis_ore",
+                "mossy_cobblestone",
+                "obsidian",
+                "chest",
+                "diamond_ore",
+                "deepslate_diamond_ore",
+                "redstone_ore",
+                "deepslate_redstone_ore",
+                "clay",
+                "emerald_ore",
+                "deepslate_emerald_ore",
+                "ender_chest",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            overrides: HashMap::new(),
+        }
+    }
+}
+
+/// Omitted fields inherit the server's Anti-Xray settings.
+#[derive(Deserialize, Serialize, Clone, Default, toml_spanner::Toml)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+pub struct AntiXrayOverride {
+    /// Enable or disable Anti-Xray in this dimension.
+    #[toml(default)]
+    pub enabled: Option<bool>,
+    /// Exclusive upper Y limit.
+    #[toml(default)]
+    pub max_block_height: Option<i32>,
+    /// Radius of nearby block reveals.
+    #[toml(default)]
+    pub update_radius: Option<i32>,
+    /// Whether lava sources conceal adjacent blocks.
+    #[toml(default)]
+    pub lava_obscures: Option<bool>,
+    /// Whether to check bypass permissions.
+    #[toml(default)]
+    pub use_permission: Option<bool>,
+    /// Replaces the entire hidden block list for this dimension.
+    #[toml(default)]
+    pub hidden_blocks: Option<Vec<String>>,
+}
+
+impl AntiXrayConfig {
+    /// Resolves settings for a namespaced dimension ID when loading a world.
+    #[must_use]
+    pub fn for_dimension(&self, dimension: &str) -> Self {
+        let inherited = AntiXrayOverride::default();
+        let settings = self.overrides.get(dimension).unwrap_or(&inherited);
+        Self {
+            enabled: settings.enabled.unwrap_or(self.enabled),
+            max_block_height: settings.max_block_height.unwrap_or(self.max_block_height),
+            update_radius: settings.update_radius.unwrap_or(self.update_radius),
+            lava_obscures: settings.lava_obscures.unwrap_or(self.lava_obscures),
+            use_permission: settings.use_permission.unwrap_or(self.use_permission),
+            hidden_blocks: settings
+                .hidden_blocks
+                .as_ref()
+                .unwrap_or(&self.hidden_blocks)
+                .clone(),
+            overrides: HashMap::new(),
+        }
+    }
 }
 
 /// Safety margins for ticking entities in parallel islands. Lower values tick more entities in
@@ -92,6 +212,7 @@ impl Default for LevelConfig {
         Self {
             chunk: ChunkConfig::default(),
             lighting: LightingEngineConfig::default(),
+            anti_xray: AntiXrayConfig::default(),
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
@@ -102,6 +223,30 @@ impl Default for LevelConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anti_xray_overrides_inherit_omitted_fields_but_respect_empty_lists() {
+        let source = r#"
+            [world.anti_xray]
+            enabled = true
+            hidden_blocks = ["diamond_ore"]
+            [world.anti_xray.overrides."minecraft:the_nether"]
+            max_block_height = 128
+            hidden_blocks = []
+        "#;
+        let (config, _, diagnostics) = crate::parse_configuration::<crate::PumpkinConfig>(
+            source,
+            std::path::Path::new("pumpkin.toml"),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let anti_xray = config.advanced.world.anti_xray;
+        let nether = anti_xray.for_dimension("minecraft:the_nether");
+        assert!(nether.enabled);
+        assert_eq!(nether.max_block_height, 128);
+        assert!(nether.hidden_blocks.is_empty());
+        let overworld = anti_xray.for_dimension("minecraft:overworld");
+        assert_eq!(overworld.hidden_blocks, ["diamond_ore"]);
+    }
 
     #[test]
     fn default_level_config_enables_autosave() {

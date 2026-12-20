@@ -8,11 +8,8 @@ use std::sync::{Arc, Weak};
 use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
-use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::codec::var_int::VarInt;
+use crate::net::java::chunk_data::anti_xray::AntiXray;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
-use pumpkin_protocol::ser::NetworkWriteExt;
-use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
@@ -35,6 +32,22 @@ const CANCELLED_RETRY_TICKS: u64 = 20;
 pub struct PreparedChunk {
     pub position: Vector2<i32>,
     pub chunk: SyncChunk,
+}
+
+impl PreparedChunk {
+    fn encode(&self, batch: &PreparedBatch, anti_xray: Option<&AntiXray>) -> Option<EncodedChunk> {
+        let biomes =
+            CachedChunkBiomeResolver::new(&self.chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
+                .fill_sections();
+        let payload = CChunkData::new(&self.chunk, &biomes, batch.has_skylight)
+            .encode(&batch.loaded_chunks, anti_xray)
+            .ok()?;
+        Some(EncodedChunk {
+            position: self.position,
+            payload,
+            chunk_ref: Arc::downgrade(&self.chunk),
+        })
+    }
 }
 
 /// A committed Bedrock chunk plus the token identifying this dispatch of it.
@@ -528,32 +541,7 @@ impl ChunkSender {
                     return Some(cached.clone());
                 }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
-
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                })
+                candidate.encode(batch, None)
             })
             .collect();
 
@@ -569,8 +557,17 @@ impl ChunkSender {
     #[must_use]
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
-        cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        cache: &DashMap<Vector2<i32>, EncodedChunk>,
     ) -> Vec<EncodedChunk> {
+        Self::encode_batch_for(batch, cache, None)
+    }
+
+    pub(crate) fn encode_batch_for(
+        batch: &PreparedBatch,
+        raw_cache: &DashMap<Vector2<i32>, EncodedChunk>,
+        anti_xray: Option<&AntiXray>,
+    ) -> Vec<EncodedChunk> {
+        let cache = anti_xray.map_or(raw_cache, |rules| &rules.encoded_chunks);
         batch
             .chunks
             .par_iter()
@@ -582,32 +579,7 @@ impl ChunkSender {
                     return Some(cached.value().clone());
                 }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
-
-                let encoded = EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                };
+                let encoded = candidate.encode(batch, anti_xray)?;
                 cache.insert(pos, encoded.clone());
                 Some(encoded)
             })
@@ -794,6 +766,57 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_config::world::AntiXrayConfig;
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::chunk::palette::BlockPalette;
+
+    #[test]
+    fn anti_xray_keeps_raw_and_masked_chunk_packets_separate() {
+        let batch = batch_for(Vector2::new(-1, -1), 0);
+        let chunk = &batch.chunks[0].chunk;
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        let stone = ChunkSender::encode_batch_shared(&batch, &DashMap::new());
+
+        chunk
+            .section
+            .set_block_absolute_y(3, 4, 5, Block::CHEST.default_state.id);
+        chunk
+            .section
+            .set_block_absolute_y(8, 4, 5, Block::DIAMOND_ORE.default_state.id);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:chest".to_string());
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .insert(BlockPos::new(-13, 4, -11), nbt);
+        let rules = AntiXray::new(
+            &AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let cache = DashMap::new();
+        let raw = ChunkSender::encode_batch_shared(&batch, &cache);
+        let masked = ChunkSender::encode_batch_for(&batch, &cache, Some(&rules));
+        assert_ne!(raw[0].payload, masked[0].payload);
+        assert_eq!(masked[0].payload, stone[0].payload);
+        assert_eq!(
+            ChunkSender::encode_batch_shared(&batch, &cache)[0].payload,
+            raw[0].payload
+        );
+        assert_eq!(
+            ChunkSender::encode_batch_shared(&batch, &DashMap::new())[0].payload,
+            raw[0].payload
+        );
+    }
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {

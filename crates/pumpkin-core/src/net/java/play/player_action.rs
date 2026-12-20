@@ -17,6 +17,11 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
+        let reveal_after_digging = |world: &Arc<World>| {
+            if world.anti_xray.is_some() && Arc::ptr_eq(&player.world(), world) {
+                world.reveal_nearby_blocks(player_action.position);
+            }
+        };
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
@@ -136,6 +141,7 @@ impl JavaClient {
                                 .store(progress, Ordering::Relaxed);
                         }
                     }
+                    reveal_after_digging(&world);
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::CancelledDigging => {
@@ -167,6 +173,7 @@ impl JavaClient {
                         player_action.position,
                         BlockBreakingProgress::Stop,
                     );
+                    reveal_after_digging(&world);
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::FinishedDigging => {
@@ -229,6 +236,7 @@ impl JavaClient {
                         // Vanilla `hasDelayedDestroy`: a finish can arrive before the server
                         // tick has caught up, so keep mining until progress reaches 1.0.
                         player.start_delayed_destroy(location);
+                        world.reveal_nearby_blocks(location);
                     }
 
                     self.update_sequence(player_action.sequence.0);
@@ -271,6 +279,12 @@ impl JavaClient {
                     player
                         .mining_face
                         .store(player_action.face, Ordering::Relaxed);
+                    let world = player.world();
+                    if world.anti_xray.is_some()
+                        && player.can_interact_with_block_at(&player_action.position, 1.0)
+                    {
+                        world.reveal_nearby_blocks(player_action.position);
+                    }
                 }
             },
             Err(_) => self.try_kick(&TextComponent::text("Invalid status")),

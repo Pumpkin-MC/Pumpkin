@@ -1997,6 +1997,7 @@ impl Server {
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });
+            world.clear_chunk_packet_caches();
         }
     }
 

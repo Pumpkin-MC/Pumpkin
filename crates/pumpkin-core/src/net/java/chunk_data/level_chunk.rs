@@ -1,7 +1,10 @@
 //! `LEVEL_CHUNK_WITH_LIGHT`: heightmaps, block and biome sections, block entities, light.
 
+use super::anti_xray::{AntiXray, ChunkMask, LoadedChunks};
 use super::light;
 use super::util::write_compound_nbt;
+use bytes::Bytes;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -48,8 +51,34 @@ impl<'a> CChunkData<'a> {
 impl ClientPacket for CChunkData<'_> {
     fn write_packet_data(
         &self,
-        mut write: impl Write,
+        write: impl Write,
         version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        self.write_data(write, *version, None)
+    }
+}
+
+impl CChunkData<'_> {
+    pub(crate) fn encode(
+        &self,
+        loaded: &LoadedChunks,
+        anti_xray: Option<&AntiXray>,
+    ) -> Result<Bytes, WritingError> {
+        let mask = anti_xray
+            .filter(|rules| rules.max_block_height > self.chunk.section.min_y)
+            .map(|rules| ChunkMask::new(rules, self.chunk, loaded))
+            .transpose()?;
+        let mut buf = Vec::with_capacity(32 * 1024);
+        buf.write_var_int(&VarInt(Self::to_id(CURRENT_MC_VERSION)))?;
+        self.write_data(&mut buf, CURRENT_MC_VERSION, mask)?;
+        Ok(buf.into())
+    }
+
+    fn write_data(
+        &self,
+        mut write: impl Write,
+        version: JavaMinecraftVersion,
+        mut mask: Option<ChunkMask<'_>>,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
         write.write_i32_be(chunk.x)?;
@@ -84,7 +113,16 @@ impl ClientPacket for CChunkData<'_> {
             for (section_index, block_palette) in block_sections.iter().enumerate() {
                 sections_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
                 sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
-                write_palette(&mut sections_buf, block_palette.convert_network())?;
+                let projected = mask
+                    .as_mut()
+                    .and_then(|mask| mask.project(&block_sections, section_index));
+                write_palette(
+                    &mut sections_buf,
+                    projected
+                        .as_ref()
+                        .unwrap_or(block_palette)
+                        .convert_network(),
+                )?;
 
                 let biomes = self.biomes.get(section_index).ok_or_else(|| {
                     WritingError::Message(format!("no upscaled biomes for section {section_index}"))
@@ -105,8 +143,16 @@ impl ClientPacket for CChunkData<'_> {
                 .pending_block_entities
                 .lock()
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-            write.write_var_int(&VarInt(block_entities.len() as i32))?;
-            for (pos, nbt) in block_entities.iter() {
+            let visible = block_entities
+                .iter()
+                .filter(|(pos, _)| mask.as_ref().is_none_or(|mask| !mask.hides(pos)));
+            let count = if mask.is_some() {
+                visible.clone().count()
+            } else {
+                block_entities.len()
+            };
+            write.write_var_int(&VarInt(count as i32))?;
+            for (pos, nbt) in visible {
                 let local_xz =
                     ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
 
@@ -135,12 +181,12 @@ impl ClientPacket for CChunkData<'_> {
                 ] {
                     client_nbt.child_tags.remove(key);
                 }
-                write_compound_nbt(&mut write, &client_nbt, *version)?;
+                write_compound_nbt(&mut write, &client_nbt, version)?;
             }
         }
 
         // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
-        light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
+        light::write_chunk_light(chunk, self.has_skylight, &mut write, version)
     }
 }
 
