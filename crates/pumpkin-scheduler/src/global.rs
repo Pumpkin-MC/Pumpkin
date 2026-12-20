@@ -260,11 +260,7 @@ impl SchedulerService for GlobalScheduler {
 
     fn snapshot(&self) -> SchedulerSnapshot {
         let queue = self.shared.lock();
-        let running = usize::from(
-            queue
-                .running
-                .is_some_and(|id| queue.tasks.contains_key(&id)),
-        );
+        let running = usize::from(queue.running.is_some());
         let ready = queue
             .ready
             .iter()
@@ -273,7 +269,10 @@ impl SchedulerService for GlobalScheduler {
         SchedulerSnapshot {
             ready,
             running,
-            pending: queue.tasks.len() - ready - running,
+            pending: match queue.state {
+                SchedulerState::Accepting => queue.tasks.len() - ready - running,
+                SchedulerState::Stopped => 0,
+            },
             slow_turns: queue.slow_turns,
         }
     }

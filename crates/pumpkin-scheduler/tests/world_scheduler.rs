@@ -30,6 +30,25 @@ fn start(id: u64, capacity: usize) -> Result<WorldScheduler, SchedulerError> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn stopping_a_world_keeps_the_active_poll_visible_until_it_returns() -> TestResult {
+    let scheduler = start(1, 2)?;
+    let world = scheduler.clone();
+    let active = scheduler.submit(TaskRequest::new(scheduler.domain(), move |_| async move {
+        world.stop();
+        Ok(world.snapshot())
+    }))?;
+    let queued = scheduler.submit(TaskRequest::new(scheduler.domain(), |_| async { Ok(()) }))?;
+
+    let snapshot = active.await?;
+    assert_eq!(snapshot.running(), 1);
+    assert_eq!(snapshot.ready(), 0);
+    assert_eq!(snapshot.pending(), 0);
+    assert_eq!(scheduler.snapshot().running(), 0);
+    assert!(matches!(queued.await, Err(SchedulerError::Stopped)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn worlds_have_independent_capacity_and_preserve_child_domains() -> TestResult {
     tokio::time::timeout(Duration::from_secs(5), async {
         let first = start(1, 1)?;
