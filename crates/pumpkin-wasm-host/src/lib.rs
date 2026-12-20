@@ -40,7 +40,6 @@ pub mod commands;
 pub mod common;
 pub mod concurrent_store;
 pub mod context;
-pub mod datapack;
 pub mod display;
 pub mod enchantment;
 pub mod entity;
@@ -860,9 +859,6 @@ mod resource_with {
         type Internal = Arc<Server>;
     }
     impl FromResource for plugin::server::WhitelistManager {
-        type Internal = Arc<Server>;
-    }
-    impl FromResource for plugin::server::DatapackManager {
         type Internal = Arc<Server>;
     }
 

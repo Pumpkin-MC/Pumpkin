@@ -51,7 +51,6 @@ world plugin {
     import recipe;
     /// Provides inventory manipulation and management.
     import inventory;
-    /// Provides datapack inspection and management.
     import datapack;
     import i18n;
     import item-stack;
