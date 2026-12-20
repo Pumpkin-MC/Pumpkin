@@ -33,8 +33,7 @@ use crate::plugin::api::events::{
     world::GenericGameEvent,
 };
 use crate::plugin::{
-    PluginManager, player::player_teleport::PlayerTeleportEvent,
-    server::packet::PacketSentEvent,
+    PluginManager, player::player_teleport::PlayerTeleportEvent, server::packet::PacketSentEvent,
 };
 use crate::world::World;
 
