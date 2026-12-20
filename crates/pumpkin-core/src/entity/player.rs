@@ -7785,8 +7785,7 @@ impl Player {
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
                         let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                        let icon_direction = map_icon_direction(yaw);
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
@@ -11022,11 +11021,22 @@ impl InventoryPlayer for Player {
     }
 }
 
+/// Mirrors vanilla `MapItemSavedData.calculateRotation`:
+/// `adjustedYRot = yRot < 0.0 ? yRot - 8.0 : yRot + 8.0; return (byte)(adjustedYRot * 16.0 / 360.0)`.
+fn map_icon_direction(y_rot: f32) -> i8 {
+    let adjusted_y_rot = if y_rot < 0.0 {
+        y_rot - 8.0
+    } else {
+        y_rot + 8.0
+    };
+    (adjusted_y_rot * 16.0 / 360.0) as i8
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
-        read_root_vehicle, write_last_death_location, write_root_vehicle,
+        Player, bedrock_container_slot, bedrock_container_type, map_icon_direction,
+        read_last_death_location, read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
     use crate::{
         data::VanillaData,
@@ -11066,6 +11076,21 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[test]
+    fn map_icon_direction_matches_vanilla() {
+        // Vanilla `MapItemSavedData.calculateRotation`:
+        //   double adjustedYRot = yRot < 0.0 ? yRot - 8.0 : yRot + 8.0;
+        //   return (byte)(adjustedYRot * 16.0 / 360.0);
+        // The old pumpkin formula added +8 unconditionally, rotating the
+        // player arrow on maps by 180 degrees.
+        assert_eq!(map_icon_direction(0.0), 0);
+        assert_eq!(map_icon_direction(90.0), 4);
+        assert_eq!(map_icon_direction(180.0), 8);
+        assert_eq!(map_icon_direction(-90.0), -4);
+        assert_eq!(map_icon_direction(-45.0), -2);
+        assert_eq!(map_icon_direction(45.0), 2);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
