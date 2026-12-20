@@ -1,8 +1,10 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface block-entity {
-    use common.{block-pos, nbt-tree};
-    use item-stack.{item-stack};
+    use common.{block-pos};
+    use common.{nbt-tree};
     use inventory.{inventory};
+    use item-stack.{item-stack};
 
     variant block-entity-type {
         command-block-entity(command-block-entity),
@@ -59,7 +61,6 @@ interface block-entity {
         container-block-entity(container-block-entity),
     }
 
-    // Generated declarations
     enum dye-color {
         white,
         orange,

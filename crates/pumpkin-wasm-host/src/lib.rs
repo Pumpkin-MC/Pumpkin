@@ -39,7 +39,6 @@ use wasmtime::{Engine, Store};
 
 pub mod args;
 mod bindings;
-pub mod block_entity;
 pub mod commands;
 pub mod common;
 pub mod concurrent_store;

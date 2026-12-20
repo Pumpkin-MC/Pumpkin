@@ -1,7 +1,7 @@
 use crate::{
     HostResult,
     common::{BlockPos, Position},
-    world::{BiomeIndex, BlockEntityVariant},
+    world::BiomeIndex,
     world_blocks::{Block, BlockState, to_block, to_block_state},
 };
 use pumpkin_core::{entity::EntityBase, world::World as CoreWorld};
@@ -35,7 +35,7 @@ pub type WorldBorder = Arc<CoreWorld>;
 #[api(import = "biomes", name = "biome")]
 pub type Biome = BiomeIndex;
 #[api(import = "block-entity", mapped)]
-pub type BlockEntityType = BlockEntityVariant;
+pub type BlockEntityType = crate::block_entity::BlockEntityType;
 #[api(import = "common", name = "nbt-tree")]
 pub type NbtInput = crate::item_stack::NbtInput;
 #[api(import = "common", name = "nbt-tree")]
@@ -387,7 +387,7 @@ impl ChunkHandle {
             .0
             .0
             .get_block_entity(&absolute_pos)
-            .and_then(BlockEntityVariant::from_entity))
+            .and_then(BlockEntityType::from_entity))
     }
 
     /// Gets the highest non-air block Y coordinate at the specified X and Z relative to the chunk.

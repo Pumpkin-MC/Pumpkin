@@ -15,11 +15,10 @@ world plugin {
 
     // --- Host-provided imports ---
 
-    /// Provides block entity types and instances.
-    import block-entity;
     /// Provides entity attribute types and modifiers.
     import attributes;
     import advancement;
+    import block-entity;
     import boss-bar;
     import command;
     import common;

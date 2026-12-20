@@ -1,4 +1,11 @@
 macro_rules! sdk_exports {
+    (types attributes) => {
+        pub use $crate::host::attributes:: { Attribute, ModifierOperation,
+        AttributeModifier };
+    };
+    (attributes) => {
+        sdk_exports!(types attributes);
+    };
     (types common) => {
         pub use $crate::host::common:: { RawTextComponent, Position,
         InexpressibleHostType, NbtEntry, NbtTag, NbtTree, BlockPos, Hand, GameMode,
@@ -7,24 +14,24 @@ macro_rules! sdk_exports {
     (common) => {
         sdk_exports!(types common);
     };
-    (types attributes) => {
-        pub use $crate::host::attributes:: { Attribute, ModifierOperation,
-        AttributeModifier };
+    (types text) => {
+        pub use $crate::host::text:: { TextComponent };
     };
-    (attributes) => {
-        sdk_exports!(types attributes);
+    (text) => {
+        sdk_exports!(types text);
+    };
+    (types advancement) => {
+        pub use $crate::host::advancement:: { FrameType, AdvancementDisplay,
+        AdvancementInfo, AdvancementProgress };
+    };
+    (advancement) => {
+        sdk_exports!(types advancement);
     };
     (types data_components) => {
         pub use $crate::host::data_components:: { DataComponent };
     };
     (data_components) => {
         sdk_exports!(types data_components);
-    };
-    (types text) => {
-        pub use $crate::host::text:: { TextComponent };
-    };
-    (text) => {
-        sdk_exports!(types text);
     };
     (types enchantments) => {
         pub use $crate::host::enchantments:: { AttributeModifierSlot, Enchantment,
@@ -69,13 +76,6 @@ macro_rules! sdk_exports {
     };
     (block_entity) => {
         sdk_exports!(types block_entity);
-    };
-    (types advancement) => {
-        pub use $crate::host::advancement:: { FrameType, AdvancementDisplay,
-        AdvancementInfo, AdvancementProgress };
-    };
-    (advancement) => {
-        sdk_exports!(types advancement);
     };
     (types damage_types) => {
         pub use $crate::host::damage_types:: { DamageType };

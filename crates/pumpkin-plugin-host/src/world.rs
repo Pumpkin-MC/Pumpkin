@@ -8,32 +8,6 @@ use crate::{
     world_chunks::{GeneratorPhases, OverlayPhases},
 };
 use pumpkin_core::{
-    block::entities::{
-        BlockEntity, banner::BannerBlockEntity, barrel::BarrelBlockEntity,
-        beacon::BeaconBlockEntity, bed::BedBlockEntity, beehive::BeehiveBlockEntity,
-        bell::BellBlockEntity, blasting_furnace::BlastingFurnaceBlockEntity,
-        brewing_stand::BrewingStandBlockEntity, brushable_block::BrushableBlockBlockEntity,
-        calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity, campfire::CampfireBlockEntity,
-        chest::ChestBlockEntity, chiseled_bookshelf::ChiseledBookshelfBlockEntity,
-        command_block::CommandBlockEntity, comparator::ComparatorBlockEntity,
-        conduit::ConduitBlockEntity, copper_golem_statue::CopperGolemStatueBlockEntity,
-        crafter::CrafterBlockEntity, creaking_heart::CreakingHeartBlockEntity,
-        daylight_detector::DaylightDetectorBlockEntity, decorated_pot::DecoratedPotBlockEntity,
-        dispenser::DispenserBlockEntity, dropper::DropperBlockEntity,
-        enchanting_table::EnchantingTableBlockEntity, end_gateway::EndGatewayBlockEntity,
-        end_portal::EndPortalBlockEntity, ender_chest::EnderChestBlockEntity,
-        furnace::FurnaceBlockEntity, hanging_sign::HangingSignBlockEntity,
-        hopper::HopperBlockEntity, jigsaw_block::JigsawBlockEntity, jukebox::JukeboxBlockEntity,
-        lectern::LecternBlockEntity, map::MapBlockEntity, mob_spawner::MobSpawnerBlockEntity,
-        piston::PistonBlockEntity, potent_sulfur::PotentSulfurBlockEntity,
-        sculk_catalyst::SculkCatalystBlockEntity, sculk_sensor::SculkSensorBlockEntity,
-        sculk_shrieker::SculkShriekerBlockEntity, shelf::ShelfBlockEntity,
-        shulker_box::ShulkerBoxBlockEntity, sign::SignBlockEntity, skull::SkullBlockEntity,
-        smoker::SmokerBlockEntity, structure_block::StructureBlockBlockEntity,
-        test_block::TestBlockBlockEntity, test_instance_block::TestInstanceBlockBlockEntity,
-        trapped_chest::TrappedChestBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
-        vault::VaultBlockEntity,
-    },
     entity::{
         Entity as CoreEntity, EntityBase,
         experience_orb::ExperienceOrbEntity,
@@ -112,7 +86,7 @@ pub type GameRule = pumpkin_data::game_rules::GameRule;
 #[api(import = "game-rules", name = "game-rule-value")]
 pub type GameRuleValue = pumpkin_data::game_rules::GameRuleValue<i64, bool>;
 #[api(import = "block-entity", mapped)]
-pub type BlockEntityType = BlockEntityVariant;
+pub type BlockEntityType = crate::block_entity::BlockEntityType;
 
 /// Alphabetical index into `pumpkin_data::biome::Biome::ALL`, matching the generated WIT enum.
 #[derive(Clone, Copy)]
@@ -178,138 +152,6 @@ impl EntityTypeIndex {
             .get(index)
             .copied()
             .ok_or_else(|| format!("Invalid entity type index: {index}"))
-    }
-}
-
-/// Typed block entity downcast result for the Wasm host `BlockEntityType` adapter.
-pub enum BlockEntityVariant {
-    CommandBlockEntity(Arc<CommandBlockEntity>),
-    SignBlockEntity(Arc<SignBlockEntity>),
-    HangingSignBlockEntity(Arc<HangingSignBlockEntity>),
-    JukeboxBlockEntity(Arc<JukeboxBlockEntity>),
-    ChestBlockEntity(Arc<ChestBlockEntity>),
-    TrappedChestBlockEntity(Arc<TrappedChestBlockEntity>),
-    MobSpawnerBlockEntity(Arc<MobSpawnerBlockEntity>),
-    MapBlockEntity(Arc<MapBlockEntity>),
-    BannerBlockEntity(Arc<BannerBlockEntity>),
-    BarrelBlockEntity(Arc<BarrelBlockEntity>),
-    BeaconBlockEntity(Arc<BeaconBlockEntity>),
-    BedBlockEntity(Arc<BedBlockEntity>),
-    BeehiveBlockEntity(Arc<BeehiveBlockEntity>),
-    BellBlockEntity(Arc<BellBlockEntity>),
-    BlastingFurnaceBlockEntity(Arc<BlastingFurnaceBlockEntity>),
-    BrewingStandBlockEntity(Arc<BrewingStandBlockEntity>),
-    BrushableBlockBlockEntity(Arc<BrushableBlockBlockEntity>),
-    CalibratedSculkSensorBlockEntity(Arc<CalibratedSculkSensorBlockEntity>),
-    CampfireBlockEntity(Arc<CampfireBlockEntity>),
-    ChiseledBookshelfBlockEntity(Arc<ChiseledBookshelfBlockEntity>),
-    ComparatorBlockEntity(Arc<ComparatorBlockEntity>),
-    ConduitBlockEntity(Arc<ConduitBlockEntity>),
-    CopperGolemStatueBlockEntity(Arc<CopperGolemStatueBlockEntity>),
-    CrafterBlockEntity(Arc<CrafterBlockEntity>),
-    CreakingHeartBlockEntity(Arc<CreakingHeartBlockEntity>),
-    DaylightDetectorBlockEntity(Arc<DaylightDetectorBlockEntity>),
-    DecoratedPotBlockEntity(Arc<DecoratedPotBlockEntity>),
-    DispenserBlockEntity(Arc<DispenserBlockEntity>),
-    DropperBlockEntity(Arc<DropperBlockEntity>),
-    EnchantingTableBlockEntity(Arc<EnchantingTableBlockEntity>),
-    EndGatewayBlockEntity(Arc<EndGatewayBlockEntity>),
-    EndPortalBlockEntity(Arc<EndPortalBlockEntity>),
-    EnderChestBlockEntity(Arc<EnderChestBlockEntity>),
-    FurnaceBlockEntity(Arc<FurnaceBlockEntity>),
-    HopperBlockEntity(Arc<HopperBlockEntity>),
-    JigsawBlockEntity(Arc<JigsawBlockEntity>),
-    LecternBlockEntity(Arc<LecternBlockEntity>),
-    PistonBlockEntity(Arc<PistonBlockEntity>),
-    PotentSulfurBlockEntity(Arc<PotentSulfurBlockEntity>),
-    SculkCatalystBlockEntity(Arc<SculkCatalystBlockEntity>),
-    SculkSensorBlockEntity(Arc<SculkSensorBlockEntity>),
-    SculkShriekerBlockEntity(Arc<SculkShriekerBlockEntity>),
-    ShelfBlockEntity(Arc<ShelfBlockEntity>),
-    ShulkerBoxBlockEntity(Arc<ShulkerBoxBlockEntity>),
-    SkullBlockEntity(Arc<SkullBlockEntity>),
-    SmokerBlockEntity(Arc<SmokerBlockEntity>),
-    StructureBlockBlockEntity(Arc<StructureBlockBlockEntity>),
-    TestBlockBlockEntity(Arc<TestBlockBlockEntity>),
-    TestInstanceBlockBlockEntity(Arc<TestInstanceBlockBlockEntity>),
-    TrialSpawnerBlockEntity(Arc<TrialSpawnerBlockEntity>),
-    VaultBlockEntity(Arc<VaultBlockEntity>),
-}
-
-impl BlockEntityVariant {
-    #[expect(
-        unused_assignments,
-        reason = "the tail of the macro output puts the Arc back into the `be` variable"
-    )]
-    #[must_use]
-    pub fn from_entity(block_entity: Arc<dyn BlockEntity>) -> Option<Self> {
-        let mut be: Arc<dyn std::any::Any + Send + Sync> = block_entity;
-        macro_rules! match_be {
-            ($( $internal_type:ty => $variant:ident ),* $(,)?) => {
-                $(
-                    match Arc::downcast::<$internal_type>(be) {
-                        Ok(entity) => return Some(Self::$variant(entity)),
-                        Err(entity) => be = entity,
-                    }
-                )*
-            };
-        }
-
-        match_be! {
-            CommandBlockEntity => CommandBlockEntity,
-            SignBlockEntity => SignBlockEntity,
-            HangingSignBlockEntity => HangingSignBlockEntity,
-            JukeboxBlockEntity => JukeboxBlockEntity,
-            ChestBlockEntity => ChestBlockEntity,
-            TrappedChestBlockEntity => TrappedChestBlockEntity,
-            MobSpawnerBlockEntity => MobSpawnerBlockEntity,
-            MapBlockEntity => MapBlockEntity,
-            BannerBlockEntity => BannerBlockEntity,
-            BarrelBlockEntity => BarrelBlockEntity,
-            BeaconBlockEntity => BeaconBlockEntity,
-            BedBlockEntity => BedBlockEntity,
-            BeehiveBlockEntity => BeehiveBlockEntity,
-            BellBlockEntity => BellBlockEntity,
-            BlastingFurnaceBlockEntity => BlastingFurnaceBlockEntity,
-            BrewingStandBlockEntity => BrewingStandBlockEntity,
-            BrushableBlockBlockEntity => BrushableBlockBlockEntity,
-            CalibratedSculkSensorBlockEntity => CalibratedSculkSensorBlockEntity,
-            CampfireBlockEntity => CampfireBlockEntity,
-            ChiseledBookshelfBlockEntity => ChiseledBookshelfBlockEntity,
-            ComparatorBlockEntity => ComparatorBlockEntity,
-            ConduitBlockEntity => ConduitBlockEntity,
-            CopperGolemStatueBlockEntity => CopperGolemStatueBlockEntity,
-            CrafterBlockEntity => CrafterBlockEntity,
-            CreakingHeartBlockEntity => CreakingHeartBlockEntity,
-            DaylightDetectorBlockEntity => DaylightDetectorBlockEntity,
-            DecoratedPotBlockEntity => DecoratedPotBlockEntity,
-            DispenserBlockEntity => DispenserBlockEntity,
-            DropperBlockEntity => DropperBlockEntity,
-            EnchantingTableBlockEntity => EnchantingTableBlockEntity,
-            EndGatewayBlockEntity => EndGatewayBlockEntity,
-            EndPortalBlockEntity => EndPortalBlockEntity,
-            EnderChestBlockEntity => EnderChestBlockEntity,
-            FurnaceBlockEntity => FurnaceBlockEntity,
-            HopperBlockEntity => HopperBlockEntity,
-            JigsawBlockEntity => JigsawBlockEntity,
-            LecternBlockEntity => LecternBlockEntity,
-            PistonBlockEntity => PistonBlockEntity,
-            PotentSulfurBlockEntity => PotentSulfurBlockEntity,
-            SculkCatalystBlockEntity => SculkCatalystBlockEntity,
-            SculkSensorBlockEntity => SculkSensorBlockEntity,
-            SculkShriekerBlockEntity => SculkShriekerBlockEntity,
-            ShelfBlockEntity => ShelfBlockEntity,
-            ShulkerBoxBlockEntity => ShulkerBoxBlockEntity,
-            SkullBlockEntity => SkullBlockEntity,
-            SmokerBlockEntity => SmokerBlockEntity,
-            StructureBlockBlockEntity => StructureBlockBlockEntity,
-            TestBlockBlockEntity => TestBlockBlockEntity,
-            TestInstanceBlockBlockEntity => TestInstanceBlockBlockEntity,
-            TrialSpawnerBlockEntity => TrialSpawnerBlockEntity,
-            VaultBlockEntity => VaultBlockEntity,
-        }
-
-        None
     }
 }
 
@@ -2020,7 +1862,7 @@ impl WorldHandle {
     pub fn get_block_entity(&self, pos: BlockPos) -> Option<BlockEntityType> {
         self.0
             .get_block_entity(&to_internal_pos(pos))
-            .and_then(BlockEntityVariant::from_entity)
+            .and_then(BlockEntityType::from_entity)
     }
 
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
