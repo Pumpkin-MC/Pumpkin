@@ -2931,9 +2931,9 @@ mod tests {
         };
 
         // Verify Pump binary roundtrip preserves the recomputed 43-long heightmaps.
-        let pump_bytes = chunk.internal_to_bytes();
-        let reloaded =
-            ChunkData::internal_from_bytes(&pump_bytes, Vector2::new(0, 0)).expect("pump parses");
+        let pump_bytes = chunk.internal_to_pump_bytes().expect("pump serializes");
+        let reloaded = ChunkData::internal_from_pump_bytes(&pump_bytes, Vector2::new(0, 0))
+            .expect("pump parses");
         assert_eq!(
             reloaded.heightmap.lock().unwrap().get_with_height(
                 ChunkHeightmapType::WorldSurface,
