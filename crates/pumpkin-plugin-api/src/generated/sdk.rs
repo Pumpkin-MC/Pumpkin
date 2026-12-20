@@ -566,12 +566,12 @@ macro_rules! sdk_exports {
         sdk_exports!(types potions);
     };
     (types gametest) => {
-        pub use $crate::host::gametest:: { Vector2, Vector3, Direction, GameMode,
-        BlockPermutation, ItemType, DimensionType, FluidType, DimensionLocation,
-        ItemTypeOrId, DimensionTypeOrId, VoidCallbackId, TestCallbackId,
-        AsyncTestCallbackId, BlockPredicateCallbackId, EntityPredicateCallbackId,
-        LookDuration, MoveToOptions, FenceConnectivity, NavigationResult, SculkSpreader,
-        RegistrationBuilder, GameTestSequence, SimulatedPlayer, Test };
+        pub use $crate::host::gametest:: { Direction, GameMode, BlockPermutation,
+        SimulatedPlayer, Test, Vector2, Vector3, ItemType, DimensionType, FluidType,
+        DimensionLocation, ItemTypeOrId, DimensionTypeOrId, VoidCallbackId,
+        TestCallbackId, AsyncTestCallbackId, BlockPredicateCallbackId,
+        EntityPredicateCallbackId, LookDuration, MoveToOptions, FenceConnectivity,
+        NavigationResult, GameTestSequence, RegistrationBuilder, SculkSpreader };
     };
     (gametest) => {
         sdk_exports!(types gametest); pub use $crate::host::gametest:: { register,
