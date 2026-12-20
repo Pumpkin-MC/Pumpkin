@@ -1738,7 +1738,10 @@ fn method_result(
         call.clone()
     };
     let result = match &op.result {
-        Value::Result(ok, err) if matches!(**ok, Value::OwnedField { .. }) => {
+        // An error arm holding handles goes through the generic transfer below.
+        Value::Result(ok, err)
+            if matches!(**ok, Value::OwnedField { .. }) && !err.holds_handles() =>
+        {
             let add = if op.execution == Execution::Sync {
                 quote!(Self::add(self, item))
             } else {

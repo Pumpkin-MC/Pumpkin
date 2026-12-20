@@ -1057,3 +1057,34 @@ fn aliased_imports_keyword_methods_and_resource_lists() {
     assert!(host.contains("fn move_"), "{host}");
     assert!(host.contains("realm :: JavaPacket"), "{host}");
 }
+
+#[test]
+fn handle_outputs_import_nested_handles_and_validate_other_members() {
+    let declaration = r#"#[api(resource = "cache")] pub type Entry = Internal;"#;
+    let api = discover(
+        "lookup",
+        &format!(
+            "{declaration}
+            #[api] pub fn pair() -> (Entry, u32) {{ todo!() }}
+            #[api] pub fn either() -> Result<Entry, Option<Entry>> {{ todo!() }}"
+        ),
+    )
+    .unwrap();
+    let wit = operations::wit(&api);
+    assert!(wit.contains("use cache.{entry};"), "{wit}");
+    let host = operations::host(&api).unwrap();
+    syn::parse2::<syn::File>(host.clone()).unwrap();
+    let host = host.to_string();
+    let either = &host[host.find("fn either").unwrap()..];
+    assert!(
+        either.contains("map (| item_1 | state . add (item_1))"),
+        "{either}"
+    );
+    assert!(
+        discover(
+            "lookup",
+            &format!("{declaration} #[api] pub fn bad() -> (Entry, &'static str) {{ todo!() }}")
+        )
+        .is_err()
+    );
+}

@@ -774,6 +774,12 @@ impl Value {
         }
     }
 
+    fn borrowed_field(&self, out: &mut BTreeSet<(String, String)>) {
+        if let Self::BorrowedField { module, name } = self {
+            out.insert((module.clone(), name.clone()));
+        }
+    }
+
     fn owned_fields(&self, out: &mut BTreeSet<(String, String)>) {
         match self {
             Self::OwnedField { module, name } => {
@@ -786,22 +792,6 @@ impl Value {
                 err.owned_fields(out);
             }
             _ => {}
-        }
-    }
-
-    pub(crate) fn owned_handle(&self) -> Option<(&String, &String)> {
-        let element = match self {
-            Self::List(t) => match t.as_ref() {
-                Self::Option(inner) => inner.as_ref(),
-                other => other,
-            },
-            Self::Option(t) => t.as_ref(),
-            _ => self,
-        };
-        if let Self::OwnedField { module, name } = element {
-            Some((module, name))
-        } else {
-            None
         }
     }
 
@@ -1335,7 +1325,10 @@ impl Resolver<'_> {
                     ..
                 }
             );
-        if !shared_output && (!result.holds_handles() || result.owned_aggregate().is_some()) {
+        // Handles transfer with rollback; every other member must still be valid data.
+        if !shared_output && result.holds_handles() && result.owned_aggregate().is_none() {
+            result.data()?;
+        } else if !shared_output {
             result.check_output(execution)?;
         }
         if shared && receiver == Some(true) {
@@ -1346,6 +1339,7 @@ impl Resolver<'_> {
         for param in &params {
             if let Parameter::Guest(name, ty) = param {
                 if ty.holds_handles() {
+                    ty.data().map_err(|e| format!("{name}: {e}"))?;
                     continue;
                 }
                 match ty {
@@ -2194,24 +2188,23 @@ fn analyze(
             })
             .chain([&op.result])
         {
-            let imported = match ty {
-                Value::BorrowedField { module, name } => Some((module, name)),
-                Value::Option(inner) => match inner.as_ref() {
-                    Value::BorrowedField { module, name } => Some((module, name)),
-                    _ => ty.owned_handle(),
-                },
-                Value::Result(ok, _) if matches!(**ok, Value::OwnedField { .. }) => {
-                    ok.owned_handle()
+            let mut imported = BTreeSet::new();
+            match ty {
+                Value::BorrowedField { module, name } => {
+                    imported.insert((module.clone(), name.clone()));
                 }
-                _ => ty.owned_handle(),
-            };
-            if let Some((module, handle)) = imported {
+                Value::Option(inner) if matches!(**inner, Value::BorrowedField { .. }) => {
+                    inner.borrowed_field(&mut imported);
+                }
+                _ => ty.owned_fields(&mut imported),
+            }
+            for (module, handle) in &imported {
                 let target_iface = explicit_interface
                     .as_deref()
                     .map(str::to_owned)
                     .unwrap_or_else(|| name.to_kebab_case());
                 // The backing type of a local mapped resource is already in scope.
-                if *module == target_iface
+                if module == &target_iface
                     && resolver
                         .mapped_resources
                         .contains_key(&handle.to_kebab_case())
