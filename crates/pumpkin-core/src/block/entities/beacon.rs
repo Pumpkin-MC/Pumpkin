@@ -210,8 +210,7 @@ impl BeaconBlockEntity {
         let x = pos.0.x;
         let y = pos.0.y;
         let z = pos.0.z;
-        let surface_height =
-            world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
+        let surface_height = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
         let mut last_check_y = self.last_check_y.load(Ordering::Relaxed);
         let mut check_y;
 
@@ -247,8 +246,8 @@ impl BeaconBlockEntity {
                     }
                 }
             } else {
-                let obstructed = state.opacity >= 15
-                    && state.id.to_block() != &pumpkin_data::Block::BEDROCK;
+                let obstructed =
+                    state.opacity >= 15 && state.id.to_block() != &pumpkin_data::Block::BEDROCK;
                 if sections.is_empty() || obstructed {
                     sections.clear();
                     last_check_y = surface_height;
