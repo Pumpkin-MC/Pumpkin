@@ -4032,14 +4032,15 @@ interface common {
 }
 
 // context.wit
-/// The core context provided to a plugin during initialization and event handling.
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface context {
-    use server.{server};
-    use event.{event-type, event-priority};
-    use command.{command};
+    use event.{event-priority};
+    use event.{event-type};
     use permission.{permission};
     use player.{java-minecraft-version};
+    use command.{command};
+    use server.{server};
 
     /// Verified marketplace metadata for signed plugins.
     record marketplace-metadata {
@@ -4065,7 +4066,6 @@ interface context {
         issued-at: string,
     }
 
-    /// A contextual handle for plugin-related operations.
     resource context {
         /// Registers a handler for a specific event.
         ///
@@ -4076,39 +4076,30 @@ interface context {
         ///   dispatched. Otherwise the result is ignored. Either kind of
         ///   handler may suspend
         register-event: func(handler-id: u32, event-type: event-type, event-priority: event-priority, blocking: bool);
-
         /// Registers a new command.
         ///
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
         register-command: async func(command: command, permission: string);
-
         /// Resends the command tree to all currently connected players.
         reload-commands-for-everyone: async func();
-
         /// Registers a permission node with the server.
         register-permission: func(permission: permission) -> result<_, string>;
-
         /// Admits Java clients on these versions besides the server's own. The plugin
         /// translates their packets in the connection and packet events. Replaces this
         /// plugin's earlier list; dropped when it unloads.
         register-java-versions: func(versions: list<java-minecraft-version>);
-
         /// Admits Bedrock clients on these raw network protocol versions besides the server's own.
         /// Replaces this plugin's earlier list; dropped when it unloads.
         register-bedrock-versions: func(protocols: list<u32>);
-
         /// Returns the path to the plugin's private data folder.
         get-data-folder: func() -> string;
-
         /// Returns the global server instance.
         get-server: func() -> server;
-
         /// Returns verified marketplace metadata if this plugin binary is signed, or none if unsigned.
         get-marketplace-metadata: func() -> option<marketplace-metadata>;
     }
 }
-
 
 // damage-types.wit
 
@@ -15078,8 +15069,6 @@ world plugin {
     import server;
     /// Provides command registration and argument parsing.
     import command;
-    /// Provides the plugin execution context.
-    import context;
     /// Provides world information and block manipulation.
     import %world;
     /// Provides entity types and manipulation.
@@ -15097,6 +15086,7 @@ world plugin {
     /// Provides advancement definitions and progress types.
     import advancement;
     import boss-bar;
+    import context;
     import datapack;
     import display;
     import i18n;

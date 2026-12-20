@@ -784,7 +784,7 @@ mod resource_with {
     use pumpkin_core::{
         command::CommandSender,
         entity::{EntityBase, player::Player},
-        plugin::{Context, QueuedEvent, api::gui::PluginGui},
+        plugin::{QueuedEvent, api::gui::PluginGui},
         server::Server,
         world::World,
     };
@@ -794,9 +794,6 @@ mod resource_with {
 
     impl FromResource for plugin::server::Server {
         type Internal = Arc<Server>;
-    }
-    impl FromResource for plugin::context::Context {
-        type Internal = Arc<Context>;
     }
     impl FromResource for plugin::player::Player {
         type Internal = Arc<Player>;

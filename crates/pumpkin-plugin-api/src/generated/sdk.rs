@@ -402,6 +402,19 @@ macro_rules! sdk_exports {
     (command) => {
         sdk_exports!(types command);
     };
+    (types entity) => {
+        pub use $crate::host::entity:: {};
+    };
+    (entity) => {
+        sdk_exports!(types entity);
+    };
+    (types boss_bar) => {
+        pub use $crate::host::boss_bar:: { BossBarColor, BossBarDivision,
+        BossBarMetadata, BossBar };
+    };
+    (boss_bar) => {
+        sdk_exports!(types boss_bar);
+    };
     (types event) => {
         pub use $crate::host::event:: { ServerboundPacket, ClientboundPacket,
         EventPriority, PlayerFishState, EntityInteractionAction, InteractAction,
@@ -504,19 +517,6 @@ macro_rules! sdk_exports {
     };
     (context) => {
         sdk_exports!(types context);
-    };
-    (types entity) => {
-        pub use $crate::host::entity:: {};
-    };
-    (entity) => {
-        sdk_exports!(types entity);
-    };
-    (types boss_bar) => {
-        pub use $crate::host::boss_bar:: { BossBarColor, BossBarDivision,
-        BossBarMetadata, BossBar };
-    };
-    (boss_bar) => {
-        sdk_exports!(types boss_bar);
     };
     (types display) => {
         pub use $crate::host::display:: { BillboardMode, ItemDisplayMode, TextAlignment,

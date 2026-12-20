@@ -21,8 +21,6 @@ world plugin {
     import server;
     /// Provides command registration and argument parsing.
     import command;
-    /// Provides the plugin execution context.
-    import context;
     /// Provides world information and block manipulation.
     import %world;
     /// Provides entity types and manipulation.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub mod block_entity;
 pub mod boss_bar;
+pub mod context;
 pub mod datapack;
 pub mod display;
 pub mod enchantments;

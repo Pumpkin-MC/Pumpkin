@@ -3393,6 +3393,7 @@ dependencies = [
  "pumpkin-protocol",
  "pumpkin-util",
  "ref-cast",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
