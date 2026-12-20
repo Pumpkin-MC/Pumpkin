@@ -17,8 +17,6 @@ world plugin {
 
     /// Provides global server information and player lookup.
     import server;
-    /// Provides world information and block manipulation.
-    import %world;
     /// Provides entity types and manipulation.
     import entity;
     /// Provides block entity types and instances.

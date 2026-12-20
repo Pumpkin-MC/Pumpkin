@@ -785,14 +785,9 @@ impl<T: ?Sized> RwLockIgnorePoison<T> for std::sync::RwLock<T> {
 
 mod resource_with {
     use super::pumpkin::plugin;
-    use crate::state::{ChunkBuffer, FromResource};
-    use pumpkin_core::{
-        entity::{EntityBase, player::Player},
-        plugin::QueuedEvent,
-        server::Server,
-        world::World,
-    };
-    use std::sync::{Arc, Weak};
+    use crate::state::FromResource;
+    use pumpkin_core::{entity::player::Player, plugin::QueuedEvent, server::Server};
+    use std::sync::Arc;
 
     impl FromResource for plugin::server::Server {
         type Internal = Arc<Server>;
@@ -806,18 +801,6 @@ mod resource_with {
     impl FromResource for plugin::player::BedrockPlayer {
         type Internal = Arc<Player>;
     }
-    impl FromResource for plugin::world::Entity {
-        type Internal = Arc<dyn EntityBase>;
-    }
-    impl FromResource for plugin::world::World {
-        type Internal = Arc<World>;
-    }
-    impl FromResource for plugin::world::Chunk {
-        type Internal = (Arc<World>, Weak<pumpkin_world::chunk::ChunkData>);
-    }
-    impl FromResource for plugin::world::WorldBorder {
-        type Internal = Arc<World>;
-    }
 
     impl FromResource for plugin::server::OpManager {
         type Internal = Arc<Server>;
@@ -827,17 +810,6 @@ mod resource_with {
     }
     impl FromResource for plugin::server::WhitelistManager {
         type Internal = Arc<Server>;
-    }
-
-    impl FromResource for plugin::entity::LivingEntity {
-        type Internal = Arc<dyn EntityBase>;
-    }
-    impl FromResource for plugin::entity::Mob {
-        type Internal = Arc<dyn EntityBase>;
-    }
-
-    impl FromResource for plugin::world::ChunkBuffer {
-        type Internal = ChunkBuffer;
     }
 
     impl FromResource for plugin::event::Event {

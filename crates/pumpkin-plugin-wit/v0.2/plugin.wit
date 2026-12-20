@@ -17,8 +17,6 @@ world plugin {
 
     /// Provides global server information and player lookup.
     import server;
-    /// Provides world information and block manipulation.
-    import %world;
     /// Provides entity types and manipulation.
     import entity;
     /// Provides block entity types and instances.
@@ -49,6 +47,7 @@ world plugin {
     import status-effect;
     import text;
     import uuid;
+    import %world;
     /// Provides custom enchantment registration and management.
     import enchantments;
     /// Provides damage types.

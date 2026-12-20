@@ -3392,6 +3392,8 @@ dependencies = [
  "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-util",
+ "pumpkin-world",
+ "rand 0.10.5",
  "ref-cast",
  "serde",
  "serde_json",

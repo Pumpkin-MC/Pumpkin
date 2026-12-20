@@ -29,6 +29,11 @@ pub mod scoreboard;
 pub mod status_effect;
 pub mod text;
 pub mod uuid;
+pub mod world;
+pub mod world_blocks;
+pub mod world_chunks;
+pub mod world_living;
+pub mod world_mob;
 
 /// Failure to access the host traps the call. Guest-visible errors stay inside the result.
 pub type HostResult<T, E = &'static str> = Result<T, E>;
@@ -39,6 +44,9 @@ pub struct HostContext<'a> {
     pub plugin_context: Option<&'a std::sync::Weak<pumpkin_core::plugin::Context>>,
     pub commands: Option<std::sync::Weak<dyn command::CommandCallbacks>>,
     pub task_owner: Option<std::sync::Weak<dyn scheduler::TaskOwner>>,
+    pub goal_callbacks: Option<std::sync::Weak<dyn world_mob::GoalCallbacks>>,
+    pub generators: Option<std::sync::Weak<dyn world::GeneratorBackend>>,
+    pub cache_dir: Option<&'a std::path::Path>,
     pub permissions: &'a [String],
 }
 

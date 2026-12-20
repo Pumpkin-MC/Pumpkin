@@ -41,6 +41,12 @@ macro_rules! sdk_exports {
         sdk_exports!(types item_stack); pub use $crate::host::item_stack:: {
         is_item_in_tag, get_items_in_tag, get_item_tags };
     };
+    (types biomes) => {
+        pub use $crate::host::biomes:: { Biome };
+    };
+    (biomes) => {
+        sdk_exports!(types biomes);
+    };
     (types inventory) => {
         pub use $crate::host::inventory:: { Inventory, PlayerInventory };
     };
@@ -70,13 +76,23 @@ macro_rules! sdk_exports {
     (block_entity) => {
         sdk_exports!(types block_entity);
     };
-    (types scoreboard) => {
-        pub use $crate::host::scoreboard:: { RenderType, NumberFormat, DisplaySlot,
-        NametagVisibility, CollisionRule, TeamSettings, BedrockSortOrder,
-        BedrockDisplaySlot, BedrockScoreboard, Scoreboard };
+    (types damage_types) => {
+        pub use $crate::host::damage_types:: { DamageType };
     };
-    (scoreboard) => {
-        sdk_exports!(types scoreboard);
+    (damage_types) => {
+        sdk_exports!(types damage_types);
+    };
+    (types entity_types) => {
+        pub use $crate::host::entity_types:: { EntityType };
+    };
+    (entity_types) => {
+        sdk_exports!(types entity_types);
+    };
+    (types game_rules) => {
+        pub use $crate::host::game_rules:: { GameRule, GameRuleValue };
+    };
+    (game_rules) => {
+        sdk_exports!(types game_rules);
     };
     (types particles) => {
         pub use $crate::host::particles:: { Particle };
@@ -89,30 +105,6 @@ macro_rules! sdk_exports {
     };
     (sounds) => {
         sdk_exports!(types sounds);
-    };
-    (types entity_types) => {
-        pub use $crate::host::entity_types:: { EntityType };
-    };
-    (entity_types) => {
-        sdk_exports!(types entity_types);
-    };
-    (types biomes) => {
-        pub use $crate::host::biomes:: { Biome };
-    };
-    (biomes) => {
-        sdk_exports!(types biomes);
-    };
-    (types damage_types) => {
-        pub use $crate::host::damage_types:: { DamageType };
-    };
-    (damage_types) => {
-        sdk_exports!(types damage_types);
-    };
-    (types game_rules) => {
-        pub use $crate::host::game_rules:: { GameRule, GameRuleValue };
-    };
-    (game_rules) => {
-        sdk_exports!(types game_rules);
     };
     (types status_effect) => {
         pub use $crate::host::status_effect:: { StatusEffectType, StatusEffectInstance };
@@ -127,16 +119,24 @@ macro_rules! sdk_exports {
         sdk_exports!(types uuid); pub use $crate::host::uuid:: { generate, parse,
         to_string };
     };
+    (types scoreboard) => {
+        pub use $crate::host::scoreboard:: { RenderType, NumberFormat, DisplaySlot,
+        NametagVisibility, CollisionRule, TeamSettings, BedrockSortOrder,
+        BedrockDisplaySlot, BedrockScoreboard, Scoreboard };
+    };
+    (scoreboard) => {
+        sdk_exports!(types scoreboard);
+    };
     (types world) => {
-        pub use $crate::host::world:: { EquipmentSlot, PistonBehavior, BuiltinAiGoal,
+        pub use $crate::host::world:: { ExplosionInteraction, WorldDifficulty,
+        HeightmapType, WorldSpawnLocation, BlockDirection, RaycastResult,
+        RayTraceBlockResult, PistonBehavior, BlockFlags, Flammable, BoundingBox,
+        NoteblockInstrument, BlockState, Block, BlockStateId, BlockStateInfo, PhaseMode,
+        OverlayPhases, GeneratorPhases, GenerationPhase, EquipmentSlot, BuiltinAiGoal,
         PathNodeType, DyeColor, VillagerProfession, SheepData, WolfData, CatData,
         VillagerData, CreeperData, SlimeData, EndermanData, IronGolemData, FoxData,
-        AgeableData, ZombieData, ExplosionInteraction, BlockFlags, Flammable,
-        NoteblockInstrument, Block, BlockStateId, Entity, LivingEntity, Mob,
-        RayTraceEntityResult, Chunk, WorldBorder, WorldDifficulty, HeightmapType,
-        BoundingBox, BlockState, WorldSpawnLocation, BlockDirection, ShulkerData,
-        MobData, RaycastResult, RayTraceBlockResult, World, PhaseMode, OverlayPhases,
-        GeneratorPhases, GenerationPhase, ChunkBuffer, BlockStateInfo };
+        AgeableData, ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult,
+        World, ChunkBuffer, Chunk, WorldBorder, LivingEntity, Mob };
     };
     (world) => {
         sdk_exports!(types world); pub use $crate::host::world:: { resolve_block_state,

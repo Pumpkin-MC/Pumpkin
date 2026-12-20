@@ -16,14 +16,7 @@ pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
-#[derive(Clone)]
-pub struct ChunkBuffer {
-    pub x: i32,
-    pub z: i32,
-    pub min_y: i32,
-    pub height: u32,
-    pub proto_chunk: Arc<std::sync::Mutex<pumpkin_world::ProtoChunk>>,
-}
+pub use pumpkin_plugin_host::world_chunks::ChunkBuffer;
 
 pub struct PluginHostState {
     pub wasi_ctx: WasiCtx,
@@ -130,6 +123,15 @@ impl PluginHostState {
                 .plugin
                 .clone()
                 .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>),
+            goal_callbacks: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::world_mob::GoalCallbacks>),
+            generators: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::world::GeneratorBackend>),
+            cache_dir: self.cache_dir.as_deref(),
             permissions: &self.permissions,
         }
     }
@@ -147,6 +149,15 @@ impl PluginHostState {
                 .plugin
                 .clone()
                 .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>),
+            goal_callbacks: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::world_mob::GoalCallbacks>),
+            generators: self
+                .plugin
+                .clone()
+                .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::world::GeneratorBackend>),
+            cache_dir: self.cache_dir.clone(),
             permissions: self.permissions.clone(),
         }
     }
@@ -158,6 +169,9 @@ pub(crate) struct ApiSnapshot {
     plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
     commands: Option<Weak<dyn pumpkin_plugin_host::command::CommandCallbacks>>,
     task_owner: Option<Weak<dyn pumpkin_plugin_host::scheduler::TaskOwner>>,
+    goal_callbacks: Option<Weak<dyn pumpkin_plugin_host::world_mob::GoalCallbacks>>,
+    generators: Option<Weak<dyn pumpkin_plugin_host::world::GeneratorBackend>>,
+    cache_dir: Option<std::path::PathBuf>,
     permissions: Vec<String>,
 }
 
@@ -169,6 +183,9 @@ impl ApiSnapshot {
             plugin_context: self.plugin_context.as_ref(),
             commands: self.commands.clone(),
             task_owner: self.task_owner.clone(),
+            goal_callbacks: self.goal_callbacks.clone(),
+            generators: self.generators.clone(),
+            cache_dir: self.cache_dir.as_deref(),
             permissions: &self.permissions,
         }
     }
