@@ -294,6 +294,32 @@ impl BeaconBlockEntity {
         true
     }
 
+    fn trigger_construct_beacon(&self, world: &Arc<World>, levels: i32) {
+        if self.primary_effect.load(Ordering::Relaxed) <= 0 {
+            return;
+        }
+        let range = f64::from(levels * 10 + 10);
+        let pos = self.position.0.to_f64();
+        let bounds = BoundingBox::new_array(
+            [pos.x - range, pos.y - range, pos.z - range],
+            [
+                pos.x + range + 1.0,
+                pos.y + range + 1.0 + 384.0,
+                pos.z + range + 1.0,
+            ],
+        );
+        let players = world.players.load();
+        for player in players.iter() {
+            if bounds.intersects(&player.living_entity.entity.bounding_box.load()) {
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::ConstructBeacon {
+                        level: levels,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn apply_effects(&self, world: &Arc<World>, levels: i32) {
         let primary_id = self.primary_effect.load(Ordering::Relaxed);
         let secondary_id = self.secondary_effect.load(Ordering::Relaxed);
@@ -328,12 +354,6 @@ impl BeaconBlockEntity {
             if !bounds.intersects(&player.living_entity.entity.bounding_box.load()) {
                 continue;
             }
-
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::ConstructBeacon {
-                    level: levels,
-                },
-            );
 
             if let Some(effect) = primary_effect {
                 player.add_effect(pumpkin_data::potion::Effect {
@@ -483,8 +503,11 @@ impl BlockEntity for BeaconBlockEntity {
             let levels = self.update_base(world);
             self.levels.store(levels, Ordering::Relaxed);
 
-            if levels > 0 && self.is_beam_unobstructed(world) {
-                self.apply_effects(world, levels);
+            if levels > 0 {
+                self.trigger_construct_beacon(world, levels);
+                if self.is_beam_unobstructed(world) {
+                    self.apply_effects(world, levels);
+                }
             }
         }
     }
