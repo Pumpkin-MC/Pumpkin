@@ -6,7 +6,7 @@ use crate::serial::PacketRead;
 #[serial(varint)]
 pub enum LoadingScreenPacketType {
     /// Client has started displaying a loading screen.
-    StartLoadingScreen = 0,
+    StartLoadingScreen = 1,
     /// Client has dismissed the loading screen and resumed rendering.
-    EndLoadingScreen = 1,
+    EndLoadingScreen = 2,
 }

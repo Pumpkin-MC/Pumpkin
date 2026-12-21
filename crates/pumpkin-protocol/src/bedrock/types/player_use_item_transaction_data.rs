@@ -3,7 +3,9 @@ use std::io::{Error, Read};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
-    VarInt, bedrock::network_item::NetworkItemDescriptor, codec::var_uint::VarUInt,
+    VarInt,
+    bedrock::{network_item::NetworkItemDescriptor, types::HandSlot},
+    codec::var_uint::VarUInt,
     serial::PacketRead,
 };
 
@@ -14,6 +16,7 @@ pub struct PlayerUseItemTransactionData {
     pub block_position: BlockPos,
     pub block_face: u8,
     pub hot_bar_slot: VarInt,
+    pub hand: HandSlot,
     pub item_in_hand: NetworkItemDescriptor,
     pub player_position: Vector3<f32>,
     pub click_position: Vector3<f32>,
@@ -30,6 +33,7 @@ impl PacketRead for PlayerUseItemTransactionData {
             block_position: BlockPos::read(reader)?,
             block_face: u8::read(reader)?,
             hot_bar_slot: VarInt::read(reader)?,
+            hand: HandSlot::read(reader)?,
             item_in_hand: NetworkItemDescriptor::read(reader)?,
             player_position: Vector3::read(reader)?,
             click_position: Vector3::read(reader)?,
