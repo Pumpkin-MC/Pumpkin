@@ -143,14 +143,25 @@ fn finish_outgoing_event(
     data: Bytes,
     event: PacketSentEvent,
     current_version: bool,
+    replacement_packet_id: Option<i32>,
 ) -> Transformed {
-    let extras = event
-        .extra_packets
-        .into_iter()
-        .filter_map(|(id, payload)| frame_packet(id, &payload))
-        .collect();
+    let mut replacement = None;
+    let mut extras = Vec::new();
+    for (id, payload) in event.extra_packets {
+        if event.cancelled
+            && replacement.is_none()
+            && Some(id) == replacement_packet_id
+            && let Some(framed) = frame_packet(id, &payload)
+        {
+            replacement = Some(framed);
+            continue;
+        }
+        if let Some(framed) = frame_packet(id, &payload) {
+            extras.push(framed);
+        }
+    }
     let packet = if event.cancelled {
-        None
+        replacement
     } else if current_version {
         Some(data)
     } else {
@@ -599,10 +610,19 @@ impl JavaClient {
         packet_data: Bytes,
         observe: bool,
     ) -> Option<(Bytes, usize, Option<Transform>)> {
+        self.reserve_pending_bytes_accepting(packet_data, observe, None)
+    }
+
+    fn reserve_pending_bytes_accepting(
+        &self,
+        packet_data: Bytes,
+        observe: bool,
+        replacement_packet_id: Option<i32>,
+    ) -> Option<(Bytes, usize, Option<Transform>)> {
         if self.close_token.is_cancelled() {
             return None;
         }
-        let transform = self.outgoing_transform(observe);
+        let transform = self.outgoing_transform_accepting(observe, replacement_packet_id);
         let packet_len = self.reserve_bytes(packet_data.len())?;
         Some((packet_data, packet_len, transform))
     }
@@ -643,6 +663,14 @@ impl JavaClient {
 
     /// Defers packet events to the writer so tick-time enqueues never wait on plugins.
     fn outgoing_transform(&self, observe: bool) -> Option<Transform> {
+        self.outgoing_transform_accepting(observe, None)
+    }
+
+    fn outgoing_transform_accepting(
+        &self,
+        observe: bool,
+        replacement_packet_id: Option<i32>,
+    ) -> Option<Transform> {
         let outgoing = self.outgoing_event(observe)?;
         Some(Box::new(move |data| {
             Box::pin(async move {
@@ -657,7 +685,7 @@ impl JavaClient {
                     .plugin_manager
                     .fire(&outgoing.server, event)
                     .await;
-                finish_outgoing_event(data, event, outgoing.current_version)
+                finish_outgoing_event(data, event, outgoing.current_version, replacement_packet_id)
             })
         }))
     }
@@ -763,7 +791,7 @@ impl JavaClient {
 
     #[cfg(test)]
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
-        self.send_and_wait(packet, OutgoingPacket::high_priority, false)
+        self.send_and_wait(packet, OutgoingPacket::high_priority, false, None)
             .await
     }
 
@@ -1011,6 +1039,7 @@ impl JavaClient {
                     data,
                     OutgoingPacket::flushed,
                     self.writer_in_transform.load(Ordering::Acquire),
+                    None,
                 ),
             )
             .await;
@@ -1034,17 +1063,29 @@ impl JavaClient {
             packet,
             OutgoingPacket::high_priority,
             self.writer_in_transform.load(Ordering::Acquire),
+            None,
         )
         .await
     }
 
-    /// Enqueues a packet and waits for the writer even while another packet's transform
-    /// is active. Callers must not invoke this from the writer's own handler.
-    pub async fn send_packet_now_data_awaited(&self, packet: Bytes) -> bool {
+    /// Enqueues the play login packet and waits for the writer even while another
+    /// packet's transform is active. A cancelled login is still accepted when a handler
+    /// supplies a replacement login packet with `replacement_packet_id` in its extras.
+    /// Callers must not invoke this from the writer's own handler.
+    pub async fn send_login_packet_awaited(
+        &self,
+        packet: Bytes,
+        replacement_packet_id: i32,
+    ) -> bool {
         const LOGIN_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
         tokio::time::timeout(
             LOGIN_WRITE_TIMEOUT,
-            self.send_and_wait(packet, OutgoingPacket::high_priority, false),
+            self.send_and_wait(
+                packet,
+                OutgoingPacket::high_priority,
+                false,
+                Some(replacement_packet_id),
+            ),
         )
         .await
         .unwrap_or_else(|_| {
@@ -1066,8 +1107,11 @@ impl JavaClient {
         packet: Bytes,
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
+        replacement_packet_id: Option<i32>,
     ) -> bool {
-        let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
+        let Some((packet, packet_len, transform)) =
+            self.reserve_pending_bytes_accepting(packet, true, replacement_packet_id)
+        else {
             return false;
         };
 

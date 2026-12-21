@@ -123,7 +123,7 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
-    BClientPacket, ClientPacket, IdOr, SoundEvent,
+    BClientPacket, ClientPacket, IdOr, MultiVersionJavaPacket, SoundEvent,
     bedrock::{
         client::{
             block_event::CBlockEvent as CBedrockBlockEvent,
@@ -5033,7 +5033,11 @@ impl World {
             client.close();
             return false;
         };
-        if !client.send_packet_now_data_awaited(login_data).await {
+        let replacement_packet_id = CLogin::to_id(client.version.load());
+        if !client
+            .send_login_packet_awaited(login_data, replacement_packet_id)
+            .await
+        {
             client.close();
             return false;
         }
