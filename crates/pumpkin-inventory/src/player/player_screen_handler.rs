@@ -379,7 +379,7 @@ mod tests {
         let mut wolf_helmet = ItemStack::new(1, &Item::STICK);
         wolf_helmet.set_data_component(EquippableImpl {
             slot: &EquipmentSlot::HEAD,
-            equip_sound: IdOr::Id(Sound::ItemArmorEquipGeneric),
+            equip_sound: Some(IdOr::Id(Sound::ItemArmorEquipGeneric)),
             asset_id: None,
             camera_overlay: None,
             allowed_entities: Some(IDSet::IDs(Cow::Borrowed(&[&EntityType::WOLF]))),
@@ -388,7 +388,7 @@ mod tests {
             damage_on_hurt: true,
             equip_on_interact: false,
             can_be_sheared: false,
-            shearing_sound: IdOr::Id(Sound::ItemShearsSnip),
+            shearing_sound: Some(IdOr::Id(Sound::ItemShearsSnip)),
         });
         handler.get_slot(9).set_stack(wolf_helmet);
         handler.on_slot_click(9, 0, SlotActionType::QuickMove, &player);

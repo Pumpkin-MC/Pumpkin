@@ -1,8 +1,8 @@
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::boundingbox::BoundingBox;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use crate::entity::EntityBase;
@@ -73,6 +73,8 @@ struct Index {
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in list order.
     listeners: Vec<usize>,
+    // Parts can extend beyond the parent box. Keep them out of ticking and saving.
+    parts: Vec<Weak<dyn EntityBase>>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
 }
@@ -91,14 +93,18 @@ impl Index {
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
+        self.parts.clear();
         for (slot, registered) in registry.iter().enumerate() {
             let entity = registered.get_entity();
             self.slots.insert(entity.entity_id, slot);
             // The first in list order wins, like a linear search.
             self.uuids.entry(entity.entity_uuid).or_insert(slot);
             self.types.push(entity.entity_type);
-            if registered.get_mob().is_some_and(has_game_event_listener) {
-                self.listeners.push(slot);
+            if let Some(mob) = registered.get_mob() {
+                if has_game_event_listener(mob) {
+                    self.listeners.push(slot);
+                }
+                mob.collect_sub_entities(&mut self.parts);
             }
             let bounds = entity.bounding_box.load();
             self.bounds.push(AtomicCell::new(bounds));
@@ -153,6 +159,16 @@ impl Index {
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
         area.intersects(&self.bounds[slot].load())
+    }
+
+    fn intersecting_slots(
+        &self,
+        area: &BoundingBox,
+        matches: impl Fn(&'static EntityType) -> bool,
+    ) -> Vec<usize> {
+        let mut slots = self.candidates(area, matches);
+        slots.retain(|&slot| self.intersects(slot, area));
+        slots
     }
 
     /// Slots in registry order whose type passes `matches` and whose cells touch `area`.
@@ -288,14 +304,50 @@ impl PlayerIndex {
     }
 }
 
+/// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
+pub struct PendingUuidGuard<'a> {
+    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
+    uuid: Uuid,
+}
+
+impl Drop for PendingUuidGuard<'_> {
+    fn drop(&mut self) {
+        self.pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.uuid);
+    }
+}
+
 /// Live broad phase for the world's non-player entity queries.
 #[derive(Default)]
 pub struct EntityIndex {
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
+    pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
+    /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
+    pub fn try_claim_entity_uuid(
+        &self,
+        uuid: Uuid,
+        is_taken: impl FnOnce() -> bool,
+    ) -> Option<PendingUuidGuard<'_>> {
+        let mut pending = self
+            .pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.contains(&uuid) || is_taken() {
+            return None;
+        }
+        pending.insert(uuid);
+        drop(pending);
+        Some(PendingUuidGuard {
+            pending_uuids: &self.pending_uuids,
+            uuid,
+        })
+    }
     fn with_index<T>(&self, registry: &Arc<Registry>, query: impl FnOnce(&Index) -> T) -> T {
         let index = self
             .inner
@@ -343,7 +395,34 @@ impl EntityIndex {
         registry: Arc<Registry>,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
-        self.query_types(registry, area, |_| true)
+        let (slots, parts) = self.with_index(&registry, |index| {
+            let slots = index.intersecting_slots(&area, |_| true);
+            let parts: Vec<_> = index
+                .parts
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|part| part.get_entity().bounding_box.load().intersects(&area))
+                .collect();
+            (slots, parts)
+        });
+        slots
+            .into_iter()
+            .map(move |slot| registry[slot].clone())
+            .chain(parts)
+    }
+
+    pub(super) fn part_by_id(
+        &self,
+        registry: &Arc<Registry>,
+        id: i32,
+    ) -> Option<Arc<dyn EntityBase>> {
+        self.with_index(registry, |index| {
+            index
+                .parts
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|part| part.get_entity().entity_id == id)
+        })
     }
 
     /// Like [`Self::query`], limited to entity types that pass `matches`.
@@ -353,11 +432,7 @@ impl EntityIndex {
         area: BoundingBox,
         matches: F,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
-        let slots = self.with_index(&registry, |index| {
-            let mut slots = index.candidates(&area, matches);
-            slots.retain(|&slot| index.intersects(slot, &area));
-            slots
-        });
+        let slots = self.with_index(&registry, |index| index.intersecting_slots(&area, matches));
         slots.into_iter().map(move |slot| registry[slot].clone())
     }
 

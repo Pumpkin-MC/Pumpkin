@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:ghast_does_not_fly_into_the_ground",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}

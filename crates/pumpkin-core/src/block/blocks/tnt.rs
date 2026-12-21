@@ -174,8 +174,7 @@ impl BlockBehaviour for TNTBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
-        if args.projectile.get_entity().is_on_fire()
-            && may_interact(args.projectile, args.world, args.position)
+        if args.projectile.is_on_fire() && may_interact(args.projectile, args.world, args.position)
         {
             let owner = args
                 .projectile
@@ -192,7 +191,9 @@ impl BlockBehaviour for TNTBlock {
 
     fn explode(&self, args: ExplodeArgs<'_>) {
         // Vanilla `TntBlock.wasExploded`: gated on `GameRules.TNT_EXPLODES`, no sound.
-        if !args.world.level_info.load().game_rules.tnt_explodes {
+        if !args.explosion.destroys_blocks()
+            || !args.world.level_info.load().game_rules.tnt_explodes
+        {
             return;
         }
         let fuse = TNTEntity::random_short_fuse(TNTEntity::DEFAULT_FUSE);

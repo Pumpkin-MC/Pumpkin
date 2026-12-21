@@ -32,6 +32,7 @@ pub enum Particle {
     EntityEffect,
     ExplosionEmitter,
     Explosion,
+    Freezing,
     Gust,
     SmallGust,
     GustEmitterLarge,
@@ -65,7 +66,6 @@ pub enum Particle {
     ResetMobGrowth,
     ItemSlime,
     ItemCobweb,
-    ItemSnowball,
     LargeSmoke,
     Lava,
     Mycelium,
@@ -130,7 +130,170 @@ pub enum Particle {
     Firefly,
     SulfurCubeGoo,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticleField {
+    BlockState,
+    Float,
+    Int,
+    ItemStack,
+    PositionSource,
+    VarInt,
+    Vec3,
+}
 impl Particle {
+    pub const CLOSED_EYEBLOSSOM_TRAIL_COLOR: i32 = 6250335i32;
+    pub const OPEN_EYEBLOSSOM_TRAIL_COLOR: i32 = 16545810i32;
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub const fn option_fields(self) -> &'static [ParticleField] {
+        match self {
+            Self::AngryVillager
+            | Self::Bubble
+            | Self::SulfurBubbles
+            | Self::NoxiousGas
+            | Self::NoxiousGasCloud
+            | Self::Cloud
+            | Self::CopperFireFlame
+            | Self::Crit
+            | Self::DamageIndicator
+            | Self::DrippingLava
+            | Self::FallingLava
+            | Self::LandingLava
+            | Self::DrippingWater
+            | Self::FallingWater
+            | Self::ElderGuardian
+            | Self::EnchantedHit
+            | Self::Enchant
+            | Self::EndRod
+            | Self::ExplosionEmitter
+            | Self::Explosion
+            | Self::Freezing
+            | Self::Gust
+            | Self::SmallGust
+            | Self::GustEmitterLarge
+            | Self::GustEmitterSmall
+            | Self::SonicBoom
+            | Self::Firework
+            | Self::Fishing
+            | Self::Flame
+            | Self::Infested
+            | Self::CherryLeaves
+            | Self::PaleOakLeaves
+            | Self::RedPoplarLeaves
+            | Self::OrangePoplarLeaves
+            | Self::YellowPoplarLeaves
+            | Self::SculkSoul
+            | Self::SculkChargePop
+            | Self::SoulFireFlame
+            | Self::Soul
+            | Self::HappyVillager
+            | Self::Composter
+            | Self::Heart
+            | Self::PauseMobGrowth
+            | Self::ResetMobGrowth
+            | Self::ItemSlime
+            | Self::ItemCobweb
+            | Self::LargeSmoke
+            | Self::Lava
+            | Self::Mycelium
+            | Self::Note
+            | Self::Poof
+            | Self::Portal
+            | Self::Rain
+            | Self::Smoke
+            | Self::WhiteSmoke
+            | Self::Sneeze
+            | Self::Spit
+            | Self::SquidInk
+            | Self::SweepAttack
+            | Self::TotemOfUndying
+            | Self::Underwater
+            | Self::Splash
+            | Self::Witch
+            | Self::BubblePop
+            | Self::Nautilus
+            | Self::Dolphin
+            | Self::CampfireCosySmoke
+            | Self::CampfireSignalSmoke
+            | Self::DrippingHoney
+            | Self::FallingHoney
+            | Self::LandingHoney
+            | Self::FallingNectar
+            | Self::FallingSporeBlossom
+            | Self::Ash
+            | Self::CrimsonSpore
+            | Self::WarpedSpore
+            | Self::SporeBlossomAir
+            | Self::DrippingObsidianTear
+            | Self::FallingObsidianTear
+            | Self::LandingObsidianTear
+            | Self::ReversePortal
+            | Self::WhiteAsh
+            | Self::SmallFlame
+            | Self::Snowflake
+            | Self::DrippingDripstoneLava
+            | Self::FallingDripstoneLava
+            | Self::DrippingDripstoneWater
+            | Self::FallingDripstoneWater
+            | Self::GlowSquidInk
+            | Self::Glow
+            | Self::WaxOn
+            | Self::WaxOff
+            | Self::ElectricSpark
+            | Self::Scrape
+            | Self::EggCrack
+            | Self::DustPlume
+            | Self::TrialSpawnerDetection
+            | Self::TrialSpawnerDetectionOminous
+            | Self::VaultConnection
+            | Self::OminousSpawning
+            | Self::RaidOmen
+            | Self::TrialOmen
+            | Self::Firefly
+            | Self::SulfurCubeGoo => &[],
+            Self::Block
+            | Self::BlockMarker
+            | Self::FallingDust
+            | Self::DustPillar
+            | Self::BlockCrumble => &[ParticleField::BlockState],
+            Self::DragonBreath | Self::SculkCharge | Self::CurrentDown | Self::BubbleColumnUp => {
+                &[ParticleField::Float]
+            }
+            Self::Geyser
+            | Self::GeyserPlume
+            | Self::EntityEffect
+            | Self::TintedLeaves
+            | Self::Flash => &[ParticleField::Int],
+            Self::GeyserBase
+            | Self::GeyserPoof
+            | Self::Dust
+            | Self::Effect
+            | Self::InstantEffect => &[ParticleField::Int, ParticleField::Float],
+            Self::DustColorTransition => {
+                &[ParticleField::Int, ParticleField::Int, ParticleField::Float]
+            }
+            Self::Item => &[ParticleField::ItemStack],
+            Self::Vibration => &[ParticleField::PositionSource, ParticleField::VarInt],
+            Self::Shriek => &[ParticleField::VarInt],
+            Self::Trail => &[
+                ParticleField::Vec3,
+                ParticleField::Int,
+                ParticleField::VarInt,
+            ],
+        }
+    }
+    #[doc = r" Options encoded by the vanilla codec for an empty argument compound."]
+    #[must_use]
+    pub const fn default_options(self) -> Option<&'static [u8]> {
+        match self {
+            Self::DragonBreath => Some(&[63u8, 128u8, 0u8, 0u8]),
+            Self::Effect => Some(&[255u8, 255u8, 255u8, 255u8, 63u8, 128u8, 0u8, 0u8]),
+            Self::InstantEffect => Some(&[255u8, 255u8, 255u8, 255u8, 63u8, 128u8, 0u8, 0u8]),
+            Self::BubbleColumnUp => Some(&[0u8, 0u8, 0u8, 0u8]),
+            _ if self.option_fields().is_empty() => Some(&[]),
+            _ => None,
+        }
+    }
     #[doc = r" Try to parse a `Particle` from a resource location string."]
     #[must_use]
     #[allow(clippy::too_many_lines)]
@@ -167,6 +330,7 @@ impl Particle {
             "entity_effect" => Some(Self::EntityEffect),
             "explosion_emitter" => Some(Self::ExplosionEmitter),
             "explosion" => Some(Self::Explosion),
+            "freezing" => Some(Self::Freezing),
             "gust" => Some(Self::Gust),
             "small_gust" => Some(Self::SmallGust),
             "gust_emitter_large" => Some(Self::GustEmitterLarge),
@@ -200,7 +364,6 @@ impl Particle {
             "reset_mob_growth" => Some(Self::ResetMobGrowth),
             "item_slime" => Some(Self::ItemSlime),
             "item_cobweb" => Some(Self::ItemCobweb),
-            "item_snowball" => Some(Self::ItemSnowball),
             "large_smoke" => Some(Self::LargeSmoke),
             "lava" => Some(Self::Lava),
             "mycelium" => Some(Self::Mycelium),
@@ -302,6 +465,7 @@ impl Particle {
             Self::EntityEffect => "entity_effect",
             Self::ExplosionEmitter => "explosion_emitter",
             Self::Explosion => "explosion",
+            Self::Freezing => "freezing",
             Self::Gust => "gust",
             Self::SmallGust => "small_gust",
             Self::GustEmitterLarge => "gust_emitter_large",
@@ -335,7 +499,6 @@ impl Particle {
             Self::ResetMobGrowth => "reset_mob_growth",
             Self::ItemSlime => "item_slime",
             Self::ItemCobweb => "item_cobweb",
-            Self::ItemSnowball => "item_snowball",
             Self::LargeSmoke => "large_smoke",
             Self::Lava => "lava",
             Self::Mycelium => "mycelium",
@@ -437,40 +600,40 @@ impl Particle {
             28u16 => Some(Self::EntityEffect),
             29u16 => Some(Self::ExplosionEmitter),
             30u16 => Some(Self::Explosion),
-            31u16 => Some(Self::Gust),
-            32u16 => Some(Self::SmallGust),
-            33u16 => Some(Self::GustEmitterLarge),
-            34u16 => Some(Self::GustEmitterSmall),
-            35u16 => Some(Self::SonicBoom),
-            36u16 => Some(Self::FallingDust),
-            37u16 => Some(Self::Firework),
-            38u16 => Some(Self::Fishing),
-            39u16 => Some(Self::Flame),
-            40u16 => Some(Self::Infested),
-            41u16 => Some(Self::CherryLeaves),
-            42u16 => Some(Self::PaleOakLeaves),
-            43u16 => Some(Self::RedPoplarLeaves),
-            44u16 => Some(Self::OrangePoplarLeaves),
-            45u16 => Some(Self::YellowPoplarLeaves),
-            46u16 => Some(Self::TintedLeaves),
-            47u16 => Some(Self::SculkSoul),
-            48u16 => Some(Self::SculkCharge),
-            49u16 => Some(Self::SculkChargePop),
-            50u16 => Some(Self::SoulFireFlame),
-            51u16 => Some(Self::Soul),
-            52u16 => Some(Self::Flash),
-            53u16 => Some(Self::HappyVillager),
-            54u16 => Some(Self::Composter),
-            55u16 => Some(Self::Heart),
-            56u16 => Some(Self::InstantEffect),
-            57u16 => Some(Self::Item),
-            58u16 => Some(Self::Vibration),
-            59u16 => Some(Self::Trail),
-            60u16 => Some(Self::PauseMobGrowth),
-            61u16 => Some(Self::ResetMobGrowth),
-            62u16 => Some(Self::ItemSlime),
-            63u16 => Some(Self::ItemCobweb),
-            64u16 => Some(Self::ItemSnowball),
+            31u16 => Some(Self::Freezing),
+            32u16 => Some(Self::Gust),
+            33u16 => Some(Self::SmallGust),
+            34u16 => Some(Self::GustEmitterLarge),
+            35u16 => Some(Self::GustEmitterSmall),
+            36u16 => Some(Self::SonicBoom),
+            37u16 => Some(Self::FallingDust),
+            38u16 => Some(Self::Firework),
+            39u16 => Some(Self::Fishing),
+            40u16 => Some(Self::Flame),
+            41u16 => Some(Self::Infested),
+            42u16 => Some(Self::CherryLeaves),
+            43u16 => Some(Self::PaleOakLeaves),
+            44u16 => Some(Self::RedPoplarLeaves),
+            45u16 => Some(Self::OrangePoplarLeaves),
+            46u16 => Some(Self::YellowPoplarLeaves),
+            47u16 => Some(Self::TintedLeaves),
+            48u16 => Some(Self::SculkSoul),
+            49u16 => Some(Self::SculkCharge),
+            50u16 => Some(Self::SculkChargePop),
+            51u16 => Some(Self::SoulFireFlame),
+            52u16 => Some(Self::Soul),
+            53u16 => Some(Self::Flash),
+            54u16 => Some(Self::HappyVillager),
+            55u16 => Some(Self::Composter),
+            56u16 => Some(Self::Heart),
+            57u16 => Some(Self::InstantEffect),
+            58u16 => Some(Self::Item),
+            59u16 => Some(Self::Vibration),
+            60u16 => Some(Self::Trail),
+            61u16 => Some(Self::PauseMobGrowth),
+            62u16 => Some(Self::ResetMobGrowth),
+            63u16 => Some(Self::ItemSlime),
+            64u16 => Some(Self::ItemCobweb),
             65u16 => Some(Self::LargeSmoke),
             66u16 => Some(Self::Lava),
             67u16 => Some(Self::Mycelium),

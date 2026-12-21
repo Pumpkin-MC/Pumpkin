@@ -1,5 +1,7 @@
 /* This file is generated. Do not edit manually. */
+use crate::attributes::Attributes;
 use crate::data_component_impl::EnchantmentsImpl;
+use crate::data_component_impl::Operation;
 use crate::item::Item;
 use crate::tag::DamageType as DamageTypeTag;
 use crate::tag::Enchantment as EnchantmentTag;
@@ -54,12 +56,66 @@ static LOOT_PREDICATE_3: std::sync::LazyLock<LootPredicateValue> = std::sync::La
 });
 static LOOT_PREDICATE_4: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
     LootPredicateValue::Object(
+        [(
+            "minecraft:entity_type".to_owned(),
+            LootPredicateValue::String("minecraft:trident".to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [
+            (
+                "block".to_owned(),
+                LootPredicateValue::Object(
+                    [(
+                        "blocks".to_owned(),
+                        LootPredicateValue::String("#minecraft:lightning_rods".to_owned()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            ),
+            ("can_see_sky".to_owned(), LootPredicateValue::Bool(true)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_6: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
         [("is_direct".to_owned(), LootPredicateValue::Bool(true))]
             .into_iter()
             .collect(),
     )
 });
-static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+static LOOT_PREDICATE_7: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:flags".to_owned(),
+            LootPredicateValue::Object(
+                [("is_on_ground".to_owned(), LootPredicateValue::Bool(true))]
+                    .into_iter()
+                    .collect(),
+            ),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_8: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:vehicle".to_owned(),
+            LootPredicateValue::Object([].into_iter().collect()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_9: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
     LootPredicateValue::Object(
         [(
             "minecraft:entity_type".to_owned(),
@@ -69,37 +125,405 @@ static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::La
         .collect(),
     )
 });
-static LOOT_PREDICATE_6: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [
-            (
+static LOOT_PREDICATE_10: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:vehicle".to_owned(),
+                LootPredicateValue::Object([].into_iter().collect()),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_11: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:flags".to_owned(),
+                LootPredicateValue::Object(
+                    [("is_fall_flying".to_owned(), LootPredicateValue::Bool(false))]
+                        .into_iter()
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_12: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:flags".to_owned(),
+                LootPredicateValue::Object(
+                    [("is_in_water".to_owned(), LootPredicateValue::Bool(false))]
+                        .into_iter()
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_13: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:type_specific/player".to_owned(),
+                LootPredicateValue::Object([].into_iter().collect()),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_14: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:type_specific/player".to_owned(),
+                LootPredicateValue::Object(
+                    [(
+                        "gamemode".to_owned(),
+                        LootPredicateValue::Array(vec![LootPredicateValue::String(
+                            "creative".to_owned(),
+                        )]),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_15: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:type_specific/player".to_owned(),
+                LootPredicateValue::Object(
+                    [(
+                        "food".to_owned(),
+                        LootPredicateValue::Object(
+                            [(
+                                "level".to_owned(),
+                                LootPredicateValue::Object(
+                                    [("min".to_owned(), LootPredicateValue::from(7i64))]
+                                        .into_iter()
+                                        .collect(),
+                                ),
+                            )]
+                            .into_iter()
+                            .collect(),
+                        ),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_16: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:vehicle".to_owned(),
+                LootPredicateValue::Object([].into_iter().collect()),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_17: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
                 "minecraft:flags".to_owned(),
                 LootPredicateValue::Object(
                     [("is_flying".to_owned(), LootPredicateValue::Bool(false))]
                         .into_iter()
                         .collect(),
                 ),
-            ),
-            (
-                "minecraft:movement".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_18: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:movement_affected_by".to_owned(),
                 LootPredicateValue::Object(
                     [(
-                        "fall_distance".to_owned(),
+                        "block".to_owned(),
                         LootPredicateValue::Object(
-                            [("min".to_owned(), LootPredicateValue::from(1.5f64))]
-                                .into_iter()
-                                .collect(),
+                            [(
+                                "blocks".to_owned(),
+                                LootPredicateValue::String(
+                                    "#minecraft:soul_speed_blocks".to_owned(),
+                                ),
+                            )]
+                            .into_iter()
+                            .collect(),
                         ),
                     )]
                     .into_iter()
                     .collect(),
                 ),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    )
-});
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_19: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [(
+                "minecraft:flags".to_owned(),
+                LootPredicateValue::Object(
+                    [("is_on_ground".to_owned(), LootPredicateValue::Bool(false))]
+                        .into_iter()
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_20: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [
+                (
+                    "minecraft:flags".to_owned(),
+                    LootPredicateValue::Object(
+                        [("is_flying".to_owned(), LootPredicateValue::Bool(false))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement_affected_by".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "block".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "blocks".to_owned(),
+                                    LootPredicateValue::String(
+                                        "#minecraft:soul_speed_blocks".to_owned(),
+                                    ),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_21: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [
+                (
+                    "minecraft:flags".to_owned(),
+                    LootPredicateValue::Object(
+                        [("is_on_ground".to_owned(), LootPredicateValue::Bool(true))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement_affected_by".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "block".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "blocks".to_owned(),
+                                    LootPredicateValue::String(
+                                        "#minecraft:soul_speed_blocks".to_owned(),
+                                    ),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_22: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [
+                (
+                    "minecraft:flags".to_owned(),
+                    LootPredicateValue::Object(
+                        [
+                            ("is_flying".to_owned(), LootPredicateValue::Bool(false)),
+                            ("is_on_ground".to_owned(), LootPredicateValue::Bool(true)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "horizontal_speed".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "min".to_owned(),
+                                    LootPredicateValue::from(0.000009999999747378752f64),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement_affected_by".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "block".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "blocks".to_owned(),
+                                    LootPredicateValue::String(
+                                        "#minecraft:soul_speed_blocks".to_owned(),
+                                    ),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:periodic_tick".to_owned(),
+                    LootPredicateValue::from(5i64),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_23: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [
+                (
+                    "minecraft:flags".to_owned(),
+                    LootPredicateValue::Object(
+                        [
+                            ("is_flying".to_owned(), LootPredicateValue::Bool(false)),
+                            ("is_on_ground".to_owned(), LootPredicateValue::Bool(true)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "horizontal_speed".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "min".to_owned(),
+                                    LootPredicateValue::from(0.000009999999747378752f64),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement_affected_by".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "block".to_owned(),
+                            LootPredicateValue::Object(
+                                [(
+                                    "blocks".to_owned(),
+                                    LootPredicateValue::String(
+                                        "#minecraft:soul_speed_blocks".to_owned(),
+                                    ),
+                                )]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:periodic_tick".to_owned(),
+                    LootPredicateValue::from(5i64),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
+static LOOT_PREDICATE_24: std::sync::LazyLock<LootPredicateValue> =
+    std::sync::LazyLock::new(|| {
+        LootPredicateValue::Object(
+            [
+                (
+                    "minecraft:flags".to_owned(),
+                    LootPredicateValue::Object(
+                        [("is_flying".to_owned(), LootPredicateValue::Bool(false))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:movement".to_owned(),
+                    LootPredicateValue::Object(
+                        [(
+                            "fall_distance".to_owned(),
+                            LootPredicateValue::Object(
+                                [("min".to_owned(), LootPredicateValue::from(1.5f64))]
+                                    .into_iter()
+                                    .collect(),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelBasedValue {
     Constant(f32),
@@ -169,9 +593,10 @@ pub struct TargetedConditionalEffect<T> {
     pub effect: T,
     pub requirements: Option<LootCondition>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ConditionalEffect<T> {
     pub effect: T,
+    pub requirements: Option<LootCondition>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReplaceDiskPredicate {
@@ -186,12 +611,19 @@ pub enum ReplaceDiskPredicate {
     MatchingFluids {
         offset: pumpkin_util::math::vector3::Vector3<i32>,
         fluids: &'static [&'static str],
+        source_only: bool,
     },
     Unobstructed,
     AllOf(&'static [ReplaceDiskPredicate]),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnchantmentEntityEffect {
+    Attribute {
+        id: &'static str,
+        attribute: &'static crate::attributes::Attributes,
+        amount: LevelBasedValue,
+        operation: Operation,
+    },
     Ignite {
         duration: LevelBasedValue,
     },
@@ -204,7 +636,9 @@ pub enum EnchantmentEntityEffect {
         amount: LevelBasedValue,
     },
     PlaySound {
-        sound: &'static str,
+        sounds: &'static [&'static str],
+        volume: pumpkin_util::math::float_provider::FloatProvider,
+        pitch: pumpkin_util::math::float_provider::FloatProvider,
     },
     ReplaceBlock {
         offset_x: i32,
@@ -416,6 +850,7 @@ impl EnchantmentValueEffect {
 pub struct EnchantmentEffects {
     pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
     pub post_attack: &'static [TargetedConditionalEffect<EnchantmentEntityEffect>],
+    pub post_piercing_attack: &'static [ConditionalEffect<EnchantmentEntityEffect>],
     pub projectile_count: &'static [ConditionalEffect<EnchantmentValueEffect>],
     pub projectile_spread: &'static [ConditionalEffect<EnchantmentValueEffect>],
     pub projectile_piercing: &'static [ConditionalEffect<EnchantmentValueEffect>],
@@ -437,8 +872,20 @@ pub struct EnchantmentEffects {
     pub trident_spin_attack_strength: Option<EnchantmentValueEffect>,
     pub crossbow_charge_time: Option<EnchantmentValueEffect>,
     pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+    pub tick: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+    #[doc = r" Attribute modifiers while the item is in one of the enchantment's slots."]
+    pub attributes: &'static [EnchantmentAttributeEffect],
     pub prevent_armor_change: bool,
     pub prevent_equipment_drop: bool,
+}
+#[doc = r" Vanilla `EnchantmentAttributeEffect`: a modifier whose amount depends on the level."]
+#[derive(Clone, Debug)]
+pub struct EnchantmentAttributeEffect {
+    pub attribute: &'static Attributes,
+    #[doc = r" Gets a `/<slot>` suffix per equipment slot, like vanilla's `idForSlot`."]
+    pub id: &'static str,
+    pub amount: LevelBasedValue,
+    pub operation: Operation,
 }
 pub struct Enchantment {
     pub id: u8,
@@ -577,6 +1024,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -598,6 +1046,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::SUBMERGED_MINING_SPEED,
+                id: "minecraft:enchantment.aqua_affinity",
+                amount: LevelBasedValue::Linear {
+                    base: 4f32,
+                    per_level_above_first: 4f32,
+                },
+                operation: Operation::AddMultipliedTotal,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -645,6 +1103,7 @@ impl Enchantment {
                     LootCondition::DamageSourceProperties(&LOOT_PREDICATE_1),
                 ])),
             }],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -654,6 +1113,7 @@ impl Enchantment {
                     base: 2.5f32,
                     per_level_above_first: 2.5f32,
                 }),
+                requirements: None,
             }],
             knockback: &[],
             armor_effectiveness: &[],
@@ -671,6 +1131,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -698,6 +1160,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -719,6 +1182,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: true,
             prevent_equipment_drop: false,
         },
@@ -746,6 +1211,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -758,6 +1224,7 @@ impl Enchantment {
                     base: 2f32,
                     per_level_above_first: 2f32,
                 }),
+                requirements: None,
             }],
             hit_block: &[],
             item_damage: &[],
@@ -772,6 +1239,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::EXPLOSION_KNOCKBACK_RESISTANCE,
+                id: "minecraft:enchantment.blast_protection",
+                amount: LevelBasedValue::Linear {
+                    base: 0.15f32,
+                    per_level_above_first: 0.15f32,
+                },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -799,6 +1276,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -810,6 +1288,7 @@ impl Enchantment {
                     base: -0.15f32,
                     per_level_above_first: -0.15f32,
                 }),
+                requirements: None,
             }],
             damage_protection: &[],
             hit_block: &[],
@@ -825,6 +1304,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -860,7 +1341,9 @@ impl Enchantment {
                         join_team: false,
                     },
                     EnchantmentEntityEffect::PlaySound {
-                        sound: "minecraft:item.trident.thunder",
+                        sounds: &["minecraft:item.trident.thunder"],
+                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(5f32),
+                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
                     },
                 ]),
                 requirements: Some(LootCondition::AllOf(&[
@@ -878,6 +1361,7 @@ impl Enchantment {
                     },
                 ])),
             }],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -893,9 +1377,25 @@ impl Enchantment {
                         join_team: false,
                     },
                     EnchantmentEntityEffect::PlaySound {
-                        sound: "minecraft:item.trident.thunder",
+                        sounds: &["minecraft:item.trident.thunder"],
+                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(5f32),
+                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
                     },
                 ]),
+                requirements: Some(LootCondition::AllOf(&[
+                    LootCondition::WeatherCheck {
+                        raining: None,
+                        thundering: Some(true),
+                    },
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_4,
+                    },
+                    LootCondition::LocationCheck {
+                        offset: [0i32, 0i32, 0i32],
+                        predicate: &LOOT_PREDICATE_5,
+                    },
+                ])),
             }],
             item_damage: &[],
             equipment_drops: &[],
@@ -909,6 +1409,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -936,6 +1438,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -957,11 +1460,14 @@ impl Enchantment {
                     base: 0.5f32,
                     per_level_above_first: 0.5f32,
                 }),
+                requirements: None,
             }],
             trident_return_acceleration: &[],
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -989,6 +1495,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1010,6 +1517,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::WATER_MOVEMENT_EFFICIENCY,
+                id: "minecraft:enchantment.depth_strider",
+                amount: LevelBasedValue::Linear {
+                    base: 0.33333334f32,
+                    per_level_above_first: 0.33333334f32,
+                },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1037,6 +1554,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1058,6 +1576,13 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::MINING_EFFICIENCY,
+                id: "minecraft:enchantment.efficiency",
+                amount: LevelBasedValue::LevelsSquared { added: 1f32 },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1085,6 +1610,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1097,6 +1623,7 @@ impl Enchantment {
                     base: 3f32,
                     per_level_above_first: 3f32,
                 }),
+                requirements: None,
             }],
             hit_block: &[],
             item_damage: &[],
@@ -1111,6 +1638,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1146,8 +1675,9 @@ impl Enchantment {
                         per_level_above_first: 4f32,
                     },
                 },
-                requirements: Some(LootCondition::DamageSourceProperties(&LOOT_PREDICATE_4)),
+                requirements: Some(LootCondition::DamageSourceProperties(&LOOT_PREDICATE_6)),
             }],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1169,6 +1699,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1196,6 +1728,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1208,6 +1741,7 @@ impl Enchantment {
                     base: 2f32,
                     per_level_above_first: 2f32,
                 }),
+                requirements: None,
             }],
             hit_block: &[],
             item_damage: &[],
@@ -1222,6 +1756,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::BURNING_TIME,
+                id: "minecraft:enchantment.fire_protection",
+                amount: LevelBasedValue::Linear {
+                    base: -0.15f32,
+                    per_level_above_first: -0.15f32,
+                },
+                operation: Operation::AddMultipliedBase,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1251,8 +1795,10 @@ impl Enchantment {
                 effect: EnchantmentEntityEffect::Ignite {
                     duration: LevelBasedValue::Constant(100f32),
                 },
+                requirements: None,
             }],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1274,6 +1820,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1301,6 +1849,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1322,6 +1871,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1349,6 +1900,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1395,13 +1947,26 @@ impl Enchantment {
                         ReplaceDiskPredicate::MatchingFluids {
                             offset: pumpkin_util::math::vector3::Vector3::new(0i32, 0i32, 0i32),
                             fluids: &["minecraft:water"],
+                            source_only: true,
                         },
                         ReplaceDiskPredicate::Unobstructed,
                     ])),
-                    block_state: crate::Block::AIR.default_state,
+                    block_state: crate::Block::FROSTED_ICE.default_state,
                     trigger_game_event: Some(crate::game_event::GameEvent::BlockPlace),
                 },
+                requirements: Some(LootCondition::AllOf(&[
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_7,
+                    },
+                    LootCondition::Inverted(&LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_8,
+                    }),
+                ])),
             }],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1429,6 +1994,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1438,6 +2004,7 @@ impl Enchantment {
                     base: 2.5f32,
                     per_level_above_first: 2.5f32,
                 }),
+                requirements: None,
             }],
             knockback: &[],
             armor_effectiveness: &[],
@@ -1455,6 +2022,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1482,11 +2051,13 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
             ammo_use: &[ConditionalEffect {
                 effect: EnchantmentValueEffect::Set(LevelBasedValue::Constant(0f32)),
+                requirements: None,
             }],
             damage: &[],
             knockback: &[],
@@ -1505,6 +2076,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1532,6 +2105,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1542,6 +2116,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             armor_effectiveness: &[],
             damage_protection: &[],
@@ -1558,6 +2133,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1585,6 +2162,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1604,7 +2182,7 @@ impl Enchantment {
                 }),
                 requirements: Some(LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_5,
+                    predicate: &LOOT_PREDICATE_9,
                 }),
             }],
             fishing_time_reduction: &[],
@@ -1617,6 +2195,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1644,6 +2224,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1666,10 +2247,13 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1697,6 +2281,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1714,6 +2299,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             block_experience: &[],
             mob_experience: &[],
@@ -1723,6 +2309,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1750,6 +2338,66 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[ConditionalEffect {
+                effect: EnchantmentEntityEffect::AllOf(&[
+                    EnchantmentEntityEffect::ChangeItemDamage {
+                        amount: LevelBasedValue::Constant(1f32),
+                    },
+                    EnchantmentEntityEffect::ApplyExhaustion {
+                        amount: LevelBasedValue::Linear {
+                            base: 4f32,
+                            per_level_above_first: 4f32,
+                        },
+                    },
+                    EnchantmentEntityEffect::ApplyImpulse {
+                        direction: pumpkin_util::math::vector3::Vector3::new(0f64, 0f64, 1f64),
+                        coordinate_scale: pumpkin_util::math::vector3::Vector3::new(
+                            1f64, 0f64, 1f64,
+                        ),
+                        magnitude: LevelBasedValue::Linear {
+                            base: 0.458f32,
+                            per_level_above_first: 0.458f32,
+                        },
+                    },
+                    EnchantmentEntityEffect::PlaySound {
+                        sounds: &[
+                            "minecraft:item.spear.lunge_1",
+                            "minecraft:item.spear.lunge_2",
+                            "minecraft:item.spear.lunge_3",
+                        ],
+                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                    },
+                ]),
+                requirements: Some(LootCondition::AllOf(&[
+                    LootCondition::Inverted(&LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_10,
+                    }),
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_11,
+                    },
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_12,
+                    },
+                    LootCondition::AnyOf(&[
+                        LootCondition::Inverted(&LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_13,
+                        }),
+                        LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_14,
+                        },
+                        LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_15,
+                        },
+                    ]),
+                ])),
+            }],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1771,6 +2419,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1798,6 +2448,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1814,6 +2465,7 @@ impl Enchantment {
                     base: 5f32,
                     per_level_above_first: 5f32,
                 }),
+                requirements: None,
             }],
             fishing_luck_bonus: &[],
             block_experience: &[],
@@ -1824,6 +2476,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1851,6 +2505,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -1868,12 +2523,15 @@ impl Enchantment {
             mob_experience: &[],
             repair_with_xp: &[ConditionalEffect {
                 effect: EnchantmentValueEffect::Multiply(LevelBasedValue::Constant(2f32)),
+                requirements: None,
             }],
             smash_damage_per_fallen_block: &[],
             trident_return_acceleration: &[],
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1901,17 +2559,20 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[ConditionalEffect {
                 effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
                     base: 2f32,
                     per_level_above_first: 2f32,
                 }),
+                requirements: None,
             }],
             projectile_spread: &[ConditionalEffect {
                 effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
                     base: 10f32,
                     per_level_above_first: 10f32,
                 }),
+                requirements: None,
             }],
             projectile_piercing: &[],
             ammo_use: &[],
@@ -1932,6 +2593,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -1959,6 +2622,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[ConditionalEffect {
@@ -1966,6 +2630,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             ammo_use: &[],
             damage: &[],
@@ -1985,6 +2650,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2012,6 +2679,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2021,6 +2689,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 0.5f32,
                 }),
+                requirements: None,
             }],
             knockback: &[],
             armor_effectiveness: &[],
@@ -2038,6 +2707,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2065,6 +2736,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2077,6 +2749,7 @@ impl Enchantment {
                     base: 2f32,
                     per_level_above_first: 2f32,
                 }),
+                requirements: None,
             }],
             hit_block: &[],
             item_damage: &[],
@@ -2091,6 +2764,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2118,6 +2793,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2130,6 +2806,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             hit_block: &[],
             item_damage: &[],
@@ -2144,6 +2821,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2171,6 +2850,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2181,6 +2861,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 }),
+                requirements: None,
             }],
             armor_effectiveness: &[],
             damage_protection: &[],
@@ -2197,6 +2878,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2227,6 +2910,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2251,6 +2935,8 @@ impl Enchantment {
                 per_level_above_first: -0.25f32,
             })),
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2278,6 +2964,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2299,6 +2986,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::OXYGEN_BONUS,
+                id: "minecraft:enchantment.respiration",
+                amount: LevelBasedValue::Linear {
+                    base: 1f32,
+                    per_level_above_first: 1f32,
+                },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2326,6 +3023,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2352,6 +3050,8 @@ impl Enchantment {
             )),
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2379,6 +3079,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2388,6 +3089,7 @@ impl Enchantment {
                     base: 1f32,
                     per_level_above_first: 0.5f32,
                 }),
+                requirements: None,
             }],
             knockback: &[],
             armor_effectiveness: &[],
@@ -2405,6 +3107,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2432,6 +3136,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2447,6 +3152,7 @@ impl Enchantment {
             fishing_luck_bonus: &[],
             block_experience: &[ConditionalEffect {
                 effect: EnchantmentValueEffect::Set(LevelBasedValue::Constant(0f32)),
+                requirements: None,
             }],
             mob_experience: &[],
             repair_with_xp: &[],
@@ -2455,6 +3161,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2482,6 +3190,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2491,6 +3200,7 @@ impl Enchantment {
                     base: 2.5f32,
                     per_level_above_first: 2.5f32,
                 }),
+                requirements: None,
             }],
             knockback: &[],
             armor_effectiveness: &[],
@@ -2508,6 +3218,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2535,6 +3247,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2558,16 +3271,124 @@ impl Enchantment {
             location_changed: &[
                 ConditionalEffect {
                     effect: EnchantmentEntityEffect::AllOf(&[
-                        EnchantmentEntityEffect::Other,
-                        EnchantmentEntityEffect::Other,
+                        EnchantmentEntityEffect::Attribute {
+                            id: "minecraft:enchantment.soul_speed",
+                            attribute: &crate::attributes::Attributes::MOVEMENT_SPEED,
+                            amount: LevelBasedValue::Linear {
+                                base: 0.0405f32,
+                                per_level_above_first: 0.0105f32,
+                            },
+                            operation: Operation::AddValue,
+                        },
+                        EnchantmentEntityEffect::Attribute {
+                            id: "minecraft:enchantment.soul_speed",
+                            attribute: &crate::attributes::Attributes::MOVEMENT_EFFICIENCY,
+                            amount: LevelBasedValue::Constant(1f32),
+                            operation: Operation::AddValue,
+                        },
                     ]),
+                    requirements: Some(LootCondition::AllOf(&[
+                        LootCondition::Inverted(&LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_16,
+                        }),
+                        LootCondition::AnyOf(&[
+                            LootCondition::AllOf(&[
+                                LootCondition::EnchantmentActiveCheck { active: true },
+                                LootCondition::EntityProperties {
+                                    target: LootEntityTarget::This,
+                                    predicate: &LOOT_PREDICATE_17,
+                                },
+                                LootCondition::AnyOf(&[
+                                    LootCondition::EntityProperties {
+                                        target: LootEntityTarget::This,
+                                        predicate: &LOOT_PREDICATE_18,
+                                    },
+                                    LootCondition::EntityProperties {
+                                        target: LootEntityTarget::This,
+                                        predicate: &LOOT_PREDICATE_19,
+                                    },
+                                ]),
+                            ]),
+                            LootCondition::AllOf(&[
+                                LootCondition::EnchantmentActiveCheck { active: false },
+                                LootCondition::EntityProperties {
+                                    target: LootEntityTarget::This,
+                                    predicate: &LOOT_PREDICATE_20,
+                                },
+                            ]),
+                        ]),
+                    ])),
                 },
                 ConditionalEffect {
                     effect: EnchantmentEntityEffect::ChangeItemDamage {
                         amount: LevelBasedValue::Constant(1f32),
                     },
+                    requirements: Some(LootCondition::AllOf(&[
+                        LootCondition::RandomChanceWithEnchantmentLevel {
+                            base: 0.04f32,
+                            per_level_above_first: 0f32,
+                        },
+                        LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_21,
+                        },
+                    ])),
                 },
             ],
+            tick: &[
+                ConditionalEffect {
+                    effect: EnchantmentEntityEffect::SpawnParticles {
+                        particle: crate::particle::Particle::Soul,
+                        horizontal_position: PositionSource {
+                            source_type: PositionSourceType::InBoundingBox,
+                            offset: 0f32,
+                            scale: 1f32,
+                        },
+                        vertical_position: PositionSource {
+                            source_type: PositionSourceType::EntityPosition,
+                            offset: 0.1f32,
+                            scale: 1f32,
+                        },
+                        horizontal_velocity: VelocitySource {
+                            movement_scale: -0.2f32,
+                            base: pumpkin_util::math::float_provider::FloatProvider::Constant(0.0),
+                        },
+                        vertical_velocity: VelocitySource {
+                            movement_scale: 0f32,
+                            base: pumpkin_util::math::float_provider::FloatProvider::Constant(
+                                0.1f32,
+                            ),
+                        },
+                        speed: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                    },
+                    requirements: Some(LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_22,
+                    }),
+                },
+                ConditionalEffect {
+                    effect: EnchantmentEntityEffect::PlaySound {
+                        sounds: &["minecraft:particle.soul_escape"],
+                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(0.6f32),
+                        pitch: pumpkin_util::math::float_provider::FloatProvider::Object(
+                            pumpkin_util::math::float_provider::NormalFloatProvider::Uniform(
+                                pumpkin_util::math::float_provider::UniformFloatProvider::new(
+                                    0.6f32, 1f32,
+                                ),
+                            ),
+                        ),
+                    },
+                    requirements: Some(LootCondition::AllOf(&[
+                        LootCondition::RandomChance { chance: 0.35f32 },
+                        LootCondition::EntityProperties {
+                            target: LootEntityTarget::This,
+                            predicate: &LOOT_PREDICATE_23,
+                        },
+                    ])),
+                },
+            ],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2595,6 +3416,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2616,6 +3438,22 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::SWEEPING_DAMAGE_RATIO,
+                id: "minecraft:enchantment.sweeping_edge",
+                amount: LevelBasedValue::Fraction {
+                    numerator: &LevelBasedValue::Linear {
+                        base: 1f32,
+                        per_level_above_first: 1f32,
+                    },
+                    denominator: &LevelBasedValue::Linear {
+                        base: 2f32,
+                        per_level_above_first: 1f32,
+                    },
+                },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2643,6 +3481,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2664,6 +3503,16 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::SNEAKING_SPEED,
+                id: "minecraft:enchantment.swift_sneak",
+                amount: LevelBasedValue::Linear {
+                    base: 0.15f32,
+                    per_level_above_first: 0.15f32,
+                },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2708,6 +3557,7 @@ impl Enchantment {
                     per_level_above_first: 0.15f32,
                 }),
             }],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2729,6 +3579,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2756,6 +3608,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2777,6 +3630,7 @@ impl Enchantment {
                             per_level_above_first: 5f32,
                         },
                     }),
+                    requirements: None,
                 },
                 ConditionalEffect {
                     effect: EnchantmentValueEffect::RemoveBinomial(LevelBasedValue::Fraction {
@@ -2789,6 +3643,7 @@ impl Enchantment {
                             per_level_above_first: 1f32,
                         },
                     }),
+                    requirements: None,
                 },
             ],
             equipment_drops: &[],
@@ -2802,6 +3657,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },
@@ -2829,6 +3686,7 @@ impl Enchantment {
         effects: EnchantmentEffects {
             projectile_spawned: &[],
             post_attack: &[],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2850,6 +3708,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: true,
         },
@@ -2902,9 +3762,10 @@ impl Enchantment {
                 },
                 requirements: Some(LootCondition::EntityProperties {
                     target: LootEntityTarget::DirectAttacker,
-                    predicate: &LOOT_PREDICATE_6,
+                    predicate: &LOOT_PREDICATE_24,
                 }),
             }],
+            post_piercing_attack: &[],
             projectile_count: &[],
             projectile_spread: &[],
             projectile_piercing: &[],
@@ -2926,6 +3787,8 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            tick: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
         },

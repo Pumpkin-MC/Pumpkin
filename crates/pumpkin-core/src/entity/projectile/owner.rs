@@ -146,9 +146,7 @@ impl ProjectileOwner {
             world.emit_game_event_with_context(
                 GameEvent::ProjectileShoot.name(),
                 projectile.pos.load(),
-                &GameEventContext {
-                    source_entity: owner.as_deref(),
-                },
+                &GameEventContext::from_source(owner.as_ref(), None),
             );
         }
         self.check_left_owner(projectile);
@@ -185,9 +183,7 @@ impl ProjectileOwner {
             .expand_all(1.0);
         let root = owner.get_entity().get_root_vehicle();
         !Self::any_self_or_passenger(root.as_deref().unwrap_or(owner), &|entity| {
-            !entity.is_spectator()
-                && entity.can_hit()
-                && entity.get_entity().bounding_box.load().intersects(&area)
+            entity.get_entity().bounding_box.load().intersects(&area)
         })
     }
 

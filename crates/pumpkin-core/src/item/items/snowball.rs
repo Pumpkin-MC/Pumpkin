@@ -58,6 +58,7 @@ impl ItemBehaviour for SnowBallItem {
         snowball
             .thrown
             .set_velocity_from(pitch, yaw, 0.0, POWER, 1.0);
+        snowball.set_item_stack(stack.copy_with_count(1));
         world.spawn_entity(Arc::new(snowball));
 
         let item_id = stack.item.id;

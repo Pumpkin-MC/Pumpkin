@@ -17,25 +17,26 @@ use pumpkin_config::world::EntityIslandsConfig;
 use pumpkin_world::chunk::CHUNK_WIDTH;
 
 use crate::block::blocks::redstone::SIGNAL_MAX;
-use crate::entity::vehicle::minecart::AbstractMinecart;
-use crate::entity::velocity_transfer::PUSH_STRENGTH;
-use crate::entity::{DelayedLeash, EntityBase, tnt::TNTEntity};
-use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
-use crate::plugin::api::events::entity::{
-    entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
-    entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
-    pig_zombie_anger::PigZombieAngerEvent,
-    strider_temperature_change::StriderTemperatureChangeEvent,
+use crate::entity::{
+    DelayedLeash, EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity,
+    vehicle::minecart::AbstractMinecart, velocity_transfer::PUSH_STRENGTH,
 };
-use crate::plugin::api::events::vehicle::{
-    vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent,
+use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
+use crate::plugin::api::events::{
+    block::entity_block_form::EntityBlockFormEvent,
+    entity::{
+        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
+        StriderTemperatureChangeEvent,
+    },
+    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
+    world::GenericGameEvent,
 };
-use crate::plugin::server::packet::PacketSentEvent;
-use crate::server::Server;
+use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
 use crate::world::World;
 
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
-const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
+pub(crate) const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
@@ -134,21 +135,34 @@ impl Schedule {
 
 /// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
 /// so the tick runs in list order.
-// TODO: more events fire during entity ticks, e.g. `GenericGameEvent` from movement emission
-// and the damage and explosion events.
+// TODO: more events fire during entity ticks, e.g. the damage and explosion events.
 #[must_use]
-pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
-    let plugins = &server.plugin_manager;
+pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
+        || plugins.has_handlers::<EntityPoseChangeEvent>()
+        || plugins.has_handlers::<EntitySpawnEvent>()
+        || plugins.has_handlers::<GenericGameEvent>()
+        || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+}
+
+pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+    plugins.has_handlers::<BlockPhysicsEvent>()
+}
+
+/// Block effects another entity can trigger, and any notifications around the owner.
+pub struct PassiveBlockWrites {
+    pub blocks: BoundingBox,
+    pub notification_radius: f64,
 }
 
 /// What one entity can read or change next tick.
@@ -245,7 +259,10 @@ impl AuditedReach {
                         for y in min.y.max(start.y)..=max.y.min(end.y) {
                             for z in min.z.max(start.z)..=max.z.min(end.z) {
                                 let block = world.get_block(&BlockPos::new(x, y, z));
-                                if block.id == Block::END_GATEWAY.id {
+                                // Shrieker warnings can affect players beyond block-update reach.
+                                if block.id == Block::END_GATEWAY.id
+                                    || block.id == Block::SCULK_SHRIEKER.id
+                                {
                                     self.global = true;
                                 } else if changes_on_contact(block) {
                                     self.changes_blocks = true;
@@ -368,10 +385,13 @@ impl EntityReach {
                         .expand(block_radius, block_radius, block_radius);
             }
         }
-        // Blast power and chained block effects can exceed the configured margins.
-        reach.global = entity
-            .get_mob()
-            .is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
+        // Wind charges can hit after gateway contact, and their impacts can trigger remote
+        // damage effects such as death protection teleports. TNT can exceed the configured
+        // margins through its blast power and chained block updates.
+        reach.global = entity.cast_any().is::<WindChargeEntity>()
+            || entity
+                .get_mob()
+                .is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
             || entity
                 .cast_any()
                 .downcast_ref::<TNTEntity>()
@@ -423,6 +443,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     {
         links.push(leader.get_entity().entity_id);
     }
+    if let Some(bullet) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::shulker_bullet::ShulkerBulletEntity>(
+    ) && let Some(target) = bullet.target()
+    {
+        links.push(target.get_entity().entity_id);
+    }
     if let Some(mob) = entity.get_mob() {
         links.extend(mob.tick_links());
         if let Some(target) = mob.get_mob_entity().get_target() {
@@ -431,11 +458,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     }
     if let Some(living) = entity.get_living_entity() {
         // Kill credit on death.
-        links.extend(
-            living
-                .get_last_hurt_by_player()
-                .map(|player| player.entity_id()),
-        );
+        links.extend(living.player_kill_credit_id());
         links.extend(living.get_last_hurt_by_mob_id().filter(|id| *id != 0));
     }
     links
@@ -504,6 +527,7 @@ pub(crate) fn prune_block_writes(
     world: &World,
     reaches: &mut [TickReach],
     checks: &[BlockWriteCheck],
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<()> {
     if reaches.iter().any(|reach| reach.global) {
         return Some(());
@@ -546,6 +570,15 @@ pub(crate) fn prune_block_writes(
         .filter_map(|(slot, active)| active.then_some(slot))
         .collect();
     let mut query = Query::new(candidates.len());
+    for (_, writes) in passive_writes {
+        contacts.for_each_overlapping(&mut query, &writes.blocks, &mut budget, |candidate| {
+            let slot = candidates[candidate];
+            if !active[slot] {
+                active[slot] = true;
+                pending.push_back(slot);
+            }
+        })?;
+    }
     while let Some(slot) = pending.pop_front() {
         let Some(writes) = reaches[slot].block_writes else {
             continue;
@@ -719,6 +752,19 @@ pub fn partition(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
 ) -> Option<Islands> {
+    partition_with_passive_writes(nodes, idle_entities, players, &[])
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the partition shares one budget across its spatial passes"
+)]
+pub(crate) fn partition_with_passive_writes(
+    nodes: &[(i32, TickReach)],
+    idle_entities: &[(i32, BoundingBox)],
+    players: &[(i32, BoundingBox)],
+    passive_writes: &[(i32, PassiveBlockWrites)],
+) -> Option<Islands> {
     if nodes.iter().any(|(_, reach)| reach.global) {
         return None;
     }
@@ -764,7 +810,7 @@ pub fn partition(
         .enumerate()
         .filter_map(|(slot, (_, reach))| reach.block_writes.map(|writes| (slot, writes)))
         .collect();
-    if !writers.is_empty() {
+    if !writers.is_empty() || !passive_writes.is_empty() {
         let mut block_grid = Grid::default();
         for (slot, (_, reach)) in nodes.iter().enumerate() {
             block_grid.insert(slot, reach.block_reads, &mut budget)?;
@@ -772,6 +818,48 @@ pub fn partition(
         let mut query = Query::new(sets.len());
         for (slot, writes) in writers {
             block_grid.union_overlapping(&mut sets, &mut query, slot, &writes, &mut budget)?;
+        }
+        // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
+        let mut passive_grid = Grid::default();
+        let mut owners = Vec::with_capacity(passive_writes.len());
+        let mut passive_query = Query::new(passive_writes.len());
+        for (id, writes) in passive_writes {
+            let slot = *slots.get(id)?;
+            block_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                &mut budget,
+            )?;
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                &mut budget,
+            )?;
+            let notifications = entity_grid
+                .boxes
+                .get(slot)?
+                .expand_all(writes.notification_radius);
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &notifications,
+                &mut budget,
+            )?;
+            passive_grid.for_each_overlapping(
+                &mut passive_query,
+                &writes.blocks,
+                &mut budget,
+                |other| {
+                    sets.union(slot, owners[other]);
+                },
+            )?;
+            passive_grid.insert(owners.len(), writes.blocks, &mut budget)?;
+            owners.push(slot);
         }
     }
 
@@ -1099,7 +1187,206 @@ impl DisjointSets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_util::math::vector3::Vector3;
+    use crate::Server;
+    use crate::{
+        entity::{Entity, ai::test_support, r#type::from_type},
+        plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
+        world::BlockFlags,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
+    use std::thread::{self, ThreadId};
+
+    struct IgnoreEvent;
+    impl<E: Payload> EventRwHandler<E> for IgnoreEvent {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut E,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn force_separated_chunk(world: &World, index: usize) -> Vector2<i32> {
+        let chunk = Vector2::new(index as i32 * 32, 0);
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(chunk);
+        chunk
+    }
+
+    struct ObserveChargeTick {
+        entity: Entity,
+        charge: Arc<dyn EntityBase>,
+        tick: Mutex<Option<(ThreadId, bool)>>,
+    }
+
+    impl EntityBase for ObserveChargeTick {
+        fn get_entity(&self) -> &Entity {
+            &self.entity
+        }
+
+        fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+            None
+        }
+
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+            let removed = self.charge.get_entity().is_removed();
+            *self.tick.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((thread::current().id(), removed));
+        }
+    }
+
+    #[tokio::test]
+    async fn wind_charge_impacts_preserve_world_tick_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for kind in [&EntityType::WIND_CHARGE, &EntityType::BREEZE_WIND_CHARGE] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let plugins = &server.plugin_manager;
+            plugins.register_blocking::<PlayerChatEvent, _>(
+                Arc::new(IgnoreEvent),
+                EventPriority::Normal,
+                None,
+            );
+            assert!(!plugins_observe_entity_ticks(&server.plugin_manager));
+
+            for index in 0..MIN_PARALLEL_ENTITIES {
+                let chunk = force_separated_chunk(&world, index);
+                world.add_entity_silent(from_type(
+                    &EntityType::ARMOR_STAND,
+                    Vector3::new(f64::from(chunk.x * 16) + 0.5, 100.0, 0.5),
+                    &world,
+                    uuid::Uuid::new_v4(),
+                ));
+            }
+            world.tick(&server);
+            let (entity_count, ticks_until_probe) = {
+                let schedule = world
+                    .island_schedule
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (schedule.entity_count, schedule.ticks_until_probe)
+            };
+            assert_eq!(entity_count, MIN_PARALLEL_ENTITIES);
+            assert_eq!(ticks_until_probe, 0, "control tick should run in parallel");
+
+            let owner = from_type(
+                &EntityType::BREEZE,
+                // Resolve the shooter without letting its tick influence the schedule.
+                Vector3::new(-1023.5, 100.0, 0.5),
+                &world,
+                uuid::Uuid::new_v4(),
+            );
+            world.add_entity_silent(owner.clone());
+            world.set_block_state(
+                &BlockPos::new(5, 100, 2),
+                Block::STONE.default_state.id,
+                BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
+            let charge = from_type(
+                kind,
+                Vector3::new(2.5, 100.6, 2.5),
+                &world,
+                uuid::Uuid::new_v4(),
+            );
+            charge
+                .get_projectile_owner()
+                .ok_or("expected a charge owner record")?
+                .set_uuid(Some(owner.get_entity().entity_uuid));
+            assert!(charge.get_owner_entity().is_some());
+            charge
+                .get_entity()
+                .set_velocity(Vector3::new(3.0, 0.0, 0.0));
+            world.add_entity_silent(charge.clone());
+            let chunk = force_separated_chunk(&world, MIN_PARALLEL_ENTITIES);
+            let observer = Arc::new(ObserveChargeTick {
+                entity: Entity::new(
+                    world.clone(),
+                    Vector3::new(f64::from(chunk.x * 16) + 0.5, 100.0, 0.5),
+                    &EntityType::ARMOR_STAND,
+                ),
+                charge: charge.clone(),
+                tick: Mutex::new(None),
+            });
+            world.add_entity_silent(observer.clone());
+
+            assert!(!charge.get_entity().is_removed());
+            let world_thread = thread::current().id();
+            world.tick(&server);
+
+            assert_eq!(owner.get_entity().tick_count.load(Relaxed), 0);
+            assert!(
+                charge.get_entity().is_removed(),
+                "the charge must hit the block"
+            );
+            assert_eq!(
+                *observer.tick.lock().unwrap_or_else(PoisonError::into_inner),
+                Some((world_thread, true)),
+                "the later entity must tick on the world thread after the impact",
+            );
+            server.stop();
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn packet_observers_use_the_world_entity_tick_gate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        assert!(!plugins_observe_entity_ticks(&server.plugin_manager));
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(
+                Arc::new(IgnoreEvent),
+                EventPriority::Normal,
+                None,
+            );
+        assert!(plugins_observe_entity_ticks(&server.plugin_manager));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn block_physics_listener_requires_serial_passive_writes() {
+        use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+        use std::sync::Arc;
+
+        struct PhysicsHandler;
+        impl EventRwHandler<BlockPhysicsEvent> for PhysicsHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<crate::server::Server>,
+                _event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let plugins = PluginManager::new(Vec::new());
+        assert!(!plugins_observe_passive_block_writes(&plugins));
+        plugins.register_blocking::<BlockPhysicsEvent, _>(
+            Arc::new(PhysicsHandler),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(plugins_observe_passive_block_writes(&plugins));
+    }
 
     #[test]
     fn serial_schedule_retries_after_twenty_ticks_or_a_count_change() {
@@ -1457,6 +1744,35 @@ mod tests {
         assert!(partition(&nodes, &[], &[]).is_none());
     }
 
+    #[test]
+    fn passive_block_writes_join_attackers_to_remote_readers_and_writers()
+    -> Result<(), &'static str> {
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 100.0, 0.0),
+            node(12, 500.0, 0.0),
+            node(13, 900.0, 1.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0)), (21, cube(901.0, 1.0))];
+        let writes = [(20, cube(100.0, 2.0)), (21, cube(102.0, 1.0))].map(|(id, blocks)| {
+            (
+                id,
+                PassiveBlockWrites {
+                    blocks,
+                    notification_radius: 0.0,
+                },
+            )
+        });
+        assert_eq!(
+            islands(&nodes, &idle, &[]),
+            [vec![0], vec![1], vec![2], vec![3]]
+        );
+        let planned = partition_with_passive_writes(&nodes, &idle, &[], &writes)
+            .ok_or("ordinary writes exceed the budget")?;
+        assert_eq!(planned.islands, [vec![0, 1, 3], vec![2]]);
+        Ok(())
+    }
+
     fn assert_box(actual: &BoundingBox, expected: &BoundingBox) {
         assert_eq!((actual.min, actual.max), (expected.min, expected.max));
     }
@@ -1593,7 +1909,8 @@ mod tests {
             prune_block_writes(
                 &world,
                 &mut reaches,
-                &[BlockWriteCheck::Contact, BlockWriteCheck::Unconditional]
+                &[BlockWriteCheck::Contact, BlockWriteCheck::Unconditional],
+                &[],
             )
             .is_none()
         );
@@ -1670,6 +1987,7 @@ mod tests {
                 BlockWriteCheck::Unconditional,
                 BlockWriteCheck::Contact,
             ],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(
@@ -1706,6 +2024,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_some());
@@ -1719,6 +2038,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_some());
@@ -1727,6 +2047,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_none());
@@ -1798,8 +2119,13 @@ mod tests {
         };
         assert_eq!(partitioned(&original), [vec![0, 1]]);
         let prune = |reaches: &mut [TickReach]| {
-            prune_block_writes(&world, reaches, &[check, BlockWriteCheck::Unconditional])
-                .ok_or("unexpected pruning budget exhaustion")
+            prune_block_writes(
+                &world,
+                reaches,
+                &[check, BlockWriteCheck::Unconditional],
+                &[],
+            )
+            .ok_or("unexpected pruning budget exhaustion")
         };
         let mut reaches = original.clone();
         prune(&mut reaches)?;
@@ -1826,6 +2152,7 @@ mod tests {
                 BlockWriteCheck::Unconditional,
                 BlockWriteCheck::Unconditional,
             ],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reaches[0].block_writes.is_some());

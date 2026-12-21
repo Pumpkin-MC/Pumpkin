@@ -163,6 +163,83 @@ pub struct PropertySyncData {
     pub float_entries_list: std::collections::HashMap<u32, f32>,
 }
 
+/// Bedrock's client-visible Creaking poses, in the order sent in the schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum CreakingState {
+    Neutral,
+    HostileObserved,
+    HostileUnobserved,
+    Twitching,
+    Crumbling,
+}
+
+/// The order of these entries defines the integer indices in both actor packets.
+#[derive(Clone, Copy)]
+enum CreakingProperty {
+    SwayingTicks,
+    State,
+}
+
+const CREAKING_PROPERTIES: [CreakingProperty; 2] =
+    [CreakingProperty::SwayingTicks, CreakingProperty::State];
+
+/// Declares the Creaking's Molang properties during Bedrock login (protocol 2259).
+#[packet(165)]
+pub struct CCreakingPropertySchema;
+
+impl PacketWrite for CCreakingPropertySchema {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        use pumpkin_nbt::{Nbt, NbtCompound, tag::NbtTag};
+
+        let properties = CREAKING_PROPERTIES.map(|property| {
+            let mut entry = NbtCompound::new();
+            match property {
+                CreakingProperty::SwayingTicks => {
+                    entry.put_string("name", "minecraft:creaking_swaying_ticks".into());
+                    entry.put_int("type", 0);
+                    entry.put_int("min", 0);
+                    entry.put_int("max", 6);
+                }
+                CreakingProperty::State => {
+                    entry.put_string("name", "minecraft:creaking_state".into());
+                    entry.put_int("type", 3);
+                    let states = [
+                        "neutral",
+                        "hostile_observed",
+                        "hostile_unobserved",
+                        "twitching",
+                        "crumbling",
+                    ];
+                    entry.put_list(
+                        "enum",
+                        states.map(|name| NbtTag::String(name.into())).into(),
+                    );
+                }
+            }
+            NbtTag::Compound(entry)
+        });
+        let mut root = NbtCompound::new();
+        root.put_string("type", "minecraft:creaking".into());
+        root.put_list("properties", properties.into());
+        writer.write_all(&Nbt::new(String::new(), root).write_bedrock())
+    }
+}
+
+impl PropertySyncData {
+    #[must_use]
+    pub fn creaking(swaying_ticks: i32, state: CreakingState) -> Self {
+        let values = CREAKING_PROPERTIES.map(|property| match property {
+            CreakingProperty::SwayingTicks => swaying_ticks,
+            CreakingProperty::State => state as i32,
+        });
+        Self {
+            int_entries_list: (0..).zip(values).collect(),
+            float_entries_list: HashMap::new(),
+        }
+    }
+}
+
 impl PacketWrite for PropertySyncData {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         VarUInt(self.int_entries_list.len() as u32).write(writer)?;
@@ -458,6 +535,53 @@ pub mod entity_data_flag {
 #[cfg(test)]
 mod tests {
     use super::{SyncedActorDataList, entity_data_key};
+
+    #[test]
+    fn creaking_property_schema_matches_actor_indices() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{CCreakingPropertySchema, CreakingState, PropertySyncData};
+        use crate::{Packet, serial::PacketWrite};
+        use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock, tag::NbtTag};
+
+        assert_eq!(CCreakingPropertySchema::PACKET_ID, 165);
+        let mut bytes = Vec::new();
+        CCreakingPropertySchema.write(&mut bytes)?;
+        assert_eq!(&bytes[..2], &[10, 0]);
+        let mut input = std::io::Cursor::new(bytes.as_slice());
+        let schema = Nbt::read(&mut NbtReadHelperBedrock::new(&mut input))?;
+        assert_eq!(input.position() as usize, bytes.len());
+        assert_eq!(
+            schema.root_tag.get_string("type"),
+            Some("minecraft:creaking")
+        );
+        let Some([NbtTag::Compound(ticks), NbtTag::Compound(state)]) =
+            schema.root_tag.get_list("properties")
+        else {
+            return Err("expected two Creaking property definitions".into());
+        };
+        assert_eq!(
+            ticks.get_string("name"),
+            Some("minecraft:creaking_swaying_ticks")
+        );
+        assert_eq!(ticks.get_int("type"), Some(0));
+        assert_eq!(ticks.get_int("min"), Some(0));
+        assert_eq!(ticks.get_int("max"), Some(6));
+        assert_eq!(state.get_string("name"), Some("minecraft:creaking_state"));
+        assert_eq!(state.get_int("type"), Some(3));
+        let names = state.get_list("enum").ok_or("missing Creaking states")?;
+        for (pose, name) in [
+            (CreakingState::Neutral, "neutral"),
+            (CreakingState::HostileObserved, "hostile_observed"),
+            (CreakingState::HostileUnobserved, "hostile_unobserved"),
+            (CreakingState::Twitching, "twitching"),
+            (CreakingState::Crumbling, "crumbling"),
+        ] {
+            let data = PropertySyncData::creaking(6, pose);
+            assert_eq!(data.int_entries_list[&0], 6);
+            let index = usize::try_from(data.int_entries_list[&1])?;
+            assert_eq!(names[index].extract_string(), Some(name));
+        }
+        Ok(())
+    }
 
     #[test]
     fn partial_metadata_does_not_reset_flags() {

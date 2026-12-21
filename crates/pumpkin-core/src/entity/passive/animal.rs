@@ -10,6 +10,7 @@ use pumpkin_inventory::crafting::crafting_inventory::CraftingInventory;
 use pumpkin_inventory::crafting::crafting_screen_handler::match_crafting_recipe;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{EntityBase, mob::Mob, player::Player, r#type::from_type};
 use crate::world::World;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -78,12 +79,15 @@ pub trait Animal: Mob {
     }
 
     /// Animals prefer grass, then bright spots.
-    fn animal_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
-        let world = self.get_mob_entity().living_entity.entity.world.load();
-        if world.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
+    fn animal_walk_target_value(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        if level.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
             return 10.0;
         }
-        world.get_pathfinding_cost_from_light_levels(pos)
+        level.get_pathfinding_cost_from_light_levels(pos)
     }
 
     fn play_eating_sound(&self) {}
@@ -111,6 +115,10 @@ pub trait Animal: Mob {
     }
 
     fn animal_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
+        self.animal_feed(player, item_stack).is_some()
+    }
+
+    fn animal_feed(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> Option<bool> {
         let mob_entity = self.get_mob_entity();
         if self.is_food(item_stack) {
             let age = mob_entity
@@ -120,11 +128,12 @@ pub trait Animal: Mob {
                 .load(std::sync::atomic::Ordering::Relaxed);
 
             if age == 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
-                self.use_player_item(player, item_stack);
-                if self.set_in_love(player) {
-                    self.play_eating_sound();
+                if !self.set_in_love(player) {
+                    return Some(false);
                 }
-                return true;
+                self.use_player_item(player, item_stack);
+                self.play_eating_sound();
+                return Some(true);
             }
 
             if let Some(ageable) = self.as_ageable()
@@ -145,11 +154,11 @@ pub trait Animal: Mob {
                     Particle::HappyVillager,
                 );
                 self.play_eating_sound();
-                return true;
+                return Some(true);
             }
         }
 
-        false
+        None
     }
 }
 

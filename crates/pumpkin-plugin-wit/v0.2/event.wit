@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface event {
     use common.{block-pos, game-mode, hand, position, click-type};
     use item-stack.{item-stack};
@@ -6,7 +7,7 @@ interface event {
     use screens.{screen};
     use player.{player, java-minecraft-version, bedrock-minecraft-version};
     use text.{text-component};
-    use %world.{%world};
+    use %world.{%world, block-direction};
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
     use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
     use uuid.{uuid};
@@ -87,11 +88,35 @@ interface event {
         cancelled: bool
     }
 
+    /// Why a player is teleported.
+    enum teleport-cause {
+        ender-pearl,
+        command,
+        plugin,
+        nether-portal,
+        end-portal,
+        end-gateway,
+        spectate,
+        /// chorus fruit
+        consumable-effect,
+        dismount,
+        exit-bed,
+        unknown,
+    }
+
     record player-teleport-event {
         player: player,
         from-position: position,
         to-position: position,
         cancelled: bool
+    }
+
+    record teleport-details {
+        /// The yaw the player ends up with; none keeps the player's own view.
+        yaw: option<f32>,
+        /// The pitch the player ends up with; none keeps the player's own view.
+        pitch: option<f32>,
+        cause: teleport-cause
     }
 
     record player-change-world-event {
@@ -191,6 +216,8 @@ interface event {
         player: player,
         action: interact-action,
         clicked-pos: option<block-pos>,
+        clicked-face: option<block-direction>,
+        hand: hand,
         block: string,
         cancelled: bool
     }
@@ -247,10 +274,19 @@ interface event {
     }
 
     record block-break-event {
+        target-world: %world,
         player: option<player>,
         block: string,
         block-pos: block-pos,
         exp: u32,
+        should-drop: bool,
+        cancelled: bool
+    }
+
+    record block-destroy-event {
+        target-world: %world,
+        block: string,
+        block-pos: block-pos,
         should-drop: bool,
         cancelled: bool
     }
@@ -367,6 +403,32 @@ interface event {
         duration-nanos: s64
     }
 
+    record tab-complete-event {
+        buffer: string,
+        completions: list<string>,
+        cancelled: bool
+    }
+
+    record plugin-enable-event {
+        plugin-name: string,
+        cancelled: bool
+    }
+
+    record plugin-disable-event {
+        plugin-name: string,
+        cancelled: bool
+    }
+
+    record service-register-event {
+        service-name: string,
+        cancelled: bool
+    }
+
+    record service-unregister-event {
+        service-name: string,
+        cancelled: bool
+    }
+
     record packet-received-event {
         player: player,
         packet: serverbound-packet,
@@ -467,6 +529,7 @@ interface event {
     }
 
     record entity-damage-event {
+        target-world: %world,
         entity-id: s32,
         damage: f32,
         damage-type: damage-type,
@@ -541,9 +604,11 @@ interface event {
     }
 
     record entity-explode-event {
+        target-world: %world,
         entity-id: s32,
         position: position,
         yield-rate: f32,
+        affected-blocks: list<block-pos>,
         cancelled: bool
     }
 
@@ -657,6 +722,7 @@ interface event {
     }
 
     record entity-damage-by-block-event {
+        target-world: %world,
         entity-id: s32,
         damager-pos: option<block-pos>,
         damage: f32,
@@ -665,8 +731,10 @@ interface event {
     }
 
     record entity-damage-by-entity-event {
+        target-world: %world,
         entity-id: s32,
         damager-id: s32,
+        shooter-uuid: option<uuid>,
         damage: f32,
         cause: string,
         cancelled: bool
@@ -1032,6 +1100,7 @@ interface event {
     }
 
     record player-bucket-empty-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         bucket: string,
@@ -1039,6 +1108,7 @@ interface event {
     }
 
     record player-bucket-fill-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         bucket: string,
@@ -1373,17 +1443,20 @@ interface event {
     }
 
     record block-from-to-event {
+        target-world: %world,
         from-pos: block-pos,
         to-pos: block-pos,
         cancelled: bool
     }
 
     record block-form-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
 
     record block-fade-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
@@ -1395,26 +1468,33 @@ interface event {
     }
 
     record block-explode-event {
+        target-world: %world,
         block-pos: block-pos,
         yield-rate: f32,
+        affected-blocks: list<block-pos>,
         cancelled: bool
     }
 
     record block-physics-event {
+        target-world: %world,
         block-pos: block-pos,
         changed-pos: block-pos,
         cancelled: bool
     }
 
     record block-piston-extend-event {
+        target-world: %world,
         block-pos: block-pos,
         direction: string,
+        blocks: list<block-pos>,
         cancelled: bool
     }
 
     record block-piston-retract-event {
+        target-world: %world,
         block-pos: block-pos,
         direction: string,
+        blocks: list<block-pos>,
         cancelled: bool
     }
 
@@ -1426,13 +1506,16 @@ interface event {
     }
 
     record sign-change-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         lines: list<string>,
+        is-front-text: bool,
         cancelled: bool
     }
 
     record sponge-absorb-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
@@ -1448,18 +1531,21 @@ interface event {
     }
 
     record hanging-break-event {
+        target-world: %world,
         entity-id: s32,
         remover-entity-id: option<s32>,
         cancelled: bool
     }
 
     record hanging-break-by-entity-event {
+        target-world: %world,
         entity-id: s32,
         remover-entity-id: s32,
         cancelled: bool
     }
 
     record hanging-place-event {
+        target-world: %world,
         entity-id: s32,
         player: option<player>,
         block-pos: block-pos,
@@ -1752,7 +1838,10 @@ interface event {
     }
 
     record inventory-open-event {
+        target-world: %world,
         player: player,
+        block-pos: option<block-pos>,
+        window-type: option<screen>,
         cancelled: bool
     }
 
@@ -1828,6 +1917,7 @@ interface event {
     }
 
     record inventory-move-item-event {
+        target-world: %world,
         source-pos: block-pos,
         target-pos: block-pos,
         item-id: string,
@@ -2004,6 +2094,7 @@ interface event {
         block-redstone,
         block-break,
         block-burn,
+        block-destroy,
         block-can-build,
         block-grow,
         block-place,
@@ -2018,6 +2109,11 @@ interface event {
         server-broadcast,
         server-tick-start,
         server-tick-end,
+        tab-complete,
+        plugin-enable,
+        plugin-disable,
+        service-register,
+        service-unregister,
         packet-received,
         packet-sent,
         java-connection-packet-received,
@@ -2283,6 +2379,9 @@ interface event {
 
         get-player-teleport: func() -> result<player-teleport-event>;
         set-player-teleport: func(data: player-teleport-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        teleport-details: func() -> result<teleport-details>;
+        set-teleport-details: func(data: teleport-details) -> result;
 
         get-player-change-world: func() -> result<player-change-world-event>;
         set-player-change-world: func(data: player-change-world-event) -> result;
@@ -2343,6 +2442,8 @@ interface event {
 
         get-block-burn: func() -> result<block-burn-event>;
         set-block-burn: func(data: block-burn-event) -> result;
+        get-block-destroy: func() -> result<block-destroy-event>;
+        set-block-destroy: func(data: block-destroy-event) -> result;
 
         get-block-can-build: func() -> result<block-can-build-event>;
         set-block-can-build: func(data: block-can-build-event) -> result;
@@ -2385,6 +2486,21 @@ interface event {
 
         get-server-tick-end: func() -> result<server-tick-end-event>;
         set-server-tick-end: func(data: server-tick-end-event) -> result;
+
+        get-tab-complete: func() -> result<tab-complete-event>;
+        set-tab-complete: func(data: tab-complete-event) -> result;
+
+        get-plugin-enable: func() -> result<plugin-enable-event>;
+        set-plugin-enable: func(data: plugin-enable-event) -> result;
+
+        get-plugin-disable: func() -> result<plugin-disable-event>;
+        set-plugin-disable: func(data: plugin-disable-event) -> result;
+
+        get-service-register: func() -> result<service-register-event>;
+        set-service-register: func(data: service-register-event) -> result;
+
+        get-service-unregister: func() -> result<service-unregister-event>;
+        set-service-unregister: func(data: service-unregister-event) -> result;
 
         get-packet-received: func() -> result<packet-received-event>;
         set-packet-received: func(data: packet-received-event) -> result;
