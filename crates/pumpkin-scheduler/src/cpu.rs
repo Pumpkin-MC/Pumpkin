@@ -11,8 +11,8 @@
 //! can start. If the only simulation jobs use one worker each, background work
 //! can use the remaining capacity. Jobs already running finish normally.
 //!
-//! Generation and compute share a limit on the number of jobs they can
-//! start. They need separate pools because a single chunk generator can
+//! Generation and compute share a limit, but each pool can start its first
+//! job even when the other fills the limit. A single chunk generator can
 //! use every worker in its pool through a parallel iterator. Packet
 //! compression must still be able to run while those workers are busy.
 
@@ -91,10 +91,10 @@ impl WorkerPools {
             self.background_reserve
         };
         let background_running = queues.running[1..].iter().sum::<usize>();
-        // A simulation can lower the limit while generators are still running.
-        // The first compute job can start without waiting for them to finish.
+        // Compute jobs can block in install() on simulations that need generation.
+        // Let either idle pool start one job even if the other has filled the limit.
         let compute_ready = queues.running[1] == 0 || background_running < background_limit;
-        let generation_ready = background_running < background_limit
+        let generation_ready = (queues.running[2] == 0 || background_running < background_limit)
             && queues.running[2] < background_limit - 1
             && !queues.jobs[2].is_empty();
         let class = if simulation_ready {
@@ -538,6 +538,43 @@ mod tests {
         };
         assert!(executor.run(|| panic!("failed calculation")).await.is_err());
         assert_eq!(executor.run(|| 42).await.unwrap(), 42);
+    }
+
+    #[test]
+    fn generation_progresses_when_compute_jobs_wait_on_simulation() {
+        let pools = CpuExecutor::build(4).unwrap();
+        let executor = |class| CpuExecutor {
+            pools: pools.clone(),
+            class,
+        };
+        let compute = executor(CpuWorkClass::Compute);
+        let generation = executor(CpuWorkClass::Generation);
+        let (request, requests) = mpsc::channel();
+        let (done, results) = mpsc::channel();
+        for _ in 0..2 {
+            let simulation = executor(CpuWorkClass::Simulation);
+            let request = request.clone();
+            let done = done.clone();
+            compute.spawn(move || {
+                let result = simulation.install(|| {
+                    let (generated, chunk) = mpsc::channel();
+                    request.send(generated).unwrap();
+                    chunk.recv_timeout(Duration::from_secs(10))
+                });
+                let _ = done.send(result);
+            });
+        }
+
+        // Both compute jobs must still occupy the background reserve when generation starts.
+        let timeout = Duration::from_secs(5);
+        let first = requests.recv_timeout(timeout).unwrap();
+        let second = requests.recv_timeout(timeout).unwrap();
+        for generated in [first, second] {
+            generation.spawn(move || generated.send(()).unwrap());
+        }
+        for _ in 0..2 {
+            results.recv_timeout(timeout).unwrap().unwrap();
+        }
     }
 
     #[test]

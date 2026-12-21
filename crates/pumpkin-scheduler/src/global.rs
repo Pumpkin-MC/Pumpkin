@@ -177,7 +177,6 @@ impl GlobalScheduler {
             domain,
             parent,
             work,
-            retained_bytes: _,
         } = request;
         if domain != self.shared.domain {
             return Err(SchedulerError::UnsupportedDomain { domain });
