@@ -31,7 +31,8 @@ fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
     let mut pending_utf16_len: usize = 0;
     let mut joining = false;
     for raw in content.lines() {
-        let line = raw.trim();
+        // Java's String.trim() removes only chars <= U+0020, unlike Rust's Unicode trim().
+        let line = raw.trim_matches(|c: char| c <= '\u{20}');
         // Strip a leading slash only from the first physical line of a logical command.
         let chunk = if joining {
             line
@@ -40,8 +41,11 @@ fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
         };
         pending.push_str(chunk);
         pending_utf16_len += chunk.encode_utf16().count();
-        // Vanilla checks the length before removing the continuation backslash.
-        if pending_utf16_len > MAX_COMMAND_LENGTH {
+        // Vanilla checks the accumulated length after each append. For a continuation on the
+        // first physical line, vanilla checks only after removing that trailing backslash and
+        // appending the next trimmed line, so a 2,000,000-unit line followed by `\` and an empty
+        // line is accepted. Defer only that initial case.
+        if pending_utf16_len > MAX_COMMAND_LENGTH && (joining || !pending.ends_with('\\')) {
             return Err(format!(
                 "Command too long: {pending_utf16_len} > {MAX_COMMAND_LENGTH}"
             ));
@@ -279,6 +283,24 @@ mod tests {
         let content = format!("{half}\\\n{half}\\\n\n");
         let err = super::parse_function_content(&content).unwrap_err();
         assert!(err.contains("Command too long"));
+    }
+
+    #[test]
+    fn parse_mcfunction_initial_continued_line_defers_length_check() {
+        // Vanilla rejects only after appending the next trimmed line, so a max-length first line
+        // continued into an empty line is accepted once the backslash is removed.
+        let max = "a".repeat(super::MAX_COMMAND_LENGTH);
+        let content = format!("{max}\\\n\n");
+        let lines = super::parse_function_content(&content).unwrap();
+        assert_eq!(lines, vec![max]);
+    }
+
+    #[test]
+    fn parse_mcfunction_trim_matches_java_whitespace() {
+        // Java's String.trim() removes only chars <= U+0020, so NBSP must be preserved.
+        let content = "say \u{00A0}hi\u{00A0}\n";
+        let lines = super::parse_function_content(content).unwrap();
+        assert_eq!(lines, vec!["say \u{00A0}hi\u{00A0}".to_string()]);
     }
 
     #[test]
