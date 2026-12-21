@@ -67,6 +67,34 @@ public final class Classes {
         return out.toString();
     }
 
+    /** `new String(chars)` and `new String(chars, offset, count)`. */
+    public static String fromChars(char[] chars) {
+        if (chars == null) {
+            throw new NullPointerException();
+        }
+        return fromCharsRange(chars, 0, chars.length);
+    }
+
+    public static String fromCharsRange(char[] chars, int offset, int count) {
+        if (chars == null) {
+            throw new NullPointerException();
+        }
+        if (offset < 0 || count < 0 || offset > chars.length - count) {
+            throw new IndexOutOfBoundsException();
+        }
+        StringBuilder out = new StringBuilder(count);
+        for (int i = 0; i < count; i++) {
+            out.append(chars[offset + i]);
+        }
+        return out.toString();
+    }
+
     /** A class with no literal in the JARs: no body, so unsupported. */
     private static native boolean unknown(Class<?> type, Object value);
+
+    public static Object newNoArg(Class<?> type) {
+        return unknownNew(type);
+    }
+
+    private static native Object unknownNew(Class<?> type);
 }

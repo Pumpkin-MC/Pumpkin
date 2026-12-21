@@ -109,4 +109,25 @@ public final class Maps {
             action.accept(value);
         }
     }
+
+    /** `Map.remove(key, value)`: remove only if mapped to `value`. */
+    public static boolean removeEntry(Map<Object, Object> map, Object key, Object value) {
+        Objects.requireNonNull(map);
+        Object cur = map.get(key);
+        if (!Objects.equals(cur, value) || (cur == null && !map.containsKey(key))) {
+            return false;
+        }
+        map.remove(key);
+        return true;
+    }
+
+    /** `Map.replace(key, value)`: replace entry only if currently mapped. */
+    public static Object replace(Map<Object, Object> map, Object key, Object value) {
+        Objects.requireNonNull(map);
+        Object cur;
+        if (((cur = map.get(key)) != null) || map.containsKey(key)) {
+            cur = map.put(key, value);
+        }
+        return cur;
+    }
 }

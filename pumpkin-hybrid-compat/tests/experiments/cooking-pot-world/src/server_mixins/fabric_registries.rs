@@ -104,13 +104,14 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         ("GameRuleFactory", _) => Some(inert()),
         ("ArgumentTypeRegistry", "registerArgumentType") => Some(0),
         ("SingletonArgumentInfo", "contextFree") => Some(inert()),
-        ("ResourceManagerHelper", "get") => Some(inert()),
-        ("ResourceManagerHelper", "registerReloadListener") => Some(0),
         ("ResourcePackActivationType", "static.NORMAL" | "static.DEFAULT_ENABLED" | "static.ALWAYS_ENABLED") => Some(inert()),
         ("ResourceManagerHelperImpl" | "ResourceManagerHelper", "registerBuiltinResourcePack") => Some(1),
         ("GameRules$BooleanValue", "create") => Some(inert()),
         ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "<init>") => Some(inert()),
         ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "instanceof") => {
+            if matches!(this, Some(Object::ServerConstant(..))) {
+                return None;
+            }
             Some(i64::from(matches!(this, Some(Object::Inert))))
         }
         ("Activity", "<init>") => {
@@ -118,12 +119,21 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             Some(add(Object::Activity(name)))
         }
         ("Activity", "getName") => {
-            let Some(Object::Activity(name)) = this else {
-                return Some(None);
+            let name = match this {
+                Some(Object::Activity(name)) => name,
+                Some(Object::ServerConstant(c, name))
+                    if c == "net/minecraft/world/entity/schedule/Activity" =>
+                {
+                    name.to_ascii_lowercase()
+                }
+                _ => return Some(None),
             };
             Some(pumpkin_hybrid_compat::aot::general_runtime::string(&name))
         }
         ("Activity", "instanceof") => {
+            if matches!(this, Some(Object::ServerConstant(..))) {
+                return None;
+            }
             Some(i64::from(matches!(this, Some(Object::Activity(_)))))
         }
         _ => return None,

@@ -1672,6 +1672,20 @@ static int64_t pattern_compile(int64_t s, int64_t flags, int64_t pattern, int64_
     return object;
 }
 
+static uint16_t to_lower_bmp(uint16_t c) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 0x00C0 && c <= 0x00D6) || (c >= 0x00D8 && c <= 0x00DE))
+        return (uint16_t)(c + 32);
+    if (c == 0x0178) return 0x00FF;
+    return c;
+}
+
+static uint16_t to_upper_bmp(uint16_t c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 0x00E0 && c <= 0x00F6) || (c >= 0x00F8 && c <= 0x00FE))
+        return (uint16_t)(c - 32);
+    if (c == 0x00FF) return 0x0178;
+    return c;
+}
+
 int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t status,
                           int64_t arena, int64_t id, int64_t tag) {
     /* Boolean.parseBoolean: "true" in any case, and null is false. */
@@ -1694,7 +1708,7 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     int32_t n = length_of(s);
     const uint16_t *u = units_of(s);
     /* Operations whose first argument is a string refuse null, as the JDK's do. */
-    int string_argument = op <= 7 || op == 18 || op == 25 || op == 30;
+    int string_argument = op <= 7 || op == 18 || op == 25 || op == 30 || op == 36 || op == 38;
     if (string_argument && !a) {
         set_status(status, STATUS_NPE);
         return 0;
@@ -1712,11 +1726,23 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     case 3: return index_of_string(u, n, v, m, 0);               /* indexOf(String) */
     case 4: return index_of_string(u, n, v, m, b);               /* indexOf(String, int) */
     case 5: return last_index_of_string(u, n, v, m, n);          /* lastIndexOf(String) */
+    case 36: return last_index_of_string(u, n, v, m, b);         /* lastIndexOf(String, int) */
     case 6: return index_of_string(u, n, v, m, 0) >= 0;          /* contains */
     case 7: {                                                    /* compareTo */
         int32_t k = n < m ? n : m;
         for (int32_t i = 0; i < k; i++)
             if (u[i] != v[i]) return (int64_t)u[i] - (int64_t)v[i];
+        return (int64_t)n - m;
+    }
+    case 38: {                                                   /* compareToIgnoreCase */
+        int32_t k = n < m ? n : m;
+        for (int32_t i = 0; i < k; i++) {
+            uint16_t x = u[i], y = v[i];
+            if (x == y) continue;
+            x = to_lower_bmp(to_upper_bmp(x));
+            y = to_lower_bmp(to_upper_bmp(y));
+            if (x != y) return (int64_t)x - (int64_t)y;
+        }
         return (int64_t)n - m;
     }
     case 8: {                                                    /* equalsIgnoreCase */
@@ -1729,19 +1755,14 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         for (int32_t i = 0; i < n; i++) {
             uint16_t x = u[i], y = w[i];
             if (x == y) continue;
-            if (x >= 0x80 || y >= 0x80) {
-                set_status(status, STATUS_UNSUPPORTED);
-                return 0;
-            }
-            if (x >= 'a' && x <= 'z') x -= 32;
-            if (y >= 'a' && y <= 'z') y -= 32;
-            if (x != y) return 0;
+            if (to_lower_bmp(to_upper_bmp(x)) != to_lower_bmp(to_upper_bmp(y))) return 0;
         }
         return 1;
     }
     case 9: return index_of_char(u, n, a, 0);                    /* indexOf(int) */
     case 10: return index_of_char(u, n, a, b);                   /* indexOf(int, int) */
     case 11: return last_index_of_char(u, n, a, (int64_t)n - 1); /* lastIndexOf(int) */
+    case 37: return last_index_of_char(u, n, a, b);              /* lastIndexOf(int, int) */
     case 12: {                                                   /* isBlank */
         for (int32_t i = 0; i < n; i++)
             if (!whitespace(u[i])) return 0;
@@ -1774,20 +1795,18 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     case 19: {                                                   /* toUpperCase */
         int changed = 0;
         for (int32_t i = 0; i < n; i++) {
-            if (u[i] >= 0x80) {
-                set_status(status, STATUS_UNSUPPORTED);
-                return 0;
+            uint16_t c = op == 17 ? to_lower_bmp(u[i]) : to_upper_bmp(u[i]);
+            if (c != u[i]) {
+                changed = 1;
+                break;
             }
-            if (op == 17 ? (u[i] >= 'A' && u[i] <= 'Z') : (u[i] >= 'a' && u[i] <= 'z')) changed = 1;
         }
         if (!changed) return s;
         int64_t made = new_string(u, n, status, arena, id, tag);
         if (!made) return 0;
         uint16_t *w = (uint16_t *)(intptr_t)(ptr(made)[1] + 8);
-        for (int32_t i = 0; i < n; i++) {
-            if (op == 17 && w[i] >= 'A' && w[i] <= 'Z') w[i] += 32;
-            if (op == 19 && w[i] >= 'a' && w[i] <= 'z') w[i] -= 32;
-        }
+        for (int32_t i = 0; i < n; i++)
+            w[i] = op == 17 ? to_lower_bmp(u[i]) : to_upper_bmp(u[i]);
         return made;
     }
     case 18: {                                                   /* concat */

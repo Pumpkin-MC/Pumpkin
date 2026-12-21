@@ -9,8 +9,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.ListIterator;
+import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
 import java.util.function.ToIntFunction;
@@ -353,5 +357,236 @@ public final class Lists {
     public static Comparator<Object> comparingDouble(ToDoubleFunction<Object> key) {
         Objects.requireNonNull(key);
         return (a, b) -> Double.compare(key.applyAsDouble(a), key.applyAsDouble(b));
+    }
+
+    /** `List.add(int, E)`: insert `element` at `index`, shifting elements right. */
+    public static void addAt(List<Object> list, int index, Object element) {
+        Objects.requireNonNull(list);
+        int size = list.size();
+        if (index < 0 || index > size) {
+            throw new IndexOutOfBoundsException();
+        }
+        list.add(element);
+        for (int i = size; i > index; i--) {
+            list.set(i, list.get(i - 1));
+        }
+        list.set(index, element);
+    }
+
+    /** `List.removeLast()`: remove and return the last element, or throw `NoSuchElementException`. */
+    public static Object removeLast(List<Object> list) {
+        Objects.requireNonNull(list);
+        int size = list.size();
+        if (size == 0) {
+            throw new java.util.NoSuchElementException();
+        }
+        return list.remove(size - 1);
+    }
+
+    /** `Collection.containsAll(Collection<?>)`. */
+    public static boolean containsAll(Collection<?> c, Collection<?> other) {
+        Objects.requireNonNull(c);
+        Objects.requireNonNull(other);
+        for (Object element : other) {
+            if (!c.contains(element)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** `ArrayList.trimToSize()`: no-op on dynamic list backing. */
+    public static void noop(ArrayList<?> list) {
+        Objects.requireNonNull(list);
+    }
+
+    /** `ArrayList.ensureCapacity(int)`: no-op on dynamic list backing. */
+    public static void noopCapacity(ArrayList<?> list, int minCapacity) {
+        Objects.requireNonNull(list);
+    }
+
+    public static ListIterator<Object> listIterator(List<Object> list) {
+        return listIterator(list, 0);
+    }
+
+    public static ListIterator<Object> listIterator(List<Object> list, int index) {
+        Objects.requireNonNull(list);
+        if (index < 0 || index > list.size()) {
+            throw new IndexOutOfBoundsException();
+        }
+        return new ListCursor(list, index);
+    }
+
+    private static final class ListCursor implements ListIterator<Object> {
+        private final List<Object> list;
+        private int cursor;
+        private int lastRet = -1;
+
+        ListCursor(List<Object> list, int cursor) {
+            this.list = list;
+            this.cursor = cursor;
+        }
+
+        public boolean hasNext() {
+            return cursor < list.size();
+        }
+
+        public Object next() {
+            if (cursor >= list.size()) {
+                throw new NoSuchElementException();
+            }
+            lastRet = cursor;
+            return list.get(cursor++);
+        }
+
+        public boolean hasPrevious() {
+            return cursor > 0;
+        }
+
+        public Object previous() {
+            if (cursor <= 0) {
+                throw new NoSuchElementException();
+            }
+            cursor--;
+            lastRet = cursor;
+            return list.get(cursor);
+        }
+
+        public int nextIndex() {
+            return cursor;
+        }
+
+        public int previousIndex() {
+            return cursor - 1;
+        }
+
+        public void remove() {
+            if (lastRet < 0) {
+                throw new IllegalStateException();
+            }
+            list.remove(lastRet);
+            if (lastRet < cursor) {
+                cursor--;
+            }
+            lastRet = -1;
+        }
+
+        public void set(Object e) {
+            if (lastRet < 0) {
+                throw new IllegalStateException();
+            }
+            list.set(lastRet, e);
+        }
+
+        public void add(Object e) {
+            Lists.addAt(list, cursor, e);
+            cursor++;
+            lastRet = -1;
+        }
+    }
+
+    public static boolean listEquals(List<?> a, Object b) {
+        if (a == b) {
+            return true;
+        }
+        if (!(b instanceof List<?> other) || a.size() != other.size()) {
+            return false;
+        }
+        for (int i = 0, n = a.size(); i < n; i++) {
+            if (!Objects.equals(a.get(i), other.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static int listHashCode(List<?> a) {
+        int h = 1;
+        for (int i = 0, n = a.size(); i < n; i++) {
+            Object e = a.get(i);
+            h = 31 * h + (e == null ? 0 : e.hashCode());
+        }
+        return h;
+    }
+
+    public static boolean setEquals(Set<?> a, Object b) {
+        if (a == b) {
+            return true;
+        }
+        if (!(b instanceof Set<?> other) || a.size() != other.size()) {
+            return false;
+        }
+        try {
+            for (Object e : a) {
+                if (!other.contains(e)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    public static int setHashCode(Set<?> a) {
+        int h = 0;
+        for (Object e : a) {
+            if (e != null) {
+                h += e.hashCode();
+            }
+        }
+        return h;
+    }
+
+    public static boolean mapEquals(Map<?, ?> a, Object b) {
+        if (a == b) {
+            return true;
+        }
+        if (!(b instanceof Map<?, ?> other) || a.size() != other.size()) {
+            return false;
+        }
+        try {
+            for (Map.Entry<?, ?> entry : a.entrySet()) {
+                Object k = entry.getKey();
+                Object v = entry.getValue();
+                if (v == null) {
+                    if (other.get(k) != null || !other.containsKey(k)) {
+                        return false;
+                    }
+                } else if (!v.equals(other.get(k))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    public static int mapHashCode(Map<?, ?> a) {
+        int h = 0;
+        for (Map.Entry<?, ?> entry : a.entrySet()) {
+            Object k = entry.getKey();
+            Object v = entry.getValue();
+            h += (k == null ? 0 : k.hashCode()) ^ (v == null ? 0 : v.hashCode());
+        }
+        return h;
+    }
+
+    public static boolean entryEquals(Map.Entry<?, ?> a, Object b) {
+        if (a == b) {
+            return true;
+        }
+        if (!(b instanceof Map.Entry<?, ?> other)) {
+            return false;
+        }
+        return Objects.equals(a.getKey(), other.getKey())
+                && Objects.equals(a.getValue(), other.getValue());
+    }
+
+    public static int entryHashCode(Map.Entry<?, ?> a) {
+        Object k = a.getKey();
+        Object v = a.getValue();
+        return (k == null ? 0 : k.hashCode()) ^ (v == null ? 0 : v.hashCode());
     }
 }

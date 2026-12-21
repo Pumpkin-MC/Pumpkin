@@ -25,13 +25,22 @@ package com.google.gson;
 import com.google.gson.reflect.TypeToken;
 import java.io.Reader;
 import java.lang.reflect.Type;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import pumpkin.library.GsonBindings;
 import pumpkin.library.GsonType;
 
@@ -83,7 +92,7 @@ public final class Gson {
 
         @Override
         public JsonElement serialize(Object src) {
-            return Gson.this.serialize(src, src == null ? null : src.getClass());
+            return Gson.this.serialize(src, (src == null || src instanceof Object[]) ? null : src.getClass());
         }
 
         @Override
@@ -146,12 +155,21 @@ public final class Gson {
         return (T) fromJson(json, typeOfT.getType());
     }
 
-    /** The registered adapter for exactly `type`, the last one registered first. */
+    /** The registered adapter for `type`, or its raw class when parameterized, the last one registered first. */
     private Object adapter(Type type) {
         for (int i = adapters.size() - 1; i >= 0; i--) {
             Object[] entry = adapters.get(i);
             if (entry[0].equals(type)) {
                 return entry[1];
+            }
+        }
+        Type raw = GsonType.raw(type);
+        if (raw != type) {
+            for (int i = adapters.size() - 1; i >= 0; i--) {
+                Object[] entry = adapters.get(i);
+                if (entry[0].equals(raw)) {
+                    return entry[1];
+                }
             }
         }
         return null;
@@ -230,8 +248,19 @@ public final class Gson {
         if (raw == Number.class) {
             return json.getAsNumber();
         }
+        if (raw == UUID.class) {
+            return UUID.fromString(json.getAsString());
+        }
         if (raw == Object.class) {
             return natural(json);
+        }
+        if (raw == ArrayDeque.class) {
+            ArrayDeque<Object> deque = new ArrayDeque<>();
+            Type element = GsonType.argument(type, 0);
+            for (JsonElement item : json.getAsJsonArray()) {
+                deque.add(deserialize(item, element));
+            }
+            return deque;
         }
         if (raw == List.class || raw == ArrayList.class || raw == Collection.class || raw == Iterable.class) {
             ArrayList<Object> list = new ArrayList<>();
@@ -241,7 +270,8 @@ public final class Gson {
             }
             return list;
         }
-        if (raw == Set.class) {
+        if (raw == Set.class || raw == HashSet.class || raw == LinkedHashSet.class
+                || raw == EnumSet.class || raw == TreeSet.class) {
             LinkedHashSet<Object> set = new LinkedHashSet<>();
             Type element = GsonType.argument(type, 0);
             for (JsonElement item : json.getAsJsonArray()) {
@@ -249,7 +279,8 @@ public final class Gson {
             }
             return set;
         }
-        if (raw == Map.class) {
+        if (raw == Map.class || raw == HashMap.class || raw == LinkedHashMap.class
+                || raw == EnumMap.class || raw == TreeMap.class || raw == ConcurrentHashMap.class) {
             return map(json, GsonType.argument(type, 0), GsonType.argument(type, 1));
         }
         if (raw instanceof Class) {
@@ -372,7 +403,7 @@ public final class Gson {
     // Writing.
 
     public JsonElement toJsonTree(Object src) {
-        return serialize(src, src == null ? null : src.getClass());
+        return serialize(src, (src == null || src instanceof Object[]) ? null : src.getClass());
     }
 
     public JsonElement toJsonTree(Object src, Type typeOfSrc) {
@@ -417,6 +448,27 @@ public final class Gson {
         if (src == null) {
             return JsonNull.INSTANCE;
         }
+        if (src instanceof Object[]) {
+            if (type != null) {
+                Object adapter = adapter(type);
+                if (adapter instanceof JsonSerializer) {
+                    @SuppressWarnings("unchecked")
+                    JsonSerializer<Object> serializer = (JsonSerializer<Object>) adapter;
+                    return serializer.serialize(src, type, context);
+                }
+                if (adapter instanceof TypeAdapter) {
+                    @SuppressWarnings("unchecked")
+                    TypeAdapter<Object> typed = (TypeAdapter<Object>) adapter;
+                    return typed.toJsonTree(src);
+                }
+            }
+            JsonArray array = new JsonArray();
+            Type element = GsonType.argument(type, 0);
+            for (Object item : (Object[]) src) {
+                array.add(serialize(item, element));
+            }
+            return array;
+        }
         Object adapter = adapter(type != null ? type : src.getClass());
         if (adapter == null && type != null) {
             adapter = adapter(src.getClass());
@@ -430,6 +482,14 @@ public final class Gson {
             @SuppressWarnings("unchecked")
             TypeAdapter<Object> typed = (TypeAdapter<Object>) adapter;
             return typed.toJsonTree(src);
+        }
+        if (!factories.isEmpty()) {
+            TypeAdapter<?> made = factoryAdapter(type != null ? type : src.getClass());
+            if (made != null) {
+                @SuppressWarnings("unchecked")
+                TypeAdapter<Object> typed = (TypeAdapter<Object>) made;
+                return typed.toJsonTree(src);
+            }
         }
         if (src instanceof JsonElement) {
             return (JsonElement) src;
@@ -445,6 +505,9 @@ public final class Gson {
         }
         if (src instanceof Number) {
             return new JsonPrimitive((Number) src);
+        }
+        if (src instanceof UUID) {
+            return new JsonPrimitive(src.toString());
         }
         if (src instanceof Enum) {
             String name = GsonBindings.constantName(src);
@@ -473,6 +536,17 @@ public final class Gson {
             return object;
         }
         throw new UnsupportedOperationException("Gson: unbound class");
+    }
+
+    public static int listSize(Object list) {
+        return ((List<?>) list).size();
+    }
+
+    public static void populateArray(Object list, Object[] target) {
+        List<?> items = (List<?>) list;
+        for (int i = 0; i < target.length; i++) {
+            target[i] = items.get(i);
+        }
     }
 
     /** The tree as `JsonWriter` writes it. Null members of an object are left out. */

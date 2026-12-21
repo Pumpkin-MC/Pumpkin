@@ -18,7 +18,7 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_hybrid_compat::aot::general_runtime::{
-    double, integer, read_double, read_integer, read_string, string,
+    double, integer, read_array, read_double, read_integer, read_string, string,
 };
 use pumpkin_inventory::anvil::AnvilResultChange;
 use pumpkin_util::{Hand, math::experience::points_in_level, math::vector3::Vector3};
@@ -147,14 +147,50 @@ pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
     }
 }
 
-/// What mods registered into registries no model serves, by registry: the module's words.
-static MOD_ENTRIES: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+/// What mods registered into registries no model serves, by registry: optional key and word.
+static MOD_ENTRIES: Mutex<Vec<(String, Option<String>, i64)>> = Mutex::new(Vec::new());
 
 /// The open iterators over registries: their entries and the next position.
 static ITERATORS: Mutex<Vec<(Vec<i64>, usize)>> = Mutex::new(Vec::new());
 
-pub(super) fn record_mod_entry(registry: &str, word: i64) {
-    MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner).push((registry.to_owned(), word));
+pub(super) fn record_mod_entry(registry: &str, key: Option<String>, word: i64) {
+    MOD_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((registry.to_owned(), key, word));
+}
+
+fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
+    MOD_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find_map(|(other, key, word)| {
+            (other == registry && key.as_deref() == Some(id)).then_some(*word)
+        })
+}
+
+fn lookup_mod_key(registry: &str, word: i64) -> Option<String> {
+    MOD_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find_map(|(other, key, entry_word)| {
+            (other == registry && *entry_word == word)
+                .then(|| key.clone())
+                .flatten()
+        })
+}
+
+/// Vanilla entry class for unmodelled registries whose entries correspond to static constants.
+fn vanilla_constant_class(registry: &str) -> Option<&'static str> {
+    Some(match registry {
+        "minecraft:activity" => "net/minecraft/world/entity/schedule/Activity",
+        "minecraft:memory_module_type" => "net/minecraft/world/entity/ai/memory/MemoryModuleType",
+        "minecraft:sensor_type" => "net/minecraft/world/entity/ai/sensing/SensorType",
+        "minecraft:villager_profession" => "net/minecraft/world/entity/npc/villager/VillagerProfession",
+        _ => return None,
+    })
 }
 
 /// A registry's entries as the module sees them: vanilla's, then the mods'.
@@ -180,7 +216,12 @@ fn registry_entries(registry: &str) -> Option<Vec<i64>> {
         _ => return None,
     };
     let mods = MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(vanilla.into_iter().chain(mods.iter().filter(|(other, _)| other == registry).map(|(_, word)| *word)).collect())
+    Some(
+        vanilla
+            .into_iter()
+            .chain(mods.iter().filter(|(other, _, _)| other == registry).map(|(_, _, word)| *word))
+            .collect(),
+    )
 }
 
 /// The class a mod's item was made as.
@@ -313,6 +354,43 @@ fn sound(name: &str) -> Option<i64> {
 /// An item, one handle for each, as Java's identity.
 fn item(found: &'static pumpkin_data::item::Item) -> i64 {
     constant(Object::Item(found), |known| matches!(known, Object::Item(other) if other.id == found.id))
+}
+
+/// Built `ItemPredicate` specification: item keys and item tag locations (empty = wildcard).
+#[derive(Clone, Default)]
+pub(super) struct ItemPredicateSpec {
+    pub items: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CodecDecoderKind {
+    ItemPredicate,
+    NbtPredicate,
+    Inert,
+}
+
+fn normalize_id(key: &str) -> String {
+    if key.contains(':') {
+        key.to_owned()
+    } else {
+        format!("minecraft:{key}")
+    }
+}
+
+fn apply_function(fn_word: i64, arg: i64) -> Option<i64> {
+    let module = MODULE.get()?;
+    let result = module.run_lambda(fn_word, &[arg]).or_else(|| {
+        let (class, _) = module.class_of(fn_word)?;
+        let descriptor = "(Ljava/lang/Object;)Ljava/lang/Object;";
+        module
+            .has(class, "apply", descriptor)
+            .then(|| module.call(class, "apply", descriptor, &[fn_word, arg]))
+    })?;
+    match result {
+        Ok((0, word)) => Some(word),
+        _ => None,
+    }
 }
 
 /// The key of a vanilla registry by its field in `Registries`.
@@ -483,16 +561,22 @@ pub(super) fn serve(
                 _ => Some(0),
             }
         }
-        // `RegistryAccess.lookup(key)` / `RegistryAccess$Frozen.registryOrThrow(key)`: the
-        // registries the server serves.
-        ("RegistryAccess", "lookup") if matches!(this, Some(Object::RegistryAccess)) => match first()? {
-            Object::RegistryKey(
-                registry @ ("minecraft:block" | "minecraft:item" | "minecraft:fluid" | "minecraft:worldgen/biome"),
-            ) => Some(constant(Object::BuiltInRegistry(registry), |known| {
-                matches!(known, Object::BuiltInRegistry(other) if *other == registry)
-            })),
-            _ => None,
-        },
+        // `RegistryAccess.lookup(key)` / `RegistryAccess$Frozen.registryOrThrow(key)` / `HolderLookup$Provider.lookup(key)`:
+        // the registries the server serves.
+        ("RegistryAccess" | "RegistryAccess$Frozen" | "HolderLookup$Provider", "lookup")
+            if matches!(this, Some(Object::RegistryAccess)) =>
+        {
+            match first()? {
+                Object::RegistryKey(registry) => Some(constant(
+                    Object::BuiltInRegistry(registry),
+                    |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
+                )),
+                _ => None,
+            }
+        }
+        ("HolderLookup$RegistryLookup" | "HolderGetter", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::BuiltInRegistry(_)))))
+        }
         ("RegistryAccess" | "RegistryAccess$Frozen", "registryOrThrow")
             if matches!(this, Some(Object::RegistryAccess)) =>
         {
@@ -596,7 +680,11 @@ pub(super) fn serve(
                 // for an id the registry lacks.
                 Object::Identifier(id) => {
                     let found = <&'static pumpkin_data::Block as pumpkin_util::resource_location::FromResourceLocation>::from_resource_location(&id.into());
-                    Some(found.map_or(0, |found| add(Object::BlockHolder(found))))
+                    if descriptor == "(Lnet/minecraft/resources/Identifier;)Ljava/lang/Object;" {
+                        Some(found.map_or(0, super::block))
+                    } else {
+                        Some(found.map_or(0, |found| add(Object::BlockHolder(found))))
+                    }
                 }
                 Object::Tag("minecraft:block", tag) => {
                     let key = pumpkin_data::tag::RegistryKey::Block;
@@ -639,9 +727,22 @@ pub(super) fn serve(
                 (_, found) => fluid(found.unwrap_or(&Fluid::EMPTY)),
             })
         }
+        ("Registry" | "DefaultedRegistry", "getOptional")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        {
+            let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            Some(
+                Item::from_registry_key(&id)
+                    .map(item_object)
+                    .or_else(|| lookup_mod_entry("minecraft:item", &id))
+                    .unwrap_or(0),
+            )
+        }
         // The item registry by key: air for a key it lacks.
         ("Registry" | "DefaultedRegistry", "containsKey" | "getValue")
-            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        | ("Registry" | "DefaultedRegistry", "get")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item")))
+                && (name != "get" || descriptor == "(Lnet/minecraft/resources/Identifier;)Ljava/lang/Object;") =>
         {
             let Some(Object::Identifier(id)) = first() else { return Some(None) };
             let found = pumpkin_data::item::Item::from_registry_key(&id);
@@ -664,6 +765,65 @@ pub(super) fn serve(
             let Some(Object::Block(found)) = first() else { return Some(None) };
             let id = <&'static pumpkin_data::Block as pumpkin_util::resource_location::ToResourceLocation>::to_resource_location(&found);
             Some(add(Object::Identifier(id.to_string())))
+        }
+        // Unmodelled registries (`minecraft:activity`, `memory_module_type`, `sensor_type`, ...):
+        // return mod-registered objects by key, or vanilla constants by `minecraft:<path>`.
+        ("Registry" | "DefaultedRegistry", "get" | "getValue" | "getOptional" | "getKey")
+            if matches!(this, Some(Object::BuiltInRegistry(registry)) if !matches!(
+                registry,
+                "minecraft:root"
+                    | "minecraft:block"
+                    | "minecraft:item"
+                    | "minecraft:fluid"
+                    | "minecraft:worldgen/biome"
+                    | "minecraft:template_pool"
+                    | "minecraft:worldgen/template_pool"
+                    | "minecraft:processor_list"
+                    | "minecraft:worldgen/processor_list"
+            )) && (name != "get" || descriptor != "(Lnet/minecraft/resources/Identifier;)Ljava/util/Optional;") =>
+        {
+            let Some(Object::BuiltInRegistry(registry)) = this else { return None };
+            if name == "getKey" {
+                let word = arguments.first().copied().unwrap_or(0);
+                if let Some(key) = lookup_mod_key(registry, word) {
+                    return Some(Some(add(Object::Identifier(key))));
+                }
+                if let Some(Object::Activity(name)) = argument(word) {
+                    return Some(Some(add(Object::Identifier(format!("minecraft:{name}")))));
+                }
+                if let Some(Object::SoundEvent(id)) = argument(word) {
+                    return Some(Some(add(Object::Identifier(id))));
+                }
+                if let Some(Object::ServerConstant(_, const_name)) = argument(word) {
+                    return Some(Some(add(Object::Identifier(format!(
+                        "minecraft:{}",
+                        const_name.to_ascii_lowercase()
+                    )))));
+                }
+                return Some(None);
+            }
+            let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            if let Some(word) = lookup_mod_entry(registry, &id) {
+                return Some(Some(word));
+            }
+            if let Some(path) = id.strip_prefix("minecraft:") {
+                if let Some(const_class) = vanilla_constant_class(registry) {
+                    let const_name = path.to_ascii_uppercase();
+                    return Some(Some(constant(
+                        Object::ServerConstant(const_class.to_owned(), const_name.clone()),
+                        move |known| {
+                            matches!(known, Object::ServerConstant(c, n) if c == const_class && *n == const_name)
+                        },
+                    )));
+                }
+                if registry == "minecraft:sound_event" {
+                    return Some(Some(add(Object::SoundEvent(id))));
+                }
+                if matches!(registry, "minecraft:particle_type" | "minecraft:mob_effect") {
+                    return Some(Some(add(Object::Inert)));
+                }
+            }
+            Some(0)
         }
         ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size")
             if matches!(this, Some(Object::BlockTag(_))) =>
@@ -737,6 +897,40 @@ pub(super) fn serve(
         ("ResourceKey", "instanceof") => Some(matches!(this, Some(Object::ResourceKey(_) | Object::RegistryKey(_))).into()),
         ("ResourceKey", "identifier") => match this? {
             Object::ResourceKey(id) => Some(add(Object::Identifier(id))),
+            _ => None,
+        },
+        ("Identifier", "instanceof") => Some(matches!(this, Some(Object::Identifier(_))).into()),
+        ("Identifier", "<init>") if arguments.len() == 2 => (|| {
+            let (ns, path) = (read_string(arguments[0])?, read_string(arguments[1])?);
+            Some(add(Object::Identifier(format!("{ns}:{path}"))))
+        })(),
+        ("Identifier", "withDefaultNamespace") => (|| {
+            let path = read_string(arguments.first().copied().unwrap_or(0))?;
+            Some(add(Object::Identifier(format!("minecraft:{path}"))))
+        })(),
+        ("Identifier", "tryBySeparator") if arguments.len() >= 2 => (|| {
+            let text = read_string(arguments[0])?;
+            let sep = char::from_u32(arguments[1] as u32)?;
+            let id = match text.split_once(sep) {
+                Some((ns, path)) => format!("{ns}:{path}"),
+                None => format!("minecraft:{text}"),
+            };
+            Some(add(Object::Identifier(id)))
+        })(),
+        ("Identifier", "toLanguageKey") => match this? {
+            Object::Identifier(id) => {
+                let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
+                let key = match arguments.len() {
+                    0 => format!("{ns}.{path}"),
+                    1 => format!("{}.{ns}.{path}", read_string(arguments[0])?),
+                    _ => format!(
+                        "{}.{ns}.{path}.{}",
+                        read_string(arguments[0])?,
+                        read_string(arguments[1])?
+                    ),
+                };
+                Some(string(&key))
+            }
             _ => None,
         },
         ("Identifier", "getNamespace") => match this? {
@@ -1136,6 +1330,20 @@ pub(super) fn serve(
                     );
                     Some(0)
                 }
+                (Object::World(world), Some(Object::Pos(x, y, z)), Some(Object::SoundEvent(id))) => {
+                    if let Some(sound) = Sound::from_name(id.strip_prefix("minecraft:").unwrap_or(&id)) {
+                        let at =
+                            Vector3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
+                        world.play_sound_fine(
+                            sound,
+                            SoundCategory::Players,
+                            &at,
+                            float(arguments[4]),
+                            float(arguments[5]),
+                        );
+                    }
+                    Some(0)
+                }
                 _ => None,
             }
         }
@@ -1403,6 +1611,170 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        ("ItemPredicate$Builder", "item") => {
+            Some(add(Object::ItemPredicateBuilder(Rc::new(RefCell::new(
+                ItemPredicateSpec::default(),
+            )))))
+        }
+        ("ItemPredicate$Builder", "of") if matches!(this, Some(Object::ItemPredicateBuilder(_))) => {
+            let Some(Object::ItemPredicateBuilder(spec)) = this else {
+                return None;
+            };
+            let target = arguments.last().copied().unwrap_or(0);
+            if let Some(Object::Tag(_, tag)) = argument(target) {
+                spec.borrow_mut().tags.push(tag);
+            } else if let Some(words) = read_array(target) {
+                let mut guard = spec.borrow_mut();
+                for word in words {
+                    match argument(word) {
+                        Some(Object::Item(found)) => {
+                            guard.items.push(normalize_id(found.registry_key));
+                        }
+                        Some(Object::Block(block)) => {
+                            guard.items.push(normalize_id(block.name));
+                        }
+                        Some(other) => {
+                            if let Some(found) = item_id(&other).and_then(Item::from_id) {
+                                guard.items.push(normalize_id(found.registry_key));
+                            } else if let Some(key) = lookup_mod_key("minecraft:item", word) {
+                                guard.items.push(key);
+                            } else {
+                                return Some(None);
+                            }
+                        }
+                        None => return Some(None),
+                    }
+                }
+            } else {
+                return Some(None);
+            }
+            Some(add(Object::ItemPredicateBuilder(spec)))
+        }
+        // shortcut: sub-predicates, data components, and count bounds on ItemPredicate are ignored.
+        ("ItemPredicate$Builder", "withSubPredicate" | "hasComponents" | "withCount")
+            if matches!(this, Some(Object::ItemPredicateBuilder(_))) =>
+        {
+            let Some(Object::ItemPredicateBuilder(spec)) = this else {
+                return None;
+            };
+            Some(add(Object::ItemPredicateBuilder(spec)))
+        }
+        ("ItemPredicate$Builder", "build")
+            if matches!(this, Some(Object::ItemPredicateBuilder(_))) =>
+        {
+            let Some(Object::ItemPredicateBuilder(spec)) = this else {
+                return None;
+            };
+            Some(add(Object::ItemPredicate(spec.borrow().clone())))
+        }
+        ("ItemPredicate$Builder", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::ItemPredicateBuilder(_)))))
+        }
+        ("ItemPredicate", "instanceof") => Some(i64::from(matches!(
+            this,
+            Some(Object::ItemPredicate(_) | Object::Inert)
+        ))),
+        ("ItemPredicate", "test") if matches!(this, Some(Object::ItemPredicate(_))) => {
+            let Some(Object::ItemPredicate(spec)) = this else {
+                return None;
+            };
+            with_stack(&first()?, |stack| {
+                if spec.items.is_empty() && spec.tags.is_empty() {
+                    return 1;
+                }
+                let item_key = normalize_id(stack.item.registry_key);
+                if spec.items.iter().any(|k| *k == item_key) {
+                    return 1;
+                }
+                let item_num = stack.item.id;
+                let key = pumpkin_data::tag::RegistryKey::Item;
+                let in_tag = spec.tags.iter().any(|tag| {
+                    pumpkin_data::dynamic_tag::with_ids(key, tag, |ids| ids.contains(&item_num))
+                        .or_else(|| {
+                            pumpkin_data::tag::get_tag_ids(key, tag).map(|ids| ids.contains(&item_num))
+                        })
+                        .unwrap_or(false)
+                });
+                i64::from(in_tag)
+            })
+        }
+        ("ItemPredicate", "static.CODEC") => Some(constant(
+            Object::ItemPredicateCodec,
+            |known| matches!(known, Object::ItemPredicateCodec),
+        )),
+        ("NbtPredicate", "static.CODEC") => Some(constant(
+            Object::NbtPredicateCodec,
+            |known| matches!(known, Object::NbtPredicateCodec),
+        )),
+        ("ItemSubPredicates", "static.CUSTOM_DATA") => Some(add(Object::Inert)),
+        ("ItemCustomDataPredicate", "<init>") => Some(add(Object::Inert)),
+        ("RegistryOps", "create") => Some(add(Object::RegistryOps)),
+        ("RegistryOps" | "DynamicOps" | "DelegatingOps", "instanceof") => Some(i64::from(matches!(
+            this,
+            Some(Object::RegistryOps | Object::InertCodec | Object::Inert)
+        ))),
+        ("RegistryOps", "withDecoder") if matches!(this, Some(Object::RegistryOps)) => {
+            let kind = match first() {
+                Some(Object::ItemPredicateCodec) => CodecDecoderKind::ItemPredicate,
+                Some(Object::NbtPredicateCodec) => CodecDecoderKind::NbtPredicate,
+                _ => CodecDecoderKind::Inert,
+            };
+            Some(add(Object::CodecDecoder(kind)))
+        }
+        // shortcut: codec-backed JSON adapters yield a wildcard ItemPredicate or Inert object.
+        ("Function", "apply") if matches!(this, Some(Object::CodecDecoder(_))) => {
+            let Some(Object::CodecDecoder(kind)) = this else {
+                return None;
+            };
+            let decoded = match kind {
+                CodecDecoderKind::ItemPredicate => Object::ItemPredicate(ItemPredicateSpec::default()),
+                CodecDecoderKind::NbtPredicate | CodecDecoderKind::Inert => Object::Inert,
+            };
+            let decoded_word = add(decoded);
+            Some(add(Object::ModDataResult(Some(Box::new(Object::Pair(
+                decoded_word,
+                arguments.first().copied().unwrap_or(0),
+            ))))))
+        }
+        ("Function", "instanceof") if matches!(this, Some(Object::CodecDecoder(_))) => Some(1),
+        ("Codec" | "Decoder", "decode")
+            if matches!(
+                this,
+                Some(Object::ItemPredicateCodec | Object::NbtPredicateCodec | Object::InertCodec)
+            ) =>
+        {
+            let decoded = match this {
+                Some(Object::ItemPredicateCodec) => Object::ItemPredicate(ItemPredicateSpec::default()),
+                _ => Object::Inert,
+            };
+            let decoded_word = add(decoded);
+            Some(add(Object::ModDataResult(Some(Box::new(Object::Pair(
+                decoded_word,
+                arguments.get(1).copied().unwrap_or(0),
+            ))))))
+        }
+        ("DataResult", "result") if this.is_some() => match this? {
+            Object::ModDataResult(Some(value)) => Some(add(*value)),
+            Object::ModDataResult(None) | Object::DataResult(false) => Some(0),
+            Object::DataResult(true) => Some(add(Object::Inert)),
+            _ => None,
+        },
+        ("DataResult", "error") if this.is_some() => match this? {
+            Object::ModDataResult(Some(_)) | Object::DataResult(true) => Some(0),
+            Object::ModDataResult(None) | Object::DataResult(false) => Some(add(Object::Inert)),
+            _ => None,
+        },
+        ("DataResult", "mapOrElse") if this.is_some() => match this? {
+            Object::ModDataResult(Some(value)) => apply_function(arguments[0], add(*value)),
+            Object::ModDataResult(None) => apply_function(arguments[1], add(Object::Inert)),
+            Object::DataResult(true) => apply_function(arguments[0], add(Object::Inert)),
+            Object::DataResult(false) => apply_function(arguments[1], add(Object::Inert)),
+            _ => None,
+        },
+        ("DataResult", "instanceof") => Some(i64::from(matches!(
+            this,
+            Some(Object::ModDataResult(_) | Object::DataResult(_))
+        ))),
         _ => return None,
     };
     answer.map(Some)

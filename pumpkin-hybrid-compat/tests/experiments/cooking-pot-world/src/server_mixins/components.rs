@@ -24,13 +24,15 @@ pub(super) enum Codec {
     Opaque,
 }
 
-/// A stream codec: `VAR_INT`, `DOUBLE`, `StreamCodec.unit` or a mod's `(encoder, decoder)`.
+/// A stream codec: `VAR_INT`, `DOUBLE`, `StreamCodec.unit`, a mod's `(encoder, decoder)`, or
+/// an opaque composite/collection codec.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Stream {
     VarInt,
     Double,
     Unit,
     Mod(i64, i64),
+    Opaque,
 }
 
 /// A component type being built, then built: its codecs and, once registered, its slot.
@@ -171,6 +173,16 @@ pub(super) fn serve(
         })),
         ("ByteBufCodecs", "static.VAR_INT") => Some(stream(Stream::VarInt)),
         ("ByteBufCodecs", "static.DOUBLE") => Some(stream(Stream::Double)),
+        (
+            "ByteBufCodecs",
+            "static.BOOL"
+            | "static.INT"
+            | "collection"
+            | "fromCodec"
+            | "fromCodecWithRegistries",
+        )
+        | ("Identifier", "static.STREAM_CODEC")
+        | ("StreamCodec", "composite" | "dispatch") => Some(stream(Stream::Opaque)),
         ("StreamCodec", "unit") => Some(stream(Stream::Unit)),
         ("StreamCodec", "of" | "ofMember") if arguments.len() == 2 => {
             pumpkin_hybrid_compat::aot::general_runtime::retain();
@@ -215,6 +227,21 @@ pub(super) fn serve(
             };
             if name == "parse" { parsed } else { parsed.or(Some(0)) }
         })(),
+        ("Identifier", "read") => (|| {
+            let valid = |s: &str, extra: &str| {
+                s.chars().all(|c| {
+                    c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || "_.-".contains(c)
+                        || extra.contains(c)
+                })
+            };
+            let text = read_string(arguments[0])?;
+            let (ns, path) = text.split_once(':').unwrap_or(("minecraft", &text));
+            let parsed = (valid(ns, "") && valid(path, "/"))
+                .then(|| Box::new(Object::Identifier(format!("{ns}:{path}"))));
+            Some(add(Object::ModDataResult(parsed)))
+        })(),
         // `Registry.register(registry, id, value)`: a component type takes its slot.
         ("Registry", "register") if arguments.len() == 3 => (|| {
             let (
@@ -238,7 +265,9 @@ pub(super) fn serve(
                 (Some(Codec::Double), _) | (None, Some(Stream::Double)) => ModCodec::Double,
                 (Some(Codec::Unit), _) | (None, Some(Stream::Unit)) => ModCodec::Unit,
                 (None, Some(Stream::VarInt)) => ModCodec::Int { min: i32::MIN },
-                (None, None) | (None, Some(Stream::Mod(..))) | (Some(Codec::Opaque), _) => return None,
+                (None, None)
+                | (None, Some(Stream::Mod(..) | Stream::Opaque))
+                | (Some(Codec::Opaque), _) => return None,
             };
             let slot = register(
                 &id,

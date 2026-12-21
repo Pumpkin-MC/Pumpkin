@@ -66,6 +66,10 @@ fn alloc_slot<T>(slots: &RefCell<Vec<Option<T>>>, value: T) -> i32 {
     index
 }
 
+pub(super) fn open_memory_handle(bytes: Vec<u8>) -> i32 {
+    STREAMS.with(|slots| alloc_slot(slots, StreamSource::Memory(Cursor::new(bytes))))
+}
+
 fn open_file_handle(path: &Path) -> i32 {
     let Ok(file) = File::open(path) else {
         return -1;

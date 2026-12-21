@@ -98,6 +98,7 @@ mod futures;
 mod block_entities;
 mod deferred;
 mod neoforge;
+mod resources;
 mod saved_data;
 mod streams;
 
@@ -428,6 +429,7 @@ fn generation_hooks(
 pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     SERVER.set(Arc::downgrade(server)).ok();
     fire(Lifecycle::TagsLoaded, &|| vec![add(Object::Server(server.clone())), 0]);
+    resources::run_server_reloaders();
     fire(Lifecycle::ServerStarting, &|| vec![add(Object::Server(server.clone()))]);
     // NeoForge: about to start, each level's load, then starting.
     neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_ABOUT_TO_START, server.clone()), false);
@@ -564,6 +566,11 @@ enum Object {
     PayloadRegistry(bool),
     PayloadType(String),
     PackType(bool),
+    ResourceManagerHelper(bool),
+    ResourceManager,
+    PackResource(PathBuf, String),
+    PreparationBarrier,
+    ProfilerFiller,
     Activity(String),
     /// A point of interest's type: its matching states (the module's set), tickets and range.
     PoiType(i64, i32, i32),
@@ -845,6 +852,13 @@ enum Object {
     BukkitDescription(usize),
     BukkitPermission(Arc<pumpkin_hybrid_compat::aot::PermissionSpec>),
     BukkitPermissionDefault(pumpkin_hybrid_compat::aot::PermissionDefault),
+    /// A `DataResult` / `Codec` / `ItemPredicate` bridge for 1.21.1 JSON adapters.
+    ItemPredicate(items::ItemPredicateSpec),
+    ItemPredicateBuilder(Rc<RefCell<items::ItemPredicateSpec>>),
+    ItemPredicateCodec,
+    NbtPredicateCodec,
+    RegistryOps,
+    CodecDecoder(items::CodecDecoderKind),
     /// A completed `CompletableFuture` and its value.
     BukkitFuture(i64),
     /// An Adventure component, colour, decoration, click event and serializer.
@@ -871,6 +885,7 @@ enum Object {
     Stack(Rc<RefCell<ItemStack>>),
     LevelRandom,
     Sound(Sound),
+    SoundEvent(String),
     SoundSource,
     Orb(Arc<World>, Vector3<f64>, i32),
     UseResult(items::UseResult),
@@ -1084,9 +1099,20 @@ fn lasting(object: &Object) -> bool {
             | Object::PayloadRegistry(_)
             | Object::PayloadType(_)
             | Object::PackType(_)
+            | Object::ResourceManagerHelper(_)
+            | Object::ResourceManager
+            | Object::PreparationBarrier
+            | Object::ProfilerFiller
             | Object::Activity(_)
             | Object::InertCodec
             | Object::ServerConstant(..)
+            | Object::SoundEvent(_)
+            | Object::ItemPredicate(_)
+            | Object::ItemPredicateBuilder(_)
+            | Object::ItemPredicateCodec
+            | Object::NbtPredicateCodec
+            | Object::RegistryOps
+            | Object::CodecDecoder(_)
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)
@@ -2064,6 +2090,10 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                 Some(Object::BuiltInRegistry(registry) | Object::RegistryKey(registry)) => registry.to_owned(),
                 _ => "?".to_owned(),
             };
+            let key_id = match argument(arguments[1]) {
+                Some(Object::Identifier(id)) => Some(id),
+                _ => None,
+            };
             // An item or block that reaches here is one no model made: name what it is.
             if matches!(registry.as_str(), "minecraft:item" | "minecraft:block") {
                 let kind = match argument(arguments[2]) {
@@ -2074,15 +2104,12 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                     Some(_) => "objeto del servidor",
                     None => "objeto del módulo",
                 };
-                let key = match argument(arguments[1]) {
-                    Some(Object::Identifier(id)) => id,
-                    _ => "clave no Identifier".to_owned(),
-                };
+                let key = key_id.as_deref().unwrap_or("clave no Identifier");
                 warn(&format!("Registro {registry}: {key} es {kind}"));
             }
-            // Kept for iterating the registry (`items::registry_entries`).
+            // Kept for iterating and looking up the registry (`items::registry_entries` / `Registry.get`).
             pumpkin_hybrid_compat::aot::general_runtime::retain();
-            items::record_mod_entry(&registry, arguments[2]);
+            items::record_mod_entry(&registry, key_id, arguments[2]);
             let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
             if !named.contains(&registry) {
                 warn(&format!("Registro {registry}: lo que el mod registra queda en el mod"));
@@ -2096,7 +2123,29 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             Some(constant(Object::HostedClass(class.clone()), move |known| matches!(known, Object::HostedClass(other) if *other == class)))
         }
         ("Registry", "registerForHolder") => Some(add(Object::Inert)),
-        ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => Some(add(Object::Inert)),
+        ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => {
+            let Some(Object::Identifier(id)) = argument(arguments.first().copied().unwrap_or(0)) else {
+                return None;
+            };
+            Some(add(Object::SoundEvent(id)))
+        }
+        ("SoundEvent", "getLocation") => match get(receiver)? {
+            Object::SoundEvent(id) => Some(add(Object::Identifier(id))),
+            Object::Sound(sound) => {
+                let name = match sound {
+                    pumpkin_data::sound::Sound::EntityExperienceOrbPickup => "minecraft:entity.experience_orb.pickup",
+                    pumpkin_data::sound::Sound::EntityPlayerLevelup => "minecraft:entity.player.levelup",
+                    pumpkin_data::sound::Sound::EntityChickenEgg => "minecraft:entity.chicken.egg",
+                    _ => return None,
+                };
+                Some(add(Object::Identifier(name.to_owned())))
+            }
+            _ => None,
+        },
+        ("SoundEvent", "instanceof") => Some(i64::from(matches!(
+            get(receiver),
+            Some(Object::SoundEvent(_) | Object::Sound(_) | Object::Inert)
+        ))),
         // An inert object stands for the server's object of the type the mod's code expects of
         // it (a sound, a value provider, a block set type): it passes that type's test, which is
         // the cast after the call that made it.
@@ -2108,6 +2157,17 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
         // shortcut: the superclass's state (what a tree grower grows) is not kept; model the
         // class when a mod's object needs it.
         (_, "pumpkin$super") => Some(0),
+        (_, "valueOf")
+            if slot.descriptor.starts_with("(Ljava/lang/String;)L")
+                && (class == "RecipeBookCategories"
+                    || pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&slot.class, "java/lang/Enum")) =>
+        {
+            let value = read_string(arguments.first().copied().unwrap_or(0))?;
+            let class = slot.class.clone();
+            Some(constant(Object::ServerConstant(class.clone(), value.clone()), move |known| {
+                matches!(known, Object::ServerConstant(c, n) if *c == class && *n == value)
+            }))
+        }
         // A constant of the server's own type that no model serves: the same object for the
         // same field, of its class.
         // shortcut: its methods (`name`, `ordinal`…) stay unserved; model the enum when a mod
@@ -2151,7 +2211,10 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
         ("SoundType", "<init>") => Some(add(Object::Inert)),
         // Vanilla's sound events, and the block set and wood types of a mod's doors, trapdoors
         // and signs: what they name only the client plays and draws.
-        ("SoundEvents", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        ("SoundEvents", field) if field.starts_with("static.") => {
+            let path = field[7..].to_ascii_lowercase().replace('_', ".");
+            Some(add(Object::SoundEvent(format!("minecraft:{path}"))))
+        }
         ("BlockSetType" | "WoodType", "<init>") => Some(add(Object::Inert)),
         ("WoodType", "register") => Some(arguments[0]),
         // `FastColor.ARGB32.color(alpha, red, green, blue)`: the packed colour, as Minecraft's.
@@ -2222,7 +2285,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         class
     };
     let name = slot.name.as_str();
-    if slot.class == "java/lang/Object" && matches!(name, "equals" | "hashCode") {
+    if (slot.class == "java/lang/Object" || class == "Identifier")
+        && matches!(name, "equals" | "hashCode")
+    {
         return identity(name, receiver?, &this?, arguments);
     }
     // A JDK interface (`Comparable`) is no hosted class: the server's own objects answer it.
@@ -2267,6 +2332,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         return answer;
     }
     if let Some(answer) = fabric_registries::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = resources::serve(class, name, this.clone(), arguments) {
         return answer;
     }
     // A mod's futures; Bukkit's, made by the server for a plugin, stay `bukkit`'s.
@@ -2594,7 +2662,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             0
         }
-        ("MinecraftServer" | "DedicatedServer", "isDedicatedServer") => 1,
+        ("MinecraftServer" | "DedicatedServer", "isDedicatedServer" | "isRunning" | "isReady") => {
+            1
+        }
+        ("MinecraftServer", "isSingleplayer") => 0,
         ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "getStringUUID") => match this? {
             Object::Player(player) => string(&player.gameprofile.id.to_string()),
             Object::Entity(entity) => string(&entity.get_entity().entity_uuid.to_string()),
@@ -2759,7 +2830,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("Logger", "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled") => 1,
         ("LevelResource", "static.ROOT") => add(Object::LevelRoot),
         ("LevelResource", "static.PLAYER_DATA_DIR") => add(Object::LevelResource("playerdata")),
-        ("MinecraftServer", "registryAccess") => {
+        ("MinecraftServer", "registryAccess" | "reloadableRegistries") => {
             let Object::Server(_) = this? else { return None };
             constant(Object::RegistryAccess, |known| {
                 matches!(known, Object::RegistryAccess)

@@ -378,7 +378,8 @@ impl Plain {
     /// neither the module nor the server can make, or an interface that none of the module's
     /// classes or lambdas, hosted classes or server mixins implements.
     fn no_instances(&self, name: &str) -> bool {
-        self.unmade.contains(name)
+        name == "java/lang/Void"
+            || self.unmade.contains(name)
             || (self.jar_interfaces.contains(name)
                 && self.implementors.get(name).is_none_or(Vec::is_empty)
                 && !self.implements.values().any(|all| all.contains(name))
@@ -552,6 +553,7 @@ impl Plain {
                     "java/util/function/Consumer",
                     "java/util/function/BiConsumer",
                     "java/util/function/ToIntFunction",
+                    "java/util/function/IntFunction",
                     "java/lang/Runnable",
                 ]
                 .map(String::from),
@@ -685,6 +687,12 @@ impl Plain {
             self.implementors.get(class).into_iter().flatten().collect()
         };
         for receiver in receivers {
+            if class == "java/lang/Appendable"
+                && name == "append"
+                && receiver == strings::STRING_BUILDER
+            {
+                continue;
+            }
             let Some(target) = self.resolve(receiver, name, descriptor) else {
                 if std::env::var("PUMPKIN_AOT_TRACE").is_ok_and(|value| value == "dispatch") {
                     eprintln!("UNRESOLVED {class}.{name}{descriptor} on {receiver}");
@@ -950,6 +958,7 @@ fn jdk_interface(name: &str) -> bool {
                 | "java/util/Comparator"
                 | "java/lang/Runnable"
                 | "java/lang/CharSequence"
+                | "java/lang/Appendable"
                 | "java/lang/Comparable"
         )
 }
@@ -1161,6 +1170,11 @@ fn plain_classes(
             fields: HashMap::new(),
         },
     );
+    plain
+        .implements
+        .entry(strings::STRING.to_owned())
+        .or_default()
+        .insert("java/lang/CharSequence".to_owned());
     plain.concats = strings::concat_sites(parsed);
     plain.records = records::record_sites(parsed);
     // `StringBuilder`: its `char[]` is a reference field, so no static field may hold one.
@@ -1176,6 +1190,18 @@ fn plain_classes(
         },
     );
     plain.concrete.insert(strings::STRING_BUILDER.to_owned());
+    plain
+        .implements
+        .entry(strings::STRING_BUILDER.to_owned())
+        .or_default()
+        .extend([
+            "java/lang/Appendable".to_owned(),
+            "java/lang/CharSequence".to_owned(),
+        ]);
+    plain.interfaces.extend([
+        "java/lang/Appendable".to_owned(),
+        "java/lang/CharSequence".to_owned(),
+    ]);
     // `Pattern`: only `Pattern.compile` makes one, keeping its regex and flags.
     plain
         .ids
@@ -1590,25 +1616,23 @@ fn plain_classes(
         .collect();
     let loaded: BTreeSet<String> = parsed.iter().map(|class| class.this_class.to_string()).collect();
     let literal_only = |name: &str| !loaded.contains(name) && !name.starts_with("java/") && !name.starts_with("javax/") && !name.starts_with("net/minecraft/");
-    if host::against_minecraft(host_classes) {
-        for class in parsed {
-            for method in &class.methods {
-                let Ok(body) = unique_code_body(method) else {
-                    continue;
-                };
-                let Some(code) = body.bytecode.as_ref() else {
-                    continue;
-                };
-                for (_, opcode) in &code.opcodes {
-                    if let Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name)) = opcode
-                        && !name.starts_with('[')
-                        && (host_classes.contains(name.as_ref())
-                            || jar_interfaces.contains(name.as_ref())
-                            || literal_only(name.as_ref()))
-                        && !plain.ids.contains_key(name.as_ref())
-                    {
-                        plain.ids.insert(name.to_string(), plain.ids.len() as i64 + 1);
-                    }
+    let against_mc = host::against_minecraft(host_classes);
+    for class in parsed {
+        for method in &class.methods {
+            let Ok(body) = unique_code_body(method) else {
+                continue;
+            };
+            let Some(code) = body.bytecode.as_ref() else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                if let Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name)) = opcode
+                    && !name.starts_with('[')
+                    && (jar_interfaces.contains(name.as_ref())
+                        || (against_mc && (host_classes.contains(name.as_ref()) || literal_only(name.as_ref()))))
+                    && !plain.ids.contains_key(name.as_ref())
+                {
+                    plain.ids.insert(name.to_string(), plain.ids.len() as i64 + 1);
                 }
             }
         }
@@ -3262,6 +3286,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         && (handler
             || lambda_body
             || representable
+            || subscriber
             || host::exportable(
                 &candidate.method.descriptor.to_string(),
                 &plain.foreign.union(&plain.mixed).cloned().collect(),
@@ -3277,6 +3302,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         && (candidate.result != Kind::Ref
             || lambda_body
             || representable
+            || subscriber
             // A redirect's handler returns what the call it replaces did, for the server.
             || handler
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
@@ -3400,8 +3426,22 @@ fn reachable<'a, 'bytes>(
         instantiate(class, &mut live, &mut pending, &mut released);
     }
     for candidate in &candidates {
-        let root = exported.is_none_or(|own| own.contains(&candidate.class))
-            && entry_point(candidate, plain, added)
+        let collection_helper = candidate.class == "pumpkin/library/Lists"
+            && matches!(
+                candidate.method.name.as_ref(),
+                "listEquals"
+                    | "listHashCode"
+                    | "setEquals"
+                    | "setHashCode"
+                    | "mapEquals"
+                    | "mapHashCode"
+                    | "entryEquals"
+                    | "entryHashCode"
+            );
+        let root = collection_helper
+            || exported
+                .is_none_or(|own| own.contains(&candidate.class) || candidate.class == "pumpkin/library/HostStreams")
+                && entry_point(candidate, plain, added)
             || helpers.contains(&(
                 candidate.method.name.as_ref(),
                 candidate.method.descriptor.to_string().as_str(),
@@ -3683,7 +3723,7 @@ pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// initializers, biome modifiers and listeners run there needs tens of megabytes.
 // shortcut: nothing in it is ever freed; listeners that run every tick grow it until it is
 // full, when their calls report `ARENA_FULL`. Collect it when a mod runs long enough for that.
-pub(super) const PERMANENT_BYTES: i64 = 512 << 20;
+pub(super) const PERMANENT_BYTES: i64 = 1536 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 /// The permanent arena's header has two words after an arena's: the mark of a reclaimable run
 /// (0 when none; see `GeneralModule::in_reclaimable_arena`) and whether the run's objects
@@ -4831,8 +4871,8 @@ impl Emitter<'_> {
         // index the code keeps in `at`.
         let at = (!candidate.handlers.is_empty()).then(|| {
             let at = b.declare_var(types::I32);
-            let zero = b.ins().iconst(types::I32, 0);
-            b.def_var(at, zero);
+            let none = b.ins().iconst(types::I32, -1);
+            b.def_var(at, none);
             at
         });
         let unwind_block = at.map(|_| b.create_block());
@@ -4854,13 +4894,17 @@ impl Emitter<'_> {
             if !reachable {
                 continue;
             }
-            if let Some(at) = at
-                && candidate
+            if let Some(at) = at {
+                let value = if candidate
                     .handlers
                     .iter()
                     .any(|handler| (handler.start..handler.end).contains(&index))
-            {
-                let here = b.ins().iconst(types::I32, index as i64);
+                {
+                    index as i64
+                } else {
+                    -1
+                };
+                let here = b.ins().iconst(types::I32, value);
                 b.def_var(at, here);
             }
             let pop = |stack: &mut Vec<Value>| stack.pop().ok_or("pila vacía");
@@ -5480,39 +5524,6 @@ impl Emitter<'_> {
                         b.ins().store(MemFlagsData::new(), value, object, offset);
                     }
                     stack.push(object);
-                }
-                // `CharSequence`: a string is one; `null` passes or is not an instance; any other
-                // object (a builder, or what is none) reports `UNSUPPORTED`.
-                Opcode::Checkcast(ObjectArrayType::BinaryName(name))
-                | Opcode::Instanceof(ObjectArrayType::BinaryName(name))
-                    if name == "java/lang/CharSequence" =>
-                {
-                    let object = pop(&mut stack)?;
-                    let is_cast = matches!(opcode, Opcode::Checkcast(_));
-                    let present = b.create_block();
-                    let other = b.create_block();
-                    let done = b.create_block();
-                    b.append_block_param(done, if is_cast { types::I64 } else { types::I32 });
-                    let null_result = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
-                    b.ins().brif(object, present, &[], done, &[null_result.into()]);
-                    b.switch_to_block(present);
-                    let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
-                    let string = b.ins().icmp_imm_s(IntCC::Equal, id, plain.ids[strings::STRING]);
-                    let builder = b.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        id,
-                        plain.ids[strings::STRING_BUILDER],
-                    );
-                    let char_seq = b.ins().bor(string, builder);
-                    let yes = if is_cast { object } else { b.ins().iconst(types::I32, 1) };
-                    b.ins().brif(char_seq, done, &[yes.into()], other, &[]);
-                    b.switch_to_block(other);
-                    self.mark_refusal(&mut b, &candidate, opcode)?;
-                    refuse(&mut b, status, candidate.result);
-                    let no = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
-                    b.ins().jump(done, &[no.into()]);
-                    b.switch_to_block(done);
-                    stack.push(b.block_params(done)[0]);
                 }
                 // A class of the JAR that nothing can make: no object is one, so `instanceof`
                 // is false and `checkcast` lets only `null` pass, as in Java.
@@ -6916,7 +6927,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 106] = [
+const LIBRARY_MODELS: [&[u8]; 116] = [
     // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
     include_bytes!("jdk/library/CollectionsOf.class"),
     // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
@@ -6929,6 +6940,10 @@ const LIBRARY_MODELS: [&[u8]; 106] = [
     include_bytes!("jdk/library/UUID.class"),
     include_bytes!("jdk/library/PriorityQueue.class"),
     include_bytes!("jdk/library/AtomicInteger.class"),
+    include_bytes!("jdk/library/AtomicReference.class"),
+    include_bytes!("jdk/library/AtomicBoolean.class"),
+    include_bytes!("jdk/library/OptionalInt.class"),
+    include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
     include_bytes!("jdk/library/PriorityQueue$1.class"),
     include_bytes!("jdk/library/ArrayDeque.class"),
     include_bytes!("jdk/library/ArrayDeque$1.class"),
@@ -6982,6 +6997,7 @@ const LIBRARY_MODELS: [&[u8]; 106] = [
     include_bytes!("jdk/library/Long2ObjectMaps.class"),
     include_bytes!("jdk/library/Long2ObjectMaps$Entries.class"),
     include_bytes!("jdk/library/Lists.class"),
+    include_bytes!("jdk/library/Lists$ListCursor.class"),
     include_bytes!("jdk/library/SetFromMap.class"),
     include_bytes!("jdk/library/IdentityHashMap.class"),
     include_bytes!("jdk/library/ListStream.class"),
@@ -7027,6 +7043,11 @@ const LIBRARY_MODELS: [&[u8]; 106] = [
     include_bytes!("jdk/library/CacheBuilder.class"),
     include_bytes!("jdk/library/CacheBuilder$Cache.class"),
     include_bytes!("jdk/library/Splitter.class"),
+    include_bytes!("jdk/library/Color.class"),
+    include_bytes!("jdk/library/Vector3f.class"),
+    include_bytes!("jdk/library/Vector4f.class"),
+    include_bytes!("jdk/library/LowerCaseEnumTypeAdapterFactory.class"),
+    include_bytes!("jdk/library/LowerCaseEnumTypeAdapterFactory$EnumAdapter.class"),
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
@@ -7120,8 +7141,16 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
                     .ok()
                     .and_then(|body| body.bytecode.as_ref())
                     .is_some_and(|code| {
-                        code.opcodes.iter().any(|(_, opcode)| {
-                            matches!(opcode, Opcode::New(name) if OPENED.contains(&name.as_ref()))
+                        code.opcodes.iter().any(|(_, opcode)| match opcode {
+                            Opcode::New(name) => OPENED.contains(&name.as_ref()),
+                            Opcode::Invokestatic(call)
+                            | Opcode::Invokeinterface(call, _)
+                            | Opcode::Invokevirtual(call) => matches!(
+                                call.class_name.as_ref(),
+                                "net/minecraft/server/packs/resources/ResourceManager"
+                                    | "net/fabricmc/fabric/api/resource/ResourceManagerHelper"
+                            ),
+                            _ => false,
                         })
                     })
             })
@@ -7130,7 +7159,7 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
 
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 30] = [
+const MINECRAFT_MODELS: [&[u8]; 34] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -7154,6 +7183,10 @@ const MINECRAFT_MODELS: [&[u8]; 30] = [
     include_bytes!("jdk/library/ThreadLocal.class"),
     include_bytes!("jdk/library/ThreadLocal$Supplied.class"),
     include_bytes!("jdk/library/AtomicInteger.class"),
+    include_bytes!("jdk/library/AtomicReference.class"),
+    include_bytes!("jdk/library/AtomicBoolean.class"),
+    include_bytes!("jdk/library/OptionalInt.class"),
+    include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
     include_bytes!("jdk/library/DecimalFormat.class"),
     include_bytes!("jdk/library/DecimalFormatSymbols.class"),
     include_bytes!("jdk/library/CharMatcher.class"),
@@ -8048,6 +8081,7 @@ fn compile_woven(
     mixins::kotlin_reflection(&mut parsed);
     mixins::map_copy_constructors(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
+    mixins::synthesize_sync_reloaders(&mut parsed);
     let subscribers: BTreeSet<Key> = if neoforge {
         let mods = mixins::neoforge_mods(&parsed, fml.unwrap_or(mixins::Fml::NeoForge))
             .into_iter()
@@ -8086,6 +8120,7 @@ fn compile_woven(
     let subscribers: BTreeSet<Key> = subscribers
         .into_iter()
         .chain(mixins::script_exports(&parsed))
+        .chain(mixins::reload_exports(&parsed))
         .collect();
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
         mixins::server_bridges(&mut parsed);
@@ -8496,7 +8531,7 @@ fn compile_woven(
         } else {
             emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
         }
-        if exported.is_some_and(|own| !own.contains(&candidate.class))
+        if exported.is_some_and(|own| !own.contains(&candidate.class) && candidate.class != "pumpkin/library/HostStreams")
             || !entry_point(candidate, &plain, &added)
         {
             continue;
@@ -9366,5 +9401,908 @@ public class DiffTest {
         assert_eq!(status, 0, "AOT status was {status}");
         let aot_out = printed.lock().unwrap().clone();
         assert_eq!(aot_out, jvm_out);
+    }
+
+    #[test]
+    fn exports_reload_listeners_and_host_streams_when_filtered_by_exported() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let stub_cls = dir.path().join("stub_classes");
+        let mod_cls = dir.path().join("mod_classes");
+        std::fs::create_dir_all(src_dir.join("net/minecraft/server/packs/resources")).unwrap();
+        std::fs::create_dir_all(src_dir.join("net/minecraft/util/profiling")).unwrap();
+        std::fs::create_dir_all(&stub_cls).unwrap();
+        std::fs::create_dir_all(&mod_cls).unwrap();
+
+        let java_bin = std::env::var_os("PUMPKIN_JAVA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("java"));
+        let javac_bin = java_bin.with_file_name("javac");
+
+        let rm_java = src_dir.join("net/minecraft/server/packs/resources/ResourceManager.java");
+        let prl_java =
+            src_dir.join("net/minecraft/server/packs/resources/PreparableReloadListener.java");
+        let pf_java = src_dir.join("net/minecraft/util/profiling/ProfilerFiller.java");
+        let listener_java = src_dir.join("ModDataReloader.java");
+
+        std::fs::write(
+            &rm_java,
+            "package net.minecraft.server.packs.resources;\nimport java.util.Map;\nimport java.util.function.Predicate;\npublic interface ResourceManager {\n    Map<String, Object> listResources(String prefix, Predicate<String> filter);\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &prl_java,
+            "package net.minecraft.server.packs.resources;\nimport java.util.concurrent.*;\nimport net.minecraft.util.profiling.ProfilerFiller;\npublic interface PreparableReloadListener {\n    interface PreparationBarrier {}\n    CompletableFuture<Void> reload(PreparationBarrier b, ResourceManager m, ProfilerFiller p1, ProfilerFiller p2, Executor e1, Executor e2);\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &pf_java,
+            "package net.minecraft.util.profiling; public interface ProfilerFiller {}",
+        )
+        .unwrap();
+        // A sync listener (which defines onResourceManagerReload without reload)
+        // calling ResourceManager triggers STREAM_MODELS + reload forwarder synthesis.
+        std::fs::write(
+            &listener_java,
+            "import net.minecraft.server.packs.resources.ResourceManager;\npublic class ModDataReloader {\n    public int count;\n    public static ModDataReloader create() { return new ModDataReloader(); }\n    public void onResourceManagerReload(ResourceManager manager) {\n        if (manager != null) { count = manager.listResources(\"data\", null).size(); }\n    }\n}\n",
+        )
+        .unwrap();
+
+        let stub_out = std::process::Command::new(&javac_bin)
+            .args(["-d"])
+            .arg(&stub_cls)
+            .args([&rm_java, &prl_java, &pf_java])
+            .output()
+            .unwrap();
+        assert!(
+            stub_out.status.success(),
+            "stub javac failed: {}",
+            String::from_utf8_lossy(&stub_out.stderr)
+        );
+        let mod_out = std::process::Command::new(&javac_bin)
+            .args(["-cp"])
+            .arg(&stub_cls)
+            .args(["-d"])
+            .arg(&mod_cls)
+            .arg(&listener_java)
+            .output()
+            .unwrap();
+        assert!(
+            mod_out.status.success(),
+            "mod javac failed: {}",
+            String::from_utf8_lossy(&mod_out.stderr)
+        );
+
+        let bytes = std::fs::read(mod_cls.join("ModDataReloader.class")).unwrap();
+        let exported: std::collections::BTreeSet<String> =
+            ["ModDataReloader".to_owned()].into_iter().collect();
+        let entrypoints: std::collections::BTreeSet<String> =
+            ["ModDataReloader".to_owned()].into_iter().collect();
+        let compiled = super::compile_woven(
+            &[bytes],
+            Some(&exported),
+            &[],
+            &entrypoints,
+            None,
+        )
+        .unwrap();
+
+        let has_export = |class: &str, name: &str, desc: &str| {
+            compiled
+                .exports
+                .iter()
+                .any(|e| e.class == class && e.name == name && e.descriptor == desc)
+        };
+        assert!(
+            has_export(
+                "ModDataReloader",
+                "reload",
+                "(Lnet/minecraft/server/packs/resources/PreparableReloadListener$PreparationBarrier;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/util/profiling/ProfilerFiller;Ljava/util/concurrent/Executor;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;",
+            ),
+            "missing synthesized reload export: {:?}",
+            compiled
+                .exports
+                .iter()
+                .map(|e| (&e.class, &e.name, &e.descriptor))
+                .collect::<Vec<_>>()
+        );
+        for (name, desc) in [
+            ("openHandle", "(I)Ljava/io/InputStream;"),
+            ("openReader", "(I)Ljava/io/BufferedReader;"),
+            ("newLinkedHashMap", "()Ljava/util/Map;"),
+            ("mapPut", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        ] {
+            assert!(
+                has_export("pumpkin/library/HostStreams", name, desc),
+                "missing HostStreams.{name}{desc}"
+            );
+        }
+    }
+
+    #[test]
+    fn differential_kotlin_stdlib_strings_collections_and_unsigned() {
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let cls_dir = dir.path().join("classes");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&cls_dir).unwrap();
+
+        let java_src = r##"
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+
+public class StdlibDiffTest {
+    public static String runAll() {
+        StringBuilder sb = new StringBuilder();
+
+        // String runtime ops: lastIndexOf(String, int), lastIndexOf(int, int), compareToIgnoreCase
+        String s = "ababa/cobblemon/pikachu.json";
+        sb.append(s.lastIndexOf("/", 20)).append('|')
+          .append(s.lastIndexOf("/", 5)).append('|')
+          .append(s.lastIndexOf("a", 0)).append('|')
+          .append(s.lastIndexOf("missing", 10)).append('|')
+          .append(s.lastIndexOf("", 10)).append('|')
+          .append(s.lastIndexOf('a', 3)).append('|')
+          .append(s.lastIndexOf('z', 20)).append('|')
+          .append("AbC".compareToIgnoreCase("abc")).append('|')
+          .append(Integer.signum("abc".compareToIgnoreCase("ABD"))).append('|')
+          .append(Integer.signum("_".compareToIgnoreCase("a"))).append('|')
+          .append("Flab\u00e9b\u00e9".toLowerCase()).append('|')
+          .append("Flab\u00e9b\u00e9".toUpperCase()).append('|')
+          .append("Flab\u00e9b\u00e9".equalsIgnoreCase("FLAB\u00c9B\u00c9")).append('|')
+          .append("Nidoran\u2640".toLowerCase()).append('|')
+          .append(Integer.signum("Flab\u00e9b\u00e9".compareToIgnoreCase("FLAB\u00c9B\u00c9"))).append('\n');
+
+        // String.regionMatches & getChars & StringBuilder.append(CharSequence[, start, end])
+        sb.append("cobblemon:pikachu".regionMatches(10, "PIKACHU", 0, 4)).append('|')
+          .append("cobblemon:pikachu".regionMatches(true, 10, "PIKACHU", 0, 4)).append('|')
+          .append("cobblemon:pikachu".regionMatches(true, -1, "cob", 0, 2)).append('|');
+        char[] dst = new char[6];
+        "pikachu".getChars(1, 5, dst, 1);
+        sb.append(dst[0] == 0).append('|').append(dst[1]).append(dst[4]).append('|');
+        CharSequence cs = new StringBuilder("xyz123");
+        sb.append(cs).append('|');
+        sb.append(cs, 1, 4).append('\n');
+
+        // Character, Integer/Long radix & unsigned, Float.min
+        sb.append(Character.toLowerCase('Z')).append('|')
+          .append(Character.toUpperCase('m')).append('|')
+          .append(Character.toTitleCase('k')).append('|')
+          .append(Character.isDigit('7')).append('|')
+          .append(Character.isUpperCase('A')).append('|')
+          .append(Character.isLowerCase('a')).append('|')
+          .append(Character.isTitleCase('A')).append('|')
+          .append(Character.isLetter('q')).append('|')
+          .append(Character.isLetterOrDigit('9')).append('|')
+          .append(Character.isJavaIdentifierStart('_')).append('|')
+          .append(Character.isJavaIdentifierPart('$')).append('|')
+          .append(Character.isISOControl('\n')).append('|')
+          .append(Character.isISOControl('a')).append('\n');
+
+        sb.append(Integer.toHexString(-1)).append('|')
+          .append(Integer.toString(255, 16)).append('|')
+          .append(Integer.toString(-2147483648, 10)).append('|')
+          .append(Long.toString(-9223372036854775808L, 16)).append('|')
+          .append(Long.parseLong("-ff", 16)).append('|')
+          .append(Integer.divideUnsigned(-2, 3)).append('|')
+          .append(Integer.remainderUnsigned(-2, 3)).append('|')
+          .append(Long.divideUnsigned(-2L, 3L)).append('|')
+          .append(Long.remainderUnsigned(-2L, 3L)).append('|')
+          .append(Float.floatToRawIntBits(Float.min(0.0f, -0.0f))).append('|')
+          .append(Float.isNaN(Float.min(Float.NaN, 1.0f))).append('\n');
+
+        // HashSet(Collection), LinkedHashSet(Collection), List.add(int, E), List.removeLast, containsAll, trim/ensure
+        List<String> list = new ArrayList<>();
+        list.add("a");
+        list.add("c");
+        list.add(1, "b");
+        ((ArrayList<String>) list).ensureCapacity(16);
+        ((ArrayList<String>) list).trimToSize();
+        HashSet<String> hs = new HashSet<>(list);
+        LinkedHashSet<String> lhs = new LinkedHashSet<>(list);
+        sb.append(list.toString()).append('|')
+          .append(lhs.toString()).append('|')
+          .append(hs.containsAll(list)).append('|')
+          .append(list.containsAll(Arrays.asList("a", "d"))).append('|')
+          .append(list.removeLast()).append('|')
+          .append(list.toString()).append('\n');
+
+        // Map.remove(K, V) & Map.replace(K, V)
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("x", 10);
+        map.put("y", null);
+        sb.append(map.remove("x", 99)).append('|')
+          .append(map.remove("x", 10)).append('|')
+          .append(map.remove("missing", null)).append('|')
+          .append(map.remove("y", null)).append('|')
+          .append(map.replace("x", 1)).append('|')
+          .append(map.put("z", 5)).append('|')
+          .append(map.replace("z", 7)).append('|')
+          .append(map.get("z")).append('\n');
+
+        // Arrays.equals / hashCode / copyOf / copyOfRange / toString
+        int[] nums = {1, 2, 3};
+        int[] grown = Arrays.copyOf(nums, 5);
+        Object[] objs = {"p", "q", "r", "s"};
+        Object[] sliced = Arrays.copyOfRange(objs, 1, 3);
+        sb.append(Arrays.equals(new Object[]{"a", null}, new Object[]{"a", null})).append('|')
+          .append(Arrays.equals(new char[]{'a', 'b'}, new char[]{'a', 'b'})).append('|')
+          .append(Arrays.hashCode(nums)).append('|')
+          .append(Arrays.hashCode(new long[]{1L, -2L})).append('|')
+          .append(Arrays.hashCode(new boolean[]{true, false})).append('|')
+          .append(Arrays.toString(grown)).append('|')
+          .append(Arrays.toString(sliced)).append('\n');
+
+        // Appendable & CharSequence casts, instanceof, and Appendable.append
+        Object sbObj = new StringBuilder();
+        Object intObj = Integer.valueOf(42);
+        Object strObj = "abc";
+        sb.append(sbObj instanceof Appendable).append('|')
+          .append(intObj instanceof Appendable).append('|')
+          .append(strObj instanceof CharSequence).append('|')
+          .append(sbObj instanceof CharSequence).append('|')
+          .append(intObj instanceof CharSequence).append('|');
+        try {
+            CharSequence bad = (CharSequence) intObj;
+            sb.append("no-cce:").append(bad);
+        } catch (ClassCastException e) {
+            sb.append("cce");
+        }
+        sb.append('|');
+        try {
+            Appendable app = (Appendable) sbObj;
+            app.append("hello").append("world!", 1, 5).append('?');
+            sb.append(((StringBuilder) app).toString()).append('|');
+            java.io.StringWriter sw = new java.io.StringWriter();
+            Appendable swApp = sw;
+            swApp.append("xy").append("0123", 1, 3).append('z');
+            sb.append(sw.toString());
+        } catch (Exception e) {
+            sb.append("err");
+        }
+        sb.append('\n');
+
+        return sb.toString();
+    }
+
+    public static void main(String[] args) {
+        System.out.print(runAll());
+    }
+}
+"##;
+
+        let java_path = src_dir.join("StdlibDiffTest.java");
+        std::fs::write(&java_path, java_src).unwrap();
+
+        let java_bin = std::env::var_os("PUMPKIN_JAVA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("java"));
+        let javac_bin = java_bin.with_file_name("javac");
+
+        let compile = std::process::Command::new(&javac_bin)
+            .arg("--release")
+            .arg("21")
+            .arg("-d")
+            .arg(&cls_dir)
+            .arg(&java_path)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "javac failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+
+        let jvm = std::process::Command::new(&java_bin)
+            .arg("-cp")
+            .arg(&cls_dir)
+            .arg("StdlibDiffTest")
+            .output()
+            .unwrap();
+        assert!(
+            jvm.status.success(),
+            "java failed: {}",
+            String::from_utf8_lossy(&jvm.stderr)
+        );
+        let jvm_out = String::from_utf8(jvm.stdout).unwrap();
+        let escaped = jvm_out
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
+        let verifier_path = src_dir.join("StdlibVerifier.java");
+        std::fs::write(
+            &verifier_path,
+            format!(
+                "public class StdlibVerifier {{\n    public static int check() {{\n        return StdlibDiffTest.runAll().equals(\"{escaped}\") ? 1 : 0;\n    }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let compile_v = std::process::Command::new(&javac_bin)
+            .arg("--release")
+            .arg("21")
+            .arg("-cp")
+            .arg(&cls_dir)
+            .arg("-d")
+            .arg(&cls_dir)
+            .arg(&verifier_path)
+            .output()
+            .unwrap();
+        assert!(
+            compile_v.status.success(),
+            "verifier javac failed: {}",
+            String::from_utf8_lossy(&compile_v.stderr)
+        );
+
+        let class_bytes: Vec<Vec<u8>> = [
+            "StdlibDiffTest.class",
+            "StdlibVerifier.class",
+        ]
+        .into_iter()
+        .map(|name| std::fs::read(cls_dir.join(name)).unwrap())
+        .collect();
+        let exported: std::collections::BTreeSet<String> = [
+            "StdlibDiffTest".to_owned(),
+            "StdlibVerifier".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let compiled = super::compile_classes(&class_bytes, Some(&exported)).unwrap();
+        let object_path = dir.path().join("stdlib.o");
+        let library_path = dir.path().join("stdlib.so");
+        std::fs::write(&object_path, &compiled.object).unwrap();
+        super::link_module(&object_path, &library_path).unwrap();
+        // SAFETY: freshly linked from compiled module object.
+        let module = unsafe { libloading::Library::new(&library_path) }.unwrap();
+        let export = compiled
+            .exports
+            .iter()
+            .find(|e| e.class == "StdlibVerifier" && e.name == "check")
+            .expect("StdlibVerifier.check exported");
+        // SAFETY: `check()I` takes no arguments and returns one i32 word.
+        let entry: libloading::Symbol<'_, Entry> =
+            unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+        let mut out = 0;
+        // SAFETY: empty args slice, valid output slot.
+        let status = unsafe { entry([].as_ptr(), &raw mut out) };
+        assert_eq!(status, 0, "AOT status was {status}");
+        assert_eq!(out, 1, "AOT StdlibDiffTest.runAll() differed from HotSpot Java 25: {jvm_out}");
+    }
+
+    #[test]
+    fn exception_rethrow_from_catch_and_after_try_does_not_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let cls_dir = dir.path().join("cls");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&cls_dir).unwrap();
+        let java_src = r#"
+public class ExceptionFlowTest {
+    static String wrap(String s) {
+        try {
+            throw new IllegalArgumentException(s);
+        } catch (Exception e) {
+            throw new IllegalStateException("wrapped:" + s, e);
+        }
+    }
+
+    static void throwAfterTry() {
+        try {
+            if (Boolean.parseBoolean("false")) {
+                throw new IllegalArgumentException("no");
+            }
+        } catch (Exception ignored) {
+        }
+        throw new IllegalArgumentException("after");
+    }
+
+    public static int check() {
+        try {
+            wrap("ok");
+            return 10;
+        } catch (IllegalStateException e) {
+            if (!"wrapped:ok".equals(e.getMessage())) {
+                return 11;
+            }
+        }
+        try {
+            throwAfterTry();
+            return 12;
+        } catch (IllegalArgumentException e) {
+            if (!"after".equals(e.getMessage())) {
+                return 13;
+            }
+        }
+        return 1;
+    }
+}
+"#;
+        let java_path = src_dir.join("ExceptionFlowTest.java");
+        std::fs::write(&java_path, java_src).unwrap();
+        let java_bin = std::env::var_os("PUMPKIN_JAVA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("java"));
+        let javac_bin = java_bin.with_file_name("javac");
+        let compile = std::process::Command::new(&javac_bin)
+            .args(["--release", "21", "-d"])
+            .arg(&cls_dir)
+            .arg(&java_path)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "javac failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let class_bytes = vec![std::fs::read(cls_dir.join("ExceptionFlowTest.class")).unwrap()];
+        let exported: std::collections::BTreeSet<String> = ["ExceptionFlowTest".to_owned()].into_iter().collect();
+        let compiled = super::compile_classes(&class_bytes, Some(&exported)).unwrap();
+        let object_path = dir.path().join("exc.o");
+        let library_path = dir.path().join("exc.so");
+        std::fs::write(&object_path, &compiled.object).unwrap();
+        super::link_module(&object_path, &library_path).unwrap();
+        // SAFETY: freshly linked from compiled module object.
+        let module = unsafe { libloading::Library::new(&library_path) }.unwrap();
+        let export = compiled
+            .exports
+            .iter()
+            .find(|e| e.class == "ExceptionFlowTest" && e.name == "check")
+            .expect("ExceptionFlowTest.check exported");
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        // SAFETY: `check()I` takes no arguments and returns one i32 word widened to i64.
+        let entry: libloading::Symbol<'_, Entry> =
+            unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+        let mut out: i64 = 0;
+        // SAFETY: empty args slice, valid output slot.
+        let status = unsafe { entry([].as_ptr(), &raw mut out) };
+        assert_eq!(status, 0, "AOT status was {status}");
+        assert_eq!(out, 1, "unexpected check result: {out}");
+    }
+
+    #[test]
+    fn gson_bindings_polymorphic_subclasses_and_no_arg_constructor() {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let stub_dir = dir.path().join("stubs");
+        let cls_dir = dir.path().join("cls");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&stub_dir).unwrap();
+        std::fs::create_dir_all(&cls_dir).unwrap();
+
+        let java_bin = std::env::var_os("PUMPKIN_JAVA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("java"));
+        let javac_bin = java_bin.with_file_name("javac");
+        let stub_files = [
+            (
+                "com/google/gson/JsonElement.java",
+                r#"package com.google.gson;
+public abstract class JsonElement {
+    public JsonObject getAsJsonObject() { return null; }
+    public String getAsString() { return null; }
+}
+"#,
+            ),
+            (
+                "com/google/gson/JsonObject.java",
+                r#"package com.google.gson;
+public final class JsonObject extends JsonElement {
+    public JsonElement get(String memberName) { return null; }
+}
+"#,
+            ),
+            (
+                "com/google/gson/JsonDeserializationContext.java",
+                r#"package com.google.gson;
+import java.lang.reflect.Type;
+public interface JsonDeserializationContext {
+    <T> T deserialize(JsonElement json, Type typeOfT);
+}
+"#,
+            ),
+            (
+                "com/google/gson/JsonDeserializer.java",
+                r#"package com.google.gson;
+import java.lang.reflect.Type;
+public interface JsonDeserializer<T> {
+    T deserialize(JsonElement json, Type typeOfT, JsonDeserializationContext context);
+}
+"#,
+            ),
+            (
+                "com/google/gson/Gson.java",
+                r#"package com.google.gson;
+public final class Gson {
+    public <T> T fromJson(String json, Class<T> classOfT) { return null; }
+    public String toJson(Object src) { return null; }
+}
+"#,
+            ),
+            (
+                "com/google/gson/TypeAdapterFactory.java",
+                r#"package com.google.gson;
+public interface TypeAdapterFactory {}
+"#,
+            ),
+            (
+                "net/minecraft/util/LowerCaseEnumTypeAdapterFactory.java",
+                r#"package net.minecraft.util;
+import com.google.gson.TypeAdapterFactory;
+public class LowerCaseEnumTypeAdapterFactory implements TypeAdapterFactory {
+    public LowerCaseEnumTypeAdapterFactory() {}
+}
+"#,
+            ),
+            (
+                "com/google/gson/GsonBuilder.java",
+                r#"package com.google.gson;
+import java.lang.reflect.Type;
+public final class GsonBuilder {
+    public GsonBuilder registerTypeAdapter(Type type, Object typeAdapter) { return this; }
+    public GsonBuilder registerTypeAdapterFactory(TypeAdapterFactory factory) { return this; }
+    public Gson create() { return null; }
+}
+"#,
+            ),
+        ];
+        let mut stub_paths = Vec::new();
+        for (rel, content) in stub_files {
+            let p = stub_dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, content).unwrap();
+            stub_paths.push(p);
+        }
+        let compile_stubs = std::process::Command::new(&javac_bin)
+            .args(["--release", "21", "-d"])
+            .arg(&stub_dir)
+            .args(&stub_paths)
+            .output()
+            .unwrap();
+        assert!(
+            compile_stubs.status.success(),
+            "stub javac failed: {}",
+            String::from_utf8_lossy(&compile_stubs.stderr)
+        );
+
+        let files: Vec<(&str, String)> = vec![
+            ("PolyBase.java", "public interface PolyBase {}\n".to_owned()),
+            (
+                "PolyMid.java",
+                "public abstract class PolyMid implements PolyBase { public String tag; }\n".to_owned(),
+            ),
+            (
+                "PolySub.java",
+                "public class PolySub extends PolyMid { public int count; public PolySub() {} }\n".to_owned(),
+            ),
+            (
+                "PolySub2.java",
+                "public class PolySub2 extends PolySub { public String extra; public PolySub2() {} }\n".to_owned(),
+            ),
+            (
+                "PolyColor.java",
+                "public enum PolyColor { LIME_GREEN, BRIGHT_RED }\n".to_owned(),
+            ),
+            (
+                "PolyRawBox.java",
+                "public class PolyRawBox<T> { public String label; public PolyRawBox(String label) { this.label = label; } }\n".to_owned(),
+            ),
+            (
+                "PolyHolder.java",
+                r#"import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import com.google.gson.JsonObject;
+public class PolyHolder {
+    public PolyBase nested;
+    public List<PolyBase> items;
+    public HashMap<String, Integer> scores;
+    public HashSet<String> tags;
+    public JsonObject raw;
+    public Set<PolyRawBox<?>> boxes;
+    public PolyColor color;
+    public EnumSet<PolyColor> palette;
+    public PolySub[] subs;
+    public PolySub[] emptySubs;
+    public UUID id;
+    public PolyHolder() {}
+}
+"#
+                .to_owned(),
+            ),
+        ];
+        let mut extra_files: Vec<(String, String)> = Vec::new();
+        for i in 0..70 {
+            extra_files.push((
+                format!("PolyExtra{i}.java"),
+                format!("public class PolyExtra{i} extends PolyMid {{ public int v; public PolyExtra{i}() {{}} }}\n"),
+            ));
+        }
+        let mut reg_src = String::from(
+            r#"
+import java.util.HashMap;
+public class PolyRegistry {
+    static final HashMap<String, Class<? extends PolyBase>> TYPES = new HashMap<>();
+    static {
+        TYPES.put("sub", PolySub.class);
+        TYPES.put("sub2", PolySub2.class);
+"#,
+        );
+        for i in 0..70 {
+            writeln!(reg_src, "        TYPES.put(\"e{i}\", PolyExtra{i}.class);").unwrap();
+        }
+        reg_src.push_str(
+            r#"
+    }
+    public static Class<?> lookup(String kind) { return TYPES.get(kind); }
+    public static Object makeNoArg(Class<?> c) throws Exception { return c.getConstructor().newInstance(); }
+    public static Object makeDeclared(Class<?> c) throws Exception { return c.getDeclaredConstructor().newInstance(); }
+}
+"#,
+        );
+        let adapter_src = r#"
+import com.google.gson.*;
+import java.lang.reflect.Type;
+public class PolyAdapter implements JsonDeserializer<PolyBase> {
+    @Override
+    public PolyBase deserialize(JsonElement json, Type type, JsonDeserializationContext ctx) {
+        String kind = json.getAsJsonObject().get("kind").getAsString();
+        return ctx.deserialize(json, PolyRegistry.lookup(kind));
+    }
+}
+"#;
+        let box_adapter_src = r#"
+import com.google.gson.*;
+import java.lang.reflect.Type;
+public class PolyRawBoxAdapter implements JsonDeserializer<PolyRawBox<?>> {
+    @Override
+    public PolyRawBox<?> deserialize(JsonElement json, Type type, JsonDeserializationContext ctx) {
+        return new PolyRawBox<>("raw:" + json.getAsString());
+    }
+}
+"#;
+        let test_src = r#"
+import com.google.gson.*;
+import java.util.UUID;
+import net.minecraft.util.LowerCaseEnumTypeAdapterFactory;
+public class PolyGsonTest {
+    static int checkSeq(CharSequence a, CharSequence b, CharSequence empty) {
+        if (a.length() != 4 || a.charAt(1) != 'b') return 30;
+        if (!"bc".equals(a.subSequence(1, 3).toString())) return 31;
+        if (a.isEmpty() || !empty.isEmpty()) return 32;
+        if (b.length() != 2 || b.charAt(1) != 'y') return 33;
+        if (!"X".equals(b.subSequence(0, 1).toString()) || !"Xy".equals(b.toString())) return 34;
+        return 0;
+    }
+
+    public static int check() throws Exception {
+        Gson gson = new GsonBuilder().registerTypeAdapter(PolyBase.class, new PolyAdapter()).create();
+        PolyBase p1 = gson.fromJson("{\"kind\":\"sub\",\"tag\":\"t1\",\"count\":7}", PolyBase.class);
+        if (!(p1 instanceof PolySub s1) || !"t1".equals(s1.tag) || s1.count != 7) return 10;
+        PolyBase p2 = gson.fromJson("{\"kind\":\"sub2\",\"tag\":\"t2\",\"count\":9,\"extra\":\"ok\"}", PolyBase.class);
+        if (!(p2 instanceof PolySub2 s2) || !"t2".equals(s2.tag) || s2.count != 9 || !"ok".equals(s2.extra)) return 11;
+        String dumped = gson.toJson(s2);
+        PolySub2 roundtrip = gson.fromJson(dumped, PolySub2.class);
+        if (!"t2".equals(roundtrip.tag) || roundtrip.count != 9 || !"ok".equals(roundtrip.extra)) return 12;
+        PolyBase p70 = gson.fromJson("{\"kind\":\"e69\",\"tag\":\"chunk\",\"v\":42}", PolyBase.class);
+        if (!(p70 instanceof PolyExtra69 e69) || !"chunk".equals(e69.tag) || e69.v != 42) return 13;
+        Object n1 = PolyRegistry.makeNoArg(PolySub.class);
+        if (!(n1 instanceof PolySub)) return 14;
+        Object n2 = PolyRegistry.makeDeclared(PolyExtra69.class);
+        if (!(n2 instanceof PolyExtra69)) return 15;
+        String holderJson = "{\"nested\":{\"kind\":\"sub\",\"tag\":\"hn\",\"count\":3},"
+            + "\"items\":[{\"kind\":\"sub2\",\"tag\":\"hi\",\"count\":4,\"extra\":\"item\"}],"
+            + "\"scores\":{\"a\":5},"
+            + "\"tags\":[\"t\"],"
+            + "\"raw\":{\"k\":\"v\"}}";
+        PolyHolder holder = gson.fromJson(holderJson, PolyHolder.class);
+        if (!(holder.nested instanceof PolySub hn) || !"hn".equals(hn.tag) || hn.count != 3) return 16;
+        if (holder.items == null || holder.items.size() != 1 || !(holder.items.get(0) instanceof PolySub2 hi) || !"item".equals(hi.extra)) return 17;
+        if (holder.scores == null || !Integer.valueOf(5).equals(holder.scores.get("a"))) return 18;
+        if (holder.tags == null || !holder.tags.contains("t")) return 19;
+        if (holder.raw == null || !"v".equals(holder.raw.get("k").getAsString())) return 20;
+
+        Gson richGson = new GsonBuilder()
+            .registerTypeAdapter(PolyBase.class, new PolyAdapter())
+            .registerTypeAdapter(PolyRawBox.class, new PolyRawBoxAdapter())
+            .registerTypeAdapterFactory(new LowerCaseEnumTypeAdapterFactory())
+            .create();
+        String richJson = "{\"boxes\":[\"alpha\"],"
+            + "\"color\":\"lime_green\","
+            + "\"palette\":[\"bright_red\"],"
+            + "\"subs\":[{\"kind\":\"sub\",\"tag\":\"arr\",\"count\":8}],"
+            + "\"emptySubs\":null,"
+            + "\"id\":\"12345678-1234-1234-1234-1234567890ab\"}";
+        PolyHolder rich = richGson.fromJson(richJson, PolyHolder.class);
+        if (rich.boxes == null || rich.boxes.size() != 1 || !"raw:alpha".equals(rich.boxes.iterator().next().label)) return 21;
+        rich.boxes = null;
+        if (rich.color != PolyColor.LIME_GREEN) return 22;
+        if (rich.palette == null || !rich.palette.contains(PolyColor.BRIGHT_RED)) return 23;
+        if (rich.subs == null || rich.subs.length != 1 || !"arr".equals(rich.subs[0].tag) || rich.subs[0].count != 8) return 24;
+        if (rich.emptySubs != null) return 25;
+        if (!UUID.fromString("12345678-1234-1234-1234-1234567890ab").equals(rich.id)) return 26;
+        String richOut = richGson.toJson(rich);
+        if (!richOut.contains("\"lime_green\"")) return 27;
+        PolyHolder richRound = richGson.fromJson(richOut, PolyHolder.class);
+        if (richRound.color != PolyColor.LIME_GREEN || richRound.subs == null || richRound.subs.length != 1 || richRound.subs[0].count != 8) return 28;
+        if (!rich.id.equals(richRound.id)) return 29;
+        int seqStatus = checkSeq("Abcd", new StringBuilder("Xy"), "");
+        if (seqStatus != 0) return seqStatus;
+        int helperStatus = checkKotlinHelpers((int) 'f', '9', '\u00A0', '\uD800', '\uDC00', "42", "2a", "-5");
+        if (helperStatus != 0) return helperStatus;
+        return 1;
+    }
+
+    static int checkKotlinHelpers(int codePoint, char ch, char sp, char hi, char lo, String s42, String s2a, String sm5) throws Exception {
+        if (Character.digit(codePoint, 16) != 15) return 40;
+        if (Character.digit(ch, 10) != 9) return 41;
+        if (Character.digit('z', 10) != -1) return 42;
+        if (!Character.isSpaceChar(sp) || Character.isSpaceChar('a')) return 43;
+        if (!Character.isDefined('a') || Character.isDefined('\uFFFF')) return 44;
+        if (!Character.isHighSurrogate(hi) || Character.isHighSurrogate(lo)) return 45;
+        if (!Character.isLowSurrogate(lo) || !Character.isSurrogate(hi) || Character.isSurrogate('a')) return 46;
+        if (!Character.isIdentifierIgnorable('\u200B') || Character.isIdentifierIgnorable('a')) return 47;
+        if (Short.parseShort(s42) != 42 || Short.parseShort(s2a, 16) != 42) return 48;
+        if (Byte.parseByte(sm5) != -5 || Byte.parseByte("7f", 16) != 127) return 49;
+
+        java.util.concurrent.atomic.AtomicReference<String> ref = new java.util.concurrent.atomic.AtomicReference<>("a");
+        if (!"a".equals(ref.get()) || !"a".equals(ref.getAndSet("b")) || !ref.compareAndSet("b", "c") || ref.compareAndSet("b", "d") || !"c".equals(ref.get())) return 50;
+        java.util.concurrent.atomic.AtomicBoolean flag = new java.util.concurrent.atomic.AtomicBoolean(false);
+        if (flag.get() || flag.getAndSet(true) || !flag.compareAndSet(true, false) || flag.compareAndSet(true, true) || flag.get()) return 51;
+
+        String[] words = new String[] { "pear", "apple", "plum" };
+        java.util.Arrays.sort(words);
+        if (!"apple".equals(words[0]) || !"pear".equals(words[1]) || !"plum".equals(words[2])) return 52;
+        java.util.Arrays.sort(words, (a, b) -> b.compareTo(a));
+        if (!"plum".equals(words[0]) || !"pear".equals(words[1]) || !"apple".equals(words[2])) return 53;
+
+        java.util.List<String> seqList = new java.util.ArrayList<>();
+        seqList.add("first");
+        seqList.add("third");
+        seqList.add(1, "second");
+        java.util.ListIterator<String> it = seqList.listIterator(seqList.size());
+        if (!it.hasPrevious() || !"third".equals(it.previous()) || it.previousIndex() != 1) return 54;
+        if (!"second".equals(it.previous()) || !"first".equals(it.previous()) || it.hasPrevious()) return 55;
+        java.util.ListIterator<String> it0 = seqList.listIterator();
+        if (!"first".equals(it0.next())) return 56;
+        it0.set("FIRST");
+        it0.add("inserted");
+        if (!"second".equals(it0.next())) return 57;
+        it0.remove();
+        if (seqList.size() != 3 || !"FIRST".equals(seqList.get(0)) || !"inserted".equals(seqList.get(1)) || !"third".equals(seqList.get(2))) return 58;
+
+        char[] fullChars = new char[] { 'o', 'k' };
+        char[] subChars = new char[] { 'x', 'a', 'b', 'y' };
+        if (!"ok".equals(new String(fullChars)) || !"ab".equals(new String(subChars, 1, 2))) return 59;
+        if (Boolean.compare(false, true) >= 0 || Boolean.compare(true, true) != 0) return 60;
+
+        java.util.OptionalInt optEmpty = java.util.OptionalInt.empty();
+        java.util.OptionalInt optNine = java.util.OptionalInt.of(9);
+        if (optEmpty.isPresent() || !optEmpty.isEmpty() || optEmpty.orElse(7) != 7) return 61;
+        if (!optNine.isPresent() || optNine.getAsInt() != 9) return 62;
+
+        java.util.concurrent.ConcurrentLinkedDeque<String> deque = new java.util.concurrent.ConcurrentLinkedDeque<>();
+        deque.add("b");
+        deque.addFirst("a");
+        if (!"a".equals(deque.poll()) || !"b".equals(deque.poll()) || !deque.isEmpty()) return 63;
+        deque.add("z");
+        deque.clear();
+        deque.addAll(seqList);
+        if (deque.size() != 3 || !"FIRST".equals(deque.poll())) return 64;
+
+        Object newInst = PolySub.class.newInstance();
+        if (!(newInst instanceof PolySub)) return 65;
+
+        java.util.List<String> eqL1 = new java.util.ArrayList<>();
+        eqL1.add("x"); eqL1.add("y");
+        java.util.List<String> eqL2 = new java.util.ArrayList<>();
+        eqL2.add("x"); eqL2.add("y");
+        java.util.List<String> eqL3 = new java.util.ArrayList<>();
+        eqL3.add("y"); eqL3.add("x");
+        if (!eqL1.equals(eqL2) || eqL1.equals(eqL3) || eqL1.hashCode() != eqL2.hashCode()) return 66;
+        java.util.List<java.util.List<String>> nested1 = new java.util.ArrayList<>();
+        nested1.add(eqL1);
+        java.util.List<java.util.List<String>> nested2 = new java.util.ArrayList<>();
+        nested2.add(eqL2);
+        if (!nested1.equals(nested2) || nested1.hashCode() != nested2.hashCode()) return 67;
+
+        java.util.Set<String> eqS1 = new java.util.LinkedHashSet<>();
+        eqS1.add("a"); eqS1.add("b");
+        java.util.Set<String> eqS2 = new java.util.HashSet<>();
+        eqS2.add("b"); eqS2.add("a");
+        if (!eqS1.equals(eqS2) || eqS1.hashCode() != eqS2.hashCode()) return 68;
+
+        java.util.Map<String, String> eqM1 = new java.util.LinkedHashMap<>();
+        eqM1.put("k", "v"); eqM1.put("n", null);
+        java.util.Map<String, String> eqM2 = new java.util.HashMap<>();
+        eqM2.put("n", null); eqM2.put("k", "v");
+        if (!eqM1.equals(eqM2) || eqM1.hashCode() != eqM2.hashCode()) return 69;
+        if (!eqM1.keySet().equals(eqM2.keySet()) || eqM1.keySet().hashCode() != eqM2.keySet().hashCode()) return 70;
+        java.util.Map.Entry<String, String> e1 = null;
+        for (java.util.Map.Entry<String, String> entry : eqM1.entrySet()) {
+            if ("k".equals(entry.getKey())) e1 = entry;
+        }
+        java.util.Map.Entry<String, String> e2 = null;
+        for (java.util.Map.Entry<String, String> entry : eqM2.entrySet()) {
+            if ("k".equals(entry.getKey())) e2 = entry;
+        }
+        if (e1 == null || e2 == null || !e1.equals(e2) || e1.hashCode() != e2.hashCode()) return 71;
+        return 0;
+    }
+}
+"#;
+        let mut all_paths = Vec::new();
+        for (name, content) in files {
+            let p = src_dir.join(name);
+            std::fs::write(&p, content).unwrap();
+            all_paths.push(p);
+        }
+        for (name, content) in extra_files {
+            let p = src_dir.join(name);
+            std::fs::write(&p, content).unwrap();
+            all_paths.push(p);
+        }
+        for (name, content) in [
+            ("PolyRegistry.java", reg_src.as_str()),
+            ("PolyAdapter.java", adapter_src),
+            ("PolyRawBoxAdapter.java", box_adapter_src),
+            ("PolyGsonTest.java", test_src),
+        ] {
+            let p = src_dir.join(name);
+            std::fs::write(&p, content).unwrap();
+            all_paths.push(p);
+        }
+        let compile = std::process::Command::new(&javac_bin)
+            .args(["--release", "21", "-cp"])
+            .arg(&stub_dir)
+            .arg("-d")
+            .arg(&cls_dir)
+            .args(&all_paths)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "test javac failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let mut class_bytes = Vec::new();
+        for entry in std::fs::read_dir(&cls_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().is_some_and(|e| e == "class") {
+                class_bytes.push(std::fs::read(p).unwrap());
+            }
+        }
+        let exported: std::collections::BTreeSet<String> = ["PolyGsonTest".to_owned()].into_iter().collect();
+        let compiled = super::compile_classes(&class_bytes, Some(&exported)).unwrap();
+        let object_path = dir.path().join("polygson.o");
+        let library_path = dir.path().join("polygson.so");
+        std::fs::write(&object_path, &compiled.object).unwrap();
+        super::link_module(&object_path, &library_path).unwrap();
+        // SAFETY: freshly linked from compiled module object.
+        let module = unsafe { libloading::Library::new(&library_path) }.unwrap();
+        let export = compiled
+            .exports
+            .iter()
+            .find(|e| e.class == "PolyGsonTest" && e.name == "check")
+            .expect("PolyGsonTest.check exported");
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        // SAFETY: `check()I` takes no arguments and returns one i32 word widened to i64.
+        let entry: libloading::Symbol<'_, Entry> =
+            unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+        let mut out: i64 = 0;
+        // SAFETY: empty args slice, valid output slot.
+        let status = unsafe { entry([].as_ptr(), &raw mut out) };
+        assert_eq!(status, 0, "AOT status was {status}");
+        assert_eq!(out, 1, "unexpected PolyGsonTest result: {out}");
     }
 }

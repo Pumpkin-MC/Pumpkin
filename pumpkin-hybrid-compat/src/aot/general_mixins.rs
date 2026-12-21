@@ -13,7 +13,7 @@ use cafebabe::bytecode::{ByteCode, Opcode};
 use cafebabe::constant_pool::{LiteralConstant, Loadable, MemberRef, NameAndType, ObjectArrayType};
 use cafebabe::descriptors::ClassName;
 use cafebabe::descriptors::{FieldType, ReturnDescriptor};
-use cafebabe::{ClassFile, MethodAccessFlags, MethodInfo};
+use cafebabe::{ClassAccessFlags, ClassFile, MethodAccessFlags, MethodInfo};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -549,13 +549,15 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
         }
         is_map
     };
-    const DEFAULTS: [(&str, &str, &str); 6] = [
+    const DEFAULTS: [(&str, &str, &str); 8] = [
         ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
         ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
         ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"),
         ("computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
         ("compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
         ("merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+        ("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Z"),
+        ("replace", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     ];
     for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
         for method in &mut class.methods {
@@ -573,16 +575,32 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
                         continue;
                     };
                     if keeps_default(&call.class_name, name, &call.name_and_type.descriptor) {
-                        *opcode = Opcode::Invokestatic(member_ref(MAPS, name, descriptor));
+                        let target = if name == "remove" { "removeEntry" } else { name };
+                        *opcode = Opcode::Invokestatic(member_ref(MAPS, target, descriptor));
                     }
                 }
             }
         }
     }
-    let put_all = |call: &MemberRef<'_>| {
-        (call.name_and_type.name == "putAll" && call.name_and_type.descriptor == "(Ljava/util/Map;)V")
-            || (call.name_and_type.name == "forEach"
-                && call.name_and_type.descriptor == "(Ljava/util/function/BiConsumer;)V")
+    let map_call = |call: &MemberRef<'_>| -> Option<(&'static str, &'static str)> {
+        match (
+            call.name_and_type.name.as_ref(),
+            call.name_and_type.descriptor.as_ref(),
+        ) {
+            ("putAll", "(Ljava/util/Map;)V") => {
+                Some(("putAll", "(Ljava/util/Map;Ljava/util/Map;)V"))
+            }
+            ("forEach", "(Ljava/util/function/BiConsumer;)V") => {
+                Some(("forEach", "(Ljava/util/Map;Ljava/util/function/BiConsumer;)V"))
+            }
+            ("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => {
+                Some(("removeEntry", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Z"))
+            }
+            ("replace", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                Some(("replace", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"))
+            }
+            _ => None,
+        }
     };
     for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
         for method in &mut class.methods {
@@ -606,28 +624,28 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
                         ));
                         continue;
                     }
-                    let replace = match opcode {
-                        Opcode::Invokeinterface(call, _) => {
-                            call.class_name == "java/util/Map" && put_all(call)
+                    let target = match opcode {
+                        Opcode::Invokeinterface(call, _) if call.class_name == "java/util/Map" => {
+                            map_call(call)
                         }
-                        Opcode::Invokevirtual(call) => {
-                            matches!(
+                        Opcode::Invokevirtual(call)
+                            if matches!(
                                 &*call.class_name,
                                 "java/util/HashMap"
                                     | "java/util/LinkedHashMap"
                                     | "java/util/TreeMap"
-                            ) && put_all(call)
+                            ) =>
+                        {
+                            map_call(call)
                         }
-                        _ => false,
+                        _ => None,
                     };
-                    if replace {
-                        let for_each = matches!(opcode,
-                            Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) if call.name_and_type.name == "forEach");
-                        *opcode = Opcode::Invokestatic(if for_each {
-                            member_ref(MAPS, "forEach", "(Ljava/util/Map;Ljava/util/function/BiConsumer;)V")
-                        } else {
-                            member_ref(MAPS, "putAll", "(Ljava/util/Map;Ljava/util/Map;)V")
-                        });
+                    if let Some((target_name, target_descriptor)) = target {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            MAPS,
+                            target_name,
+                            target_descriptor,
+                        ));
                     }
                 }
             }
@@ -765,9 +783,60 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
             _ => None,
         })
     };
+    let is_plain = |start: &str| -> bool {
+        let mut current = start;
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let Some(&at) = index.get(current) else {
+                return false;
+            };
+            if !seen.insert(current.to_owned()) {
+                return false;
+            }
+            match parsed[at].super_class.as_deref() {
+                None | Some("java/lang/Object" | "java/lang/Enum" | "java/lang/Record") => return true,
+                Some(parent) => current = parent,
+            }
+        }
+    };
+    let is_anonymous = |name: &str| name.as_bytes().windows(2).any(|pair| pair[0] == b'$' && pair[1].is_ascii_digit());
+    let mut subtypes: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, &at) in &index {
+        let class = &parsed[at];
+        if class.access_flags.contains(cafebabe::ClassAccessFlags::SYNTHETIC) || !is_plain(name) {
+            continue;
+        }
+        if let Some(parent) = class.super_class.as_deref()
+            && index.contains_key(parent)
+        {
+            subtypes.entry(parent.to_owned()).or_default().push(name.clone());
+        }
+        for iface in &class.interfaces {
+            if index.contains_key(&**iface) {
+                subtypes.entry(iface.to_string()).or_default().push(name.clone());
+            }
+        }
+    }
+    let mut all_class_literals: BTreeSet<String> = BTreeSet::new();
+    for class in &*parsed {
+        for method in &class.methods {
+            let Some(ops) = method.attributes.iter().find_map(|attribute| match &attribute.data {
+                AttributeData::Code(code) => code.bytecode.as_ref(),
+                _ => None,
+            }) else {
+                continue;
+            };
+            for (_, opcode) in &ops.opcodes {
+                if let Opcode::Ldc(Loadable::ClassInfo(literal)) | Opcode::LdcW(Loadable::ClassInfo(literal)) = opcode {
+                    all_class_literals.insert(literal.to_string());
+                }
+            }
+        }
+    }
     // Roots: class literals in methods that call Gson, annotated classes, `TypeToken` arguments.
     let mut pending: Vec<String> = Vec::new();
     let mut tokens: Vec<(usize, String)> = Vec::new();
+    let mut gson_literals: BTreeSet<String> = BTreeSet::new();
     for (name, &at) in &index {
         let class = &parsed[at];
         if class.super_class.as_deref() == Some(TYPE_TOKEN)
@@ -802,18 +871,22 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
                 for (_, opcode) in &ops.opcodes {
                     if let Opcode::Ldc(Loadable::ClassInfo(literal)) | Opcode::LdcW(Loadable::ClassInfo(literal)) = opcode {
                         pending.push(literal.to_string());
+                        if !literal.starts_with('[') {
+                            gson_literals.insert(literal.to_string());
+                        }
                     }
                 }
             }
         }
     }
-    // The closure over field types and superclasses.
+    // The closure over field types, superclasses, and non-anonymous plain subtypes.
     let mut bound: BTreeSet<String> = BTreeSet::new();
+    let mut visited_down: BTreeSet<String> = BTreeSet::new();
     while let Some(name) = pending.pop() {
         let Some(&at) = index.get(&name) else {
             continue;
         };
-        if !bound.insert(name) {
+        if !is_plain(&name) || !bound.insert(name.clone()) {
             continue;
         }
         let class = &parsed[at];
@@ -827,14 +900,72 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
             match signature(&field.attributes) {
                 Some(text) => pending.extend(signature_classes(&text)),
                 None => {
-                    if let (FieldType::Object(object), 0) = (&field.descriptor.field_type, field.descriptor.dimensions) {
+                    if let FieldType::Object(object) = &field.descriptor.field_type
+                        && field.descriptor.dimensions <= 1
+                    {
                         pending.push(object.to_string());
                     }
                 }
             }
         }
+        let mut down = vec![name];
+        while let Some(cur) = down.pop() {
+            if !visited_down.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(subs) = subtypes.get(&cur) {
+                for sub in subs {
+                    if (!is_anonymous(sub) || all_class_literals.contains(sub)) && !bound.contains(sub) {
+                        pending.push(sub.clone());
+                    }
+                    down.push(sub.clone());
+                }
+            }
+        }
     }
     let is_enum = |name: &str| index.get(name).is_some_and(|&at| parsed[at].super_class.as_deref() == Some("java/lang/Enum"));
+    let is_server_enum = |name: &str| -> bool {
+        crate::aot::general_runtime::server_is_a(name, "java/lang/Enum")
+            || matches!(
+                name,
+                "net/minecraft/world/item/DyeColor"
+                    | "net/minecraft/core/Direction"
+                    | "net/minecraft/world/entity/EquipmentSlot"
+                    | "net/minecraft/world/Difficulty"
+                    | "net/minecraft/world/entity/MobCategory"
+                    | "net/minecraft/sounds/SoundSource"
+                    | "net/minecraft/ChatFormatting"
+                    | "net/minecraft/world/item/Rarity"
+                    | "net/minecraft/world/level/ClipContext$Fluid"
+                    | "net/minecraft/world/level/levelgen/Heightmap$Types"
+            )
+    };
+    let mut server_enums: BTreeSet<String> = gson_literals
+        .iter()
+        .filter(|name| !index.contains_key(*name) && is_server_enum(name))
+        .cloned()
+        .collect();
+    for name in &bound {
+        let class = &parsed[index[name]];
+        for field in &class.fields {
+            if field.access_flags.contains(FieldAccessFlags::STATIC) {
+                continue;
+            }
+            if let FieldType::Object(object) = &field.descriptor.field_type {
+                let candidate = object.as_ref();
+                if !index.contains_key(candidate) && is_server_enum(candidate) {
+                    server_enums.insert(candidate.to_owned());
+                }
+            }
+            if let Some(text) = signature(&field.attributes) {
+                for candidate in signature_classes(&text) {
+                    if !index.contains_key(&candidate) && is_server_enum(&candidate) {
+                        server_enums.insert(candidate);
+                    }
+                }
+            }
+        }
+    }
     let instantiable = |name: &str| {
         index.get(name).is_some_and(|&at| {
             !parsed[at]
@@ -844,14 +975,22 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
     };
     let text = |value: &str| Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::String(Cow::Owned(value.to_owned()))));
     let class_info = |name: &str| Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(name.to_owned())));
-    // The classes a generic type may name: those with a `Class` object, which an interface of
-    // the JAR has not.
-    let with_class: BTreeSet<String> = bound
-        .iter()
-        .filter(|name| !parsed[index[*name]].access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
-        .cloned()
-        .collect();
-    let known = |name: &str| jdk_class_object(name) || with_class.contains(name);
+    let known = |name: &str| {
+        jdk_class_object(name)
+            || matches!(
+                name,
+                "com/google/gson/JsonElement"
+                    | "com/google/gson/JsonObject"
+                    | "com/google/gson/JsonArray"
+                    | "com/google/gson/JsonPrimitive"
+                    | "com/google/gson/JsonNull"
+            )
+            || bound.contains(name)
+            || server_enums.contains(name)
+            || (gson_literals.contains(name)
+                && !name.starts_with("java/")
+                && !name.starts_with("javax/"))
+    };
     // Each bound class's fill and dump.
     let mut constants: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let mut objects: Vec<(String, bool)> = Vec::new();
@@ -888,9 +1027,20 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
         }
         for field in &class.fields {
             let skipped = FieldAccessFlags::STATIC | FieldAccessFlags::TRANSIENT | FieldAccessFlags::SYNTHETIC;
-            if field.access_flags.intersects(skipped) || field.descriptor.dimensions > 0 {
+            if field.access_flags.intersects(skipped) || field.descriptor.dimensions > 1 {
                 continue;
             }
+            let array_element = if field.descriptor.dimensions == 1 {
+                let FieldType::Object(elem) = &field.descriptor.field_type else {
+                    continue;
+                };
+                if !known(elem) {
+                    continue;
+                }
+                Some(elem.to_string())
+            } else {
+                None
+            };
             let found: Vec<_> = annotations(&field.attributes).collect();
             let exposed = found
                 .iter()
@@ -900,10 +1050,14 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
                 .find(|annotation| annotation.type_descriptor.to_string() == "Lcom/google/gson/annotations/SerializedName;")
                 .and_then(|annotation| strings(element(annotation, "value")).into_iter().next());
             let descriptor = field.descriptor.to_string();
-            let generic = signature(&field.attributes).unwrap_or_else(|| descriptor.clone());
+            let generic = if let Some(elem) = &array_element {
+                format!("Ljava/util/List<L{elem};>;")
+            } else {
+                signature(&field.attributes).unwrap_or_else(|| descriptor.clone())
+            };
             let type_ops = type_constant(&generic, &known);
             let slot = member_ref(name, &field.name, &descriptor);
-            let primitive = descriptor.len() == 1;
+            let primitive = array_element.is_none() && descriptor.len() == 1;
             let (unbox, boxing) = primitive_conversion(&descriptor);
             let common = |ops: &mut Vec<Opcode<'static>>| {
                 ops.push(class_info(name));
@@ -921,23 +1075,47 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
             read.extend(type_ops.iter().cloned());
             read.push(Opcode::Invokevirtual(member_ref(GSON, "readField", READ_FIELD)));
             read.push(Opcode::Astore(3));
-            let mut store = vec![
-                Opcode::Aload(2),
-                Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
-                Opcode::Aload(3),
-            ];
-            match unbox {
-                Some((box_class, method, method_descriptor)) => {
-                    store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(box_class))));
-                    store.push(Opcode::Invokevirtual(member_ref(box_class, method, method_descriptor)));
-                }
-                None => {
-                    if let FieldType::Object(object) = &field.descriptor.field_type {
-                        store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(object.to_string()))));
+            let store = if let Some(elem) = &array_element {
+                vec![
+                    Opcode::Aload(2),
+                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                    Opcode::Aload(3),
+                    Opcode::Ifnonnull((3 * STEP) as i32),
+                    Opcode::AconstNull,
+                    Opcode::Goto((8 * STEP) as i32),
+                    Opcode::Aload(3),
+                    Opcode::Invokestatic(member_ref(GSON, "listSize", "(Ljava/lang/Object;)I")),
+                    Opcode::Anewarray(ObjectArrayType::BinaryName(Cow::Owned(elem.clone()))),
+                    Opcode::Dup,
+                    Opcode::Aload(3),
+                    Opcode::Swap,
+                    Opcode::Invokestatic(member_ref(
+                        GSON,
+                        "populateArray",
+                        "(Ljava/lang/Object;[Ljava/lang/Object;)V",
+                    )),
+                    Opcode::Putfield(slot.clone()),
+                ]
+            } else {
+                let mut store = vec![
+                    Opcode::Aload(2),
+                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                    Opcode::Aload(3),
+                ];
+                match unbox {
+                    Some((box_class, method, method_descriptor)) => {
+                        store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(box_class))));
+                        store.push(Opcode::Invokevirtual(member_ref(box_class, method, method_descriptor)));
+                    }
+                    None => {
+                        if let FieldType::Object(object) = &field.descriptor.field_type {
+                            store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(object.to_string()))));
+                        }
                     }
                 }
-            }
-            store.push(Opcode::Putfield(slot.clone()));
+                store.push(Opcode::Putfield(slot.clone()));
+                store
+            };
             read.extend([
                 Opcode::Aload(3),
                 Opcode::Getstatic(member_ref(GSON, "UNSET", "Ljava/lang/Object;")),
@@ -1011,48 +1189,116 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
         }
     }
     // `GsonBindings`' bodies.
-    let mut read = Vec::new();
-    for (name, constructor) in &objects {
-        let mut make = vec![Opcode::New(Cow::Owned(name.clone()))];
-        if *constructor {
-            make.extend([Opcode::Dup, Opcode::Invokespecial(member_ref(name, "<init>", "()V"))]);
+    const CHUNK: usize = 64;
+    const READ_DESC: &str = "(Ljava/lang/Class;Lcom/google/gson/Gson;Lcom/google/gson/JsonObject;)Ljava/lang/Object;";
+    const WRITE_DESC: &str = "(Ljava/lang/Object;Lcom/google/gson/Gson;Lcom/google/gson/JsonObject;)Z";
+    let build_read_chunk = |chunk: &[(String, bool)]| {
+        let mut ops = Vec::new();
+        for (name, constructor) in chunk {
+            let mut make = vec![Opcode::New(Cow::Owned(name.clone()))];
+            if *constructor {
+                make.extend([Opcode::Dup, Opcode::Invokespecial(member_ref(name, "<init>", "()V"))]);
+            }
+            make.extend([
+                Opcode::Astore(3),
+                Opcode::Aload(1),
+                Opcode::Aload(2),
+                Opcode::Aload(3),
+                Opcode::Invokestatic(member_ref(name, "gson$fill", &format!("(L{GSON};{JSON_OBJECT}Ljava/lang/Object;)V"))),
+                Opcode::Aload(3),
+                Opcode::Areturn,
+            ]);
+            ops.extend([Opcode::Aload(0), class_info(name), Opcode::IfAcmpne(((make.len() + 1) * STEP) as i32)]);
+            ops.extend(make);
         }
-        make.extend([
-            Opcode::Astore(3),
-            Opcode::Aload(1),
-            Opcode::Aload(2),
-            Opcode::Aload(3),
-            Opcode::Invokestatic(member_ref(name, "gson$fill", &format!("(L{GSON};{JSON_OBJECT}Ljava/lang/Object;)V"))),
-            Opcode::Aload(3),
-            Opcode::Areturn,
-        ]);
-        read.extend([Opcode::Aload(0), class_info(name), Opcode::IfAcmpne(((make.len() + 1) * STEP) as i32)]);
-        read.extend(make);
-    }
-    read.extend([Opcode::AconstNull, Opcode::Areturn]);
-    let mut write = Vec::new();
-    for (name, _) in &objects {
-        let dump = [
-            Opcode::Aload(1),
-            Opcode::Aload(0),
-            Opcode::Aload(2),
-            Opcode::Invokestatic(member_ref(name, "gson$dump", &format!("(L{GSON};Ljava/lang/Object;{JSON_OBJECT})V"))),
-            Opcode::Iconst1,
-            Opcode::Ireturn,
-        ];
-        write.extend([
-            Opcode::Aload(0),
-            Opcode::Invokevirtual(member_ref("java/lang/Object", "getClass", "()Ljava/lang/Class;")),
-            class_info(name),
-            Opcode::IfAcmpne(((dump.len() + 1) * STEP) as i32),
-        ]);
-        write.extend(dump);
-    }
-    write.extend([Opcode::Iconst0, Opcode::Ireturn]);
+        ops.extend([Opcode::AconstNull, Opcode::Areturn]);
+        ops
+    };
+    let build_write_chunk = |chunk: &[(String, bool)]| {
+        let mut ops = Vec::new();
+        for (name, _) in chunk {
+            let dump = [
+                Opcode::Aload(1),
+                Opcode::Aload(0),
+                Opcode::Aload(2),
+                Opcode::Invokestatic(member_ref(name, "gson$dump", &format!("(L{GSON};Ljava/lang/Object;{JSON_OBJECT})V"))),
+                Opcode::Iconst1,
+                Opcode::Ireturn,
+            ];
+            ops.extend([
+                Opcode::Aload(0),
+                Opcode::Invokevirtual(member_ref("java/lang/Object", "getClass", "()Ljava/lang/Class;")),
+                class_info(name),
+                Opcode::IfAcmpne(((dump.len() + 1) * STEP) as i32),
+            ]);
+            ops.extend(dump);
+        }
+        ops.extend([Opcode::Iconst0, Opcode::Ireturn]);
+        ops
+    };
+    let mut extra_methods: Vec<MethodInfo<'static>> = Vec::new();
+    let (read, read_locals) = if objects.len() > CHUNK {
+        let mut dispatch = Vec::new();
+        for (chunk_idx, chunk) in objects.chunks(CHUNK).enumerate() {
+            let helper = format!("read${chunk_idx}");
+            if let Some(descriptor) = method_descriptor(READ_DESC) {
+                extra_methods.push(MethodInfo {
+                    access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                    name: Cow::Owned(helper.clone()),
+                    descriptor,
+                    attributes: vec![code_attribute(build_read_chunk(chunk), 4)],
+                });
+            }
+            dispatch.extend([
+                Opcode::Aload(0),
+                Opcode::Aload(1),
+                Opcode::Aload(2),
+                Opcode::Invokestatic(member_ref(BINDINGS, &helper, READ_DESC)),
+                Opcode::Dup,
+                Opcode::Ifnull((2 * STEP) as i32),
+                Opcode::Areturn,
+                Opcode::Pop,
+            ]);
+        }
+        dispatch.extend([Opcode::AconstNull, Opcode::Areturn]);
+        (dispatch, 3)
+    } else {
+        (build_read_chunk(&objects), 4)
+    };
+    let write = if objects.len() > CHUNK {
+        let mut dispatch = Vec::new();
+        for (chunk_idx, chunk) in objects.chunks(CHUNK).enumerate() {
+            let helper = format!("write${chunk_idx}");
+            if let Some(descriptor) = method_descriptor(WRITE_DESC) {
+                extra_methods.push(MethodInfo {
+                    access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                    name: Cow::Owned(helper.clone()),
+                    descriptor,
+                    attributes: vec![code_attribute(build_write_chunk(chunk), 3)],
+                });
+            }
+            dispatch.extend([
+                Opcode::Aload(0),
+                Opcode::Aload(1),
+                Opcode::Aload(2),
+                Opcode::Invokestatic(member_ref(BINDINGS, &helper, WRITE_DESC)),
+                Opcode::Ifeq((3 * STEP) as i32),
+                Opcode::Iconst1,
+                Opcode::Ireturn,
+            ]);
+        }
+        dispatch.extend([Opcode::Iconst0, Opcode::Ireturn]);
+        dispatch
+    } else {
+        build_write_chunk(&objects)
+    };
     let mut constant = Vec::new();
     let mut constant_name = Vec::new();
+    let mut is_enum_ops = Vec::new();
+    let mut constant_ignore_case = Vec::new();
     for (name, values) in &constants {
         let mut by_name = Vec::new();
+        let mut by_name_ignore_case = Vec::new();
         for (field, json) in values {
             let descriptor = format!("L{name};");
             by_name.extend([
@@ -1070,20 +1316,94 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
                 text(json),
                 Opcode::Areturn,
             ]);
+            by_name_ignore_case.extend([
+                text(json),
+                Opcode::Aload(1),
+                Opcode::Invokevirtual(member_ref("java/lang/String", "equalsIgnoreCase", "(Ljava/lang/String;)Z")),
+                Opcode::Ifeq((3 * STEP) as i32),
+                Opcode::Getstatic(member_ref(name, field, &descriptor)),
+                Opcode::Areturn,
+            ]);
+            if field != json {
+                by_name_ignore_case.extend([
+                    text(field),
+                    Opcode::Aload(1),
+                    Opcode::Invokevirtual(member_ref("java/lang/String", "equalsIgnoreCase", "(Ljava/lang/String;)Z")),
+                    Opcode::Ifeq((3 * STEP) as i32),
+                    Opcode::Getstatic(member_ref(name, field, &descriptor)),
+                    Opcode::Areturn,
+                ]);
+            }
         }
         by_name.extend([Opcode::AconstNull, Opcode::Areturn]);
         constant.extend([Opcode::Aload(0), class_info(name), Opcode::IfAcmpne(((by_name.len() + 1) * STEP) as i32)]);
         constant.extend(by_name);
+        by_name_ignore_case.extend([Opcode::AconstNull, Opcode::Areturn]);
+        constant_ignore_case.extend([
+            Opcode::Aload(0),
+            class_info(name),
+            Opcode::IfAcmpne(((by_name_ignore_case.len() + 1) * STEP) as i32),
+        ]);
+        constant_ignore_case.extend(by_name_ignore_case);
+        is_enum_ops.extend([
+            Opcode::Aload(0),
+            class_info(name),
+            Opcode::IfAcmpne((3 * STEP) as i32),
+            Opcode::Iconst1,
+            Opcode::Ireturn,
+        ]);
+    }
+    for name in &server_enums {
+        let by_name = [
+            Opcode::Aload(1),
+            Opcode::Invokestatic(member_ref(name, "valueOf", &format!("(Ljava/lang/String;)L{name};"))),
+            Opcode::Areturn,
+        ];
+        constant.extend([
+            Opcode::Aload(0),
+            class_info(name),
+            Opcode::IfAcmpne(((by_name.len() + 1) * STEP) as i32),
+        ]);
+        constant.extend(by_name);
+        let by_name_ignore_case = [
+            Opcode::Aload(1),
+            Opcode::Invokevirtual(member_ref("java/lang/String", "toUpperCase", "()Ljava/lang/String;")),
+            Opcode::Invokestatic(member_ref(name, "valueOf", &format!("(Ljava/lang/String;)L{name};"))),
+            Opcode::Areturn,
+        ];
+        constant_ignore_case.extend([
+            Opcode::Aload(0),
+            class_info(name),
+            Opcode::IfAcmpne(((by_name_ignore_case.len() + 1) * STEP) as i32),
+        ]);
+        constant_ignore_case.extend(by_name_ignore_case);
+        is_enum_ops.extend([
+            Opcode::Aload(0),
+            class_info(name),
+            Opcode::IfAcmpne((3 * STEP) as i32),
+            Opcode::Iconst1,
+            Opcode::Ireturn,
+        ]);
     }
     constant.extend([Opcode::AconstNull, Opcode::Areturn]);
     constant_name.extend([Opcode::AconstNull, Opcode::Areturn]);
-    let bodies = [("read", read, 4), ("write", write, 3), ("constant", constant, 2), ("constantName", constant_name, 1)];
+    is_enum_ops.extend([Opcode::Iconst0, Opcode::Ireturn]);
+    constant_ignore_case.extend([Opcode::AconstNull, Opcode::Areturn]);
+    let bodies = [
+        ("read", read, read_locals),
+        ("write", write, 3),
+        ("constant", constant, 2),
+        ("constantName", constant_name, 1),
+        ("isEnum", is_enum_ops, 1),
+        ("constantIgnoreCase", constant_ignore_case, 2),
+    ];
     if let Some(class) = parsed.iter_mut().find(|class| &*class.this_class == BINDINGS) {
         for (method, ops, locals) in bodies {
             if let Some(found) = class.methods.iter_mut().find(|found| found.name == method) {
                 found.attributes = vec![code_attribute(ops, locals)];
             }
         }
+        class.methods.extend(extra_methods);
     }
 }
 
@@ -2012,6 +2332,7 @@ const FILL: &str = "pumpkin$fill";
 /// then the library's `Maps.putAll` of the source, as the copy constructor does.
 pub(super) fn map_copy_constructors(parsed: &mut [ClassFile<'_>]) {
     const MAPS: [&str; 2] = ["java/util/HashMap", "java/util/LinkedHashMap"];
+    const SETS: [&str; 2] = ["java/util/HashSet", "java/util/LinkedHashSet"];
     for class in parsed.iter_mut().filter(|class| !class.this_class.starts_with("pumpkin/library/")) {
         for method in &mut class.methods {
             let Some(code) = code_of(method) else {
@@ -2021,24 +2342,38 @@ pub(super) fn map_copy_constructors(parsed: &mut [ClassFile<'_>]) {
             for bytecode in code.bytecode.iter() {
                 for (at, (_, op)) in bytecode.opcodes.iter().enumerate() {
                     let Opcode::Invokespecial(call) = op else { continue };
-                    if !MAPS.contains(&call.class_name.as_ref())
-                        || call.name_and_type.name != "<init>"
-                        || call.name_and_type.descriptor != "(Ljava/util/Map;)V"
-                    {
+                    if call.name_and_type.name != "<init>" {
                         continue;
                     }
                     let class = call.class_name.to_string();
-                    // [map, map, source] → [map, source, map] → [map, map, source, map]
-                    // → `<init>()` → [map, map, source] → `putAll` → [map].
-                    edits.replace.insert(
-                        at,
-                        vec![
-                            Opcode::Swap,
-                            Opcode::DupX1,
-                            Opcode::Invokespecial(member_ref(&class, "<init>", "()V")),
-                            Opcode::Invokestatic(member_ref("pumpkin/library/Maps", "putAll", "(Ljava/util/Map;Ljava/util/Map;)V")),
-                        ],
-                    );
+                    if MAPS.contains(&class.as_str())
+                        && call.name_and_type.descriptor == "(Ljava/util/Map;)V"
+                    {
+                        // [map, map, source] → [map, source, map] → [map, map, source, map]
+                        // → `<init>()` → [map, map, source] → `putAll` → [map].
+                        edits.replace.insert(
+                            at,
+                            vec![
+                                Opcode::Swap,
+                                Opcode::DupX1,
+                                Opcode::Invokespecial(member_ref(&class, "<init>", "()V")),
+                                Opcode::Invokestatic(member_ref("pumpkin/library/Maps", "putAll", "(Ljava/util/Map;Ljava/util/Map;)V")),
+                            ],
+                        );
+                    } else if SETS.contains(&class.as_str())
+                        && call.name_and_type.descriptor == "(Ljava/util/Collection;)V"
+                    {
+                        edits.replace.insert(
+                            at,
+                            vec![
+                                Opcode::Swap,
+                                Opcode::DupX1,
+                                Opcode::Invokespecial(member_ref(&class, "<init>", "()V")),
+                                Opcode::Invokestatic(member_ref("pumpkin/library/Lists", "addAll", "(Ljava/util/Collection;Ljava/util/Collection;)Z")),
+                                Opcode::Pop,
+                            ],
+                        );
+                    }
                 }
             }
             if !edits.replace.is_empty() {
@@ -2216,10 +2551,20 @@ pub(super) fn byte_strings(parsed: &mut [ClassFile<'_>]) -> bool {
             for bytecode in code.bytecode.iter_mut() {
                 let ops = &mut bytecode.opcodes;
                 for at in 0..ops.len() {
-                    let made = matches!(&ops[at].1, Opcode::Invokespecial(call)
-                        if call.class_name == "java/lang/String" && call.name_and_type.name == "<init>"
-                            && call.name_and_type.descriptor == "([B)V");
-                    if made {
+                    let rewritten_ctor = match &ops[at].1 {
+                        Opcode::Invokespecial(call)
+                            if call.class_name == "java/lang/String" && call.name_and_type.name == "<init>" =>
+                        {
+                            match call.name_and_type.descriptor.as_ref() {
+                                "([B)V" => Some(("fromBytes", "([B)Ljava/lang/String;")),
+                                "([C)V" => Some(("fromChars", "([C)Ljava/lang/String;")),
+                                "([CII)V" => Some(("fromCharsRange", "([CII)Ljava/lang/String;")),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((helper, descriptor)) = rewritten_ctor {
                         // The nearest `new String; dup` before it, whose object the call fills.
                         let Some(start) = (1..at).rev().find(|&before| {
                             matches!(&ops[before - 1].1, Opcode::New(name) if name == "java/lang/String")
@@ -2229,7 +2574,7 @@ pub(super) fn byte_strings(parsed: &mut [ClassFile<'_>]) -> bool {
                         };
                         ops[start - 1].1 = Opcode::Nop;
                         ops[start].1 = Opcode::Nop;
-                        ops[at].1 = Opcode::Invokestatic(member_ref(CLASSES, "fromBytes", "([B)Ljava/lang/String;"));
+                        ops[at].1 = Opcode::Invokestatic(member_ref(CLASSES, helper, descriptor));
                         used = true;
                     }
                     let package = at + 1 < ops.len()
@@ -2401,12 +2746,43 @@ pub(super) fn config_enums(parsed: &mut [ClassFile<'_>]) -> bool {
     used
 }
 
+fn is_no_arg_new_instance(opcodes: &[(usize, Opcode<'_>)], i: usize) -> bool {
+    if i + 6 > opcodes.len() {
+        return false;
+    }
+    let Opcode::Iconst0 = opcodes[i].1 else { return false };
+    let Opcode::Anewarray(ObjectArrayType::BinaryName(class_arr)) = &opcodes[i + 1].1 else { return false };
+    if class_arr != "java/lang/Class" {
+        return false;
+    }
+    let Opcode::Invokevirtual(get_ctor) = &opcodes[i + 2].1 else { return false };
+    if get_ctor.class_name != "java/lang/Class"
+        || !matches!(get_ctor.name_and_type.name.as_ref(), "getConstructor" | "getDeclaredConstructor")
+        || get_ctor.name_and_type.descriptor != "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"
+    {
+        return false;
+    }
+    let Opcode::Iconst0 = opcodes[i + 3].1 else { return false };
+    let Opcode::Anewarray(ObjectArrayType::BinaryName(obj_arr)) = &opcodes[i + 4].1 else { return false };
+    if obj_arr != "java/lang/Object" {
+        return false;
+    }
+    let Opcode::Invokevirtual(new_inst) = &opcodes[i + 5].1 else { return false };
+    new_inst.class_name == "java/lang/reflect/Constructor"
+        && new_inst.name_and_type.name == "newInstance"
+        && new_inst.name_and_type.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"
+}
+
 /// `Class.cast` and `Class.isInstance` in a mod's classes become the library's `Classes`, whose
 /// `isInstance` gets a body here: `if (type == C.class) return value instanceof C;` for each
-/// class of the JARs that a class literal names, then the unsupported `unknown`. Whether any
-/// class called them (the caller adds `Classes` first when so; see `uses_class_casts`).
+/// class of the JARs that a class literal names, then the unsupported `unknown`. Also rewrites
+/// 0-argument `Class.getConstructor().newInstance()` and `getDeclaredConstructor().newInstance()`
+/// into `Classes.newNoArg(Class)` over literal plain classes with a 0-arg constructor. Whether
+/// any class called them (the caller adds `Classes` first when so; see `uses_class_casts`).
 pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     const CLASSES: &str = "pumpkin/library/Classes";
+    const NEW_DESC: &str = "(Ljava/lang/Class;)Ljava/lang/Object;";
+    const CHUNK: usize = 64;
     // An interface has no `Class` object in the module: a cast to one stays unsupported. A
     // server class's literal is the module's too, and its test the server's `instanceof`.
     let mut defined: BTreeSet<String> = parsed
@@ -2416,7 +2792,45 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
         .map(|class| class.this_class.to_string())
         .collect();
     defined.extend(host.iter().cloned());
+    let class_meta: HashMap<String, (Option<String>, bool, bool)> = parsed
+        .iter()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+        .map(|class| {
+            let super_class = class.super_class.as_ref().map(ToString::to_string);
+            let non_concrete = class
+                .access_flags
+                .intersects(cafebabe::ClassAccessFlags::INTERFACE | cafebabe::ClassAccessFlags::ABSTRACT);
+            let no_arg_ctor = class
+                .methods
+                .iter()
+                .any(|method| method.name == "<init>" && method.descriptor.parameters.is_empty());
+            (class.this_class.to_string(), (super_class, non_concrete, no_arg_ctor))
+        })
+        .collect();
+    let is_plain_concrete_no_arg = |start: &str| -> bool {
+        let Some((_, non_concrete, no_arg_ctor)) = class_meta.get(start) else {
+            return false;
+        };
+        if *non_concrete || !*no_arg_ctor {
+            return false;
+        }
+        let mut current = start;
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        loop {
+            if host.contains(current) || !seen.insert(current.to_owned()) {
+                return false;
+            }
+            let Some((parent, _, _)) = class_meta.get(current) else {
+                return false;
+            };
+            match parent.as_deref() {
+                None | Some("java/lang/Object" | "java/lang/Enum" | "java/lang/Record") => return true,
+                Some(next) => current = next,
+            }
+        }
+    };
     let mut literals: BTreeSet<String> = BTreeSet::new();
+    let mut used_new_no_arg = false;
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -2426,7 +2840,18 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
                 continue;
             };
             for bytecode in code.bytecode.iter_mut() {
-                for (_, opcode) in &mut bytecode.opcodes {
+                let mut i = 0;
+                while i < bytecode.opcodes.len() {
+                    if is_no_arg_new_instance(&bytecode.opcodes, i) {
+                        used_new_no_arg = true;
+                        bytecode.opcodes[i].1 = Opcode::Invokestatic(member_ref(CLASSES, "newNoArg", NEW_DESC));
+                        for k in 1..6 {
+                            bytecode.opcodes[i + k].1 = Opcode::Nop;
+                        }
+                        i += 6;
+                        continue;
+                    }
+                    let opcode = &mut bytecode.opcodes[i].1;
                     match &*opcode {
                         Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))
                             if defined.contains(name.as_ref()) =>
@@ -2444,12 +2869,20 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
                                 ("isInstance", "(Ljava/lang/Object;)Z") => {
                                     ("isInstance", "(Ljava/lang/Class;Ljava/lang/Object;)Z")
                                 }
-                                _ => continue,
+                                ("newInstance", "()Ljava/lang/Object;") => {
+                                    used_new_no_arg = true;
+                                    ("newNoArg", NEW_DESC)
+                                }
+                                _ => {
+                                    i += 1;
+                                    continue;
+                                }
                             };
                             *opcode = Opcode::Invokestatic(member_ref(CLASSES, replacement.0, replacement.1));
                         }
                         _ => {}
                     }
+                    i += 1;
                 }
             }
         }
@@ -2482,9 +2915,71 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
             method.attributes = vec![code_attribute(ops.clone(), 2)];
         }
     }
+    if used_new_no_arg {
+        let eligible: Vec<String> = literals
+            .iter()
+            .filter(|name| is_plain_concrete_no_arg(name))
+            .cloned()
+            .collect();
+        let build_new_entries = |chunk: &[String]| {
+            let mut chunk_ops = Vec::new();
+            for class in chunk {
+                chunk_ops.extend([
+                    Opcode::Aload(0),
+                    Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(class.clone()))),
+                    Opcode::IfAcmpne((5 * STEP) as i32),
+                    Opcode::New(Cow::Owned(class.clone())),
+                    Opcode::Dup,
+                    Opcode::Invokespecial(member_ref(class, "<init>", "()V")),
+                    Opcode::Areturn,
+                ]);
+            }
+            chunk_ops
+        };
+        let fallback_new = [
+            Opcode::Aload(0),
+            Opcode::Invokestatic(member_ref(CLASSES, "unknownNew", NEW_DESC)),
+            Opcode::Areturn,
+        ];
+        let mut extra_methods: Vec<MethodInfo<'static>> = Vec::new();
+        let new_ops = if eligible.len() > CHUNK {
+            let mut dispatch = Vec::new();
+            for (chunk_idx, chunk) in eligible.chunks(CHUNK).enumerate() {
+                let helper = format!("newNoArg${chunk_idx}");
+                let mut helper_ops = build_new_entries(chunk);
+                helper_ops.extend([Opcode::AconstNull, Opcode::Areturn]);
+                if let Some(descriptor) = method_descriptor(NEW_DESC) {
+                    extra_methods.push(MethodInfo {
+                        access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                        name: Cow::Owned(helper.clone()),
+                        descriptor,
+                        attributes: vec![code_attribute(helper_ops, 1)],
+                    });
+                }
+                dispatch.extend([
+                    Opcode::Aload(0),
+                    Opcode::Invokestatic(member_ref(CLASSES, &helper, NEW_DESC)),
+                    Opcode::Dup,
+                    Opcode::Ifnull((2 * STEP) as i32),
+                    Opcode::Areturn,
+                    Opcode::Pop,
+                ]);
+            }
+            dispatch.extend(fallback_new);
+            dispatch
+        } else {
+            let mut direct = build_new_entries(&eligible);
+            direct.extend(fallback_new);
+            direct
+        };
+        if let Some(method) = target.methods.iter_mut().find(|method| method.name == "newNoArg") {
+            method.attributes = vec![code_attribute(new_ops, 1)];
+        }
+        target.methods.extend(extra_methods);
+    }
 }
 
-/// Whether a mod's class calls `Class.cast` or `Class.isInstance`.
+/// Whether a mod's class calls `Class.cast`, `Class.isInstance`, or 0-arg `Class.getConstructor().newInstance()`.
 pub(super) fn uses_class_casts(parsed: &[ClassFile<'_>]) -> bool {
     parsed.iter().filter(|class| !class.this_class.starts_with("pumpkin/library/")).any(|class| {
         class.methods.iter().any(|method| {
@@ -2492,9 +2987,14 @@ pub(super) fn uses_class_casts(parsed: &[ClassFile<'_>]) -> bool {
                 .ok()
                 .and_then(|body| body.bytecode.as_ref())
                 .is_some_and(|code| {
-                    code.opcodes.iter().any(|(_, opcode)| matches!(opcode, Opcode::Invokevirtual(call)
-                        if call.class_name == "java/lang/Class"
-                            && matches!(call.name_and_type.name.as_ref(), "cast" | "isInstance")))
+                    code.opcodes.iter().enumerate().any(|(i, (_, opcode))| {
+                        is_no_arg_new_instance(&code.opcodes, i)
+                            || matches!(opcode, Opcode::Invokevirtual(call)
+                                if call.class_name == "java/lang/Class"
+                                    && (matches!(call.name_and_type.name.as_ref(), "cast" | "isInstance")
+                                        || (call.name_and_type.name == "newInstance"
+                                            && call.name_and_type.descriptor == "()Ljava/lang/Object;")))
+                    })
                 })
         })
     })
@@ -3105,18 +3605,214 @@ pub(super) fn char_calls(parsed: &mut [ClassFile<'_>]) -> bool {
                         used = true;
                         continue;
                     }
+                    // `super.equals(Object)` that reaches `Object`'s.
+                    if matches!(&*opcode, Opcode::Invokespecial(call)
+                        if call.class_name == "java/lang/Object"
+                            && call.name_and_type.name == "equals"
+                            && call.name_and_type.descriptor == "(Ljava/lang/Object;)Z")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Chars",
+                            "objectEquals",
+                            "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                        ));
+                        used = true;
+                        continue;
+                    }
+                    if let Opcode::Invokevirtual(call) = &*opcode {
+                        let rewritten = match (
+                            call.class_name.as_ref(),
+                            call.name_and_type.name.as_ref(),
+                            call.name_and_type.descriptor.as_ref(),
+                        ) {
+                            (
+                                "java/lang/StringBuilder",
+                                "append",
+                                "(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;",
+                            ) => Some((
+                                "appendCharSeq",
+                                "(Ljava/lang/StringBuilder;Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;",
+                            )),
+                            (
+                                "java/lang/StringBuilder",
+                                "append",
+                                "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+                            ) => Some((
+                                "appendCharSeqRange",
+                                "(Ljava/lang/StringBuilder;Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+                            )),
+                            (
+                                "java/lang/String",
+                                "regionMatches",
+                                "(ILjava/lang/String;II)Z",
+                            ) => Some((
+                                "regionMatches",
+                                "(Ljava/lang/String;ILjava/lang/String;II)Z",
+                            )),
+                            (
+                                "java/lang/String",
+                                "regionMatches",
+                                "(ZILjava/lang/String;II)Z",
+                            ) => Some((
+                                "regionMatchesIgnoreCase",
+                                "(Ljava/lang/String;ZILjava/lang/String;II)Z",
+                            )),
+                            ("java/lang/String", "getChars", "(II[CI)V") => Some((
+                                "getChars",
+                                "(Ljava/lang/String;II[CI)V",
+                            )),
+                            _ => None,
+                        };
+                        if let Some((name, descriptor)) = rewritten {
+                            *opcode = Opcode::Invokestatic(member_ref(
+                                "pumpkin/library/Chars",
+                                name,
+                                descriptor,
+                            ));
+                            used = true;
+                        }
+                        continue;
+                    }
+                    if let Opcode::Invokeinterface(call, _) = &*opcode {
+                        if call.class_name == "java/lang/Appendable" && call.name_and_type.name == "append" {
+                            let descriptor = match call.name_and_type.descriptor.as_ref() {
+                                "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;" => {
+                                    Some("(Ljava/lang/Appendable;Ljava/lang/CharSequence;)Ljava/lang/Appendable;")
+                                }
+                                "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;" => {
+                                    Some("(Ljava/lang/Appendable;Ljava/lang/CharSequence;II)Ljava/lang/Appendable;")
+                                }
+                                "(C)Ljava/lang/Appendable;" => {
+                                    Some("(Ljava/lang/Appendable;C)Ljava/lang/Appendable;")
+                                }
+                                _ => None,
+                            };
+                            if let Some(descriptor) = descriptor {
+                                *opcode = Opcode::Invokestatic(member_ref(
+                                    "pumpkin/library/Chars",
+                                    "appendAppendable",
+                                    descriptor,
+                                ));
+                                used = true;
+                            }
+                        } else if call.class_name == "java/lang/CharSequence" {
+                            let rewritten = match (
+                                call.name_and_type.name.as_ref(),
+                                call.name_and_type.descriptor.as_ref(),
+                            ) {
+                                ("length", "()I") => {
+                                    Some(("charSeqLength", "(Ljava/lang/CharSequence;)I"))
+                                }
+                                ("charAt", "(I)C") => {
+                                    Some(("charSeqCharAt", "(Ljava/lang/CharSequence;I)C"))
+                                }
+                                ("subSequence", "(II)Ljava/lang/CharSequence;") => Some((
+                                    "charSeqSubSequence",
+                                    "(Ljava/lang/CharSequence;II)Ljava/lang/CharSequence;",
+                                )),
+                                ("isEmpty", "()Z") => {
+                                    Some(("charSeqIsEmpty", "(Ljava/lang/CharSequence;)Z"))
+                                }
+                                ("toString", "()Ljava/lang/String;") => {
+                                    Some(("charSeqToString", "(Ljava/lang/CharSequence;)Ljava/lang/String;"))
+                                }
+                                _ => None,
+                            };
+                            if let Some((name, descriptor)) = rewritten {
+                                *opcode = Opcode::Invokestatic(member_ref(
+                                    "pumpkin/library/Chars",
+                                    name,
+                                    descriptor,
+                                ));
+                                used = true;
+                            }
+                        }
+                        continue;
+                    }
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;
                     };
-                    let known = matches!(
-                        (call.class_name.as_ref(), call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref()),
+                    let rewritten = match (
+                        call.class_name.as_ref(),
+                        call.name_and_type.name.as_ref(),
+                        call.name_and_type.descriptor.as_ref(),
+                    ) {
                         ("java/lang/Character", "isWhitespace", "(C)Z")
-                            | ("java/lang/String", "join", "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;")
-                            | ("java/lang/String", "join", "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;")
-                    );
-                    if known {
-                        let (name, descriptor) = (call.name_and_type.name.to_string(), call.name_and_type.descriptor.to_string());
-                        *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Chars", &name, &descriptor));
+                        | ("java/lang/Character", "toLowerCase", "(C)C")
+                        | ("java/lang/Character", "toUpperCase", "(C)C")
+                        | ("java/lang/Character", "toTitleCase", "(C)C")
+                        | ("java/lang/Character", "isDigit", "(C)Z")
+                        | ("java/lang/Character", "isUpperCase", "(C)Z")
+                        | ("java/lang/Character", "isLowerCase", "(C)Z")
+                        | ("java/lang/Character", "isTitleCase", "(C)Z")
+                        | ("java/lang/Character", "isLetter", "(C)Z")
+                        | ("java/lang/Character", "isLetterOrDigit", "(C)Z")
+                        | ("java/lang/Character", "isJavaIdentifierStart", "(C)Z")
+                        | ("java/lang/Character", "isJavaIdentifierPart", "(C)Z")
+                        | ("java/lang/Character", "isISOControl", "(C)Z")
+                        | ("java/lang/Character", "digit", "(II)I")
+                        | ("java/lang/Character", "isSpaceChar", "(C)Z")
+                        | ("java/lang/Character", "isDefined", "(C)Z")
+                        | ("java/lang/Character", "isHighSurrogate", "(C)Z")
+                        | ("java/lang/Character", "isLowSurrogate", "(C)Z")
+                        | ("java/lang/Character", "isSurrogate", "(C)Z")
+                        | ("java/lang/Character", "isIdentifierIgnorable", "(C)Z")
+                        | ("java/lang/Short", "parseShort", "(Ljava/lang/String;)S")
+                        | ("java/lang/Byte", "parseByte", "(Ljava/lang/String;)B")
+                        | ("java/lang/Integer", "toHexString", "(I)Ljava/lang/String;")
+                        | (
+                            "java/lang/String",
+                            "join",
+                            "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;",
+                        )
+                        | (
+                            "java/lang/String",
+                            "join",
+                            "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;",
+                        ) => Some((
+                            call.name_and_type.name.as_ref(),
+                            call.name_and_type.descriptor.as_ref(),
+                        )),
+                        ("java/lang/Character", "digit", "(CI)I") => Some(("digitChar", "(CI)I")),
+                        ("java/lang/Short", "parseShort", "(Ljava/lang/String;I)S") => {
+                            Some(("parseShortRadix", "(Ljava/lang/String;I)S"))
+                        }
+                        ("java/lang/Byte", "parseByte", "(Ljava/lang/String;I)B") => {
+                            Some(("parseByteRadix", "(Ljava/lang/String;I)B"))
+                        }
+                        ("java/lang/Integer", "toString", "(II)Ljava/lang/String;") => {
+                            Some(("intToStringRadix", "(II)Ljava/lang/String;"))
+                        }
+                        ("java/lang/Long", "toString", "(JI)Ljava/lang/String;") => {
+                            Some(("longToStringRadix", "(JI)Ljava/lang/String;"))
+                        }
+                        ("java/lang/Long", "parseLong", "(Ljava/lang/String;I)J") => {
+                            Some(("parseLongRadix", "(Ljava/lang/String;I)J"))
+                        }
+                        ("java/lang/Integer", "divideUnsigned", "(II)I") => {
+                            Some(("divideUnsignedInt", "(II)I"))
+                        }
+                        ("java/lang/Integer", "remainderUnsigned", "(II)I") => {
+                            Some(("remainderUnsignedInt", "(II)I"))
+                        }
+                        ("java/lang/Long", "divideUnsigned", "(JJ)J") => {
+                            Some(("divideUnsignedLong", "(JJ)J"))
+                        }
+                        ("java/lang/Long", "remainderUnsigned", "(JJ)J") => {
+                            Some(("remainderUnsignedLong", "(JJ)J"))
+                        }
+                        ("java/lang/Boolean", "compare", "(ZZ)I") => {
+                            Some(("compareBoolean", "(ZZ)I"))
+                        }
+                        ("java/lang/Float", "min", "(FF)F") => Some(("floatMin", "(FF)F")),
+                        _ => None,
+                    };
+                    if let Some((name, descriptor)) = rewritten {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Chars",
+                            name,
+                            descriptor,
+                        ));
                         used = true;
                     }
                 }
@@ -3817,6 +4513,43 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 LISTS,
                 "sort",
                 "(Ljava/util/List;Ljava/util/Comparator;)V".to_owned(),
+            ),
+            (true, _, "add", "(ILjava/lang/Object;)V") if lists(owner) => (
+                LISTS,
+                "addAt",
+                "(Ljava/util/List;ILjava/lang/Object;)V".to_owned(),
+            ),
+            (true, _, "listIterator", "()Ljava/util/ListIterator;") if lists(owner) => (
+                LISTS,
+                "listIterator",
+                "(Ljava/util/List;)Ljava/util/ListIterator;".to_owned(),
+            ),
+            (true, _, "listIterator", "(I)Ljava/util/ListIterator;") if lists(owner) => (
+                LISTS,
+                "listIterator",
+                "(Ljava/util/List;I)Ljava/util/ListIterator;".to_owned(),
+            ),
+            (true, _, "removeLast", "()Ljava/lang/Object;") if lists(owner) => (
+                LISTS,
+                "removeLast",
+                "(Ljava/util/List;)Ljava/lang/Object;".to_owned(),
+            ),
+            (true, _, "containsAll", "(Ljava/util/Collection;)Z")
+                if COLLECTIONS.contains(&owner) || collected.contains(owner) =>
+            (
+                LISTS,
+                "containsAll",
+                "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
+            ),
+            (true, "java/util/ArrayList", "trimToSize", "()V") => (
+                LISTS,
+                "noop",
+                "(Ljava/util/ArrayList;)V".to_owned(),
+            ),
+            (true, "java/util/ArrayList", "ensureCapacity", "(I)V") => (
+                LISTS,
+                "noopCapacity",
+                "(Ljava/util/ArrayList;I)V".to_owned(),
             ),
             (true, _, "stream", "()Ljava/util/stream/Stream;")
                 if matches!(
@@ -6464,6 +7197,124 @@ fn generate<'a>(
     Some(method)
 }
 
+const ON_RELOAD_DESCRIPTOR: &str =
+    "(Lnet/minecraft/server/packs/resources/ResourceManager;)V";
+const RELOAD_DESCRIPTOR: &str = "(Lnet/minecraft/server/packs/resources/PreparableReloadListener$PreparationBarrier;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/util/profiling/ProfilerFiller;Ljava/util/concurrent/Executor;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;";
+
+/// Adds synchronous `PreparableReloadListener.reload(...)` forwarders to classes defining
+/// `ResourceManagerReloadListener.onResourceManagerReload(ResourceManager)` without their own
+/// `reload(...)` implementation, returning `CompletableFuture.completedFuture(null)`.
+pub(super) fn synthesize_sync_reloaders(parsed: &mut [ClassFile<'_>]) {
+    let Some(descriptor) = method_descriptor(RELOAD_DESCRIPTOR) else {
+        return;
+    };
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        if class
+            .access_flags
+            .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT)
+        {
+            continue;
+        }
+        let has_on_reload = class.methods.iter().any(|method| {
+            !method.access_flags.contains(MethodAccessFlags::STATIC)
+                && method.name == "onResourceManagerReload"
+                && method.descriptor.to_string() == ON_RELOAD_DESCRIPTOR
+        });
+        let has_reload = class.methods.iter().any(|method| {
+            !method.access_flags.contains(MethodAccessFlags::STATIC)
+                && method.name == "reload"
+                && method.descriptor.to_string() == RELOAD_DESCRIPTOR
+        });
+        if !has_on_reload || has_reload {
+            continue;
+        }
+        let this_class = class.this_class.to_string();
+        let ops = vec![
+            Opcode::Aload(0),
+            Opcode::Aload(2),
+            Opcode::Invokevirtual(member_ref(
+                &this_class,
+                "onResourceManagerReload",
+                ON_RELOAD_DESCRIPTOR,
+            )),
+            Opcode::AconstNull,
+            Opcode::Invokestatic(member_ref(
+                "java/util/concurrent/CompletableFuture",
+                "completedFuture",
+                "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",
+            )),
+            Opcode::Areturn,
+        ];
+        class.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Borrowed("reload"),
+            descriptor: descriptor.clone(),
+            attributes: vec![code_attribute(ops, 7)],
+        });
+    }
+}
+
+/// Entry points the host invokes on registered `SERVER_DATA` reload listeners, plus the
+/// `HostStreams` helpers used to build `ResourceManager` streams and result maps.
+pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, String)> {
+    let mut exports = Vec::new();
+    for class in parsed
+        .iter()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        if class
+            .access_flags
+            .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT)
+        {
+            continue;
+        }
+        for method in &class.methods {
+            if method.access_flags.contains(MethodAccessFlags::STATIC) {
+                continue;
+            }
+            let descriptor = method.descriptor.to_string();
+            let keep = matches!(
+                (method.name.as_ref(), descriptor.as_str()),
+                ("reload", RELOAD_DESCRIPTOR)
+                    | ("onResourceManagerReload", ON_RELOAD_DESCRIPTOR)
+                    | ("getFabricId", "()Lnet/minecraft/resources/ResourceLocation;")
+                    | ("getFabricDependencies", "()Ljava/util/Collection;")
+            );
+            if keep {
+                exports.push((
+                    class.this_class.to_string(),
+                    method.name.to_string(),
+                    descriptor,
+                ));
+            }
+        }
+    }
+    if parsed
+        .iter()
+        .any(|class| &*class.this_class == "pumpkin/library/HostStreams")
+    {
+        for (name, descriptor) in [
+            ("openHandle", "(I)Ljava/io/InputStream;"),
+            ("openReader", "(I)Ljava/io/BufferedReader;"),
+            ("newLinkedHashMap", "()Ljava/util/Map;"),
+            (
+                "mapPut",
+                "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            ),
+        ] {
+            exports.push((
+                "pumpkin/library/HostStreams".to_owned(),
+                name.to_owned(),
+                descriptor.to_owned(),
+            ));
+        }
+    }
+    exports
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6490,5 +7341,33 @@ mod tests {
         .collect();
         assert_eq!(configured(&resources, None), ["a/fabric/F"]);
         assert_eq!(configured(&resources, Some(Fml::NeoForge)), ["a/neo/N"]);
+    }
+
+    #[test]
+    fn synthesizes_sync_reloader_forwarder_and_exports_host_streams() {
+        let streams =
+            cafebabe::parse_class(include_bytes!("jdk/library/HostStreams.class")).unwrap();
+        let mut dummy = cafebabe::parse_class(include_bytes!("jdk/library/HostStreams.class")).unwrap();
+        dummy.access_flags = ClassAccessFlags::PUBLIC;
+        dummy.this_class = ClassName::try_from(Cow::Borrowed("example/SyncReloader")).unwrap();
+        dummy.methods = vec![MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC,
+            name: Cow::Borrowed("onResourceManagerReload"),
+            descriptor: method_descriptor(ON_RELOAD_DESCRIPTOR).unwrap(),
+            attributes: Vec::new(),
+        }];
+        let mut classes = vec![dummy, streams];
+        synthesize_sync_reloaders(&mut classes);
+        let exports = reload_exports(&classes);
+        assert!(exports.contains(&(
+            "example/SyncReloader".to_owned(),
+            "reload".to_owned(),
+            RELOAD_DESCRIPTOR.to_owned(),
+        )));
+        assert!(exports.contains(&(
+            "pumpkin/library/HostStreams".to_owned(),
+            "openReader".to_owned(),
+            "(I)Ljava/io/BufferedReader;".to_owned(),
+        )));
     }
 }

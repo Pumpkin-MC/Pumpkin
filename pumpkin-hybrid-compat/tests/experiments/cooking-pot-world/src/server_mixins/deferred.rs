@@ -744,6 +744,15 @@ pub(super) fn serve(
             let ordinal = DYE_COLORS.iter().position(|name| name.eq_ignore_ascii_case(&field[7..]))?;
             Some(dye(u8::try_from(ordinal).ok()?))
         }
+        ("DyeColor", "valueOf") => {
+            let Some(name) = pumpkin_hybrid_compat::aot::general_runtime::read_string(arguments[0]) else {
+                return Some(None);
+            };
+            let Some(ordinal) = DYE_COLORS.iter().position(|other| other.eq_ignore_ascii_case(&name)) else {
+                return Some(None);
+            };
+            Some(dye(u8::try_from(ordinal).ok()?))
+        }
         ("DyeColor", "values") => {
             Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&(0..16).map(dye).collect::<Vec<_>>()))
         }

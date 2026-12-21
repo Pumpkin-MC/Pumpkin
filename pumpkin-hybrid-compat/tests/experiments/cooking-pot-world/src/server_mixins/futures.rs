@@ -19,7 +19,7 @@ pub(super) enum Outcome {
 
 /// A future and the dependants that wait for it.
 pub(super) struct Future {
-    outcome: Outcome,
+    pub(super) outcome: Outcome,
     dependants: Vec<Dependant>,
 }
 
@@ -40,8 +40,12 @@ enum Kind {
     Accept,
     /// `thenRun(runnable)`.
     Run,
+    /// `thenCompose(function)`: the next future mirrors the returned future's outcome.
+    Compose,
     /// `exceptionally(function)`: a failure becomes what the function returns.
     Recover,
+    /// `exceptionallyCompose(function)`: a failure maps to the returned future's outcome.
+    RecoverCompose,
     /// `allOf(...)`: the next future completes when the last of its futures does.
     All,
 }
@@ -52,6 +56,10 @@ fn new_future(outcome: Outcome) -> Rc<RefCell<Future>> {
 
 fn wrap(future: Rc<RefCell<Future>>) -> i64 {
     add(Object::ModFuture(future))
+}
+
+pub(super) fn completed(value: i64) -> i64 {
+    wrap(new_future(Outcome::Value(value)))
 }
 
 /// Runs a module lambda with `arguments`: its result, or the failure it reports.
@@ -91,8 +99,25 @@ fn resolve(dependant: Dependant, outcome: Outcome) {
             Outcome::Value(_) => Outcome::Value(0),
             failed => failed,
         },
+        (Kind::Compose, Outcome::Value(value)) => match run(dependant.function, &[value]) {
+            Outcome::Value(word) => match super::argument(word) {
+                Some(Object::ModFuture(inner)) => inner.borrow().outcome,
+                _ => Outcome::Failed(0),
+            },
+            failed => failed,
+        },
         (Kind::Recover, Outcome::Failed(throwable)) => run(dependant.function, &[throwable]),
         (Kind::Recover, value) => value,
+        (Kind::RecoverCompose, Outcome::Failed(throwable)) => {
+            match run(dependant.function, &[throwable]) {
+                Outcome::Value(word) => match super::argument(word) {
+                    Some(Object::ModFuture(inner)) => inner.borrow().outcome,
+                    _ => Outcome::Failed(0),
+                },
+                failed => failed,
+            }
+        }
+        (Kind::RecoverCompose, value) => value,
         // `allOf`: a dependant per pending part, sharing the count; the last completes it.
         (Kind::All, Outcome::Failed(throwable)) => Outcome::Failed(throwable),
         (Kind::All, _) => {
@@ -184,10 +209,22 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             Outcome::Pending if name == "getNow" => Some(arguments[0]),
             _ => None,
         },
-        ("thenApply", Some(future)) => Some(then(&future, Kind::Apply, arguments[0])),
-        ("thenAccept", Some(future)) => Some(then(&future, Kind::Accept, arguments[0])),
-        ("thenRun", Some(future)) => Some(then(&future, Kind::Run, arguments[0])),
+        ("thenApply" | "thenApplyAsync", Some(future)) => {
+            Some(then(&future, Kind::Apply, arguments[0]))
+        }
+        ("thenAccept" | "thenAcceptAsync", Some(future)) => {
+            Some(then(&future, Kind::Accept, arguments[0]))
+        }
+        ("thenRun" | "thenRunAsync", Some(future)) => {
+            Some(then(&future, Kind::Run, arguments[0]))
+        }
+        ("thenCompose" | "thenComposeAsync", Some(future)) => {
+            Some(then(&future, Kind::Compose, arguments[0]))
+        }
         ("exceptionally", Some(future)) => Some(then(&future, Kind::Recover, arguments[0])),
+        ("exceptionallyCompose", Some(future)) => {
+            Some(then(&future, Kind::RecoverCompose, arguments[0]))
+        }
         ("instanceof", _) => Some(i64::from(matches!(this, Some(Object::ModFuture(_))))),
         _ => return None,
     };

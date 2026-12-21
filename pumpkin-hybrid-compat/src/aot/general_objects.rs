@@ -830,6 +830,26 @@ impl Emitter<'_> {
                 targets.push((class_id, reference));
             }
         }
+        let lookup_helper = |method: &str, sig: &str, module: &mut cranelift_object::ObjectModule, func: &mut cranelift_codegen::ir::Function| {
+            let key = ("pumpkin/library/Lists".to_owned(), method.to_owned(), sig.to_owned());
+            ids.get(&key)
+                .map(|(function, ..)| module.declare_func_in_func(*function, func))
+        };
+        let (list_fn, set_fn, map_fn, entry_fn) = if call == ObjectCall::Equals {
+            (
+                lookup_helper("listEquals", "(Ljava/util/List;Ljava/lang/Object;)Z", self.module, &mut context.func),
+                lookup_helper("setEquals", "(Ljava/util/Set;Ljava/lang/Object;)Z", self.module, &mut context.func),
+                lookup_helper("mapEquals", "(Ljava/util/Map;Ljava/lang/Object;)Z", self.module, &mut context.func),
+                lookup_helper("entryEquals", "(Ljava/util/Map$Entry;Ljava/lang/Object;)Z", self.module, &mut context.func),
+            )
+        } else {
+            (
+                lookup_helper("listHashCode", "(Ljava/util/List;)I", self.module, &mut context.func),
+                lookup_helper("setHashCode", "(Ljava/util/Set;)I", self.module, &mut context.func),
+                lookup_helper("mapHashCode", "(Ljava/util/Map;)I", self.module, &mut context.func),
+                lookup_helper("entryHashCode", "(Ljava/util/Map$Entry;)I", self.module, &mut context.func),
+            )
+        };
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -857,14 +877,29 @@ impl Emitter<'_> {
         for &(class_id, target) in &targets {
             cases.push((case(&mut b, class_id), target));
         }
-        // Lists, maps, views and entries compare and hash their contents, which this does not do.
+        // Lists, sets, maps and entries compare and hash their contents via `Lists`;
+        // `VALUES_VIEW` keeps fallback identity semantics as `AbstractCollection`.
         for class in [super::collections::ARRAY_LIST]
             .into_iter()
             .chain(super::collections::OTHER_LISTS)
-            .chain(super::maps::CLASSES)
         {
-            cases.push((case(&mut b, plain.ids[class]), None));
+            cases.push((case(&mut b, plain.ids[class]), list_fn));
         }
+        for class in [
+            super::maps::HASH_SET,
+            super::maps::LINKED_HASH_SET,
+            super::maps::SET_VIEW,
+        ] {
+            cases.push((case(&mut b, plain.ids[class]), set_fn));
+        }
+        for class in [
+            super::maps::HASH_MAP,
+            super::maps::LINKED_HASH_MAP,
+            super::maps::TREE_MAP,
+        ] {
+            cases.push((case(&mut b, plain.ids[class]), map_fn));
+        }
+        cases.push((case(&mut b, plain.ids[super::maps::NODE]), entry_fn));
         // A server object answers on the server, when it has the slot; else it is unsupported.
         let (name, descriptor) = call.method();
         let foreign_slot = plain
@@ -1104,7 +1139,7 @@ impl Emitter<'_> {
 pub(super) const CLASS: &str = "java/lang/Class";
 /// JDK classes and interfaces with a `Class` object of their own, as Gson's model compares
 /// types with them (`List.class`, `Map.class`…) and the bindings name them in generic types.
-pub(super) const JDK_CLASS_OBJECTS: [&str; 18] = [
+pub(super) const JDK_CLASS_OBJECTS: [&str; 29] = [
     "java/lang/Object",
     "java/lang/String",
     "java/lang/Number",
@@ -1120,9 +1155,20 @@ pub(super) const JDK_CLASS_OBJECTS: [&str; 18] = [
     "java/util/Collection",
     "java/util/List",
     "java/util/Set",
+    "java/util/HashSet",
+    "java/util/LinkedHashSet",
+    "java/util/TreeSet",
+    "java/util/EnumSet",
     "java/util/Map",
+    "java/util/HashMap",
+    "java/util/LinkedHashMap",
+    "java/util/TreeMap",
+    "java/util/EnumMap",
+    "java/util/concurrent/ConcurrentHashMap",
+    "java/util/ArrayDeque",
     "java/util/UUID",
     "java/util/ArrayList",
+    "java/awt/Color",
 ];
 pub(super) const CLASS_BYTES: i32 = 16;
 /// Objects that stand for several JDK classes (a node is a `HashMap` or a `TreeMap` entry, a

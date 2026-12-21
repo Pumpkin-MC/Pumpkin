@@ -481,7 +481,16 @@ pub(super) fn serve(
         // branches on which it holds.
         ("Codec" | "MapCodec", "instanceof") => Some(i64::from(matches!(
             this,
-            Some(Object::ModCodec(_) | Object::InertCodec | Object::RecordCodec(_) | Object::CompoundCodec | Object::ValidatedCodec(..) | Object::UnitCodec(_))
+            Some(
+                Object::ModCodec(_)
+                    | Object::InertCodec
+                    | Object::ItemPredicateCodec
+                    | Object::NbtPredicateCodec
+                    | Object::RecordCodec(_)
+                    | Object::CompoundCodec
+                    | Object::ValidatedCodec(..)
+                    | Object::UnitCodec(_)
+            )
         ))),
         // `Dynamic.renameField(from, to)`: the same value with the field renamed, when it has it.
         ("Dynamic", "renameField") => {

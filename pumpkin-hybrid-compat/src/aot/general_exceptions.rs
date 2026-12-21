@@ -40,6 +40,7 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
         Some("java/lang/IncompatibleClassChangeError"),
     ),
     ("java/lang/Exception", Some("java/lang/Throwable")),
+    ("java/util/concurrent/ExecutionException", Some("java/lang/Exception")),
     ("java/lang/RuntimeException", Some("java/lang/Exception")),
     // `Class.forName`'s, which the library's `Classes.forName` throws.
     ("java/lang/ReflectiveOperationException", Some("java/lang/Exception")),
@@ -235,7 +236,9 @@ pub(super) fn throwable_call(
     let overridden = plain
         .methods
         .iter()
-        .any(|(_, method, signature)| method == name && signature == descriptor);
+        .any(|(owner, method, signature)| {
+            method == name && signature == descriptor && plain.is_a(owner, class)
+        });
     (plain.is_a(class, "java/lang/Throwable") && !overridden).then_some(call)
 }
 

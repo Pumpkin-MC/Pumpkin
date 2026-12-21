@@ -31,4 +31,14 @@ public final class GsonBindings {
     public static String constantName(Object constant) {
         return null;
     }
+
+    /** Whether `type` is a known enum (mod or server). */
+    public static boolean isEnum(Class<?> type) {
+        return false;
+    }
+
+    /** The constant of `type` named `name` ignoring case, or null. */
+    public static Object constantIgnoreCase(Class<?> type, String name) {
+        return null;
+    }
 }

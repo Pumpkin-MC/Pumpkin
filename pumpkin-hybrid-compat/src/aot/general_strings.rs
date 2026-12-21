@@ -36,7 +36,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 36] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 39] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -167,6 +167,20 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 36] = [
     ("parseInt", "(Ljava/lang/String;I)I", &[Kind::Int], Kind::Int),
     // `Float.parseFloat`, rounded to a float directly, the string as `this`.
     ("parseFloat", "(Ljava/lang/String;)F", &[], Kind::Float),
+    // Op 36-38: `lastIndexOf(String, int)`, `lastIndexOf(int, int)`, `compareToIgnoreCase(String)`.
+    (
+        "lastIndexOf",
+        "(Ljava/lang/String;I)I",
+        &[Kind::Ref, Kind::Int],
+        Kind::Int,
+    ),
+    ("lastIndexOf", "(II)I", &[Kind::Int, Kind::Int], Kind::Int),
+    (
+        "compareToIgnoreCase",
+        "(Ljava/lang/String;)I",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
 ];
 
 /// `java.util.regex.Pattern`, which only `Pattern.compile` makes.

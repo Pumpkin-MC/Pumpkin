@@ -4,16 +4,36 @@
  */
 package pumpkin.library;
 
+import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.file.CopyOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.zip.ZipInputStream;
 
 public final class HostStreams {
     private HostStreams() {}
+
+    public static InputStream openHandle(int handle) {
+        return handle < 0 ? null : new HostInputStream(handle);
+    }
+
+    public static BufferedReader openReader(int handle) {
+        return handle < 0 ? null : new BufferedReader(new InputStreamReader(new HostInputStream(handle)));
+    }
+
+    public static Map<Object, Object> newLinkedHashMap() {
+        return new LinkedHashMap<>();
+    }
+
+    public static Object mapPut(Map<Object, Object> map, Object key, Object value) {
+        return map.put(key, value);
+    }
 
     public static InputStream getResourceAsStream(Class<?> owner, String path) {
         if (path == null) {
