@@ -609,7 +609,7 @@ impl ChunkSender {
     /// The future owns the only strong reference. Dropping it releases the batch path
     /// even on cancellation, without holding the sender lock across a writer await.
     pub(crate) fn reserve_center(&mut self, pos: Vector2<i32>) -> Arc<()> {
-        // A same-world respawn can replace a held center with different layer choices.
+        // A same-world respawn can replace a held center with different decoys.
         // Keep a retry pending if the writer defers or the future is cancelled.
         if self.is_chunk_sent(&pos) {
             self.clear_edges(pos);
@@ -658,7 +658,7 @@ impl ChunkSender {
             self.ready_faces.remove(&pos);
             if self.missing_faces.insert(pos, missing).is_some() {
                 // Two out-of-band packets can settle in a different order from their
-                // wire order. A fresh masked copy settles which layer choices won.
+                // wire order. A fresh masked copy resolves which decoys the client sees.
                 self.missing_faces.remove(&pos);
                 self.pending_chunks.insert(pos);
                 return;
@@ -1349,6 +1349,15 @@ mod tests {
 
     #[test]
     fn anti_xray_layer_repairs_only_changed_edges_after_delivery() {
+        check_edge_repairs(AntiXrayConfig::OBFUSCATE_LAYER);
+    }
+
+    #[test]
+    fn anti_xray_per_block_repairs_only_changed_edges_after_delivery() {
+        check_edge_repairs(AntiXrayConfig::OBFUSCATE);
+    }
+
+    fn check_edge_repairs(engine_mode: u8) {
         let pos = Vector2::new(-1, -1);
         let batch = batch_for(pos, 0);
         let loaded = &batch.loaded_chunks;
@@ -1365,7 +1374,7 @@ mod tests {
         let settings = AntiXraySettings::new(
             AntiXrayConfig {
                 enabled: true,
-                engine_mode: AntiXrayConfig::OBFUSCATE_LAYER,
+                engine_mode,
                 hidden_blocks: vec!["diamond_ore".into()],
                 replacement_blocks: vec!["stone".into()],
                 update_radius: 0,

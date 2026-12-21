@@ -54,7 +54,7 @@ impl MissingFaces {
     }
 }
 
-/// Only mode 3 keeps the changed cells, shared with the cached packet until delivery.
+/// Modes 2 and 3 share the changed edge cells with the cached packet until delivery.
 #[derive(Clone, Debug, Default)]
 pub struct ChunkEdges {
     pub(crate) faces: MissingFaces,
@@ -371,8 +371,11 @@ impl AntiXray {
         self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
-    pub(crate) const fn covers_missing_faces(&self) -> bool {
-        matches!(self.engine, Engine::Hide(_) | Engine::ObfuscateLayer(_))
+    const fn uses_edge_updates(&self) -> bool {
+        matches!(
+            self.engine,
+            Engine::Obfuscate(_) | Engine::ObfuscateLayer(_)
+        )
     }
 
     fn section_count(&self, chunk: &ChunkData) -> usize {
@@ -454,18 +457,72 @@ struct SectionMask {
 }
 
 impl SectionMask {
-    fn project(
+    fn project_blocks(
         &self,
         palette: &BlockPalette,
-        mut cover: impl FnMut(usize) -> BlockStateId,
+        mut cover: impl FnMut(usize, usize, usize) -> BlockStateId,
     ) -> NetworkSerialization<u16> {
         BlockPalette::network_from_fn(|x, y, z| {
             if self.hidden[y][z] & (1 << x) != 0 {
-                cover(y)
+                cover(x, y, z)
             } else {
                 palette.get(x, y, z)
             }
         })
+    }
+
+    fn project(
+        &self,
+        palette: &BlockPalette,
+        mut cover: impl FnMut(usize) -> BlockStateId,
+        index: usize,
+        missing: MissingFaces,
+        edges: &mut Vec<EdgeSection>,
+    ) -> NetworkSerialization<u16> {
+        if missing.is_empty() {
+            return self.project_blocks(palette, |_, y, _| cover(y));
+        }
+
+        let mut columns = [MissingFaces::empty(); SIDE];
+        let mut rows = [MissingFaces::empty(); SIDE];
+        columns[0] = missing & MissingFaces::WEST;
+        columns[LAST] = missing & MissingFaces::EAST;
+        rows[0] = missing & MissingFaces::NORTH;
+        rows[LAST] = missing & MissingFaces::SOUTH;
+
+        // Compare the actual draw while writing. A matching decoy needs no
+        // correction, and drawing again would change mode 2's random sequence.
+        let [mut west, mut east, mut north, mut south] = [[0u16; SIDE]; 4];
+        let projected = self.project_blocks(palette, |x, y, z| {
+            let decoy = cover(y);
+            let faces = columns[x] | rows[z];
+            if !faces.is_empty() && palette.get(x, y, z) != decoy {
+                if faces.contains(MissingFaces::WEST) {
+                    west[y] |= 1 << z;
+                }
+                if faces.contains(MissingFaces::EAST) {
+                    east[y] |= 1 << z;
+                }
+                if faces.contains(MissingFaces::NORTH) {
+                    north[y] |= 1 << x;
+                }
+                if faces.contains(MissingFaces::SOUTH) {
+                    south[y] |= 1 << x;
+                }
+            }
+            decoy
+        });
+        for (face, rows) in [
+            (MissingFaces::WEST, west),
+            (MissingFaces::EAST, east),
+            (MissingFaces::NORTH, north),
+            (MissingFaces::SOUTH, south),
+        ] {
+            if rows.iter().any(|&row| row != 0) {
+                edges.push(EdgeSection { index, face, rows });
+            }
+        }
+        projected
     }
 
     const fn face_mut(&mut self, direction: MissingFaces) -> &mut [u16; SIDE] {
@@ -568,11 +625,9 @@ impl<'a> ChunkMask<'a> {
             let Some(neighbor) = loaded.get(&pos).map(|entry| entry.value().clone()) else {
                 // An unpublished neighbor is not air. Never disclose a buried ore
                 // in the first packet, even for the center sent ahead of a teleport.
-                if rules.covers_missing_faces() {
-                    missing.insert(direction);
-                    for section in &mut sections {
-                        section.face_mut(direction).fill(u16::MAX);
-                    }
+                missing.insert(direction);
+                for section in &mut sections {
+                    section.face_mut(direction).fill(u16::MAX);
                 }
                 continue;
             };
@@ -653,35 +708,20 @@ impl<'a> ChunkMask<'a> {
         if !mask.find_hidden(rules, palettes, index) {
             return None;
         }
-        if !self.missing.is_empty() && matches!(rules.engine, Engine::ObfuscateLayer(_)) {
-            // Save only positions whose wire state differs, even when a layer
-            // happened to draw the same ore as the real block.
-            for (face, _, _) in MissingFaces::DIRECTIONS {
-                if !self.missing.contains(face) {
-                    continue;
-                }
-                let mut rows = [0u16; SIDE];
-                for (y, row) in rows.iter_mut().enumerate() {
-                    let decoy = layers.as_ref().map_or(choices[0], |layer| layer[y]);
-                    for i in 0..SIDE {
-                        let ((x, z), _) = face.coordinates(i);
-                        if mask.hidden[y][z] & (1 << x) != 0 && palette.get(x, y, z) != decoy {
-                            *row |= 1 << i;
-                        }
-                    }
-                }
-                if rows.iter().any(|&row| row != 0) {
-                    self.edges.push(EdgeSection { index, face, rows });
-                }
-            }
+        let missing = if rules.uses_edge_updates() {
+            self.missing
+        } else {
+            MissingFaces::empty()
+        };
+        if let Some(layers) = layers {
+            return Some(mask.project(palette, |y| layers[y], index, missing, &mut self.edges));
         }
-        Some(layers.map_or_else(
-            || {
-                mask.project(palette, |_| {
-                    fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices))
-                })
-            },
-            |layers| mask.project(palette, |y| layers[y]),
+        Some(mask.project(
+            palette,
+            |_| fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices)),
+            index,
+            missing,
+            &mut self.edges,
         ))
     }
 
@@ -689,7 +729,7 @@ impl<'a> ChunkMask<'a> {
         if self.missing.is_empty() {
             return ChunkEdges::default();
         }
-        if matches!(self.rules.engine, Engine::ObfuscateLayer(_)) {
+        if self.rules.uses_edge_updates() {
             if self.edges.is_empty() {
                 return ChunkEdges::default();
             }
@@ -796,14 +836,15 @@ mod tests {
         let chest = Block::CHEST.default_state.id;
         let ender_chest = Block::ENDER_CHEST.default_state.id;
         let mut source = BlockPalette::Homogeneous(stone);
-        source.set(1, 1, 1, diamond);
+        source.set(0, 1, 0, diamond);
+        source.set(1, 1, 0, diamond);
         source.set(8, 4, 5, chest);
         source.set(8, 8, 5, ender_chest);
         source.set(8, 12, 5, air);
         let projected = unpack(mask.project(&[source], 0).unwrap());
         // First eight replacements in Paper's xorshift32 sequence for this seed.
         assert_eq!(
-            std::array::from_fn(|i| projected.get(i + 1, 1, 1)),
+            std::array::from_fn(|i| projected.get(i, 1, 0)),
             [gold, diamond, diamond, gold, diamond, diamond, gold, air],
         );
         assert_eq!(projected.get(8, 4, 5), chest);
@@ -811,6 +852,17 @@ mod tests {
         assert_eq!(projected.get(8, 12, 5), air);
         assert_eq!(projected.get(8, 12, 6), stone);
         assert!(!rules.is_target(air));
+
+        // Both ores touch the missing north face. Only the second drew its real state.
+        let edges = mask.into_edges(&center, &LoadedChunks::default());
+        let north = edges
+            .sections
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|edge| edge.face == MissingFaces::NORTH)
+            .unwrap();
+        assert_eq!(north.rows[1], u16::MAX ^ 0b10);
     }
 
     #[test]

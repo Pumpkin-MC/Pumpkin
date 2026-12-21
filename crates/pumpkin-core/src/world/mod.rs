@@ -9698,10 +9698,7 @@ impl World {
                         && BlockDirection::all().into_iter().all(|face| {
                             let neighbor = pos.offset(face.to_offset());
                             self.get_block_state_id_if_loaded(&neighbor).map_or_else(
-                                || {
-                                    rules.covers_missing_faces()
-                                        && neighbor.chunk_position() != chunk_pos
-                                },
+                                || neighbor.chunk_position() != chunk_pos,
                                 |id| rules.is_solid(id),
                             )
                         })
