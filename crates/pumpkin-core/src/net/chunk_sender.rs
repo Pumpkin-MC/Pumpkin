@@ -1,11 +1,11 @@
 use bytes::Bytes;
 use dashmap::DashMap;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
-use std::sync::{Arc, Weak};
-use tracing::warn;
+use std::sync::{Arc, OnceLock, Weak};
+use tracing::{error, warn};
 
 use crate::net::java::chunk_data::CChunkData;
 use crate::net::java::chunk_data::anti_xray::{
@@ -40,21 +40,170 @@ pub struct PreparedChunk {
     pub chunk: SyncChunk,
 }
 
-impl PreparedChunk {
-    fn encode(&self, batch: &PreparedBatch, anti_xray: Option<&AntiXray>) -> Option<EncodedChunk> {
-        let encode = || {
-            let biomes = CachedChunkBiomeResolver::new(
-                &self.chunk,
-                &batch.loaded_chunks,
-                batch.biome_zoom_seed,
-            )
-            .fill_sections();
-            CChunkData::new(&self.chunk, &biomes, batch.has_skylight)
-                .encode(&batch.loaded_chunks, anti_xray)
-                .ok()
+/// Each world and each set of protection rules has its own packet cache.
+#[derive(Default)]
+pub(crate) struct ChunkPacketCache {
+    slots: DashMap<Vector2<i32>, CachedChunk, FxBuildHasher>,
+}
+
+enum CachedChunk {
+    // Direct sends run outside the player tick. Only overlapping requests share them.
+    Direct(Weak<ChunkEncoding>),
+    Batch(Arc<ChunkEncoding>),
+}
+
+struct ChunkEncoding {
+    source: Weak<ChunkData>,
+    payload: OnceLock<Option<(Bytes, ChunkEdges)>>,
+}
+
+impl CachedChunk {
+    fn matching(&self, chunk: &SyncChunk) -> Option<Arc<ChunkEncoding>> {
+        let slot = match self {
+            Self::Batch(slot) => slot.clone(),
+            // A queued worker can still hold a completed direct send. A new request
+            // must not reuse that snapshot after the chunk has changed in place.
+            Self::Direct(slot) => slot.upgrade().filter(|slot| slot.payload.get().is_none())?,
         };
-        let (payload, missing) =
-            anti_xray.map_or_else(encode, |rules| rules.encode_once(&self.chunk, encode))?;
+        (slot.source.as_ptr() == Arc::as_ptr(chunk)).then_some(slot)
+    }
+}
+
+impl ChunkPacketCache {
+    fn for_view<'a>(&'a self, anti_xray: Option<&'a AntiXray>) -> &'a Self {
+        anti_xray.map_or(self, |rules| &rules.encoded_chunks)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.slots.clear();
+    }
+
+    fn reserve(&self, chunk: &SyncChunk, batch: bool) -> Arc<ChunkEncoding> {
+        let pos = Vector2::new(chunk.x, chunk.z);
+        if let Some(entry) = self.slots.get(&pos)
+            && (!batch || matches!(entry.value(), CachedChunk::Batch(_)))
+            && let Some(slot) = entry.matching(chunk)
+        {
+            return slot;
+        }
+
+        let mut entry = self
+            .slots
+            .entry(pos)
+            .or_insert_with(|| CachedChunk::Direct(Weak::new()));
+        if let Some(slot) = entry.matching(chunk) {
+            if batch && matches!(entry.value(), CachedChunk::Direct(_)) {
+                *entry = CachedChunk::Batch(slot.clone());
+            }
+            return slot;
+        }
+        let slot = Arc::new(ChunkEncoding {
+            source: Arc::downgrade(chunk),
+            payload: OnceLock::new(),
+        });
+        *entry = if batch {
+            CachedChunk::Batch(slot.clone())
+        } else {
+            CachedChunk::Direct(Arc::downgrade(&slot))
+        };
+        slot
+    }
+
+    fn current(&self, pos: Vector2<i32>, slot: &Arc<ChunkEncoding>) -> bool {
+        self.slots
+            .get(&pos)
+            .is_some_and(|entry| match entry.value() {
+                CachedChunk::Batch(current) => Arc::ptr_eq(current, slot),
+                CachedChunk::Direct(current) => current.as_ptr() == Arc::as_ptr(slot),
+            })
+    }
+}
+
+pub(crate) struct DirectChunk {
+    chunk: SyncChunk,
+    slot: Arc<ChunkEncoding>,
+    rules: Option<Arc<AntiXray>>,
+}
+
+impl DirectChunk {
+    pub(crate) fn prepare(
+        chunk: SyncChunk,
+        raw_cache: &ChunkPacketCache,
+        rules: Option<&Arc<AntiXray>>,
+    ) -> Self {
+        let cache = raw_cache.for_view(rules.map(Arc::as_ref));
+        Self {
+            slot: cache.reserve(&chunk, false),
+            chunk,
+            rules: rules.cloned(),
+        }
+    }
+
+    pub(crate) fn encode(
+        self,
+        raw_cache: &ChunkPacketCache,
+        loaded: &LoadedChunks,
+        biome_zoom_seed: i64,
+        has_skylight: bool,
+    ) -> (Vector2<i32>, Option<(Bytes, ChunkEdges)>) {
+        let pos = Vector2::new(self.chunk.x, self.chunk.z);
+        let rules = self.rules.as_deref();
+        let cache = raw_cache.for_view(rules);
+        // A tick may have cleared the cache while this job waited in the compute pool.
+        let slot = if cache.current(pos, &self.slot) {
+            self.slot
+        } else {
+            cache.reserve(&self.chunk, false)
+        };
+        (
+            pos,
+            encode_chunk(
+                &self.chunk,
+                loaded,
+                biome_zoom_seed,
+                has_skylight,
+                rules,
+                Some(&slot),
+            ),
+        )
+    }
+}
+
+fn encode_chunk(
+    chunk: &ChunkData,
+    loaded: &LoadedChunks,
+    biome_zoom_seed: i64,
+    has_skylight: bool,
+    anti_xray: Option<&AntiXray>,
+    slot: Option<&ChunkEncoding>,
+) -> Option<(Bytes, ChunkEdges)> {
+    let encode = || {
+        let biomes = CachedChunkBiomeResolver::new(chunk, loaded, biome_zoom_seed).fill_sections();
+        CChunkData::new(chunk, &biomes, has_skylight)
+            .encode(loaded, anti_xray)
+            .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
+            .ok()
+    };
+    // Only Rayon workers enter the initializer, after releasing the cache shard.
+    slot.map_or_else(encode, |slot| slot.payload.get_or_init(encode).clone())
+}
+
+impl PreparedChunk {
+    fn encode(
+        &self,
+        batch: &PreparedBatch,
+        raw_cache: Option<&ChunkPacketCache>,
+        anti_xray: Option<&AntiXray>,
+    ) -> Option<EncodedChunk> {
+        let slot = raw_cache.map(|cache| cache.for_view(anti_xray).reserve(&self.chunk, true));
+        let (payload, missing) = encode_chunk(
+            &self.chunk,
+            &batch.loaded_chunks,
+            batch.biome_zoom_seed,
+            batch.has_skylight,
+            anti_xray,
+            slot.as_deref(),
+        )?;
         Some(EncodedChunk {
             position: self.position,
             payload,
@@ -839,7 +988,7 @@ impl ChunkSender {
                     return Some(cached.clone());
                 }
 
-                candidate.encode(batch, None)
+                candidate.encode(batch, None, None)
             })
             .collect();
 
@@ -868,7 +1017,7 @@ impl ChunkSender {
                     return Some(cached.value().clone());
                 }
 
-                let encoded = candidate.encode(batch, None)?;
+                let encoded = candidate.encode(batch, None, None)?;
                 cache.insert(pos, encoded.clone());
                 Some(encoded)
             })
@@ -877,16 +1026,13 @@ impl ChunkSender {
 
     pub(crate) fn encode_batch_for(
         batch: &PreparedBatch,
-        raw_cache: &DashMap<Vector2<i32>, EncodedChunk>,
+        raw_cache: &ChunkPacketCache,
         anti_xray: Option<&AntiXray>,
     ) -> Vec<EncodedChunk> {
-        let Some(rules) = anti_xray else {
-            return Self::encode_batch_shared(batch, raw_cache);
-        };
         batch
             .chunks
             .par_iter()
-            .filter_map(|candidate| candidate.encode(batch, Some(rules)))
+            .filter_map(|candidate| candidate.encode(batch, Some(raw_cache), anti_xray))
             .collect()
     }
 
@@ -1118,13 +1264,13 @@ mod tests {
             &Dimension::OVERWORLD,
         )
         .unwrap();
-        let cache = DashMap::new();
-        let raw = ChunkSender::encode_batch_shared(&batch, &cache);
+        let cache = ChunkPacketCache::default();
+        let raw = ChunkSender::encode_batch_for(&batch, &cache, None);
         let masked = ChunkSender::encode_batch_for(&batch, &cache, Some(&rules));
         assert_ne!(raw[0].payload, masked[0].payload);
         assert_eq!(masked[0].payload, stone[0].payload);
         assert_eq!(
-            ChunkSender::encode_batch_shared(&batch, &cache)[0].payload,
+            ChunkSender::encode_batch_for(&batch, &cache, None)[0].payload,
             raw[0].payload
         );
         assert_eq!(
@@ -1157,7 +1303,7 @@ mod tests {
         );
         let rules = settings.rules.as_deref().unwrap();
         batch.loaded_chunks.insert(pos, chunk.clone());
-        let raw = DashMap::new();
+        let raw = ChunkPacketCache::default();
         let packet = ChunkSender::encode_batch_for(&batch, &raw, Some(rules))
             .pop()
             .unwrap();
@@ -1196,7 +1342,7 @@ mod tests {
         assert_ne!(corrected.payload, packet.payload);
         assert_eq!(
             corrected.payload,
-            ChunkSender::encode_batch_shared(&batch, &raw)[0].payload
+            ChunkSender::encode_batch_for(&batch, &raw, None)[0].payload
         );
         assert!(corrected.missing.faces.is_empty());
     }
@@ -1227,10 +1373,13 @@ mod tests {
             },
             &Dimension::OVERWORLD,
         );
-        let packet =
-            ChunkSender::encode_batch_for(&batch, &DashMap::new(), settings.rules.as_deref())
-                .pop()
-                .unwrap();
+        let packet = ChunkSender::encode_batch_for(
+            &batch,
+            &ChunkPacketCache::default(),
+            settings.rules.as_deref(),
+        )
+        .pop()
+        .unwrap();
         let mut sender = ChunkSender::new();
         sender.sync_anti_xray(&settings);
         let token = sender.begin_delivery(pos);
@@ -1279,7 +1428,7 @@ mod tests {
             &Dimension::OVERWORLD,
         )
         .unwrap();
-        let raw = DashMap::new();
+        let raw = ChunkPacketCache::default();
         let encode = |batch: &PreparedBatch| {
             ChunkSender::encode_batch_for(batch, &raw, Some(&rules))
                 .pop()
@@ -1290,6 +1439,15 @@ mod tests {
         let (first, second) = rayon::join(|| encode(&batch), || encode(&batch));
         assert_eq!(first.payload.as_ptr(), second.payload.as_ptr());
 
+        let bypass = || {
+            ChunkSender::encode_batch_for(&batch, &raw, None)
+                .pop()
+                .unwrap()
+        };
+        let (raw_first, raw_second) = rayon::join(bypass, bypass);
+        assert_eq!(raw_first.payload.as_ptr(), raw_second.payload.as_ptr());
+        assert_ne!(raw_first.payload.as_ptr(), first.payload.as_ptr());
+
         let reloaded = batch_for(pos, 0);
         let replacement = encode(&reloaded);
         assert!(replacement.is_fresh_for(&reloaded.chunks[0]));
@@ -1299,6 +1457,51 @@ mod tests {
             replacement.payload.as_ptr(),
             encode(&reloaded).payload.as_ptr()
         );
+    }
+
+    #[test]
+    fn anti_xray_direct_sends_share_only_live_work_or_the_current_batch() {
+        let batch = batch_for(Vector2::new(1, -1), 0);
+        let chunk = &batch.chunks[0].chunk;
+        let cache = ChunkPacketCache::default();
+        let settings = AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE_LAYER,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        );
+        let rules = settings.rules.as_ref().unwrap();
+        let direct = || DirectChunk::prepare(chunk.clone(), &cache, Some(rules));
+        let encode = |job: DirectChunk| {
+            job.encode(
+                &cache,
+                &batch.loaded_chunks,
+                batch.biome_zoom_seed,
+                batch.has_skylight,
+            )
+            .1
+            .unwrap()
+            .0
+        };
+
+        // Both requests were queued before a worker picked up the first one.
+        let (first, queued) = (direct(), direct());
+        let payload = encode(first);
+        assert_eq!(payload.as_ptr(), encode(queued).as_ptr());
+        assert_ne!(payload.as_ptr(), encode(direct()).as_ptr());
+
+        let pending = direct();
+        let batched = ChunkSender::encode_batch_for(&batch, &cache, Some(rules));
+        assert_eq!(batched[0].payload.as_ptr(), encode(pending).as_ptr());
+        assert_eq!(batched[0].payload.as_ptr(), encode(direct()).as_ptr());
+        let old = direct();
+        rules.encoded_chunks.clear();
+        chunk
+            .section
+            .set_block_absolute_y(2, 4, 5, Block::STONE.default_state.id);
+        assert_ne!(batched[0].payload, encode(old));
     }
 
     #[test]

@@ -49,7 +49,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 
 /// The client-to-server half of a Java connection: a TCP socket, or an in-memory pipe when the
 /// server is embedded in a client.
@@ -88,7 +88,7 @@ use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
 use crate::entity::player::Player;
-use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
+use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure, DirectChunk};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
 };
@@ -476,41 +476,42 @@ impl JavaClient {
         if valid_chunks.is_empty() {
             return outcome;
         }
-        let valid_positions: Vec<_> = valid_chunks
-            .iter()
-            .map(|chunk| Vector2::new(chunk.x, chunk.z))
-            .collect();
-
         let settings = world.anti_xray.load_full();
         let anti_xray = settings
             .rules
             .as_ref()
-            .filter(|rules| rules.should_modify(self, &server))
-            .cloned();
-        let has_skylight = world.dimension.has_skylight;
-        let level = world.level.clone();
+            .filter(|rules| rules.should_modify(self, &server));
+        // Reserve before queueing work so even a single worker can coalesce concurrent logins.
+        let jobs: Vec<_> = valid_chunks
+            .into_iter()
+            .map(|chunk| DirectChunk::prepare(chunk, &world.encoded_chunk_cache, anti_xray))
+            .collect();
         let (tx, rx) = oneshot::channel();
+        let encoding_world = world.clone();
         server.compute_pool.spawn(move || {
-            let mut serialized = Vec::with_capacity(valid_chunks.len());
-            for chunk in valid_chunks {
-                let pos = Vector2::new(chunk.x, chunk.z);
-                let biomes = chunk_data::section_biomes(&chunk, &level);
-                let payload = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .encode(&level.loaded_chunks, anti_xray.as_deref())
-                    .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
-                    .ok();
-                serialized.push((pos, payload));
-            }
+            let level = &encoding_world.level;
+            let serialized: Vec<_> = jobs
+                .into_iter()
+                .map(|job| {
+                    job.encode(
+                        &encoding_world.encoded_chunk_cache,
+                        &level.loaded_chunks,
+                        level.biome_zoom_seed(),
+                        encoding_world.dimension.has_skylight,
+                    )
+                })
+                .collect();
             let _ = tx.send(serialized);
         });
 
         let Ok(serialized) = rx.await else {
             // Encoding task died -> counts as an encode failure for every chunk
-            outcome.failed.extend(
-                valid_positions
-                    .into_iter()
-                    .map(|pos| (pos, DeliveryFailure::Unencodable)),
-            );
+            for chunk in chunks {
+                let pos = Vector2::new(chunk.x, chunk.z);
+                if outcome.failure(pos) == DeliveryFailure::Deferred {
+                    outcome.failed.push((pos, DeliveryFailure::Unencodable));
+                }
+            }
             return outcome;
         };
         let stale = || {

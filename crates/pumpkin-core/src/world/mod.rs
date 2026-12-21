@@ -1,6 +1,7 @@
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
+use crate::net::chunk_sender::ChunkPacketCache;
 use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -408,7 +409,7 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
-    pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    pub(crate) encoded_chunk_cache: ChunkPacketCache,
     pub(crate) anti_xray: ArcSwap<AntiXraySettings>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
@@ -641,7 +642,7 @@ impl World {
             wet_vein_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
-            encoded_chunk_cache: DashMap::new(),
+            encoded_chunk_cache: ChunkPacketCache::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
     }

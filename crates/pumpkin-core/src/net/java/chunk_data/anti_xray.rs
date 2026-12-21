@@ -1,8 +1,8 @@
+use crate::net::chunk_sender::ChunkPacketCache;
 use crate::net::java::JavaClient;
 use crate::server::Server;
 use arc_swap::ArcSwap;
 use bitflags::bitflags;
-use bytes::Bytes;
 use dashmap::DashMap;
 use pumpkin_config::world::AntiXrayConfig;
 use pumpkin_data::dimension::Dimension;
@@ -16,7 +16,7 @@ use pumpkin_world::chunk::{
 use pumpkin_world::level::SyncChunk;
 use rustc_hash::FxBuildHasher;
 use std::num::NonZeroU32;
-use std::sync::{Arc, LazyLock, OnceLock, TryLockError, Weak};
+use std::sync::{Arc, LazyLock, TryLockError, Weak};
 use tracing::warn;
 
 pub const BYPASS_PERMISSION: &str = "paper.antixray.bypass";
@@ -275,14 +275,9 @@ impl AntiXraySettings {
     }
 }
 
-pub struct MaskedChunk {
-    source: Weak<ChunkData>,
-    payload: OnceLock<Option<(Bytes, ChunkEdges)>>,
-}
-
 pub struct AntiXray {
     // Only protected payloads. Bypass recipients use the world's original cache.
-    pub(crate) encoded_chunks: DashMap<Vector2<i32>, Arc<MaskedChunk>, FxBuildHasher>,
+    pub(crate) encoded_chunks: ChunkPacketCache,
     pub(crate) max_block_height: i32,
     pub(crate) update_radius: i32,
     use_permission: bool,
@@ -353,39 +348,13 @@ impl AntiXray {
         }
 
         Some(Self {
-            encoded_chunks: DashMap::default(),
+            encoded_chunks: ChunkPacketCache::default(),
             max_block_height: config.max_block_height,
             update_radius: config.update_radius,
             use_permission: config.use_permission,
             states,
             engine,
         })
-    }
-
-    pub(crate) fn encode_once(
-        &self,
-        chunk: &SyncChunk,
-        encode: impl FnOnce() -> Option<(Bytes, ChunkEdges)>,
-    ) -> Option<(Bytes, ChunkEdges)> {
-        let new_slot = || {
-            Arc::new(MaskedChunk {
-                source: Arc::downgrade(chunk),
-                payload: OnceLock::new(),
-            })
-        };
-        let slot = {
-            let mut entry = self
-                .encoded_chunks
-                .entry(Vector2::new(chunk.x, chunk.z))
-                .or_insert_with(new_slot);
-            if entry.source.as_ptr() != Arc::as_ptr(chunk) {
-                *entry = new_slot();
-            }
-            Arc::clone(&entry)
-        };
-        // Release the shard before taking any chunk locks. Workers share the
-        // masked packet or the failure until the tick ends, never a raw fallback.
-        slot.payload.get_or_init(encode).clone()
     }
 
     pub(crate) fn should_modify(&self, client: &JavaClient, server: &Server) -> bool {
