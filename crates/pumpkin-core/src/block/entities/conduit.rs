@@ -223,6 +223,10 @@ impl BlockEntity for ConduitBlockEntity {
         Some(nbt)
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let game_time = world.get_world_age();
         if game_time % (Self::BLOCK_REFRESH_RATE * 20) == 0
