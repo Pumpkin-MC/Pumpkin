@@ -26,7 +26,9 @@ use crate::block::OnPlaceArgs;
 use crate::block::OnStateReplacedArgs;
 use crate::block::PathComputationType;
 use crate::block::PlacedArgs;
+use crate::block::RandomTickArgs;
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 
@@ -449,6 +451,14 @@ impl BlockBehaviour for DoorBlock {
                     BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
                 );
             }
+        }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        let state_id = args.world.get_block_state_id(args.position);
+        let door_props = DoorProperties::from_state_id(state_id);
+        if door_props.half == DoubleBlockHalf::Lower {
+            change_over_time(args.world, args.position, args.block);
         }
     }
 

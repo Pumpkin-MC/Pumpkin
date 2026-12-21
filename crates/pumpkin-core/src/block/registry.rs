@@ -233,9 +233,7 @@ use crate::block::blocks::skull_block::SkullBlock;
 use crate::block::blocks::smoker::SmokerBlock;
 use crate::block::blocks::stonecutter::StonecutterBlock;
 use crate::block::blocks::weathering_copper::{
-    CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperChainBlock,
-    WeatheringCopperDoorBlock, WeatheringCopperGrateBlock, WeatheringCopperSlabBlock,
-    WeatheringCopperStairBlock, WeatheringCopperTrapDoorBlock,
+    CopperGolemStatueBlock, WeatheringCopperBlock, WeatheringCopperGrateBlock,
 };
 
 #[must_use]
@@ -364,12 +362,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     // Weathering copper blocks
     manager.register(CopperGolemStatueBlock);
     manager.register(WeatheringCopperBlock);
-    manager.register(WeatheringCopperChainBlock);
-    manager.register_override(WeatheringCopperDoorBlock);
     manager.register(WeatheringCopperGrateBlock);
-    manager.register_override(WeatheringCopperSlabBlock);
-    manager.register_override(WeatheringCopperStairBlock);
-    manager.register_override(WeatheringCopperTrapDoorBlock);
     manager.register(CommandBlock);
     manager.register(JigsawBlock);
     manager.register(ComposterBlock);
