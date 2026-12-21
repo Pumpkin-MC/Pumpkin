@@ -353,8 +353,7 @@ fn append_dynamic_cooking_recipe(
 #[cfg(test)]
 mod tests {
     use pumpkin_protocol::{
-        bedrock::types::{ItemDescriptorCount, RecipeItemDescriptor},
-        codec::recipe::OwnedRecipeIngredient,
+        bedrock::types::ItemDescriptorCount, codec::recipe::OwnedRecipeIngredient,
     };
 
     use super::{ingredient_variants, owned_ingredient_options, stonecutter_output_for_recipe_id};
@@ -363,12 +362,20 @@ mod tests {
         ItemDescriptorCount::item(identifier.to_string(), 0)
     }
 
+    fn descriptor_value<'a>(option: &'a ItemDescriptorCount, key: &str) -> Option<&'a str> {
+        option
+            .descriptor
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.value.as_str())
+    }
+
     fn identifiers(variant: &[ItemDescriptorCount]) -> Vec<&str> {
         variant
             .iter()
-            .map(|option| match &option.descriptor {
-                RecipeItemDescriptor::Item { identifier, .. } => identifier.as_str(),
-                other => panic!("expected an item descriptor, got {other:?}"),
+            .map(|option| {
+                descriptor_value(option, "name")
+                    .unwrap_or_else(|| panic!("expected an item descriptor, got {option:?}"))
             })
             .collect()
     }
@@ -379,10 +386,12 @@ mod tests {
             owned_ingredient_options(&OwnedRecipeIngredient::Tagged("#minecraft:planks".into()));
 
         assert_eq!(options.len(), 1);
-        assert!(matches!(
-            options.first().map(|option| &option.descriptor),
-            Some(RecipeItemDescriptor::Tag(tag)) if tag == "minecraft:planks"
-        ));
+        assert_eq!(
+            options
+                .first()
+                .and_then(|option| descriptor_value(option, "item_tag")),
+            Some("minecraft:planks")
+        );
     }
 
     #[test]
@@ -391,10 +400,7 @@ mod tests {
             owned_ingredient_options(&OwnedRecipeIngredient::Tagged("#minecraft:oak_logs".into()));
         let identifiers = options
             .iter()
-            .filter_map(|option| match &option.descriptor {
-                RecipeItemDescriptor::Item { identifier, .. } => Some(identifier.as_str()),
-                RecipeItemDescriptor::Empty | RecipeItemDescriptor::Tag(_) => None,
-            })
+            .filter_map(|option| descriptor_value(option, "name"))
             .collect::<Vec<_>>();
 
         assert!(identifiers.contains(&"minecraft:oak_log"));

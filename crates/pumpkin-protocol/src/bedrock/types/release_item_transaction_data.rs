@@ -2,12 +2,17 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
     VarInt,
-    bedrock::{network_item::NetworkItemDescriptor, types::HandSlot},
+    bedrock::{
+        network_item::NetworkItemDescriptor,
+        types::{HandSlot, InventoryAction, MAX_INVENTORY_ACTIONS},
+    },
     serial::PacketRead,
 };
 
 #[derive(Debug, PacketRead)]
 pub struct ReleaseItemTransactionData {
+    #[serial(max_items = MAX_INVENTORY_ACTIONS)]
+    pub actions: Vec<InventoryAction>,
     pub action_type: VarInt,
     pub hot_bar_slot: VarInt,
     pub item_in_hand: NetworkItemDescriptor,

@@ -1,12 +1,12 @@
 // Last verified for v2259
 
-use std::{
-    collections::HashMap,
-    io::{Error, Write},
-};
+use std::io::{Error, Write};
 
 use crate::{
-    bedrock::types::{ActorRuntimeID, PlayerInputTick, PropertySyncData, SyncedActorDataList},
+    bedrock::types::{
+        ActorRuntimeID, PlayerInputTick, PropertySyncData, PropertySyncIntEntry,
+        SyncedActorDataList,
+    },
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -98,8 +98,14 @@ impl PropertySyncData {
             CreakingProperty::State => state as i32,
         });
         Self {
-            int_entries_list: (0..).zip(values).collect(),
-            float_entries_list: HashMap::new(),
+            int_entries_list: (0..)
+                .zip(values)
+                .map(|(property_index, data)| PropertySyncIntEntry {
+                    property_index,
+                    data,
+                })
+                .collect(),
+            float_entries_list: Vec::new(),
         }
     }
 }
@@ -424,8 +430,8 @@ mod tests {
             (CreakingState::Crumbling, "crumbling"),
         ] {
             let data = PropertySyncData::creaking(6, pose);
-            assert_eq!(data.int_entries_list[&0], 6);
-            let index = usize::try_from(data.int_entries_list[&1])?;
+            assert_eq!(data.int_entries_list[0].data, 6);
+            let index = usize::try_from(data.int_entries_list[1].data)?;
             assert_eq!(names[index].extract_string(), Some(name));
         }
         Ok(())
@@ -435,9 +441,9 @@ mod tests {
     fn partial_metadata_does_not_reset_flags() {
         let metadata = SyncedActorDataList::new();
 
-        assert!(!metadata.0.contains_key(&entity_data_key::FLAGS));
-        assert!(!metadata.0.contains_key(&entity_data_key::FLAGS_TWO));
-        assert!(!metadata.0.contains_key(&entity_data_key::PLAYER_FLAGS));
+        assert!(metadata.get(entity_data_key::FLAGS).is_none());
+        assert!(metadata.get(entity_data_key::FLAGS_TWO).is_none());
+        assert!(metadata.get(entity_data_key::PLAYER_FLAGS).is_none());
     }
 
     #[test]
@@ -449,7 +455,7 @@ mod tests {
         metadata.set_actor_flag(entity_data_flag::BABY, true);
         metadata.set_actor_flag(entity_data_flag::SHAKING, true);
 
-        if let Some(MetadataValue::Int64(flags)) = metadata.0.get(&entity_data_key::FLAGS) {
+        if let Some(MetadataValue::Int64(flags)) = metadata.get(entity_data_key::FLAGS) {
             assert_eq!(
                 *flags & (1i64 << entity_data_flag::BABY),
                 1i64 << entity_data_flag::BABY
@@ -464,10 +470,28 @@ mod tests {
 
         // Flag 64 (LAYING_DOWN) belongs to FLAGS_TWO
         metadata.set_actor_flag(entity_data_flag::LAYING_DOWN, true);
-        if let Some(MetadataValue::Int64(flags_two)) = metadata.0.get(&entity_data_key::FLAGS_TWO) {
+        if let Some(MetadataValue::Int64(flags_two)) = metadata.get(entity_data_key::FLAGS_TWO) {
             assert_eq!(*flags_two & (1i64 << 0), 1i64 << 0);
         } else {
             panic!("FLAGS_TWO key missing");
         }
+    }
+
+    #[test]
+    fn actor_data_and_properties_encode_endstone_layout() -> Result<(), std::io::Error> {
+        use super::{CreakingState, PropertySyncData};
+        use crate::{bedrock::types::MetadataValue, serial::PacketWrite};
+
+        let mut metadata = SyncedActorDataList::new();
+        metadata.set(entity_data_key::FLAGS, MetadataValue::Int64(5));
+        metadata.set(entity_data_key::NAME, MetadataValue::String("a".into()));
+        let mut encoded = Vec::new();
+        metadata.write(&mut encoded)?;
+        assert_eq!(encoded, [2, 0, 7, 7, 10, 4, 4, 4, 1, b'a']);
+
+        let mut encoded = Vec::new();
+        PropertySyncData::creaking(6, CreakingState::Twitching).write(&mut encoded)?;
+        assert_eq!(encoded, [2, 0, 12, 1, 6, 0]);
+        Ok(())
     }
 }

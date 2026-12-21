@@ -12,9 +12,8 @@ impl BedrockClient {
         match ability_id {
             9 => {
                 // Flying
-                if let pumpkin_protocol::bedrock::types::AbilityValue::Bool(requested_flying) =
-                    packet.value
-                {
+                if packet.value_type == pumpkin_protocol::bedrock::types::AbilityValueType::Bool {
+                    let requested_flying = packet.bool_value;
                     {
                         let mut abilities = player
                             .abilities

@@ -1,26 +1,22 @@
-use std::io::{Error, Write};
+use crate::serial::PacketWrite;
 
-use crate::{VarInt, codec::var_uint::VarUInt, serial::PacketWrite};
-
-#[derive(Default)]
+#[derive(Default, PacketWrite)]
 pub struct PropertySyncData {
-    pub int_entries_list: std::collections::HashMap<u32, i32>,
-    pub float_entries_list: std::collections::HashMap<u32, f32>,
+    pub int_entries_list: Vec<PropertySyncIntEntry>,
+    pub float_entries_list: Vec<PropertySyncFloatEntry>,
 }
 
-impl PacketWrite for PropertySyncData {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.int_entries_list.len() as u32).write(writer)?;
-        for (key, value) in &self.int_entries_list {
-            VarUInt(*key).write(writer)?;
-            VarInt(*value).write(writer)?;
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
+pub struct PropertySyncIntEntry {
+    #[serial(varint)]
+    pub property_index: u32,
+    #[serial(varint)]
+    pub data: i32,
+}
 
-        VarUInt(self.float_entries_list.len() as u32).write(writer)?;
-        for (key, value) in &self.float_entries_list {
-            VarUInt(*key).write(writer)?;
-            value.write(writer)?;
-        }
-        Ok(())
-    }
+#[derive(Clone, Copy, Debug, PartialEq, PacketWrite)]
+pub struct PropertySyncFloatEntry {
+    #[serial(varint)]
+    pub property_index: u32,
+    pub data: f32,
 }

@@ -54,6 +54,9 @@ impl PacketWrite for u8 {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write(&self.to_le_bytes()).map(|_| ())
     }
+    fn write_many<W: Write>(items: &[Self], writer: &mut W) -> Result<(), Error> {
+        writer.write_all(items)
+    }
 }
 
 impl PacketWrite for u16 {
@@ -113,10 +116,7 @@ impl<T: PacketWrite> PacketCollectionWrite for Vec<T> {
     }
 
     fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        for item in self {
-            item.write(writer)?;
-        }
-        Ok(())
+        T::write_many(self, writer)
     }
 }
 
@@ -126,10 +126,7 @@ impl<T: PacketWrite> PacketCollectionWrite for &'_ [T] {
     }
 
     fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        for item in *self {
-            item.write(writer)?;
-        }
-        Ok(())
+        T::write_many(self, writer)
     }
 }
 

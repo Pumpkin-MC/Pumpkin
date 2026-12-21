@@ -2,9 +2,10 @@ use std::io::{Error, ErrorKind, Read};
 
 use crate::{codec::var_uint::VarUInt, serial::PacketRead};
 
-#[derive(Debug)]
+#[derive(Debug, PacketRead)]
 pub struct LegacySetItemSlot {
     pub container_id: u8,
+    #[serial(max_items = MAX_COLLECTION_LENGTH)]
     pub slots: Vec<u8>,
 }
 
@@ -23,19 +24,4 @@ pub(in crate::bedrock) fn collection_length<R: Read>(
         ));
     }
     Ok(len as usize)
-}
-
-impl PacketRead for LegacySetItemSlot {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let container_id = u8::read(reader)?;
-        let len = collection_length(reader, "legacy item slots", MAX_COLLECTION_LENGTH)?;
-        let mut slots = Vec::with_capacity(len);
-        for _ in 0..len {
-            slots.push(u8::read(reader)?);
-        }
-        Ok(Self {
-            container_id,
-            slots,
-        })
-    }
 }

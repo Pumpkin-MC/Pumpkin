@@ -4745,10 +4745,7 @@ impl World {
         let actor_data = CSetActorData {
             target_runtime_id: (runtime_id).into(),
             actor_data: metadata,
-            synced_properties: PropertySyncData {
-                int_entries_list: HashMap::new(),
-                float_entries_list: HashMap::new(),
-            },
+            synced_properties: PropertySyncData::default(),
             tick: PlayerInputTick(0),
         };
         if let Ok(data) = client.serialize_packet(&actor_data) {
@@ -5068,10 +5065,7 @@ impl World {
             &CSetActorData {
                 target_runtime_id: (entity_id as u64).into(),
                 actor_data: player.get_entity().bedrock_metadata(),
-                synced_properties: PropertySyncData {
-                    int_entries_list: HashMap::new(),
-                    float_entries_list: HashMap::new(),
-                },
+                synced_properties: PropertySyncData::default(),
                 tick: PlayerInputTick(0),
             },
         );

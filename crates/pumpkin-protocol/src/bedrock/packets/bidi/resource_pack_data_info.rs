@@ -1,13 +1,9 @@
-use std::io::{Error, ErrorKind, Read, Write};
-
 use pumpkin_macros::packet;
 
-use crate::{
-    codec::var_uint::VarUInt,
-    serial::{PacketRead, PacketWrite},
-};
+use crate::serial::{PacketRead, PacketWrite};
 
 /// Information describing a resource pack to be streamed in chunks to the client.
+#[derive(PacketRead, PacketWrite)]
 #[packet(82)]
 pub struct BResourcePackDataInfo {
     /// Identifier of the pack (e.g. `UUID` or `UUID_version`).
@@ -19,6 +15,7 @@ pub struct BResourcePackDataInfo {
     /// Total size of the compressed pack archive in bytes.
     pub compressed_pack_size: u64,
     /// SHA-256 hash of the pack archive (32 bytes).
+    #[serial(max_items = 64)]
     pub file_hash: Vec<u8>,
     /// Whether the pack was bought from the Minecraft Marketplace.
     pub is_premium: bool,
@@ -36,48 +33,6 @@ impl BResourcePackDataInfo {
     pub const TYPE_RESOURCES: u8 = 6;
     pub const TYPE_SKINS: u8 = 7;
     pub const TYPE_WORLD_TEMPLATE: u8 = 8;
-}
-
-impl PacketWrite for BResourcePackDataInfo {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.pack_id.write(writer)?;
-        self.max_chunk_size.write(writer)?;
-        self.chunk_count.write(writer)?;
-        self.compressed_pack_size.write(writer)?;
-        VarUInt(self.file_hash.len() as u32).write(writer)?;
-        writer.write_all(&self.file_hash)?;
-        self.is_premium.write(writer)?;
-        self.pack_type.write(writer)
-    }
-}
-
-impl PacketRead for BResourcePackDataInfo {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let pack_id = String::read(reader)?;
-        let max_chunk_size = u32::read(reader)?;
-        let chunk_count = u32::read(reader)?;
-        let compressed_pack_size = u64::read(reader)?;
-        let hash_len = VarUInt::read(reader)?.0 as usize;
-        if hash_len > 64 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "Resource pack hash too long",
-            ));
-        }
-        let mut file_hash = vec![0u8; hash_len];
-        reader.read_exact(&mut file_hash)?;
-        let is_premium = bool::read(reader)?;
-        let pack_type = u8::read(reader)?;
-        Ok(Self {
-            pack_id,
-            max_chunk_size,
-            chunk_count,
-            compressed_pack_size,
-            file_hash,
-            is_premium,
-            pack_type,
-        })
-    }
 }
 
 #[cfg(test)]

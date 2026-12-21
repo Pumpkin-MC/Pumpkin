@@ -99,6 +99,7 @@ impl BedrockClient {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
                             repetitions,
+                            ..
                         } => {
                             if player.gamemode.load() != GameMode::Creative {
                                 tracing::debug!(
@@ -147,11 +148,13 @@ impl BedrockClient {
                             count,
                             source,
                             destination,
+                            ..
                         }
                         | ItemStackRequestAction::Place {
                             count,
                             source,
                             destination,
+                            ..
                         } => {
                             if source.container_name.container_name
                                 == destination.container_name.container_name
@@ -328,7 +331,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Swap { slot1, slot2 } => {
+                        ItemStackRequestAction::Swap { slot1, slot2, .. } => {
                             if get_output_screen_slot(&*screen_handler, &slot1).is_some()
                                 || get_output_screen_slot(&*screen_handler, &slot2).is_some()
                             {
@@ -364,11 +367,7 @@ impl BedrockClient {
                                 &stack1,
                             );
                         }
-                        ItemStackRequestAction::Drop {
-                            count,
-                            source,
-                            randomly: _,
-                        } => {
+                        ItemStackRequestAction::Drop { count, source, .. } => {
                             let mut source_stack =
                                 get_slot_stack(&*screen_handler, &source, created_item.as_ref());
                             if source_stack.is_empty() {
@@ -417,8 +416,8 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Destroy { count, source }
-                        | ItemStackRequestAction::Consume { count, source } => {
+                        ItemStackRequestAction::Destroy { count, source, .. }
+                        | ItemStackRequestAction::Consume { count, source, .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
                                 && matches!(
@@ -484,10 +483,12 @@ impl BedrockClient {
                         ItemStackRequestAction::CraftRecipe {
                             recipe_id,
                             repetitions,
+                            ..
                         }
                         | ItemStackRequestAction::CraftRecipeAuto {
                             recipe_id,
                             repetitions,
+                            ..
                         } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
@@ -724,6 +725,7 @@ impl BedrockClient {
                         ItemStackRequestAction::BeaconPayment {
                             primary_effect_id,
                             secondary_effect_id,
+                            ..
                         } => {
                             let Some(beacon_handler) = screen_handler
                                 .as_any_mut()
@@ -782,11 +784,7 @@ impl BedrockClient {
                                 break;
                             }
                         }
-                        ItemStackRequestAction::MineBlock {
-                            hotbar_slot,
-                            predicted_durability: _,
-                            stack_id: _,
-                        } => {
+                        ItemStackRequestAction::MineBlock { hotbar_slot, .. } => {
                             if (0..9).contains(&hotbar_slot.0)
                                 && let Some(screen_slot) = map_bedrock_container_slot(
                                     &*screen_handler,
@@ -809,8 +807,8 @@ impl BedrockClient {
                             }
                         }
                         ItemStackRequestAction::Optional {
-                            recipe_id: _,
                             filter_string_index,
+                            ..
                         } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Anvil)
@@ -837,11 +835,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Grindstone {
-                            recipe_id: _,
-                            repair_cost: _,
-                            repetitions: _,
-                        } => {
+                        ItemStackRequestAction::Grindstone { .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Grindstone)
                                 && let Some(grindstone) = screen_handler
@@ -858,10 +852,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        ItemStackRequestAction::Loom {
-                            pattern_id,
-                            repetitions: _,
-                        } => {
+                        ItemStackRequestAction::Loom { pattern_id, .. } => {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Loom)
                                 && let Some(loom) = screen_handler
@@ -881,8 +872,8 @@ impl BedrockClient {
                         ItemStackRequestAction::CraftResultsDeprecated { .. }
                         | ItemStackRequestAction::CraftDiscPress { .. }
                         | ItemStackRequestAction::Create { .. }
-                        | ItemStackRequestAction::LabTableCombine
-                        | ItemStackRequestAction::CraftNonImplemented => {
+                        | ItemStackRequestAction::LabTableCombine { .. }
+                        | ItemStackRequestAction::CraftNonImplemented { .. } => {
                             // Successful no-ops to prevent client-side transaction rollbacks
                         }
                     }
@@ -1000,7 +991,7 @@ fn touches_unroutable_slot(
             destination,
             ..
         } => [Some(source), Some(destination)],
-        A::Swap { slot1, slot2 } => [Some(slot1), Some(slot2)],
+        A::Swap { slot1, slot2, .. } => [Some(slot1), Some(slot2)],
         A::Drop { source, .. } | A::Destroy { source, .. } | A::Consume { source, .. } => {
             [Some(source), None]
         }

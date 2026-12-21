@@ -5021,7 +5021,7 @@ impl Entity {
 
         let world = self.world.load();
         let chunk_pos = self.chunk_pos.load();
-        let mut metadata = SyncedActorDataList(std::collections::HashMap::new());
+        let mut metadata = SyncedActorDataList::new();
         metadata.set(
             entity_data_key::FLAGS,
             MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
@@ -5033,10 +5033,7 @@ impl Entity {
         let packet = CSetActorData {
             target_runtime_id: (self.entity_id as u64).into(),
             actor_data: metadata,
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
+            synced_properties: PropertySyncData::default(),
             tick: PlayerInputTick(0),
         };
         if self.entity_type == &EntityType::WARDEN {
@@ -5096,10 +5093,7 @@ impl Entity {
             let packet = CSetActorData {
                 target_runtime_id: (self.entity_id as u64).into(),
                 actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
-                synced_properties: PropertySyncData {
-                    int_entries_list: std::collections::HashMap::new(),
-                    float_entries_list: std::collections::HashMap::new(),
-                },
+                synced_properties: PropertySyncData::default(),
                 tick: PlayerInputTick(0),
             };
             tracked.send_to_tracking_players_bedrock(&packet, &world);
@@ -5131,10 +5125,7 @@ impl Entity {
         let packet = CSetActorData {
             target_runtime_id: (self.entity_id as u64).into(),
             actor_data: SyncedActorDataList(bedrock_meta.0.clone()),
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
+            synced_properties: PropertySyncData::default(),
             tick: PlayerInputTick(0),
         };
         for recipient in bedrock_recipients {

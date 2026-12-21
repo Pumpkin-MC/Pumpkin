@@ -1,18 +1,10 @@
-use std::io::{Error, Write};
-
 use crate::serial::PacketWrite;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PacketWrite)]
 pub struct ServerSoundHandle(pub u64);
 
 impl From<u64> for ServerSoundHandle {
     fn from(value: u64) -> Self {
         Self(value)
-    }
-}
-
-impl PacketWrite for ServerSoundHandle {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.0.write(writer)
     }
 }

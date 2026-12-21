@@ -16,7 +16,7 @@ impl BedrockClient {
 
         send_cancellable! {{
             server;
-            PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
+            PlayerChatEvent::new(player.clone(), packet.body.into_message().into_owned(), vec![], None);
 
             'after: {
                 info!("<chat> {}: {}", gameprofile.name, event.message);
@@ -56,7 +56,13 @@ mod tests {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
-        bedrock::packets::bidi::BText, codec::var_uint::VarUInt, packet::Packet, serial::PacketRead,
+        bedrock::{
+            packets::bidi::BText,
+            types::{AuthorAndMessageType, TextPacketBody},
+        },
+        codec::var_uint::VarUInt,
+        packet::Packet,
+        serial::PacketRead,
     };
     use pumpkin_util::{GameMode, text::TextComponent};
     use uuid::Uuid;
@@ -135,8 +141,14 @@ mod tests {
         let mut payload = packet.as_ref();
         assert_eq!(VarUInt::read(&mut payload)?.0 as i32, BText::PACKET_ID);
         let received = BText::read(&mut payload)?;
-        assert_eq!(received.message, message);
-        assert_eq!(received.source_name, "Sender");
+        assert_eq!(
+            received.body,
+            TextPacketBody::AuthorAndMessage {
+                r#type: AuthorAndMessageType::Chat,
+                player_name: "Sender".into(),
+                message: message.into(),
+            }
+        );
         assert!(received.xuid.is_empty());
 
         let tracked_before = viewer
@@ -163,7 +175,7 @@ mod tests {
         assert_eq!(packets.len(), 1);
         let mut payload = packets[0].as_ref();
         assert_eq!(VarUInt::read(&mut payload)?.0 as i32, BText::PACKET_ID);
-        assert_eq!(BText::read(&mut payload)?.message, message);
+        assert_eq!(BText::read(&mut payload)?.body.into_message(), message);
         let cache = viewer
             .signature_cache
             .lock()

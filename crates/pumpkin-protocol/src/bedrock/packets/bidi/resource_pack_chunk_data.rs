@@ -1,13 +1,9 @@
-use std::io::{Error, ErrorKind, Read, Write};
-
 use pumpkin_macros::packet;
 
-use crate::{
-    codec::var_uint::VarUInt,
-    serial::{PacketRead, PacketWrite},
-};
+use crate::serial::{PacketRead, PacketWrite};
 
 /// Sent by the server to transfer a single chunk of compressed resource pack data to the client.
+#[derive(PacketRead, PacketWrite)]
 #[packet(83)]
 pub struct BResourcePackChunkData {
     /// Identifier of the pack (e.g. `UUID` or `UUID_version`).
@@ -17,40 +13,8 @@ pub struct BResourcePackChunkData {
     /// Byte offset within the total resource pack archive from which this chunk begins.
     pub data_offset: u64,
     /// Raw byte payload of the chunk.
+    #[serial(max_items = 4 * 1024 * 1024)]
     pub data: Vec<u8>,
-}
-
-impl PacketWrite for BResourcePackChunkData {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.pack_id.write(writer)?;
-        self.chunk_index.write(writer)?;
-        self.data_offset.write(writer)?;
-        VarUInt(self.data.len() as u32).write(writer)?;
-        writer.write_all(&self.data)
-    }
-}
-
-impl PacketRead for BResourcePackChunkData {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let pack_id = String::read(reader)?;
-        let chunk_index = u32::read(reader)?;
-        let data_offset = u64::read(reader)?;
-        let len = VarUInt::read(reader)?.0 as usize;
-        if len > 4 * 1024 * 1024 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("Resource pack chunk data size {len} exceeds limit"),
-            ));
-        }
-        let mut data = vec![0u8; len];
-        reader.read_exact(&mut data)?;
-        Ok(Self {
-            pack_id,
-            chunk_index,
-            data_offset,
-            data,
-        })
-    }
 }
 
 #[cfg(test)]

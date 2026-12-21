@@ -10,6 +10,15 @@ pub trait PacketWrite {
     fn write_be<W: Write>(&self, _writer: &mut W) -> Result<(), Error> {
         Err(Error::other("Not implemented"))
     }
+    fn write_many<W: Write>(items: &[Self], writer: &mut W) -> Result<(), Error>
+    where
+        Self: Sized,
+    {
+        for item in items {
+            item.write(writer)?;
+        }
+        Ok(())
+    }
 }
 
 pub trait PacketRead: Sized {
@@ -17,10 +26,24 @@ pub trait PacketRead: Sized {
     fn read_be<R: Read>(_reader: &mut R) -> Result<Self, Error> {
         Err(Error::other("Not implemented"))
     }
+    fn read_many<R: Read>(reader: &mut R, len: usize) -> Result<Vec<Self>, Error> {
+        let mut items = Vec::with_capacity(len.min(1024));
+        for _ in 0..len {
+            items.push(Self::read(reader)?);
+        }
+        Ok(items)
+    }
 }
 
 pub trait PacketReadSlice<'a>: Sized {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error>;
+    fn read_many_slice(buf: &mut &'a [u8], len: usize) -> Result<Vec<Self>, Error> {
+        let mut items = Vec::with_capacity(len.min(1024));
+        for _ in 0..len {
+            items.push(Self::read_slice(buf)?);
+        }
+        Ok(items)
+    }
 }
 
 pub trait PacketCollectionReadSlice<'a>: Sized {

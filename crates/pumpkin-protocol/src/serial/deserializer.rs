@@ -64,6 +64,14 @@ impl PacketRead for u8 {
         reader.read_exact(&mut buf)?;
         Ok(buf[0])
     }
+    fn read_many<R: Read>(reader: &mut R, len: usize) -> Result<Vec<Self>, Error> {
+        let mut items = Vec::new();
+        reader.by_ref().take(len as u64).read_to_end(&mut items)?;
+        if items.len() != len {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "expected more bytes"));
+        }
+        Ok(items)
+    }
 }
 
 impl PacketRead for u16 {
@@ -178,11 +186,7 @@ impl PacketRead for String {
 
 impl<T: PacketRead> PacketCollectionRead for Vec<T> {
     fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error> {
-        let mut items = Self::with_capacity(len.min(1024));
-        for _ in 0..len {
-            items.push(T::read(reader)?);
-        }
-        Ok(items)
+        T::read_many(reader, len)
     }
 }
 
@@ -280,6 +284,14 @@ impl<'a> PacketReadSlice<'a> for bool {
 }
 
 impl<'a> PacketReadSlice<'a> for u8 {
+    fn read_many_slice(buf: &mut &'a [u8], len: usize) -> Result<Vec<Self>, Error> {
+        if len > buf.len() {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "expected more bytes"));
+        }
+        let (bytes, rest) = buf.split_at(len);
+        *buf = rest;
+        Ok(bytes.to_vec())
+    }
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
         if buf.is_empty() {
             return Err(Error::new(ErrorKind::UnexpectedEof, "expected u8"));
@@ -477,6 +489,12 @@ impl<'a> PacketReadSlice<'a> for crate::codec::var_uint::VarUInt {
 impl<'a> PacketReadSlice<'a> for crate::codec::var_ulong::VarULong {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
         Self::read(buf)
+    }
+}
+
+impl<'a, T: PacketReadSlice<'a>> PacketCollectionReadSlice<'a> for Vec<T> {
+    fn read_collection_slice(buf: &mut &'a [u8], len: usize) -> Result<Self, Error> {
+        T::read_many_slice(buf, len)
     }
 }
 

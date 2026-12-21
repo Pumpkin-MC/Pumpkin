@@ -40,7 +40,7 @@ use pumpkin_protocol::{
                 SSetPlayerInventoryOptions, SShowCredits, SStonecutterSetRecipe, SSubClientLogin,
             },
         },
-        types::{DisconnectPacketMessages, MissingBlobData},
+        types::{DisconnectMessages, DisconnectPacketMessages, MissingBlobData},
     },
     packet::Packet,
     serial::{PacketRead, PacketReadSlice, PacketWrite},
@@ -623,7 +623,7 @@ impl BedrockClient {
         if send_packet {
             self.send_disconnect_and_close(BDisconnect {
                 reason: reason.into(),
-                messages,
+                messages: messages.map_or(DisconnectMessages::Empty, DisconnectMessages::Message),
             })
             .await;
         } else {

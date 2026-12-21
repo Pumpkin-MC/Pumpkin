@@ -145,7 +145,7 @@ async fn bedrock_pairing_tracks_pose_and_the_last_synchronized_heartbeat() -> Te
     let entity = body.get_entity();
     let interval = || {
         let data = body.mob_bedrock_spawn_metadata()?;
-        match data.0.get(&key::HEARTBEAT_INTERVAL_TICKS)? {
+        match data.get(key::HEARTBEAT_INTERVAL_TICKS)? {
             MetadataValue::Int(ticks) => Some(*ticks),
             _ => None,
         }

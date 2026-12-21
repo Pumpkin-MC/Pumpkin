@@ -719,7 +719,7 @@ mod tests {
             .ok_or("Expected non-empty Piglin metadata")?;
         let bedrock = meta.to_bedrock_actor_data();
         assert!(matches!(
-            bedrock.0.get(&entity_data_key::FLAGS),
+            bedrock.get(entity_data_key::FLAGS),
             Some(pumpkin_protocol::bedrock::types::MetadataValue::Int64(flags))
                 if (*flags & (1i64 << entity_data_flag::BABY)) != 0
         ));

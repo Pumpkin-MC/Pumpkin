@@ -1,24 +1,22 @@
 // Last verified for v2259
 
 use pumpkin_macros::packet;
-use std::io::{Error, ErrorKind, Read, Write};
 
 use crate::{
-    bedrock::types::{DisconnectFailReason, DisconnectPacketMessages},
-    codec::var_uint::VarUInt,
+    bedrock::types::{DisconnectFailReason, DisconnectMessages, DisconnectPacketMessages},
     serial::{PacketRead, PacketWrite},
 };
 
 /// Ends a connection with a reason code and optional messages.
 ///
 /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/disconnect-packet/>
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PacketRead, PacketWrite)]
 #[packet(5)]
 pub struct BDisconnect {
     /// Disconnect reason code determining the message shown on the client disconnect screen.
     pub reason: DisconnectFailReason,
     /// Disconnect explanation message displayed to the user.
-    pub messages: Option<DisconnectPacketMessages>,
+    pub messages: DisconnectMessages,
 }
 
 impl BDisconnect {
@@ -26,44 +24,15 @@ impl BDisconnect {
     pub fn new(reason: DisconnectFailReason, message: String) -> Self {
         Self {
             reason,
-            messages: (!message.is_empty()).then(|| DisconnectPacketMessages {
-                message: message.clone(),
-                filtered_message: message,
-            }),
+            messages: if message.is_empty() {
+                DisconnectMessages::Empty
+            } else {
+                DisconnectMessages::Message(DisconnectPacketMessages {
+                    message: message.clone(),
+                    filtered_message: message,
+                })
+            },
         }
-    }
-}
-
-impl PacketWrite for BDisconnect {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.reason.write(writer)?;
-
-        // The wire variant lists the message payload first and null second.
-        if let Some(messages) = &self.messages {
-            VarUInt(0).write(writer)?;
-            messages.write(writer)?;
-        } else {
-            VarUInt(1).write(writer)?;
-        }
-
-        Ok(())
-    }
-}
-
-impl PacketRead for BDisconnect {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let reason = DisconnectFailReason::read(reader)?;
-        let messages = match VarUInt::read(reader)?.0 {
-            0 => Some(DisconnectPacketMessages::read(reader)?),
-            1 => None,
-            tag => {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("Invalid disconnect message tag {tag}"),
-                ));
-            }
-        };
-        Ok(Self { reason, messages })
     }
 }
 
@@ -98,7 +67,9 @@ mod tests {
         let bytes = [84, 0, 1, b'a', 1, b'*'];
         let packet = BDisconnect::read(&mut bytes.as_slice()).unwrap();
         assert_eq!(packet.reason, DisconnectFailReason::Other(42));
-        let messages = packet.messages.as_ref().unwrap();
+        let DisconnectMessages::Message(messages) = &packet.messages else {
+            panic!("expected messages");
+        };
         assert_eq!(messages.message, "a");
         assert_eq!(messages.filtered_message, "*");
         let mut encoded = Vec::new();
@@ -112,7 +83,7 @@ mod tests {
             BDisconnect::read(&mut [0, 2].as_slice())
                 .unwrap_err()
                 .kind(),
-            ErrorKind::InvalidData
+            std::io::ErrorKind::InvalidData
         );
     }
 }

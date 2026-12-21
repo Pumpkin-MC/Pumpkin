@@ -2019,23 +2019,23 @@ mod tests {
         );
 
         assert!(matches!(
-            metadata.0.get(&entity_data_key::VARIANT),
+            metadata.get(entity_data_key::VARIANT),
             Some(MetadataValue::Int(5))
         ));
         assert!(matches!(
-            metadata.0.get(&entity_data_key::MARK_VARIANT),
+            metadata.get(entity_data_key::MARK_VARIANT),
             Some(MetadataValue::Int(0))
         ));
         assert!(matches!(
-            metadata.0.get(&entity_data_key::TRADE_TIER),
+            metadata.get(entity_data_key::TRADE_TIER),
             Some(MetadataValue::Int(2))
         ));
         assert!(matches!(
-            metadata.0.get(&entity_data_key::MAX_TRADE_TIER),
+            metadata.get(entity_data_key::MAX_TRADE_TIER),
             Some(MetadataValue::Int(4))
         ));
         assert!(matches!(
-            metadata.0.get(&entity_data_key::TRADE_EXPERIENCE),
+            metadata.get(entity_data_key::TRADE_EXPERIENCE),
             Some(MetadataValue::Int(75))
         ));
     }

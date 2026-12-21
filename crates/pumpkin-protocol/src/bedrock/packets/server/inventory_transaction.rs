@@ -1,15 +1,10 @@
-use std::io::{Error, ErrorKind, Read};
-
 use pumpkin_macros::packet;
 
 use crate::{
     bedrock::types::{
-        InventoryAction, LegacySetItemSlot, MAX_INVENTORY_ACTIONS, MismatchTransactionData,
-        NormalTransactionData, ReleaseItemTransactionData, TransactionData,
-        UseItemOnEntityTransactionData, UseItemTransactionData,
-        legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
+        LegacySetItemSlot, TransactionData, legacy_set_item_slot::MAX_COLLECTION_LENGTH,
     },
-    codec::{var_int::VarInt, var_uint::VarUInt},
+    codec::var_int::VarInt,
     serial::PacketRead,
 };
 
@@ -18,70 +13,17 @@ pub const WINDOW_ID_OFF_HAND: i32 = 119;
 pub const WINDOW_ID_ARMOUR: i32 = 120;
 pub const WINDOW_ID_UI: i32 = 124;
 
-#[derive(Debug)]
 /// Sent by the client when performing complex inventory interactions, item usages, and entity attacks.
+#[derive(Debug, PacketRead)]
 #[packet(30)]
 pub struct SInventoryTransaction {
     /// Legacy transaction request ID used for rollback tracking.
     pub legacy_request_id: VarInt,
     /// Legacy slot modification entries.
-    pub legacy_set_item_slots: Vec<LegacySetItemSlot>,
-    /// Whether action elements are present in the transaction.
-    pub has_value: bool,
-    /// List of slot modification actions composing this transaction.
-    pub actions: Vec<InventoryAction>,
-    /// Transaction category type (`Normal`, `Mismatch`, `ItemUse`, `ItemUseOnEntity`, `ItemRelease`).
-    pub transaction_type: VarUInt,
+    #[serial(max_items = MAX_COLLECTION_LENGTH)]
+    pub legacy_set_item_slots: Option<Vec<LegacySetItemSlot>>,
     /// Specialized transaction payload corresponding to the transaction type.
     pub transaction_data: TransactionData,
-}
-
-impl PacketRead for SInventoryTransaction {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let legacy_request_id = VarInt::read(buf)?;
-
-        let has_legacy_slots = bool::read(buf)?;
-        let mut legacy_set_item_slots = Vec::new();
-        if has_legacy_slots {
-            let len = collection_length(buf, "legacy item slot groups", MAX_COLLECTION_LENGTH)?;
-            legacy_set_item_slots.reserve(len);
-            for _ in 0..len {
-                legacy_set_item_slots.push(LegacySetItemSlot::read(buf)?);
-            }
-        }
-
-        let transaction_type = VarUInt::read(buf)?;
-
-        let actions_len = collection_length(buf, "inventory actions", MAX_INVENTORY_ACTIONS)?;
-        let mut actions = Vec::with_capacity(actions_len);
-        for _ in 0..actions_len {
-            actions.push(InventoryAction::read(buf)?);
-        }
-        let has_value = !actions.is_empty();
-
-        let transaction_data = match transaction_type.0 {
-            0 => TransactionData::Normal(NormalTransactionData::read(buf)?),
-            1 => TransactionData::Mismatch(MismatchTransactionData::read(buf)?),
-            2 => TransactionData::UseItem(UseItemTransactionData::read(buf)?),
-            3 => TransactionData::UseItemOnEntity(UseItemOnEntityTransactionData::read(buf)?),
-            4 => TransactionData::ReleaseItem(ReleaseItemTransactionData::read(buf)?),
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("Unknown inventory transaction type: {}", transaction_type.0),
-                ));
-            }
-        };
-
-        Ok(Self {
-            legacy_request_id,
-            legacy_set_item_slots,
-            has_value,
-            actions,
-            transaction_type,
-            transaction_data,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -128,9 +70,9 @@ mod tests {
             panic!("expected use-item transaction");
         };
 
-        assert_eq!(packet.actions.len(), 1);
-        assert_eq!(packet.actions[0].old_item.id.0, 58);
-        assert_eq!(packet.actions[0].new_item.id.0, 0);
+        assert_eq!(data.actions.len(), 1);
+        assert_eq!(data.actions[0].old_item.id.0, 58);
+        assert_eq!(data.actions[0].new_item.id.0, 0);
         assert_eq!(data.action_type.0, 0);
         assert_eq!(data.block_face, 1);
         assert_eq!(data.hot_bar_slot.0, 2);

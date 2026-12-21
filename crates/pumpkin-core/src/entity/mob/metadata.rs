@@ -481,7 +481,7 @@ mod tests {
     fn baby_metadata_generation() {
         let meta = MobMetadata::new().baby(true);
         let bedrock = meta.to_bedrock_actor_data();
-        if let Some(MetadataValue::Int64(flags)) = bedrock.0.get(&entity_data_key::FLAGS) {
+        if let Some(MetadataValue::Int64(flags)) = bedrock.get(entity_data_key::FLAGS) {
             assert_eq!(
                 *flags & (1i64 << entity_data_flag::BABY),
                 1i64 << entity_data_flag::BABY
@@ -490,7 +490,7 @@ mod tests {
             panic!("FLAGS missing");
         }
         assert_eq!(
-            bedrock.0.get(&entity_data_key::SCALE).map(|v| match v {
+            bedrock.get(entity_data_key::SCALE).map(|v| match v {
                 MetadataValue::Float(f) => *f,
                 _ => 0.0,
             }),
@@ -509,16 +509,13 @@ mod tests {
         let meta = MobMetadata::new().sheep_wool(DyeColor::Red, true);
         let bedrock = meta.to_bedrock_actor_data();
         assert_eq!(
-            bedrock
-                .0
-                .get(&entity_data_key::COLOR_INDEX)
-                .map(|v| match v {
-                    MetadataValue::Byte(b) => *b,
-                    _ => -1,
-                }),
+            bedrock.get(entity_data_key::COLOR_INDEX).map(|v| match v {
+                MetadataValue::Byte(b) => *b,
+                _ => -1,
+            }),
             Some(DyeColor::Red.id() as i8)
         );
-        if let Some(MetadataValue::Int64(flags)) = bedrock.0.get(&entity_data_key::FLAGS) {
+        if let Some(MetadataValue::Int64(flags)) = bedrock.get(entity_data_key::FLAGS) {
             assert_eq!(
                 *flags & (1i64 << entity_data_flag::SHEARED),
                 1i64 << entity_data_flag::SHEARED
@@ -532,7 +529,7 @@ mod tests {
     fn creeper_metadata_generation() {
         let meta = MobMetadata::new().charged(true).ignited(true).fuse_speed(1);
         let bedrock = meta.to_bedrock_actor_data();
-        if let Some(MetadataValue::Int64(flags)) = bedrock.0.get(&entity_data_key::FLAGS) {
+        if let Some(MetadataValue::Int64(flags)) = bedrock.get(entity_data_key::FLAGS) {
             assert_eq!(
                 *flags & (1i64 << entity_data_flag::CHARGED),
                 1i64 << entity_data_flag::CHARGED
@@ -546,8 +543,7 @@ mod tests {
         }
         assert_eq!(
             bedrock
-                .0
-                .get(&entity_data_key::SWELL_DIRECTION)
+                .get(entity_data_key::SWELL_DIRECTION)
                 .map(|v| match v {
                     MetadataValue::Int(i) => *i,
                     _ => 0,
@@ -561,7 +557,7 @@ mod tests {
         let meta = MobMetadata::new().slime_size(4);
         let bedrock = meta.to_bedrock_actor_data();
         assert_eq!(
-            bedrock.0.get(&entity_data_key::SCALE).map(|v| match v {
+            bedrock.get(entity_data_key::SCALE).map(|v| match v {
                 MetadataValue::Float(f) => *f,
                 _ => 0.0,
             }),

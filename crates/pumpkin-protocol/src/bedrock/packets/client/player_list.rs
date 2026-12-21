@@ -7,8 +7,6 @@ use crate::{
 };
 use pumpkin_macros::packet;
 
-use std::io::{Error, Write};
-
 use uuid::Uuid;
 
 /// Sent by the server to add or remove players from the in-game pause screen player list.
@@ -29,12 +27,16 @@ pub struct CPlayerList {
     clippy::large_enum_variant,
     reason = "short-lived packet entries; boxing would complicate construction"
 )]
+#[derive(PacketWrite)]
+#[repr(u32)]
+#[serial(varint)]
 pub enum Entry {
     /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-remove-entry/>
-    Remove { uuid: Uuid },
+    Remove { action: Type, uuid: Uuid } = 0,
 
     /// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/types/player-list-add-entry/>
     Add {
+        action: Type,
         uuid: Uuid,
         actor_unique_id: ActorUniqueID,
         player_name: String,
@@ -47,61 +49,7 @@ pub enum Entry {
         is_host: bool,
         is_sub_client: bool,
         player_color: Color,
-    },
-}
-
-impl PacketWrite for Entry {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        // oneOf<PlayerListRemoveEntry, PlayerListAddEntry> with varuint32 discriminant
-        //
-        // However it seems the transition to Cereal went a little awry
-        //
-        // PlayerListRemoveEntry and PlayerListAddEntry retained their
-        // redundant `Action` (: `PlayerListPacketType`) which doesn't match
-        // the oneOf discriminant...
-        //
-        // This manual impl is unfortunate, but helps keep `Entry` pretty and
-        // avoids using a misleading `#[derive(PacketWrite)]` on the arm types.
-        match self {
-            Self::Remove { uuid } => {
-                VarUInt(0).write(writer)?; // anyOf discriminant
-                Type::Remove.write(writer)?; // Action
-
-                uuid.write(writer)?;
-            }
-            Self::Add {
-                uuid,
-                actor_unique_id,
-                player_name,
-                xbl_xuid,
-                playfab_id,
-                platform_online_id,
-                build_platform,
-                serialized_skin,
-                is_teacher,
-                is_host,
-                is_sub_client,
-                player_color,
-            } => {
-                VarUInt(1).write(writer)?; // anyOf discriminant
-                Type::Add.write(writer)?; // Action
-
-                uuid.write(writer)?;
-                actor_unique_id.write(writer)?;
-                player_name.write(writer)?;
-                xbl_xuid.write(writer)?;
-                playfab_id.write(writer)?;
-                platform_online_id.write(writer)?;
-                build_platform.write(writer)?;
-                serialized_skin.write(writer)?;
-                is_teacher.write(writer)?;
-                is_host.write(writer)?;
-                is_sub_client.write(writer)?;
-                player_color.write(writer)?;
-            }
-        }
-        Ok(())
-    }
+    } = 1,
 }
 
 impl CPlayerList {

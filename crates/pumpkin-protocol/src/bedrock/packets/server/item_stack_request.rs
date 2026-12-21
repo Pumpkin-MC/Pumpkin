@@ -1,30 +1,15 @@
-use std::io::{Error, Read};
-
-use crate::{
-    bedrock::types::{ItemStackRequest, legacy_set_item_slot::collection_length},
-    serial::PacketRead,
-};
+use crate::{bedrock::types::ItemStackRequest, serial::PacketRead};
 use pumpkin_macros::packet;
 
 const MAX_REQUESTS: u32 = 100;
 
 /// A batch of item stack requests sent by the client to manipulate inventory slots.
-#[derive(Debug)]
+#[derive(Debug, PacketRead)]
 #[packet(147)]
 pub struct SItemStackRequest {
     /// List of item stack requests to execute sequentially.
+    #[serial(max_items = MAX_REQUESTS)]
     pub requests: Vec<ItemStackRequest>,
-}
-
-impl PacketRead for SItemStackRequest {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let requests_len = collection_length(buf, "item stack requests", MAX_REQUESTS)?;
-        let mut requests = Vec::with_capacity(requests_len);
-        for _ in 0..requests_len {
-            requests.push(ItemStackRequest::read(buf)?);
-        }
-        Ok(Self { requests })
-    }
 }
 
 #[cfg(test)]
@@ -33,7 +18,10 @@ mod tests {
     use crate::{
         bedrock::{
             network_item::{ContainerName, FullContainerName},
-            types::{ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem},
+            types::{
+                ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem,
+                StackRequestItemDescriptor,
+            },
         },
         codec::{var_int::VarInt, var_uint::VarUInt},
         serial::PacketWrite,
@@ -70,8 +58,16 @@ mod tests {
         encoded.extend_from_slice(&[0xaa, 0xbb]);
 
         let item = StackRequestItem::read(&mut encoded.as_slice()).unwrap();
-        assert_eq!(item.identifier.as_deref(), Some("minecraft:stone"));
-        assert_eq!(item.metadata_value, VarInt(-1));
+        let StackRequestItemDescriptor::ItemName {
+            full_name,
+            aux_value,
+            ..
+        } = item.descriptor
+        else {
+            panic!("expected an item name descriptor");
+        };
+        assert_eq!(full_name, "minecraft:stone");
+        assert_eq!(aux_value, -1);
         assert_eq!(item.count, 2);
         assert_eq!(item.block_runtime_id, VarUInt(3));
         assert_eq!(item.extra_data, [0xaa, 0xbb]);
@@ -98,6 +94,7 @@ mod tests {
             ItemStackRequestAction::CraftResultsDeprecated {
                 result_items,
                 times_crafted,
+                ..
             } => {
                 assert!(result_items.is_empty());
                 assert_eq!(times_crafted, 1);

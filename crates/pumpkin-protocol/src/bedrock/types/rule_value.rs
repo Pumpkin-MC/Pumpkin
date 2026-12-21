@@ -1,12 +1,9 @@
-use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
+use crate::serial::PacketWrite;
 
 // TODO: flesh out RuleValue
+#[derive(Clone, Copy, PacketWrite)]
+#[repr(u32)]
+#[serial(varint)]
 pub enum RuleValue {
-    Null,
-}
-
-impl PacketWrite for RuleValue {
-    fn write<W: std::io::prelude::Write>(&self, writer: &mut W) -> Result<(), std::io::Error> {
-        VarUInt(0).write(writer)
-    }
+    Null = 0,
 }

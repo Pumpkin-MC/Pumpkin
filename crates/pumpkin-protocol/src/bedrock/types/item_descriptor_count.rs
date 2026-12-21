@@ -1,69 +1,53 @@
-use crate::{
-    bedrock::types::RecipeItemDescriptor,
-    codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
-};
-use std::io::{Error, Write};
+use crate::serial::PacketWrite;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+const ANY_AUX_VALUE: i32 = 32767;
+
+#[derive(Clone, Debug, PartialEq, Eq, PacketWrite)]
+pub struct ItemDescriptorEntry {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PacketWrite)]
 pub struct ItemDescriptorCount {
-    pub descriptor: RecipeItemDescriptor,
-    pub count: i32,
+    pub descriptor: Vec<ItemDescriptorEntry>,
+    #[serial(varint)]
+    pub aux_value: i32,
+    #[serial(varint)]
+    pub stack_size: i32,
 }
 
 impl ItemDescriptorCount {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
-            descriptor: RecipeItemDescriptor::Empty,
-            count: 0,
+            descriptor: Vec::new(),
+            aux_value: ANY_AUX_VALUE,
+            stack_size: 0,
         }
     }
 
     #[must_use]
-    pub const fn item(identifier: String, metadata_value: i32) -> Self {
+    pub fn item(identifier: String, metadata_value: i32) -> Self {
         Self {
-            descriptor: RecipeItemDescriptor::Item {
-                identifier,
-                metadata_value,
-            },
-            count: 1,
+            descriptor: vec![ItemDescriptorEntry {
+                key: "name".to_string(),
+                value: identifier,
+            }],
+            aux_value: metadata_value,
+            stack_size: 1,
         }
     }
 
     #[must_use]
-    pub const fn tag(identifier: String) -> Self {
+    pub fn tag(identifier: String) -> Self {
         Self {
-            descriptor: RecipeItemDescriptor::Tag(identifier),
-            count: 1,
+            descriptor: vec![ItemDescriptorEntry {
+                key: "item_tag".to_string(),
+                value: identifier,
+            }],
+            aux_value: ANY_AUX_VALUE,
+            stack_size: 1,
         }
-    }
-}
-
-impl PacketWrite for ItemDescriptorCount {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        match &self.descriptor {
-            RecipeItemDescriptor::Empty => {
-                VarUInt(0).write(writer)?;
-                VarInt(32767).write(writer)?;
-            }
-            RecipeItemDescriptor::Item {
-                identifier,
-                metadata_value,
-            } => {
-                VarUInt(1).write(writer)?;
-                "name".write(writer)?;
-                identifier.write(writer)?;
-                VarInt(*metadata_value).write(writer)?;
-            }
-            RecipeItemDescriptor::Tag(identifier) => {
-                VarUInt(1).write(writer)?;
-                "item_tag".write(writer)?;
-                identifier.write(writer)?;
-                VarInt(32767).write(writer)?;
-            }
-        }
-        VarInt(self.count).write(writer)?;
-        Ok(())
     }
 }

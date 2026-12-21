@@ -3274,12 +3274,16 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         BClientboundPacket::CDisconnect(data) => {
             let p = pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
                 reason: data.reason.into(),
-                messages: (!data.skip_message).then(|| {
-                    pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
-                        message: data.message.clone(),
-                        filtered_message: data.filtered_message.clone(),
-                    }
-                }),
+                messages: if data.skip_message {
+                    pumpkin_protocol::bedrock::types::DisconnectMessages::Empty
+                } else {
+                    pumpkin_protocol::bedrock::types::DisconnectMessages::Message(
+                        pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
+                            message: data.message.clone(),
+                            filtered_message: data.filtered_message.clone(),
+                        },
+                    )
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3642,8 +3646,10 @@ pub fn deserialize_bedrock_serverbound_packet(
         id if id == <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
             let p = <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
-            let skip_message = p.messages.is_none();
-            let (message, filtered_message) = p.messages.map(|m| (m.message, m.filtered_message)).unwrap_or_default();
+            let (skip_message, message, filtered_message) = match p.messages {
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(m) => (false, m.message, m.filtered_message),
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => (true, String::new(), String::new()),
+            };
             Some(BServerboundPacket::SDisconnect(crate::pumpkin::plugin::bedrock_packets::SDisconnect {
                 reason: p.reason.into(),
                 skip_message,
@@ -3794,15 +3800,22 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BDisc
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CDisconnect(crate::pumpkin::plugin::bedrock_packets::CDisconnect {
             reason: self.reason.into(),
-            skip_message: self.messages.is_none(),
-            message: self
-                .messages
-                .as_ref()
-                .map_or_default(|msgs| msgs.message.to_string()),
-            filtered_message: self
-                .messages
-                .as_ref()
-                .map_or_default(|msgs| msgs.filtered_message.to_string()),
+            skip_message: matches!(
+                self.messages,
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty
+            ),
+            message: match &self.messages {
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(msgs) => {
+                    msgs.message.to_string()
+                }
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => String::new(),
+            },
+            filtered_message: match &self.messages {
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(msgs) => {
+                    msgs.filtered_message.to_string()
+                }
+                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => String::new(),
+            },
         })
     }
 }

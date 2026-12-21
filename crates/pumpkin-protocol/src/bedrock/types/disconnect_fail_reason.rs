@@ -1,15 +1,13 @@
-use std::io::{Error, Read, Write};
+use crate::serial::{PacketRead, PacketWrite};
 
-use crate::{
-    codec::var_int::VarInt,
-    serial::{PacketRead, PacketWrite},
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketRead, PacketWrite)]
+#[repr(i32)]
+#[serial(varint)]
 pub enum DisconnectFailReason {
-    Unknown,
-    ThirdPartyNoInternet,
+    Unknown = 0,
+    ThirdPartyNoInternet = 5,
     /// Preserve codes reported by clients that Pumpkin does not name yet.
+    #[serial(other)]
     Other(i32),
 }
 
@@ -30,17 +28,5 @@ impl From<DisconnectFailReason> for i32 {
             DisconnectFailReason::ThirdPartyNoInternet => 5,
             DisconnectFailReason::Other(code) => code,
         }
-    }
-}
-
-impl PacketRead for DisconnectFailReason {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(VarInt::read(reader)?.0.into())
-    }
-}
-
-impl PacketWrite for DisconnectFailReason {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarInt((*self).into()).write(writer)
     }
 }

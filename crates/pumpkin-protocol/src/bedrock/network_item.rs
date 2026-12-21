@@ -3,6 +3,7 @@ use std::num::NonZero;
 
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_macros::TryFromRepr;
 use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
 
 use crate::{
@@ -380,7 +381,7 @@ pub struct FullContainerName {
 }
 
 /// Identifies the container or inventory screen segment referenced by an item stack request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketRead, PacketWrite, TryFromRepr)]
 #[repr(u8)]
 pub enum ContainerName {
     AnvilInput,
@@ -455,105 +456,6 @@ pub enum ContainerName {
     DiscPressDisc,
     DiscPressResultPreview,
     VirtualContainer,
-}
-
-impl TryFrom<u8> for ContainerName {
-    type Error = Error;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::AnvilInput),
-            1 => Ok(Self::AnvilMaterial),
-            2 => Ok(Self::AnvilResultPreview),
-            3 => Ok(Self::SmithingTableInput),
-            4 => Ok(Self::SmithingTableMaterial),
-            5 => Ok(Self::SmithingTableResultPreview),
-            6 => Ok(Self::Armor),
-            7 => Ok(Self::LevelEntity),
-            8 => Ok(Self::BeaconPayment),
-            9 => Ok(Self::BrewingStandInput),
-            10 => Ok(Self::BrewingStandResult),
-            11 => Ok(Self::BrewingStandFuel),
-            12 => Ok(Self::CombinedHotBarAndInventory),
-            13 => Ok(Self::CraftingInput),
-            14 => Ok(Self::CraftingOutputPreview),
-            15 => Ok(Self::RecipeConstruction),
-            16 => Ok(Self::RecipeNature),
-            17 => Ok(Self::RecipeItems),
-            18 => Ok(Self::RecipeSearch),
-            19 => Ok(Self::RecipeSearchBar),
-            20 => Ok(Self::RecipeEquipment),
-            21 => Ok(Self::RecipeBook),
-            22 => Ok(Self::EnchantingInput),
-            23 => Ok(Self::EnchantingMaterial),
-            24 => Ok(Self::FurnaceFuel),
-            25 => Ok(Self::FurnaceIngredient),
-            26 => Ok(Self::FurnaceResult),
-            27 => Ok(Self::HorseEquip),
-            28 => Ok(Self::HotBar),
-            29 => Ok(Self::Inventory),
-            30 => Ok(Self::ShulkerBox),
-            31 => Ok(Self::TradeIngredient1),
-            32 => Ok(Self::TradeIngredient2),
-            33 => Ok(Self::TradeResultPreview),
-            34 => Ok(Self::Offhand),
-            35 => Ok(Self::CompoundCreatorInput),
-            36 => Ok(Self::CompoundCreatorOutputPreview),
-            37 => Ok(Self::ElementConstructorOutputPreview),
-            38 => Ok(Self::MaterialReducerInput),
-            39 => Ok(Self::MaterialReducerOutput),
-            40 => Ok(Self::LabTableInput),
-            41 => Ok(Self::LoomInput),
-            42 => Ok(Self::LoomDye),
-            43 => Ok(Self::LoomMaterial),
-            44 => Ok(Self::LoomResultPreview),
-            45 => Ok(Self::BlastFurnaceIngredient),
-            46 => Ok(Self::SmokerIngredient),
-            47 => Ok(Self::Trade2Ingredient1),
-            48 => Ok(Self::Trade2Ingredient2),
-            49 => Ok(Self::Trade2ResultPreview),
-            50 => Ok(Self::GrindstoneInput),
-            51 => Ok(Self::GrindstoneAdditional),
-            52 => Ok(Self::GrindstoneResultPreview),
-            53 => Ok(Self::StonecutterInput),
-            54 => Ok(Self::StonecutterResultPreview),
-            55 => Ok(Self::CartographyInput),
-            56 => Ok(Self::CartographyAdditional),
-            57 => Ok(Self::CartographyResultPreview),
-            58 => Ok(Self::Barrel),
-            59 => Ok(Self::Cursor),
-            60 => Ok(Self::CreatedOutput),
-            61 => Ok(Self::SmithingTableTemplate),
-            62 => Ok(Self::CrafterLevelEntity),
-            63 => Ok(Self::Dynamic),
-            64 => Ok(Self::RecipeFood),
-            65 => Ok(Self::RecipeBlocks),
-            66 => Ok(Self::RecipeFurnaceItems),
-            67 => Ok(Self::DiscPressBlock),
-            68 => Ok(Self::DiscPressDye),
-            69 => Ok(Self::DiscPressDisc),
-            70 => Ok(Self::DiscPressResultPreview),
-            71 => Ok(Self::VirtualContainer),
-            _ => Err(Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Invalid ContainerName ID: {value}"),
-            )),
-        }
-    }
-}
-
-impl PacketWrite for ContainerName {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        (*self as u8).write(writer)?;
-        Ok(())
-    }
-}
-
-impl PacketRead for ContainerName {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let value = u8::read(buf)?;
-        Self::try_from(value)
-    }
 }
 
 /// Compact representation of an item stack in network transactions with raw extra data bytes.

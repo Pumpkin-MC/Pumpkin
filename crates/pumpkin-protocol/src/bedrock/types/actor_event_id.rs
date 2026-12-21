@@ -1,9 +1,7 @@
-use std::io::{Error, Read, Write};
-
 use crate::serial::{PacketRead, PacketWrite};
 
 /// Specific entity event action or visual effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PacketRead, PacketWrite)]
 #[repr(u8)]
 pub enum ActorEventID {
     None,
@@ -67,79 +65,4 @@ pub enum ActorEventID {
     ShakeWetnessStop,
     KineticDamageDealt,
     HurtWithoutReceivingDamage,
-}
-
-impl PacketRead for ActorEventID {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(match u8::read(reader)? {
-            0 => Self::None,
-            1 => Self::Jump,
-            2 => Self::Hurt,
-            3 => Self::Death,
-            4 => Self::StartAttacking,
-            5 => Self::StopAttacking,
-            6 => Self::TamingFailed,
-            7 => Self::TamingSucceeded,
-            8 => Self::ShakeWetness,
-            10 => Self::EatGrass,
-            11 => Self::FishhookBubble,
-            12 => Self::FishhookFishPos,
-            13 => Self::FishhookHookTime,
-            14 => Self::FishhookTease,
-            15 => Self::SquidFleeing,
-            16 => Self::ZombieConverting,
-            17 => Self::PlayAmbient,
-            18 => Self::SpawnAlive,
-            19 => Self::StartOfferFlower,
-            20 => Self::StopOfferFlower,
-            21 => Self::LoveHearts,
-            22 => Self::VillagerAngry,
-            23 => Self::VillagerHappy,
-            24 => Self::WitchHatMagic,
-            25 => Self::FireworksExplode,
-            26 => Self::InLoveHearts,
-            27 => Self::SilverfishMergeAnimation,
-            28 => Self::GuardianAttackSound,
-            29 => Self::DrinkPotion,
-            30 => Self::ThrowPotion,
-            31 => Self::PrimeTNTCart,
-            32 => Self::PrimeCreeper,
-            33 => Self::AirSupply,
-            34 => Self::DeprecatedAddPlayerLevels,
-            35 => Self::GuardianMiningFatigue,
-            36 => Self::AgentSwingArm,
-            37 => Self::DragonStartDeathAnim,
-            38 => Self::GroundDust,
-            39 => Self::Shake,
-            57 => Self::Feed,
-            60 => Self::BabyAge,
-            61 => Self::InstantDeath,
-            62 => Self::NotifyTrade,
-            63 => Self::LeashDestroyed,
-            64 => Self::CaravanUpdated,
-            65 => Self::TalismanActivate,
-            66 => Self::DeprecatedUpdateStructureFeature,
-            67 => Self::PlayerSpawnedMob,
-            68 => Self::Puke,
-            69 => Self::UpdateStackSize,
-            70 => Self::StartSwimming,
-            71 => Self::BalloonPop,
-            72 => Self::TreasureHunt,
-            73 => Self::SummonAgent,
-            74 => Self::FinishedChargingItem,
-            76 => Self::ActorGrowUp,
-            77 => Self::VibrationDetected,
-            78 => Self::DrinkMilk,
-            79 => Self::ShakeWetnessStop,
-            80 => Self::KineticDamageDealt,
-            81 => Self::HurtWithoutReceivingDamage,
-            event => return Err(Error::other(format!("Invalid actor event ID: {event}"))),
-        })
-    }
-}
-
-impl PacketWrite for ActorEventID {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        (*self as u8).write(writer)
-    }
 }

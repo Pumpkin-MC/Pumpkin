@@ -1502,6 +1502,7 @@ impl Player {
     #[must_use]
     fn bedrock_player_list_entry(&self) -> player_list::Entry {
         player_list::Entry::Add {
+            action: player_list::Type::Add,
             uuid: self.gameprofile.id,
             actor_unique_id: i64::from(self.entity_id()).into(),
             player_name: self.gameprofile.name.clone(),
@@ -1538,6 +1539,7 @@ impl Player {
     pub(crate) fn bedrock_player_list_removal(&self) -> CPlayerList {
         CPlayerList {
             entries: vec![player_list::Entry::Remove {
+                action: player_list::Type::Remove,
                 uuid: self.gameprofile.id,
             }],
         }
