@@ -153,7 +153,10 @@ impl BeaconBlockEntity {
             .store(load("primary_effect"), Ordering::Relaxed);
         self.secondary_effect
             .store(load("secondary_effect"), Ordering::Relaxed);
-        let metadata = ContainerMetadata::from_nbt(nbt);
+        self.replace_metadata(&ContainerMetadata::from_nbt(nbt));
+    }
+
+    fn replace_metadata(&self, metadata: &ContainerMetadata) {
         *self
             .metadata
             .custom_name
@@ -427,7 +430,10 @@ impl BlockEntity for BeaconBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        self.metadata.apply_item_components(stack);
+        // Implicit item components replace both fields, even after block_entity_data.
+        let metadata = ContainerMetadata::default();
+        metadata.apply_item_components(stack);
+        self.replace_metadata(&metadata);
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
@@ -512,6 +518,37 @@ mod tests {
         assert_eq!(nbt.get_int("primary"), Some(1));
         assert_eq!(nbt.get_int("secondary"), Some(1));
         assert_eq!(nbt.get_bool("isMovable"), Some(false));
+    }
+
+    #[test]
+    fn beacon_placement_replaces_embedded_lock_and_name() {
+        use pumpkin_data::{data_component_impl::LockImpl, item::Item};
+        use pumpkin_nbt::{nbt_compound_tag, tag::NbtTag};
+
+        let saved = nbt_compound_tag! {
+            "CustomName": NbtTag::String("Old".into()),
+            "lock": nbt_compound_tag! { "items": NbtTag::String("minecraft:emerald".into()) }
+        };
+        let beacon = BeaconBlockEntity::from_nbt(saved.extract_compound().unwrap(), BlockPos::ZERO);
+        assert!(beacon.get_lock().is_some());
+        assert!(beacon.get_custom_name().is_some());
+        let mut stack = ItemStack::new(1, &Item::BEACON);
+        beacon.apply_item_components(&stack);
+        assert!(beacon.get_lock().is_none());
+        assert!(beacon.get_custom_name().is_none());
+
+        let lock = LockImpl::read_data(&nbt_compound_tag! {
+            "predicates": nbt_compound_tag! { "minecraft:custom_data": NbtTag::String("{key:1b}".into()) }
+        }).unwrap();
+        stack.set_data_component(lock);
+        beacon.apply_item_components(&stack);
+        let lock = beacon.get_lock().unwrap();
+        let mut key = ItemStack::new(1, &Item::STICK);
+        assert!(!lock.unlocks_with(&key));
+        let mut data = NbtCompound::new();
+        data.put_byte("key", 1);
+        key.set_data_component(pumpkin_data::data_component_impl::CustomDataImpl::new(data));
+        assert!(lock.unlocks_with(&key));
     }
 
     #[test]

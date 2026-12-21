@@ -244,6 +244,58 @@ pub struct ContainerMetadata {
     pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
 }
 
+// NbtPredicate accepts compounds but vanilla saves custom_data predicates as SNBT.
+// Decode once on load, including item predicates inside bundles and containers.
+fn decode_lock(
+    mut lock: pumpkin_data::data_component_impl::LockImpl,
+) -> pumpkin_data::data_component_impl::LockImpl {
+    use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
+    use pumpkin_nbt::tag::NbtTag;
+
+    fn decode_item(item: &mut NbtCompound) {
+        let Some(NbtTag::Compound(tests)) = item.child_tags.get_mut("predicates") else {
+            return;
+        };
+        for (id, value) in &mut tests.child_tags {
+            match (id.strip_prefix("minecraft:").unwrap_or(id), &mut *value) {
+                ("custom_data", NbtTag::String(snbt)) => {
+                    let mut reader = StringReader::new(snbt.as_ref());
+                    if let Ok(parsed @ NbtTag::Compound(_)) =
+                        SnbtParser::parse_for_commands(&mut reader)
+                        && reader.remaining_part().trim().is_empty()
+                    {
+                        *value = parsed;
+                    }
+                }
+                ("container" | "bundle_contents", NbtTag::Compound(contents)) => {
+                    let Some(NbtTag::Compound(items)) = contents.child_tags.get_mut("items") else {
+                        continue;
+                    };
+                    for field in ["contains", "count"] {
+                        let Some(NbtTag::List(entries)) = items.child_tags.get_mut(field) else {
+                            continue;
+                        };
+                        for entry in entries {
+                            if let NbtTag::Compound(entry) = entry {
+                                if field == "contains" {
+                                    decode_item(entry);
+                                } else if let Some(NbtTag::Compound(test)) =
+                                    entry.child_tags.get_mut("test")
+                                {
+                                    decode_item(test);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    decode_item(&mut lock.predicate);
+    lock
+}
+
 impl ContainerMetadata {
     #[must_use]
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
@@ -255,7 +307,8 @@ impl ContainerMetadata {
         let lock = nbt
             .get("lock")
             .or_else(|| nbt.get("Lock"))
-            .and_then(pumpkin_data::data_component_impl::LockImpl::read_data);
+            .and_then(pumpkin_data::data_component_impl::LockImpl::read_data)
+            .map(decode_lock);
         Self {
             custom_name: std::sync::Mutex::new(custom_name),
             lock: std::sync::Mutex::new(lock),
@@ -297,7 +350,8 @@ impl ContainerMetadata {
             *self
                 .lock
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lock.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(decode_lock(lock.clone()));
         }
     }
 

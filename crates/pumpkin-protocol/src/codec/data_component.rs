@@ -3346,14 +3346,19 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
 }
 
 impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            predicate: pumpkin_nbt::compound::NbtCompound::new(),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let Some(NbtTag::Compound(predicate)) =
+            seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+        else {
+            return Err(ReadingError::Message(
+                "Expected a lock item predicate".into(),
+            ));
+        };
+        Ok(Self { predicate })
     }
 }
 
@@ -3768,6 +3773,31 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beacon_lock_keeps_the_next_slot_aligned() {
+        use crate::codec::item_stack_seralizer::ItemStackSerializer;
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_string("items", "minecraft:emerald".into());
+        let lock = LockImpl { predicate };
+        let mut stack = ItemStack::new(1, &Item::BEACON);
+        stack.set_data_component(lock.clone());
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(stack).write(&mut bytes).unwrap();
+        // The default stream codec for LockCode writes an unnamed NBT compound.
+        assert!(bytes.ends_with(b"\x0a\x08\x00\x05items\x00\x11minecraft:emerald\x00"));
+        bytes.push(0);
+        let mut input = bytes.as_slice();
+        let decoded = ItemStackSerializer::read(&mut input).unwrap().to_stack();
+        assert_eq!(
+            decoded.get_data_component::<LockImpl>().unwrap().predicate,
+            lock.predicate
+        );
+        assert_eq!(input, &[0]);
+        assert!(LockImpl::deserialize(&mut &[0u8][..]).is_err());
+    }
 
     #[test]
     fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {
