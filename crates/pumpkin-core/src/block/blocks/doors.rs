@@ -455,8 +455,7 @@ impl BlockBehaviour for DoorBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
-        let door_props = DoorProperties::from_state_id(state_id);
+        let door_props = DoorProperties::from_state_id(args.state_id);
         if door_props.half == DoubleBlockHalf::Lower {
             change_over_time(args.world, args.position, args.block);
         }

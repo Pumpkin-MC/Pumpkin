@@ -370,6 +370,7 @@ pub struct OnPlaceArgs<'a> {
 pub struct RandomTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 
@@ -475,6 +476,7 @@ pub struct GetStateForNeighborUpdateArgs<'a> {
 pub struct OnScheduledTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 

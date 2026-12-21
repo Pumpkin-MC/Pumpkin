@@ -760,6 +760,7 @@ impl World {
                     handler.on_scheduled_tick(OnScheduledTickArgs {
                         world: self,
                         block: &Block::WATER,
+                        state_id: initial,
                         position: &pos,
                     });
                 }
@@ -3303,7 +3304,7 @@ impl World {
             let scheduled_block = scheduled_tick.value;
             self.pending_block_ticks_this_tick
                 .remove(&(pos, scheduled_block.id));
-            let block = self.get_block(&pos);
+            let (block, state_id) = self.get_block_and_state_id(&pos);
             if block.id != scheduled_block.id {
                 continue;
             }
@@ -3311,6 +3312,7 @@ impl World {
                 pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
                     world: self,
                     block,
+                    state_id,
                     position: &pos,
                 });
             }
@@ -3342,24 +3344,28 @@ impl World {
                 let world = world.clone();
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
-                    let (block, fluid) =
+                    let (block_and_state, fluid) =
                         match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
                             (true, true) => {
-                                let (b, f) = world.get_block_and_fluid(&pos);
-                                (Some(b), Some(f))
+                                let state_id = world.get_block_state_id(&pos);
+                                (
+                                    Some((state_id.to_block(), state_id)),
+                                    Some(Fluid::of_block_state(state_id)),
+                                )
                             }
-                            (true, false) => (Some(world.get_block(&pos)), None),
+                            (true, false) => (Some(world.get_block_and_state_id(&pos)), None),
                             (false, true) => (None, Some(world.get_fluid(&pos))),
                             (false, false) => (None, None),
                         };
 
-                    if let Some(block) = block
+                    if let Some((block, state_id)) = block_and_state
                         && let Some(pumpkin_block) =
                             world.block_registry.get_pumpkin_block(block.id)
                     {
                         pumpkin_block.random_tick(RandomTickArgs {
                             world: &world,
                             block,
+                            state_id,
                             position: &pos,
                         });
                     }
@@ -8815,12 +8821,8 @@ impl World {
         source_block: &Block,
         include_fluid: bool,
     ) {
-        let (block, fluid) = if include_fluid {
-            let (block, fluid) = self.get_block_and_fluid(position);
-            (block, Some(fluid))
-        } else {
-            (self.get_block(position), None)
-        };
+        let (block, state_id) = self.get_block_and_state_id(position);
+        let fluid = include_fluid.then(|| Fluid::of_block_state(state_id));
 
         let mut event = crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
             self.clone(),
@@ -12406,6 +12408,7 @@ mod tests {
                 .on_scheduled_tick(crate::block::OnScheduledTickArgs {
                     world: &world,
                     block: check.value,
+                    state_id: world.get_block_state_id(&check.position),
                     position: &check.position,
                 });
             assert!(world.is_block_tick_scheduled(&pos, check.value));

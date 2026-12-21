@@ -469,6 +469,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
         SculkShriekerBlock.on_scheduled_tick(OnScheduledTickArgs {
             world: &world,
             block,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
         let entities = world.entities.load();

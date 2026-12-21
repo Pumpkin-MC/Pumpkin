@@ -66,8 +66,7 @@ impl BlockBehaviour for RedstoneOreBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state = args.world.get_block_state(args.position);
-        let mut props = RedstoneOreLikeProperties::from_state_id(state.id);
+        let mut props = RedstoneOreLikeProperties::from_state_id(args.state_id);
 
         if props.lit {
             props.lit = false;

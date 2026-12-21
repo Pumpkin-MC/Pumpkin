@@ -203,9 +203,9 @@ use super::fluid::FluidBehaviour;
 pub use super::placement::BlockPlacingError;
 use super::{
     AttackArgs, BrokenArgs, CanPlaceAtArgs, CanUpdateAtArgs, EmitsRedstonePowerArgs, ExplodeArgs,
-    GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
-    OnPlaceArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs,
-    PrepareArgs, UseWithItemArgs,
+    GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
+    OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs, PrepareArgs,
+    UseWithItemArgs,
 };
 use crate::block::blocks::blast_furnace::BlastFurnaceBlock;
 use crate::block::blocks::chain::ChainBlock;
@@ -1096,26 +1096,6 @@ impl BlockRegistry {
             let pos = position.offset(direction.to_offset());
 
             world.replace_with_state_for_neighbor_update(&pos, direction.opposite(), flags);
-        }
-    }
-
-    pub fn on_neighbor_update(
-        &self,
-        world: &Arc<World>,
-        block: &Block,
-        position: &BlockPos,
-        source_block: &Block,
-        notify: bool,
-    ) {
-        let pumpkin_block = self.get_pumpkin_block(block.id);
-        if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.on_neighbor_update(OnNeighborUpdateArgs {
-                world,
-                block,
-                position,
-                source_block,
-                notify,
-            });
         }
     }
 
