@@ -174,8 +174,6 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
 
-    // --- Redstone/Comparator Methods ---
-
     /// Sides where redstone connects to
     fn emits_redstone_power(&self, _args: EmitsRedstonePowerArgs<'_>) -> bool {
         false

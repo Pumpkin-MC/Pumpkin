@@ -204,10 +204,7 @@ pub trait BlockEntity: Any + Send + Sync {
         self.is_dirty()
     }
 
-    fn clear_dirty(&self) {
-        // Default implementation does nothing
-        // Override in implementations that have a dirty flag
-    }
+    fn clear_dirty(&self) {}
 
     /// Same idea as [`Self::is_dirty`]/[`Self::clear_dirty`], tracked separately.
     fn is_comparator_dirty(&self) -> bool {

@@ -272,7 +272,6 @@ pub fn scan_neighbor_oxidation_levels(
 pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) {
     use rand::RngExt;
 
-    // 1. Must be an oxidizable block with a next state
     let Some(current_age) = get_weather_state(block) else {
         return;
     };
@@ -280,19 +279,16 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
         return;
     };
 
-    // 2. Roll base degradation chance (~5.69%)
     if rand::rng().random::<f32>() >= BASE_DEGRADATION_CHANCE {
         return;
     }
 
-    // 3. Scan neighbors within Manhattan distance 4
     let Some((same_age_count, higher_age_count)) =
         scan_neighbor_oxidation_levels(world, position, current_age)
     else {
         return;
     };
 
-    // 4. Calculate chance: ((higher + 1) / (higher + same + 1))^2 * chance_modifier
     let ratio = (higher_age_count + 1) as f32 / (higher_age_count + same_age_count + 1) as f32;
     let chance = ratio * ratio * get_chance_modifier(current_age);
 
@@ -300,14 +296,11 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
         return;
     }
 
-    // 5. Apply state change
     let current_state_id = world.get_block_state_id(position);
     let new_state_id = next_block.with_properties_of(block, current_state_id);
 
     world.set_block_state(position, new_state_id, BlockFlags::NOTIFY_ALL);
 
-    // Special handling for multi-block structures:
-    // Door: update upper half if present
     if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
         if door_props.half == DoubleBlockHalf::Lower {
@@ -336,10 +329,6 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Block implementations
-// ---------------------------------------------------------------------------
 
 macro_rules! impl_weathering_copper {
     ($ty:ty) => {

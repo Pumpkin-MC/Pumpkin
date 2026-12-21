@@ -561,8 +561,8 @@ impl BlockRegistry {
         self.register_inner(block, false);
     }
 
-    /// Registers a block behaviour that intentionally replaces a broader registration
-    /// (for example a specific flower or weathering copper variant registered after a tag family).
+    /// Registers a block behaviour that intentionally replaces a broader tag-based registration
+    /// (for example a specific flower or sapling registered after its tag family).
     #[allow(clippy::expect_used)]
     pub fn register_override<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
         self.register_inner(block, true);
