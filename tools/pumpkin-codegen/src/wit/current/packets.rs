@@ -57,8 +57,23 @@ impl Packets {
             let parsed =
                 syn::parse_file(&contents).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             for mut item in parsed.items {
-                if dir == "bedrock/client" && !bedrock_v02(&mut item) {
+                if dir.starts_with("bedrock/") && !bedrock_v02(&mut item) {
                     continue;
+                }
+                // Since 26.4.1 the protocol resolves registry IDs to GameRule.
+                // The published Java packet record still exposes the string key.
+                if dir == "java/server/play"
+                    && let Item::Struct(s) = &mut item
+                    && s.ident == "GameRuleEntry"
+                {
+                    for field in &mut s.fields {
+                        if let Some(id) = &mut field.ident
+                            && id == "game_rule"
+                        {
+                            *id = syn::parse_quote!(game_rule_key);
+                            field.ty = syn::parse_quote!(String);
+                        }
+                    }
                 }
                 if dir == "java/client/play"
                     && let Item::Struct(s) = &mut item
@@ -206,9 +221,13 @@ fn bedrock_v02(item: &mut Item) -> bool {
     match item {
         Item::Struct(s) => !matches!(
             s.ident.to_string().as_str(),
-            "CCreakingHeartTrail" | "CVibrationSignal" | "CCreakingPropertySchema"
+            "CCreakingHeartTrail"
+                | "CVibrationSignal"
+                | "CCreakingPropertySchema"
+                | "CSonicExplosion"
+                | "SShowCredits"
         ),
-        Item::Enum(e) if e.ident == "CreakingState" => false,
+        Item::Enum(e) if e.ident == "CreakingState" || e.ident == "VibrationTarget" => false,
         Item::Enum(e) if e.ident == "LevelEvent" => {
             e.variants = std::mem::take(&mut e.variants)
                 .into_iter()
