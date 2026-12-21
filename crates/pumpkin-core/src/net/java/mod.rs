@@ -1,6 +1,7 @@
 use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{io::Write, sync::Arc};
@@ -36,7 +37,7 @@ use pumpkin_protocol::{
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use tokio::{
@@ -95,7 +96,7 @@ use crate::net::{
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
 use crate::plugin::server::packet::PacketSentEvent;
-use crate::{error::PumpkinError, server::Server};
+use crate::{error::PumpkinError, server::Server, world::World};
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
 fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
@@ -217,7 +218,7 @@ pub struct JavaClient {
     pub packet_sequence: AtomicI32,
     /// Block entities whose data must be re-sent right after the next block-change ACK.
     /// Sending it earlier is dropped by the client while the position is still predicted.
-    pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
+    pub pending_block_entity_resync: std::sync::Mutex<Vec<(Weak<World>, BlockPos)>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
@@ -1764,6 +1765,7 @@ mod tests {
 
     #[derive(Default)]
     struct StallChunkBatch {
+        stall_at_start: bool,
         stall_at_chunk: usize,
         stall_at_end: bool,
         chunks: AtomicUsize,
@@ -1778,8 +1780,10 @@ mod tests {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if (self.stall_at_end
-                    && event.packet_id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION))
+                if (self.stall_at_start
+                    && event.packet_id == CChunkBatchStart::to_id(CURRENT_MC_VERSION))
+                    || (self.stall_at_end
+                        && event.packet_id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION))
                     || (event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION)
                         && self.chunks.fetch_add(1, Ordering::Relaxed) + 1 == self.stall_at_chunk)
                 {
@@ -1828,6 +1832,87 @@ mod tests {
             .await;
             handler.resume.notify_one();
             ready?;
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_only_reveals_on_accepted_mining_start()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::AntiXraySettings;
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::Block;
+        use pumpkin_protocol::java::{client::play::CBlockUpdate, server::play::Status};
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::{
+            chunk::palette::BlockPalette, cylindrical_chunk_iterator::Cylindrical,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let (player, peer) = java_sound_recipient(&server, &world, "Miner")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(8.5, 3.0, 6.5));
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let chunk = ChunkData::empty_sync(0, 0);
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::from_fn(|x, y, z| match (x, y, z) {
+                (8, 4, 8) => Block::DIAMOND_ORE.default_state.id,
+                (7, 4, 8) => Block::BEDROCK.default_state.id,
+                (8, 3 | 4, 6) => Block::AIR.default_state.id,
+                _ => Block::STONE.default_state.id,
+            });
+        let ore = BlockPos::new(8, 4, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(ore.chunk_position(), chunk);
+        player
+            .watched_section
+            .store(Cylindrical::new(ore.chunk_position(), 2u8.try_into()?));
+        assert!(world.send_center_chunk(&player).await);
+
+        let stone = ore.north();
+        for (status, position, expected) in [
+            (Status::ChangeDestroyDirection, stone, false),
+            (Status::CancelledDigging, stone, false),
+            (Status::StartedDigging, stone.north(), false),
+            (Status::StartedDigging, ore.west(), false),
+            (Status::StartedDigging, stone, true),
+            (Status::FinishedDigging, stone, false),
+        ] {
+            client.handle_player_action(
+                &player,
+                &SPlayerAction {
+                    status: VarInt(status as i32),
+                    position,
+                    face: 0,
+                    sequence: VarInt(0),
+                },
+                &server,
+            );
+            world.flush_block_updates();
+            assert!(client.try_send_packet(&CKeepAlive::new(1)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+            let update = packets
+                .iter()
+                .find(|p| p.id == CBlockUpdate::to_id(CURRENT_MC_VERSION))
+                .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
+                .transpose()?;
+            assert_eq!(update, expected.then_some(ore), "action {}", status as i32);
         }
         server.shutdown().await;
         Ok(())
@@ -1897,6 +1982,262 @@ mod tests {
                 .unwrap()
                 .on_batch_acknowledged(1.0);
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn enclosed_campfire(
+        world: &World,
+        pos: BlockPos,
+    ) -> Arc<dyn crate::block::entities::BlockEntity> {
+        use crate::block::entities::campfire::CampfireBlockEntity;
+        use pumpkin_data::Block;
+        use pumpkin_world::chunk::palette::BlockPalette;
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        chunk.section.set_block_absolute_y(
+            pos.0.x as usize,
+            pos.0.y,
+            pos.0.z as usize,
+            Block::CAMPFIRE.default_state.id,
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk);
+        let entity = Arc::new(CampfireBlockEntity::new(pos));
+        world.add_block_entity(entity.clone());
+        entity
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_filters_hidden_block_entity_updates_by_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION};
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::{Block, packet::clientbound::play::BLOCK_ENTITY_DATA};
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                use_permission: true,
+                hidden_blocks: vec!["campfire".into()],
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let pos = BlockPos::new(8, 4, 5);
+        let entity = enclosed_campfire(&world, pos);
+
+        let (player, peer) = java_sound_recipient(&server, &world, "Campfire")?;
+        player
+            .watched_section
+            .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for (marker, bypass, exposed, expected) in [
+            (1, false, false, false),
+            (2, true, false, true),
+            (3, false, true, true),
+        ] {
+            server.permission_manager.set_permission(
+                player.gameprofile.id,
+                BYPASS_PERMISSION,
+                bypass,
+            );
+            if exposed {
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&pos.chunk_position())
+                    .unwrap()
+                    .section
+                    .set_block_absolute_y(8, 5, 5, Block::AIR.default_state.id);
+            }
+            world.update_block_entity(&entity);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            assert_eq!(
+                packets.iter().any(|p| p.id == BLOCK_ENTITY_DATA.0),
+                expected
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_rechecks_prediction_repairs_at_ack() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::entity::ai::test_support::{self, read_java_packets_through_marker};
+        use chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION};
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::packet::clientbound::play::{
+            BLOCK_CHANGED_ACK, BLOCK_ENTITY_DATA, BLOCK_UPDATE,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 4, 5);
+        enclosed_campfire(&world, pos);
+        let (player, peer) = java_sound_recipient(&server, &world, "Prediction")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let other_folder = tempfile::tempdir()?;
+        let other = test_support::world(&other_folder);
+        enclosed_campfire(&other, pos);
+        let normal = [BLOCK_UPDATE.0, BLOCK_CHANGED_ACK.0, BLOCK_ENTITY_DATA.0];
+        for (seq, bypass, expected) in [
+            (1, false, &normal[..]),   // disabled
+            (2, false, &normal[1..2]), // hidden
+            (3, true, &normal[..]),
+            (4, true, &normal[..2]), // bypass revoked before ACK
+            (5, true, &normal[..2]), // same coordinates in another world
+        ] {
+            if seq == 2 {
+                world.anti_xray.store(Arc::new(AntiXraySettings::new(
+                    AntiXrayConfig {
+                        enabled: true,
+                        use_permission: true,
+                        update_radius: 0,
+                        hidden_blocks: vec!["campfire".into()],
+                        ..Default::default()
+                    },
+                    &Dimension::OVERWORLD,
+                )));
+            }
+            server.permission_manager.set_permission(
+                player.gameprofile.id,
+                BYPASS_PERMISSION,
+                bypass,
+            );
+            player.sync_block_state(&world, pos);
+            client.update_sequence(seq);
+            if seq == 4 {
+                server.permission_manager.set_permission(
+                    player.gameprofile.id,
+                    BYPASS_PERMISSION,
+                    false,
+                );
+            } else if seq == 5 {
+                player.get_entity().set_world(other.clone());
+            }
+            player.process_inbound_packets();
+            let marker = i64::from(seq);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            let ids = packets
+                .iter()
+                .map(|p| p.id)
+                .filter(|id| normal.contains(id))
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected, "prediction {seq}");
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_replays_current_exposed_blocks_after_the_center_packet()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::AntiXraySettings;
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::{
+            Block,
+            packet::clientbound::play::{BLOCK_UPDATE, SECTION_BLOCKS_UPDATE},
+        };
+        use pumpkin_world::{
+            chunk::palette::BlockPalette, cylindrical_chunk_iterator::Cylindrical,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let (player, peer) = java_sound_recipient(&server, &world, "Reveal")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let center = player.get_entity().chunk_pos.load();
+        player
+            .watched_section
+            .store(Cylindrical::new(center, 2u8.try_into()?));
+        let chunk = ChunkData::empty_sync(center.x, center.y);
+        let neighbor = ChunkData::empty_sync(center.x + 1, center.y);
+        for data in [&chunk, &neighbor] {
+            let section = (-data.section.min_y) as usize / BlockPalette::SIZE;
+            data.section.block_sections.write().unwrap()[section] =
+                BlockPalette::Homogeneous(Block::STONE.default_state.id);
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(data.x, data.z), data.clone());
+        }
+        let ore = BlockPos::new(center.x * 16 + 15, 4, center.y * 16 + 8);
+        for y in [4, 5] {
+            chunk
+                .section
+                .set_block_absolute_y(15, y, 8, Block::DIAMOND_ORE.default_state.id);
+        }
+        let handler = Arc::new(StallChunkBatch {
+            stall_at_start: true,
+            ..Default::default()
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let (sent, ()) = timeout(Duration::from_secs(3), async {
+            tokio::join!(world.send_center_chunk(&player), async {
+                // Both loaded faces have been sampled, but the chunk isn't in the FIFO yet.
+                handler.entered.notified().await;
+                neighbor
+                    .section
+                    .set_block_absolute_y(0, 4, 8, Block::AIR.default_state.id);
+                world.reveal_nearby_blocks(ore.east());
+                world.flush_block_updates();
+                chunk
+                    .section
+                    .set_block_absolute_y(15, 5, 8, Block::STONE.default_state.id);
+                handler.resume.notify_one();
+            })
+        })
+        .await?;
+        assert!(sent);
+        player.tick(&server);
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let packets = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+        let chunk_id = CChunkData::to_id(CURRENT_MC_VERSION);
+        let updates: Vec<_> = packets
+            .iter()
+            .filter(|p| [chunk_id, BLOCK_UPDATE.0, SECTION_BLOCKS_UPDATE.0].contains(&p.id))
+            .collect();
+        assert_eq!(
+            updates.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [chunk_id, BLOCK_UPDATE.0]
+        );
+        let mut update = updates[1].payload.as_ref();
+        assert_eq!(update.get_block_pos(&CURRENT_MC_VERSION)?, ore);
+        assert_eq!(
+            update.get_var_int()?.0,
+            i32::from(Block::DIAMOND_ORE.default_state.id.as_u16())
+        );
         server.shutdown().await;
         Ok(())
     }

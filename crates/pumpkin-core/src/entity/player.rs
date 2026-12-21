@@ -3587,8 +3587,20 @@ impl Player {
             return;
         }
         let world = self.world();
-        for pos in resync {
-            if let Some(block_entity) = world.get_block_entity(&pos)
+        for (source, pos) in resync {
+            if source.as_ptr() != Arc::as_ptr(&world) {
+                continue;
+            }
+            // The target can become hidden or lose its bypass between prediction and ACK.
+            if world.anti_xray.load().rules.is_some()
+                && !world
+                    .get_block_state_id_if_loaded(&pos)
+                    .is_some_and(|id| world.can_sync_block(client, pos, id))
+            {
+                continue;
+            }
+            if Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+                && let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
@@ -3934,6 +3946,7 @@ impl Player {
         };
 
         let view_distance = self.watched_section.load().view_distance;
+        let mut revealed_entities = Vec::new();
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             None
         } else {
@@ -3947,12 +3960,21 @@ impl Player {
                         return None;
                     }
                     sender.sync_anti_xray(view.as_ref());
-                    sender.flush_edge_updates(&world.level.loaded_chunks, client);
+                    revealed_entities =
+                        sender.flush_chunk_updates(&world.level.loaded_chunks, client);
                 }
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
             })
         };
 
+        // Reading an entity's update NBT may take locks or call plugin code.
+        if !revealed_entities.is_empty()
+            && let Some(client) = self.client.java()
+            && self.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+            && Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+        {
+            world.send_revealed_entities(&revealed_entities, &[client]);
+        }
         if let Some(batch) = prepared_batch {
             match self.client.as_ref() {
                 ClientPlatform::Java(client) => {
@@ -4333,6 +4355,12 @@ impl Player {
         let state_id = world.get_block_state_id(&position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                // The ACK restores the client's pre-prediction state, including its disguise.
+                if !world.can_sync_block(client, position, state_id)
+                    || !Arc::ptr_eq(&self.living_entity.entity.world.load(), world)
+                {
+                    return;
+                }
                 client.try_send_packet(&CBlockUpdate::new(
                     position,
                     VarInt(i32::from(state_id.as_u16())),
@@ -4346,7 +4374,7 @@ impl Player {
                         .pending_block_entity_resync
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(position);
+                        .push((Arc::downgrade(world), position));
                 }
             }
             ClientPlatform::Bedrock(client) => {

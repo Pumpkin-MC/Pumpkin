@@ -1,6 +1,6 @@
 //! `LEVEL_CHUNK_WITH_LIGHT`: heightmaps, block and biome sections, block entities, light.
 
-use super::anti_xray::{AntiXray, ChunkEdges, ChunkMask, LoadedChunks};
+use super::anti_xray::{AntiXray, ChunkEdges, ChunkMask, LoadedChunks, SectionBlocks};
 use super::light;
 use super::util::write_compound_nbt;
 use bytes::{Buf, Bytes};
@@ -144,15 +144,17 @@ impl CChunkData<'_> {
             .read()
             .map_err(|_| WritingError::Message("block_sections read lock poisoned".into()))?;
         for (section_index, block_palette) in block_sections.iter().enumerate() {
-            sections_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
-            sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
-            let projected = mask
+            let blocks = mask
                 .as_mut()
-                .and_then(|mask| mask.project(&block_sections, section_index));
-            write_palette(
-                sections_buf,
-                projected.unwrap_or_else(|| block_palette.convert_network()),
-            )?;
+                .and_then(|mask| mask.project(&block_sections, section_index))
+                .unwrap_or_else(|| SectionBlocks {
+                    non_air: block_palette.non_air_block_count(),
+                    liquid: block_palette.liquid_block_count(),
+                    palette: block_palette.convert_network(),
+                });
+            sections_buf.write_i16_be(blocks.non_air as i16)?;
+            sections_buf.write_i16_be(blocks.liquid as i16)?;
+            write_palette(sections_buf, blocks.palette)?;
 
             let biomes = self.biomes.get(section_index).ok_or_else(|| {
                 WritingError::Message(format!("no upscaled biomes for section {section_index}"))
@@ -256,6 +258,38 @@ mod tests {
 
     fn test_biomes(chunk: &ChunkData) -> Box<[SectionBiomePalette]> {
         CachedChunkBiomeResolver::new(chunk, &dashmap::DashMap::default(), 0).fill_sections()
+    }
+
+    #[test]
+    fn anti_xray_section_counts_match_air_and_water_decoys() {
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::{Block, dimension::Dimension};
+        use pumpkin_world::chunk::{ChunkSections, palette::BlockPalette};
+
+        let mut chunk = ChunkData::empty(0, 0);
+        chunk.section = ChunkSections::new(1, 0);
+        chunk.section.block_sections.write().unwrap()[0] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes, true);
+        // Only the top and bottom layers touch air. Unloaded side neighbors conceal the rest.
+        let exposed = 2 * BlockPalette::SIZE.pow(2) as u16;
+        let volume = BlockPalette::VOLUME as u16;
+        for (decoy, counts) in [("air", (exposed, 0)), ("water", (volume, volume - exposed))] {
+            let config = AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE_LAYER,
+                hidden_blocks: vec![decoy.into()],
+                replacement_blocks: vec!["stone".into()],
+                ..Default::default()
+            };
+            let rules = AntiXray::new(&config, &Dimension::OVERWORLD).unwrap();
+            let mut mask = ChunkMask::new(&rules, &chunk, &LoadedChunks::default()).unwrap();
+            let mut bytes = Vec::new();
+            packet.write_sections(&mut bytes, Some(&mut mask)).unwrap();
+            let mut section = bytes.as_slice();
+            assert_eq!((section.get_u16(), section.get_u16()), counts, "{decoy}");
+        }
     }
 
     #[test]

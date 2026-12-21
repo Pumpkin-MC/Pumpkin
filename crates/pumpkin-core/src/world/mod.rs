@@ -3113,7 +3113,9 @@ impl World {
                     let Some(rules) = settings.rules.as_ref() else {
                         continue;
                     };
-                    if i32::from(distance) > rules.update_radius {
+                    if i32::from(distance) > rules.update_radius
+                        || position.0.y >= rules.max_block_height
+                    {
                         continue;
                     }
                     let Some(id) = self.get_block_state_id_if_loaded(&position) else {
@@ -3139,38 +3141,24 @@ impl World {
             }
         }
 
+        let rules = settings.rules.clone();
         drop(settings);
-        // TODO: only send packet to players who have the chunks loaded
         // TODO: Send light updates to update the wire directly next to a broken block
         for (chunk_section, section) in block_state_updates_by_chunk_section {
             let updates = section.blocks;
-            let bedrock_updates = &updates[..section.bedrock_len];
+            let (changes, reveals) = updates.split_at(section.bedrock_len);
             let chunk_pos = Vector2::new(chunk_section.x, chunk_section.z);
-            if updates.len() == 1 {
+            if updates.len() == 1 && !changes.is_empty() {
                 let (block_pos, block_state_id) = updates[0];
                 let packet =
                     CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into());
-                if bedrock_updates.is_empty() {
-                    self.broadcast_to_chunk(chunk_pos, &packet);
-                } else {
-                    let be_block_id = BlockState::to_be_network_id(block_state_id);
-                    self.broadcast_to_chunk_editioned(
-                        chunk_pos,
-                        &packet,
-                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                            block_pos,
-                            be_block_id,
-                        ),
-                    );
-                }
-                self.broadcast_block_entity_update(
-                    block_pos,
-                    block_state_id,
-                    bedrock_updates.is_empty(),
+                let be_block_id = BlockState::to_be_network_id(block_state_id);
+                self.broadcast_to_chunk_editioned(
+                    chunk_pos,
+                    &packet,
+                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
                 );
-                if !bedrock_updates.is_empty()
-                    && let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos)
-                {
+                if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
                         &CBlockActorData::new(block_pos, data),
@@ -3179,6 +3167,13 @@ impl World {
             } else {
                 let players = self.players.load();
                 let mut java_recipients = Vec::new();
+                let mut changes_only = Vec::new();
+                let active = rules.as_ref().filter(|_| !reveals.is_empty());
+                if let Some(rules) = active {
+                    // New requests must not join a snapshot taken before this opening.
+                    // Already reserved copies are corrected per recipient below.
+                    rules.encoded_chunks.invalidate(chunk_pos);
+                }
 
                 let recipients = players.iter().filter(|p| {
                     p.watched_section
@@ -3187,7 +3182,7 @@ impl World {
                 });
 
                 let mut bedrock_packets = Vec::new();
-                for (block_pos, block_state_id) in bedrock_updates {
+                for (block_pos, block_state_id) in changes {
                     let be_block_id = BlockState::to_be_network_id(*block_state_id);
                     let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
                         *block_pos,
@@ -3202,7 +3197,30 @@ impl World {
                 let mut bedrock_recipients = Vec::new();
                 for p in recipients {
                     match p.client.as_ref() {
-                        ClientPlatform::Java(java_client) => java_recipients.push(java_client),
+                        ClientPlatform::Java(java_client) => {
+                            if let Some(rules) = active {
+                                let mut sender = p
+                                    .chunk_sender
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if !std::ptr::eq(p.world().as_ref(), self) {
+                                    continue;
+                                }
+                                if sender.defer_reveals(
+                                    chunk_pos,
+                                    changes,
+                                    reveals,
+                                    rules,
+                                    &self.level.loaded_chunks,
+                                ) {
+                                    if !changes.is_empty() {
+                                        changes_only.push(java_client);
+                                    }
+                                    continue;
+                                }
+                            }
+                            java_recipients.push(java_client);
+                        }
                         ClientPlatform::Bedrock(be_client) => {
                             bedrock_recipients.push(be_client);
                         }
@@ -3223,18 +3241,18 @@ impl World {
                     }
                 }
 
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
-                );
-
-                for (index, &(pos, state)) in updates.iter().enumerate() {
-                    self.broadcast_block_entity_update(pos, state, index >= section.bedrock_len);
+                Self::send_section_updates(changes, &changes_only);
+                Self::send_section_updates(&updates, &java_recipients);
+                self.send_revealed_entities(reveals, &java_recipients);
+            }
+            for &(pos, _) in changes {
+                if let Some(entity) = self.get_block_entity(&pos) {
+                    self.broadcast_block_entity_data(entity.as_ref(), None);
                 }
             }
 
             let mut bedrock_water_packets = Vec::new();
-            for (block_pos, block_state_id) in bedrock_updates {
+            for (block_pos, block_state_id) in changes {
                 let water_state = bedrock_water_state(*block_state_id);
                 let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
                     *block_pos,
@@ -3265,9 +3283,32 @@ impl World {
         }
     }
 
-    fn broadcast_block_entity_update(&self, pos: BlockPos, state: BlockStateId, reveal: bool) {
-        let chunk_pos = pos.chunk_position();
-        let entity = if reveal {
+    fn send_section_updates(updates: &[(BlockPos, BlockStateId)], recipients: &[&JavaClient]) {
+        if recipients.is_empty() {
+            return;
+        }
+        if let &[(pos, id)] = updates {
+            Self::broadcast_java_clients(
+                &CBlockUpdate::new(pos, i32::from(id.as_u16()).into()),
+                recipients.iter().copied(),
+            );
+        } else {
+            Self::broadcast_java_clients(
+                &CMultiBlockUpdate::new(updates),
+                recipients.iter().copied(),
+            );
+        }
+    }
+
+    pub(crate) fn send_revealed_entities(
+        &self,
+        reveals: &[(BlockPos, BlockStateId)],
+        recipients: &[&JavaClient],
+    ) {
+        if recipients.is_empty() {
+            return;
+        }
+        for &(pos, state) in reveals {
             // Vanilla chests have no update packet. Their saved inventory stays private.
             if !state.to_block().has_block_entity()
                 || matches!(
@@ -3275,26 +3316,23 @@ impl World {
                     BlockId::CHEST | BlockId::TRAPPED_CHEST | BlockId::ENDER_CHEST
                 )
             {
-                return;
+                continue;
             }
             // A packet-only reveal must not promote a saved block entity into the live world.
-            self.get_live_block_entity(&pos).or_else(|| {
-                let nbt = self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                    self.get_block_entity_nbt_in_chunk(chunk, &pos)
-                })??;
+            let entity = self.get_live_block_entity(&pos).or_else(|| {
+                let nbt = self
+                    .level
+                    .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                        self.get_block_entity_nbt_in_chunk(chunk, &pos)
+                    })??;
                 block_entity_from_nbt(&nbt)
-            })
-        } else {
-            self.get_block_entity(&pos)
-        };
-        if let Some(entity) = entity
-            && let Some(nbt) = entity.update_packet_nbt()
-        {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(pos, VarInt(entity.get_id() as i32), bytes.as_ref().into()),
-            );
+            });
+            if let Some(entity) = entity
+                && entity.get_position() == pos
+                && entity.get_id() == u32::from(state.to_block().block_entity_type)
+            {
+                self.broadcast_block_entity_data(entity.as_ref(), Some(recipients));
+            }
         }
     }
 
@@ -9580,17 +9618,7 @@ impl World {
             block_entity_nbt.as_ref(),
         );
 
-        if let Some(nbt) = block_entity.update_packet_nbt() {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
+        self.broadcast_block_entity_data(block_entity.as_ref(), None);
 
         let state = self.get_block_state(&block_pos);
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
@@ -9737,44 +9765,104 @@ impl World {
                 .get(&chunk_pos)
                 .is_some_and(|m| m.contains_key(&pos));
             if !already_loaded && let Some(entity) = self.get_block_entity(&pos) {
-                // Activation can follow the chunk packet. Don't disclose a hidden position
-                // in a second packet. Bypass clients already received the original NBT.
-                let hidden = self.anti_xray.load().rules.as_ref().is_some_and(|rules| {
-                    pos.0.y < rules.max_block_height
-                        && rules.is_target(self.get_block_state_id(&pos))
-                        && BlockDirection::all().into_iter().all(|face| {
-                            let neighbor = pos.offset(face.to_offset());
-                            self.get_block_state_id_if_loaded(&neighbor).map_or_else(
-                                || neighbor.chunk_position() != chunk_pos,
-                                |id| rules.is_solid(id),
-                            )
-                        })
-                });
-                self.sync_block_entity(&entity, !hidden);
+                self.update_block_entity(&entity);
             }
         }
     }
 
-    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
-        self.sync_block_entity(block_entity, true);
+    fn hides_block(&self, rules: &AntiXray, pos: BlockPos, id: BlockStateId) -> bool {
+        pos.0.y < rules.max_block_height
+            && rules.is_target(id)
+            && BlockDirection::all().into_iter().all(|face| {
+                let neighbor = pos.offset(face.to_offset());
+                self.get_block_state_id_if_loaded(&neighbor).map_or_else(
+                    || neighbor.chunk_position() != pos.chunk_position(),
+                    |id| rules.is_solid(id),
+                )
+            })
     }
 
-    fn sync_block_entity(&self, block_entity: &Arc<dyn BlockEntity>, send_java_update: bool) {
+    pub(crate) fn can_sync_block(
+        &self,
+        client: &JavaClient,
+        pos: BlockPos,
+        id: BlockStateId,
+    ) -> bool {
+        let settings = self.anti_xray.load();
+        let Some(rules) = &settings.rules else {
+            return true;
+        };
+        !self.hides_block(rules, pos, id)
+            || (settings.config.use_permission
+                && self.server.upgrade().is_some_and(|server| {
+                    settings.view_for(client, &server).is_none()
+                        && settings.same_rules(&self.anti_xray.load())
+                }))
+    }
+
+    fn broadcast_block_entity_data(
+        &self,
+        entity: &dyn BlockEntity,
+        revealed_to: Option<&[&JavaClient]>,
+    ) {
+        let pos = entity.get_position();
+        let chunk_pos = pos.chunk_position();
+        let settings = self.anti_xray.load();
+        // An explicit reveal already sent the real state, even for an enclosed target.
+        let hidden = if revealed_to.is_none()
+            && let Some(rules) = &settings.rules
+            && pos.0.y < rules.max_block_height
+        {
+            let Some(id) = self.get_block_state_id_if_loaded(&pos) else {
+                return;
+            };
+            self.hides_block(rules, pos, id)
+        } else {
+            false
+        };
+        if hidden && !settings.config.use_permission {
+            return;
+        }
+
+        let Some(nbt) = entity.update_packet_nbt() else {
+            return;
+        };
+        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+        let packet =
+            CBlockEntityData::new(pos, VarInt(entity.get_id() as i32), bytes.as_ref().into());
+        if let Some(recipients) = revealed_to {
+            Self::broadcast_java_clients(&packet, recipients.iter().copied());
+            return;
+        }
+        if !hidden {
+            self.broadcast_to_chunk(chunk_pos, &packet);
+            return;
+        }
+
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let players = self.players.load();
+        let recipients = players.iter().filter_map(|player| {
+            let client = player.client.java()?;
+            (player
+                .watched_section
+                .load()
+                .is_within_distance(chunk_pos.x, chunk_pos.y)
+                && settings.view_for(client, &server).is_none()
+                && settings.same_rules(&self.anti_xray.load())
+                && std::ptr::eq(player.world().as_ref(), self))
+            .then_some(client)
+        });
+        Self::broadcast_java_clients(&packet, recipients);
+    }
+
+    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
 
-        if send_java_update && let Some(nbt) = block_entity.update_packet_nbt() {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
+        self.broadcast_block_entity_data(block_entity.as_ref(), None);
 
         if let Some(full_nbt) = Self::pending_block_entity_nbt(
             block_entity.as_ref(),

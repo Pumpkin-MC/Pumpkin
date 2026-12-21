@@ -450,6 +450,12 @@ fn random_cover(state: &mut u32, choices: &[BlockStateId]) -> BlockStateId {
     choices[((u64::from(*state) * choices.len() as u64) >> u32::BITS) as usize]
 }
 
+pub(super) struct SectionBlocks {
+    pub(super) non_air: u16,
+    pub(super) liquid: u16,
+    pub(super) palette: NetworkSerialization<u16>,
+}
+
 #[derive(Clone, Default)]
 struct SectionMask {
     west: [u16; SIDE],
@@ -464,14 +470,25 @@ impl SectionMask {
         &self,
         palette: &BlockPalette,
         mut cover: impl FnMut(usize, usize, usize) -> BlockStateId,
-    ) -> NetworkSerialization<u16> {
-        BlockPalette::network_from_fn(|x, y, z| {
-            if self.hidden[y][z] & (1 << x) != 0 {
+    ) -> SectionBlocks {
+        let mut non_air = 0;
+        let mut liquid = 0;
+        let palette = BlockPalette::network_from_fn(|x, y, z| {
+            let id = if self.hidden[y][z] & (1 << x) != 0 {
                 cover(x, y, z)
             } else {
                 palette.get(x, y, z)
-            }
-        })
+            };
+            let state = id.to_state();
+            non_air += u16::from(!state.is_air());
+            liquid += u16::from(state.is_liquid());
+            id
+        });
+        SectionBlocks {
+            non_air,
+            liquid,
+            palette,
+        }
     }
 
     fn project(
@@ -481,7 +498,7 @@ impl SectionMask {
         index: usize,
         missing: MissingFaces,
         edges: &mut Vec<EdgeSection>,
-    ) -> NetworkSerialization<u16> {
+    ) -> SectionBlocks {
         if missing.is_empty() {
             return self.project_blocks(palette, |_, y, _| cover(y));
         }
@@ -673,7 +690,7 @@ impl<'a> ChunkMask<'a> {
         &mut self,
         palettes: &[BlockPalette],
         index: usize,
-    ) -> Option<NetworkSerialization<u16>> {
+    ) -> Option<SectionBlocks> {
         let mask = self.sections.get_mut(index)?;
         let rules = self.rules;
         let palette = &palettes[index];
@@ -792,8 +809,9 @@ mod tests {
     use super::*;
     use pumpkin_world::chunk::palette::NetworkPalette;
 
-    fn unpack(network: NetworkSerialization<u16>) -> BlockPalette {
-        match network.palette {
+    fn unpack(section: SectionBlocks) -> BlockPalette {
+        let network = section.palette;
+        let blocks = match network.palette {
             NetworkPalette::Single(id) => BlockPalette::Homogeneous(BlockStateId::new(id).unwrap()),
             NetworkPalette::Indirect(ids) => {
                 let states = ids
@@ -807,7 +825,10 @@ mod tests {
                 )
             }
             NetworkPalette::Direct => panic!("unexpected direct palette for a small projection"),
-        }
+        };
+        assert_eq!(section.non_air, blocks.non_air_block_count());
+        assert_eq!(section.liquid, blocks.liquid_block_count());
+        blocks
     }
 
     fn obfuscation_rules(engine_mode: u8) -> AntiXray {

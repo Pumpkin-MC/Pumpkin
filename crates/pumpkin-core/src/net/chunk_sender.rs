@@ -18,6 +18,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::chunk::palette::BlockPalette;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
@@ -76,6 +77,10 @@ impl ChunkPacketCache {
 
     pub(crate) fn clear(&self) {
         self.slots.clear();
+    }
+
+    pub(crate) fn invalidate(&self, pos: Vector2<i32>) {
+        self.slots.remove(&pos);
     }
 
     fn reserve(&self, chunk: &SyncChunk, batch: bool) -> Arc<ChunkEncoding> {
@@ -345,6 +350,21 @@ enum CenterChunk {
 }
 
 #[derive(Debug)]
+struct DeferredReveals {
+    rules: Weak<AntiXray>,
+    source: Weak<ChunkData>,
+    // None means a reveal. For actual openings remember the state that made the hole.
+    positions: FxHashMap<BlockPos, Option<BlockStateId>>,
+}
+
+#[derive(Debug)]
+struct ChunkUpdateWrite {
+    chunk: Vector2<i32>,
+    written: tokio::sync::oneshot::Receiver<bool>,
+    entities: Box<[(BlockPos, BlockStateId)]>,
+}
+
+#[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     sent_chunks: FxHashSet<Vector2<i32>>,
@@ -355,8 +375,10 @@ pub struct ChunkSender {
     missing_faces: FxHashMap<Vector2<i32>, ChunkEdges>,
     /// Neighbor notifications coalesce until the original chunk is ready.
     ready_faces: FxHashMap<Vector2<i32>, MissingFaces>,
+    // Only for reveals that overlapped a chunk send. Never retain the encoded payload.
+    deferred_reveals: FxHashMap<Vector2<i32>, DeferredReveals>,
     /// Only packet plugins can cancel a correction after it enters the writer.
-    edge_writes: Vec<(Vector2<i32>, tokio::sync::oneshot::Receiver<bool>)>,
+    update_writes: Vec<ChunkUpdateWrite>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
@@ -388,7 +410,8 @@ impl ChunkSender {
             center: None,
             missing_faces: FxHashMap::default(),
             ready_faces: FxHashMap::default(),
-            edge_writes: Vec::new(),
+            deferred_reveals: FxHashMap::default(),
+            update_writes: Vec::new(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
@@ -410,7 +433,8 @@ impl ChunkSender {
         self.center = None;
         self.missing_faces.clear();
         self.ready_faces.clear();
-        self.edge_writes.clear();
+        self.deferred_reveals.clear();
+        self.update_writes.clear();
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
@@ -604,7 +628,7 @@ impl ChunkSender {
     fn clear_edges(&mut self, pos: Vector2<i32>) {
         self.missing_faces.remove(&pos);
         self.ready_faces.remove(&pos);
-        self.edge_writes.retain(|(chunk, _)| *chunk != pos);
+        self.update_writes.retain(|write| write.chunk != pos);
     }
 
     /// The future owns the only strong reference. Dropping it releases the batch path
@@ -719,6 +743,117 @@ impl ChunkSender {
         }
     }
 
+    /// A pending replacement can overwrite a reveal even when the player holds an older copy.
+    pub(crate) fn defer_reveals(
+        &mut self,
+        chunk: Vector2<i32>,
+        changes: &[(BlockPos, BlockStateId)],
+        reveals: &[(BlockPos, BlockStateId)],
+        rules: &Arc<AntiXray>,
+        loaded: &LoadedChunks,
+    ) -> bool {
+        let sending_center = matches!(&self.center, Some((pos, CenterChunk::Sending(token)))
+            if *pos == chunk && token.strong_count() != 0);
+        if !sending_center
+            && (self.anti_xray.is_none()
+                || (!self.pending_chunks.contains(&chunk)
+                    && !self.awaiting_delivery.contains_key(&chunk)))
+        {
+            return !self.is_chunk_sent(&chunk);
+        }
+        if let Some(source) = loaded
+            .get(&chunk)
+            .map(|entry| Arc::downgrade(entry.value()))
+        {
+            let pending = self
+                .deferred_reveals
+                .entry(chunk)
+                .or_insert_with(|| DeferredReveals {
+                    rules: Arc::downgrade(rules),
+                    source: source.clone(),
+                    positions: FxHashMap::default(),
+                });
+            if !pending.source.ptr_eq(&source) || pending.rules.as_ptr() != Arc::as_ptr(rules) {
+                pending.positions.clear();
+                pending.source = source;
+                pending.rules = Arc::downgrade(rules);
+            }
+            // Bound slow or cancelled deliveries. At one section's worth of changes
+            // the next tick will request a fresh copy instead of growing the queue.
+            let updates = reveals.iter().map(|&(pos, _)| (pos, None)).chain(
+                changes
+                    .iter()
+                    .filter(|(_, id)| !rules.is_solid(*id) && !id.to_block().has_block_entity())
+                    .map(|&(pos, id)| (pos, Some(id))),
+            );
+            for (pos, opening) in updates {
+                if pending.positions.len() == BlockPalette::VOLUME {
+                    break;
+                }
+                pending.positions.insert(pos, opening);
+            }
+        }
+        true
+    }
+
+    fn take_ready_reveals(
+        &mut self,
+        loaded: &LoadedChunks,
+        updates: &mut Vec<(BlockPos, BlockStateId)>,
+    ) {
+        if self.deferred_reveals.is_empty() {
+            return;
+        }
+        let Some(rules) = self.anti_xray.as_ref().and_then(Weak::upgrade) else {
+            self.deferred_reveals.clear();
+            return;
+        };
+        let mut budget = MAX_EDGE_SECTIONS_PER_TICK * BlockPalette::SIZE.pow(2);
+        self.deferred_reveals.retain(|pos, pending| {
+            if pending.rules.as_ptr() != Arc::as_ptr(&rules) {
+                return false;
+            }
+            if self.pending_chunks.contains(pos)
+                || self.awaiting_delivery.contains_key(pos)
+                || self.parked_chunks.contains_key(pos)
+            {
+                return true;
+            }
+            if !self.sent_chunks.contains(pos) {
+                return false;
+            }
+            let Some(chunk) = loaded.get(pos).map(|entry| entry.value().clone()) else {
+                return false;
+            };
+            if pending.source.as_ptr() != Arc::as_ptr(&chunk) {
+                return false;
+            }
+            if pending.positions.len() == BlockPalette::VOLUME {
+                self.pending_chunks.insert(*pos);
+                return false;
+            }
+            if pending.positions.len() > budget {
+                return true;
+            }
+            let Ok(palettes) = chunk.section.block_sections.try_read() else {
+                return true;
+            };
+            budget -= pending.positions.len();
+            for (&block, &opening) in &pending.positions {
+                let local = block.chunk_relative_position();
+                let y = (local.y - chunk.section.min_y) as usize;
+                if let Some(palette) = palettes.get(y / BlockPalette::SIZE) {
+                    let id =
+                        palette.get(local.x as usize, y % BlockPalette::SIZE, local.z as usize);
+                    if opening.map_or_else(|| rules.is_target(id), |expected| expected == id) {
+                        updates.push((block, id));
+                    }
+                }
+            }
+            false
+        });
+    }
+
     fn take_edge_updates(&mut self, loaded: &LoadedChunks) -> Vec<(BlockPos, BlockStateId)> {
         let mut updates = Vec::new();
         if self.ready_faces.is_empty() {
@@ -786,17 +921,28 @@ impl ChunkSender {
         updates
     }
 
-    pub(crate) fn flush_edge_updates(&mut self, loaded: &LoadedChunks, client: &JavaClient) {
-        if self.ready_faces.is_empty() && self.edge_writes.is_empty() {
-            return;
+    pub(crate) fn flush_chunk_updates(
+        &mut self,
+        loaded: &LoadedChunks,
+        client: &JavaClient,
+    ) -> Vec<(BlockPos, BlockStateId)> {
+        let mut entities = Vec::new();
+        if self.ready_faces.is_empty()
+            && self.update_writes.is_empty()
+            && self.deferred_reveals.is_empty()
+        {
+            return entities;
         }
         let mut cancelled = Vec::new();
-        self.edge_writes
-            .retain_mut(|(pos, written)| match written.try_recv() {
-                Ok(true) => false,
+        self.update_writes
+            .retain_mut(|write| match write.written.try_recv() {
+                Ok(true) => {
+                    entities.extend_from_slice(&write.entities);
+                    false
+                }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => true,
                 _ => {
-                    cancelled.push(*pos);
+                    cancelled.push(write.chunk);
                     false
                 }
             });
@@ -805,7 +951,18 @@ impl ChunkSender {
                 self.park(pos);
             }
         }
-        let updates = self.take_edge_updates(loaded);
+        let mut updates = self.take_edge_updates(loaded);
+        let edge_count = updates.len();
+        self.take_ready_reveals(loaded, &mut updates);
+        let has_reveals = updates.len() != edge_count;
+        if has_reveals {
+            // An opening on a newly loaded face can also have queued a reveal.
+            updates.sort_unstable_by_key(|(p, _)| {
+                let chunk = p.chunk_position();
+                (chunk.x, chunk.y, p.0.y, p.0.x, p.0.z)
+            });
+            updates.dedup_by_key(|(pos, _)| *pos);
+        }
         for section in updates
             .chunk_by(|(a, _), (b, _)| chunk_section_from_pos(a) == chunk_section_from_pos(b))
         {
@@ -815,16 +972,25 @@ impl ChunkSender {
             } else {
                 client.serialize_packet(&CMultiBlockUpdate::new(section))
             };
+            let revealed_entities = section
+                .iter()
+                .copied()
+                .filter(|(_, id)| has_reveals && id.to_block().has_block_entity());
             match data.map_or(Enqueued::Dropped, |data| {
                 client.try_enqueue_packet_data_tracked(data, None)
             }) {
-                Enqueued::Queued => {}
-                Enqueued::Tracked(written) => self.edge_writes.push((chunk, written)),
+                Enqueued::Queued => entities.extend(revealed_entities),
+                Enqueued::Tracked(written) => self.update_writes.push(ChunkUpdateWrite {
+                    chunk,
+                    written,
+                    entities: revealed_entities.collect(),
+                }),
                 Enqueued::Dropped => {
                     self.pending_chunks.insert(chunk);
                 }
             }
         }
+        entities
     }
 
     pub(crate) fn sync_anti_xray(&mut self, rules: Option<&Arc<AntiXray>>) {
@@ -834,7 +1000,7 @@ impl ChunkSender {
         self.anti_xray = rules.map(Arc::downgrade);
         self.missing_faces.clear();
         self.ready_faces.clear();
-        self.edge_writes.clear();
+        self.update_writes.clear();
         // Keep existing delivery tokens and plugin retry delays. The normal batch quota
         // drains these positions, including any old packets still waiting on the writer.
         for &pos in &self.sent_chunks {
@@ -853,6 +1019,7 @@ impl ChunkSender {
             self.center = None;
         }
         self.clear_edges(pos);
+        self.deferred_reveals.remove(&pos);
         self.pending_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
@@ -1233,7 +1400,6 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
-    use pumpkin_world::chunk::palette::BlockPalette;
 
     #[test]
     fn anti_xray_keeps_raw_and_masked_chunk_packets_separate() {
@@ -1346,6 +1512,48 @@ mod tests {
             ChunkSender::encode_batch_for(&batch, &raw, None)[0].payload
         );
         assert!(corrected.missing.faces.is_empty());
+    }
+
+    #[test]
+    fn anti_xray_retries_openings_and_reveals_only_for_the_delivered_view() {
+        let pos = Vector2::new(-1, 0);
+        let batch = batch_for(pos, 0);
+        let loaded = &batch.loaded_chunks;
+        let chunk = &batch.chunks[0].chunk;
+        let ore = (BlockPos::new(-2, 4, 5), Block::DIAMOND_ORE.default_state.id);
+        let opening = (ore.0.up(), Block::AIR.default_state.id);
+        chunk.section.set_block_absolute_y(14, 4, 5, ore.1);
+        loaded.insert(pos, chunk.clone());
+        let settings = AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        );
+        let rules = settings.rules.as_ref().unwrap();
+        let mut sender = ChunkSender::new();
+        sender.sync_anti_xray(Some(rules));
+        let mut updates = Vec::new();
+        let token = sender.begin_delivery(pos);
+        assert!(sender.defer_reveals(pos, &[opening], &[ore], rules, loaded));
+        sender.fail_delivery(&[(pos, token, DeliveryFailure::Cancelled)]);
+        sender.take_ready_reveals(loaded, &mut updates);
+        assert!(updates.is_empty());
+        sender.batch_tick += CANCELLED_RETRY_TICKS;
+        sender.release_parked();
+        sender.mark_sent_out_of_band(pos);
+        sender.take_ready_reveals(loaded, &mut updates);
+        assert_eq!(updates.len(), 2);
+        assert!(updates.contains(&opening) && updates.contains(&ore));
+
+        sender.enqueue_chunk(pos);
+        assert!(sender.defer_reveals(pos, &[], &[ore], rules, loaded));
+        sender.sync_anti_xray(None);
+        sender.mark_sent_out_of_band(pos);
+        updates.clear();
+        sender.take_ready_reveals(loaded, &mut updates);
+        assert!(updates.is_empty());
     }
 
     #[test]
