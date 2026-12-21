@@ -151,12 +151,12 @@ impl BlockBehaviour for TrapDoorBlock {
 
         let player_facing = args.player.get_entity().get_horizontal_facing();
         // placing into the clicked position means the clicked block is replaceable
-        let replaces_clicked_block = *args.position == args.use_item_on.position;
+        let replaces_clicked_block = *args.position == args.place_context.clicked_pos;
 
         let (facing, half) = trapdoor_placement(
             args.direction,
             player_facing,
-            args.use_item_on.cursor_pos.y,
+            args.place_context.cursor_pos.y,
             replaces_clicked_block,
         );
         trapdoor_props.facing = facing;

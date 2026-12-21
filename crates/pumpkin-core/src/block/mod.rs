@@ -25,7 +25,6 @@ use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
@@ -348,6 +347,14 @@ pub struct OnSyncedBlockEventArgs<'a> {
     pub data: u8,
 }
 
+/// Protocol-agnostic placement context for `can_place_at`, `can_update_at`, and `on_place`.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockPlaceContext {
+    pub clicked_pos: BlockPos,
+    pub clicked_face: BlockDirection,
+    pub cursor_pos: Vector3<f32>,
+}
+
 pub struct OnPlaceArgs<'a> {
     pub server: &'a Server,
     pub world: &'a World,
@@ -356,7 +363,7 @@ pub struct OnPlaceArgs<'a> {
     pub direction: BlockDirection,
     pub player: &'a Player,
     pub replacing: BlockIsReplacing,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct RandomTickArgs<'a> {
@@ -374,7 +381,7 @@ pub struct CanPlaceAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: Option<BlockDirection>,
     pub player: Option<&'a Player>,
-    pub use_item_on: Option<&'a SUseItemOn>,
+    pub place_context: Option<&'a BlockPlaceContext>,
 }
 
 pub struct CanUpdateAtArgs<'a> {
@@ -384,7 +391,7 @@ pub struct CanUpdateAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: BlockDirection,
     pub player: &'a Player,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct PlacedArgs<'a> {

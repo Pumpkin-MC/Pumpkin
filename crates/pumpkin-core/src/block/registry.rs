@@ -173,8 +173,8 @@ use crate::block::blocks::wither_skull::WitherSkeletonSkullBlock;
 use crate::block::fluid::lava::FlowingLava;
 use crate::block::fluid::water::FlowingWater;
 use crate::block::{
-    BlockBehaviour, BlockHitResult, BlockMetadata, BonemealArgs, BounceOnArgs, FluidMetadata,
-    GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
+    BlockBehaviour, BlockHitResult, BlockMetadata, BlockPlaceContext, BonemealArgs, BounceOnArgs,
+    FluidMetadata, GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
     OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
@@ -190,7 +190,6 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -633,11 +632,9 @@ impl BlockRegistry {
         world: &World,
         player: &Player,
         placed_block: &Block,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
+        place_context: &BlockPlaceContext,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
-        self.placement_target_with_state(world, player, placed_block, use_item_on, location, face)
+        self.placement_target_with_state(world, player, placed_block, place_context)
             .map(|(pos, face, replacing, _)| (pos, face, replacing))
     }
 
@@ -646,11 +643,10 @@ impl BlockRegistry {
         world: &World,
         player: &Player,
         placed_block: &Block,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
+        place_context: &BlockPlaceContext,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
-        let clicked_block_pos = BlockPos(location.0);
+        let clicked_block_pos = place_context.clicked_pos;
+        let face = place_context.clicked_face;
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
         let replace_clicked_block = if clicked_block == placed_block {
@@ -660,7 +656,7 @@ impl BlockRegistry {
                 clicked_block_state.id,
                 &clicked_block_pos,
                 face,
-                use_item_on,
+                place_context,
                 player,
             )
             .then_some(BlockIsReplacing::Itself(clicked_block_state.id))
@@ -685,7 +681,7 @@ impl BlockRegistry {
             ));
         }
 
-        let block_pos = BlockPos(location.0 + face.to_offset());
+        let block_pos = BlockPos(clicked_block_pos.0 + face.to_offset());
         let (previous_block, previous_block_state) = world.get_block_and_state(&block_pos);
 
         let replace_previous_block = if previous_block == placed_block {
@@ -695,7 +691,7 @@ impl BlockRegistry {
                 previous_block_state.id,
                 &block_pos,
                 face.opposite(),
-                use_item_on,
+                place_context,
                 player,
             )
             .then_some(BlockIsReplacing::Itself(previous_block_state.id))
@@ -721,18 +717,18 @@ impl BlockRegistry {
         })
     }
 
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
         placed_block: &'static Block,
         server: &Arc<Server>,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
+        place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
+        let location = place_context.clicked_pos;
+        let face = place_context.clicked_face;
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -771,8 +767,8 @@ impl BlockRegistry {
             return Err(BlockPlacingError::BlockOutOfWorld);
         }
 
-        let Some((final_block_pos, final_face, replacing, expected)) = self
-            .placement_target_with_state(&world, player, placed_block, use_item_on, location, face)
+        let Some((final_block_pos, final_face, replacing, expected)) =
+            self.placement_target_with_state(&world, player, placed_block, place_context)
         else {
             return Ok(None);
         };
@@ -797,7 +793,7 @@ impl BlockRegistry {
             placed_block.default_state,
             &final_block_pos,
             Some(final_face),
-            Some(use_item_on),
+            Some(place_context),
         ) {
             return Ok(None);
         }
@@ -810,7 +806,7 @@ impl BlockRegistry {
             &final_block_pos,
             final_face,
             replacing,
-            use_item_on,
+            place_context,
         );
 
         if let Some(block_state_comp) =
@@ -1194,7 +1190,7 @@ impl BlockRegistry {
         state: &BlockState,
         position: &BlockPos,
         direction: Option<BlockDirection>,
-        use_item_on: Option<&SUseItemOn>,
+        place_context: Option<&BlockPlaceContext>,
     ) -> bool {
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1207,7 +1203,7 @@ impl BlockRegistry {
                 position,
                 direction,
                 player,
-                use_item_on,
+                place_context,
             });
         }
         true
@@ -1221,7 +1217,7 @@ impl BlockRegistry {
         state_id: BlockStateId,
         position: &BlockPos,
         direction: BlockDirection,
-        use_item_on: &SUseItemOn,
+        place_context: &BlockPlaceContext,
         player: &Player,
     ) -> bool {
         let pumpkin_block = self.get_pumpkin_block(block.id);
@@ -1233,7 +1229,7 @@ impl BlockRegistry {
                 position,
                 direction,
                 player,
-                use_item_on,
+                place_context,
             });
         }
         false
@@ -1249,7 +1245,7 @@ impl BlockRegistry {
         position: &BlockPos,
         direction: BlockDirection,
         replacing: BlockIsReplacing,
-        use_item_on: &SUseItemOn,
+        place_context: &BlockPlaceContext,
     ) -> BlockStateId {
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1261,7 +1257,7 @@ impl BlockRegistry {
                 direction,
                 player,
                 replacing,
-                use_item_on,
+                place_context,
             });
         }
         block.default_state.id
