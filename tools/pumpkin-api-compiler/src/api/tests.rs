@@ -1088,3 +1088,44 @@ fn handle_outputs_import_nested_handles_and_validate_other_members() {
         .is_err()
     );
 }
+
+#[test]
+fn mapped_resource_parameters_use_their_own_wrapper() {
+    let api = discover(
+        "counters",
+        r#"
+        pub struct Counter(pub Arc<u32>);
+        #[api(resource = "counter", mapped)]
+        impl Counter { pub fn get(&self) -> u32 { 0 } }
+        pub struct Gauge(pub Arc<u32>);
+        #[api(resource = "gauge", mapped)]
+        impl Gauge { pub fn track(&self, counter: Counter) {} }
+        #[api] pub fn consume(counter: Counter) {}
+        #[api] pub fn inspect(counter: &Counter) {}
+        "#,
+    )
+    .unwrap();
+    let host = operations::host(&api).unwrap().to_string();
+    for name in ["track", "consume", "inspect"] {
+        let body = &host[host.find(&format!("fn {name} ")).unwrap()..];
+        let body = &body[..body[3..].find("fn ").map_or(body.len(), |end| end + 3)];
+        assert!(
+            body.contains("let arg_0 = pumpkin_plugin_host :: counters :: Counter ("),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn keyword_operations_escape_the_default_sdk_method_name() {
+    let api = discover(
+        "actions",
+        r#"
+        #[api(resource = "objects")] pub type Actor = Internal;
+        #[api(method)] pub fn r#move(actor: &Actor) {}
+        "#,
+    )
+    .unwrap();
+    assert_eq!(api.operations[0].name, "move");
+    assert_eq!(api.operations[0].sdk_method.as_deref(), Some("move_"));
+}

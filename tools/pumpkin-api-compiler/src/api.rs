@@ -1427,7 +1427,7 @@ impl Resolver<'_> {
             else {
                 return Err("method requires a resource as its first guest parameter".into());
             };
-            Some(custom.unwrap_or_else(|| name.to_snake_case()))
+            Some(custom.unwrap_or_else(|| crate::operations::wire_field(&name).to_string()))
         } else {
             None
         };

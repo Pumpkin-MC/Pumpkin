@@ -1483,10 +1483,9 @@ pub(crate) fn resource_adapter(
     let mapped = op
         .resource
         .as_ref()
-        .and_then(|resource| api.mapped_resources.get(resource))
-        .map(|path| syn::parse_str::<syn::Path>(path))
-        .transpose()
-        .map_err(|e| e.to_string())?;
+        .map(|resource| resource_wrapper(&api.mapped_resources, resource))
+        .transpose()?
+        .flatten();
     let body = method(
         op,
         &source_module,
@@ -1507,6 +1506,17 @@ pub(crate) fn resource_adapter(
 
 // An interface can itself expose `get` or `add`. Qualify state access so Rust
 // cannot resolve a table operation to the generated host trait method.
+fn resource_wrapper(
+    mapped_resources: &BTreeMap<String, String>,
+    name: &str,
+) -> Result<Option<syn::Path>, String> {
+    mapped_resources
+        .get(name)
+        .map(|path| syn::parse_str(path))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
 fn method(
     op: &Operation,
     module: &syn::Ident,
@@ -1641,18 +1651,22 @@ fn method(
                         quote!(#id)
                     }
                     Value::Resource {
-                        borrowed: false, ..
+                        name,
+                        borrowed: false,
                     } => {
                         let take = with_state(op.execution, quote!(state.take(#id)));
                         transfers.extend(quote!(let #id = #take;));
-                        checked.extend(match mapped {
+                        checked.extend(match resource_wrapper(mapped_resources, name)? {
                             Some(owner) => quote!(let #id = #owner(#id?);),
                             None => quote!(let #id = #id?;),
                         });
                         quote!(#id)
                     }
-                    Value::Resource { borrowed: true, .. } if mapped.is_some() => {
-                        let owner = mapped.ok_or("missing resource wrapper")?;
+                    Value::Resource {
+                        name,
+                        borrowed: true,
+                    } if mapped_resources.contains_key(name) => {
+                        let owner = resource_wrapper(mapped_resources, name)?;
                         let value = if op.execution == Execution::Sync {
                             quote!(Self::get(self, &#id)?.clone())
                         } else {
@@ -2041,12 +2055,7 @@ pub(crate) fn host_group(apis: &[&Interface]) -> Result<TokenStream, String> {
             let label = name.to_upper_camel_case();
             let sync = format_ident!("Host{label}");
             let concurrent = format_ident!("Host{label}WithStore");
-            let mapped = api
-                .mapped_resources
-                .get(name)
-                .map(|path| syn::parse_str::<syn::Path>(path))
-                .transpose()
-                .map_err(|e| e.to_string())?;
+            let mapped = resource_wrapper(&api.mapped_resources, name)?;
             let mut direct = TokenStream::new();
             let mut deferred = TokenStream::new();
             for op in api
