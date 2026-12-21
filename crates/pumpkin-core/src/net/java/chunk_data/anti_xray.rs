@@ -16,7 +16,7 @@ use pumpkin_world::chunk::{
 use pumpkin_world::level::SyncChunk;
 use rustc_hash::FxBuildHasher;
 use std::num::NonZeroU32;
-use std::sync::{Arc, LazyLock, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, TryLockError, Weak};
 use tracing::warn;
 
 pub const BYPASS_PERMISSION: &str = "paper.antixray.bypass";
@@ -52,6 +52,158 @@ impl MissingFaces {
             _ => ((i, LAST), (i, 0)),
         }
     }
+}
+
+/// Only mode 3 keeps the changed cells, shared with the cached packet until delivery.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkEdges {
+    pub(crate) faces: MissingFaces,
+    pub(crate) source: Weak<ChunkData>,
+    sections: Option<Arc<[EdgeSection]>>,
+}
+
+#[derive(Clone, Debug)]
+struct EdgeSection {
+    index: usize,
+    face: MissingFaces,
+    rows: [u16; SIDE],
+}
+
+impl ChunkEdges {
+    pub(crate) const fn has_masks(&self) -> bool {
+        self.sections.is_some()
+    }
+
+    /// Only scan cells that changed on the wire. Read the real state at correction time.
+    pub(crate) fn resolve(
+        &mut self,
+        rules: &AntiXray,
+        chunk: &ChunkData,
+        neighbor: &ChunkData,
+        face: MissingFaces,
+        budget: &mut usize,
+        updates: &mut Vec<(BlockPos, BlockStateId)>,
+    ) -> EdgeResult {
+        let Some(sections) = &mut self.sections else {
+            return EdgeResult::Resend;
+        };
+        let (inside, outside) = match (
+            chunk.section.block_sections.try_read(),
+            neighbor.section.block_sections.try_read(),
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(TryLockError::WouldBlock), _) | (_, Err(TryLockError::WouldBlock)) => {
+                return EdgeResult::Retry;
+            }
+            _ => return EdgeResult::Resend,
+        };
+        let start = updates.len();
+        let mut next = None;
+        for edge in sections.iter().filter(|edge| edge.face == face) {
+            if *budget == 0 {
+                next = Some(edge.index);
+                break;
+            }
+            *budget -= 1;
+            let (Some(source), Some(adjacent)) = (inside.get(edge.index), outside.get(edge.index))
+            else {
+                return EdgeResult::Resend;
+            };
+            if matches!(adjacent, BlockPalette::Homogeneous(id) if rules.is_solid(*id)) {
+                continue;
+            }
+            for (y, &row) in edge.rows.iter().enumerate() {
+                let mut bits = row;
+                while bits != 0 {
+                    let i = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let ((x, z), (nx, nz)) = face.coordinates(i);
+                    if rules.is_solid(adjacent.get(nx, y, nz)) {
+                        continue;
+                    }
+                    let id = source.get(x, y, z);
+                    if !rules.is_target(id) {
+                        continue;
+                    }
+                    // A custom replacement list can require a full client block entity snapshot.
+                    if id.to_block().has_block_entity() {
+                        return EdgeResult::Resend;
+                    }
+                    updates.push((
+                        BlockPos::new(
+                            chunk.x * SIDE as i32 + x as i32,
+                            chunk.section.min_y + (edge.index * SIDE + y) as i32,
+                            chunk.z * SIDE as i32 + z as i32,
+                        ),
+                        id,
+                    ));
+                }
+            }
+        }
+        drop(outside);
+        drop(inside);
+        if let Some(next) = next {
+            for edge in Arc::make_mut(sections)
+                .iter_mut()
+                .take_while(|edge| edge.index < next)
+            {
+                edge.face.remove(face);
+            }
+        } else {
+            self.faces.remove(face);
+        }
+
+        Self::clear_corners(
+            sections,
+            self.faces - face,
+            chunk.section.min_y,
+            &updates[start..],
+        );
+        if next.is_some() {
+            EdgeResult::Retry
+        } else {
+            EdgeResult::Done
+        }
+    }
+
+    // An exposed corner belongs to two faces, possibly resolved on different ticks.
+    fn clear_corners(
+        sections: &mut Arc<[EdgeSection]>,
+        pending: MissingFaces,
+        min_y: i32,
+        updates: &[(BlockPos, BlockStateId)],
+    ) {
+        if pending.is_empty() {
+            return;
+        }
+        for (pos, _) in updates {
+            let x = pos.0.x as usize & LAST;
+            let z = pos.0.z as usize & LAST;
+            if !matches!(x, 0 | LAST) || !matches!(z, 0 | LAST) {
+                continue;
+            }
+            let y = (pos.0.y - min_y) as usize;
+            let first = sections.partition_point(|edge| edge.index < y / SIDE);
+            for other in Arc::make_mut(sections)[first..]
+                .iter_mut()
+                .take_while(|edge| edge.index == y / SIDE)
+                .filter(|edge| pending.intersects(edge.face))
+            {
+                let i = match (other.face, x, z) {
+                    (MissingFaces::WEST, 0, _) | (MissingFaces::EAST, LAST, _) => z,
+                    (MissingFaces::NORTH, _, 0) | (MissingFaces::SOUTH, _, LAST) => x,
+                    _ => continue,
+                };
+                other.rows[y & LAST] &= !(1 << i);
+            }
+        }
+    }
+}
+
+pub enum EdgeResult {
+    Done,
+    Retry,
+    Resend,
 }
 
 bitflags! {
@@ -125,7 +277,7 @@ impl AntiXraySettings {
 
 pub struct MaskedChunk {
     source: Weak<ChunkData>,
-    payload: OnceLock<Option<(Bytes, MissingFaces)>>,
+    payload: OnceLock<Option<(Bytes, ChunkEdges)>>,
 }
 
 pub struct AntiXray {
@@ -213,8 +365,8 @@ impl AntiXray {
     pub(crate) fn encode_once(
         &self,
         chunk: &SyncChunk,
-        encode: impl FnOnce() -> Option<(Bytes, MissingFaces)>,
-    ) -> Option<(Bytes, MissingFaces)> {
+        encode: impl FnOnce() -> Option<(Bytes, ChunkEdges)>,
+    ) -> Option<(Bytes, ChunkEdges)> {
         let new_slot = || {
             Arc::new(MaskedChunk {
                 source: Arc::downgrade(chunk),
@@ -426,6 +578,7 @@ pub(super) struct ChunkMask<'a> {
     min_y: i32,
     sections: Vec<SectionMask>,
     missing: MissingFaces,
+    edges: Vec<EdgeSection>,
     random_state: u32,
 }
 
@@ -484,6 +637,7 @@ impl<'a> ChunkMask<'a> {
             min_y,
             sections,
             missing,
+            edges: Vec::new(),
             random_state,
         })
     }
@@ -530,6 +684,28 @@ impl<'a> ChunkMask<'a> {
         if !mask.find_hidden(rules, palettes, index) {
             return None;
         }
+        if !self.missing.is_empty() && matches!(rules.engine, Engine::ObfuscateLayer(_)) {
+            // Save only positions whose wire state differs, even when a layer
+            // happened to draw the same ore as the real block.
+            for (face, _, _) in MissingFaces::DIRECTIONS {
+                if !self.missing.contains(face) {
+                    continue;
+                }
+                let mut rows = [0u16; SIDE];
+                for (y, row) in rows.iter_mut().enumerate() {
+                    let decoy = layers.as_ref().map_or(choices[0], |layer| layer[y]);
+                    for i in 0..SIDE {
+                        let ((x, z), _) = face.coordinates(i);
+                        if mask.hidden[y][z] & (1 << x) != 0 && palette.get(x, y, z) != decoy {
+                            *row |= 1 << i;
+                        }
+                    }
+                }
+                if rows.iter().any(|&row| row != 0) {
+                    self.edges.push(EdgeSection { index, face, rows });
+                }
+            }
+        }
         Some(layers.map_or_else(
             || {
                 mask.project(palette, |_| {
@@ -540,7 +716,27 @@ impl<'a> ChunkMask<'a> {
         ))
     }
 
-    pub(super) fn missing_faces(&self) -> MissingFaces {
+    pub(super) fn into_edges(self, chunk: &ChunkData, loaded: &LoadedChunks) -> ChunkEdges {
+        if self.missing.is_empty() {
+            return ChunkEdges::default();
+        }
+        if matches!(self.rules.engine, Engine::ObfuscateLayer(_)) {
+            if self.edges.is_empty() {
+                return ChunkEdges::default();
+            }
+            let source = loaded
+                .get(&Vector2::new(chunk.x, chunk.z))
+                .filter(|entry| std::ptr::eq(entry.value().as_ref(), chunk))
+                .map_or_else(Weak::new, |entry| Arc::downgrade(entry.value()));
+            return ChunkEdges {
+                faces: self
+                    .edges
+                    .iter()
+                    .fold(MissingFaces::empty(), |faces, edge| faces | edge.face),
+                source,
+                sections: Some(self.edges.into()),
+            };
+        }
         let mut affected = MissingFaces::empty();
         // Only a replacement on the missing face can need a later correction.
         for section in &self.sections {
@@ -564,7 +760,10 @@ impl<'a> ChunkMask<'a> {
             }
             affected &= self.missing;
         }
-        affected
+        ChunkEdges {
+            faces: affected,
+            ..Default::default()
+        }
     }
 
     pub(super) fn hides(&self, pos: &BlockPos) -> bool {

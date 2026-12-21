@@ -185,7 +185,7 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         }) && std::ptr::eq(player.world().as_ref(), world)
             && settings.same_rules(&world.anti_xray.load())
             && client.try_enqueue_packet_data(data.clone())
-            && !missing.is_empty()
+            && !missing.faces.is_empty()
         {
             let mut sender = player
                 .chunk_sender
@@ -195,7 +195,7 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
                 && sender.is_chunk_sent(&pos)
                 && settings.same_rules(&world.anti_xray.load())
             {
-                sender.track_missing_faces(pos, *missing, &world.level.loaded_chunks);
+                sender.track_missing_faces(pos, missing.clone(), &world.level.loaded_chunks);
             }
         }
     }

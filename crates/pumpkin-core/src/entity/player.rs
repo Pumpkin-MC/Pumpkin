@@ -3915,10 +3915,12 @@ impl Player {
         {
             let world = self.living_entity.entity.world.load();
             let watched = self.watched_section.load();
-            while let Ok((pos, _)) = listener.try_recv() {
+            while let Ok((pos, chunk)) = listener.try_recv() {
                 // A neighbor just outside the view can expose the edge of a held chunk.
                 sender.neighbor_loaded(pos, &world.level.loaded_chunks);
-                if watched.is_within_distance(pos.x, pos.y) {
+                if watched.is_within_distance(pos.x, pos.y)
+                    && !sender.tracks_edge_source(pos, &chunk)
+                {
                     sender.enqueue_chunk(pos);
                 }
             }
@@ -3938,13 +3940,14 @@ impl Player {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
-                if self.client.java().is_some() {
+                if let Some(client) = self.client.java() {
                     if self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
                         || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
                     {
                         return None;
                     }
                     sender.sync_anti_xray(&world.anti_xray.load());
+                    sender.flush_edge_updates(&world.level.loaded_chunks, client);
                 }
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
             })

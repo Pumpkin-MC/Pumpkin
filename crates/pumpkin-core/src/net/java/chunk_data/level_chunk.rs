@@ -1,6 +1,6 @@
 //! `LEVEL_CHUNK_WITH_LIGHT`: heightmaps, block and biome sections, block entities, light.
 
-use super::anti_xray::{AntiXray, ChunkMask, LoadedChunks, MissingFaces};
+use super::anti_xray::{AntiXray, ChunkEdges, ChunkMask, LoadedChunks};
 use super::light;
 use super::util::write_compound_nbt;
 use bytes::{Buf, Bytes};
@@ -68,7 +68,7 @@ impl CChunkData<'_> {
         &self,
         loaded: &LoadedChunks,
         anti_xray: Option<&AntiXray>,
-    ) -> Result<(Bytes, MissingFaces), WritingError> {
+    ) -> Result<(Bytes, ChunkEdges), WritingError> {
         let mut mask = anti_xray
             .filter(|rules| rules.max_block_height > self.chunk.section.min_y)
             .map(|rules| ChunkMask::new(rules, self.chunk, loaded))
@@ -93,8 +93,9 @@ impl CChunkData<'_> {
         packet.advance(skip);
         Ok((
             packet,
-            mask.as_ref()
-                .map_or_else(MissingFaces::empty, ChunkMask::missing_faces),
+            mask.map_or_else(ChunkEdges::default, |mask| {
+                mask.into_edges(self.chunk, loaded)
+            }),
         ))
     }
 
