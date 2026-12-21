@@ -452,7 +452,7 @@ pub(super) async fn test_beacon_payment(test: GameTestContext) -> GameTestResult
             let player = player.clone();
             let simulated = simulated.clone();
             async move {
-                {
+                let inserted = {
                     let screen = player
                         .current_screen_handler
                         .lock()
@@ -486,11 +486,9 @@ pub(super) async fn test_beacon_payment(test: GameTestContext) -> GameTestResult
                         "Speed did not consume and sync the payment",
                     )?;
                     simulated.set_held_item(Hand::Right, ItemStack::new(1, &Item::DIAMOND))?;
-                    test.assert_true(
-                        !menu.quick_move(player.as_ref(), 28).is_empty(),
-                        "Second payment did not enter the beacon",
-                    )?
+                    !menu.quick_move(player.as_ref(), 28).is_empty()
                 };
+                test.assert_true(inserted, "Second payment did not enter the beacon")?;
                 test.set_block_default(&pos, &Block::AIR).await
             }
         })
