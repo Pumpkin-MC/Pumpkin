@@ -23,6 +23,8 @@ pub struct CauldronLevelChangeEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub old_level: i32,
+    /// Listeners may set 0 to empty the cauldron or 1–3 for water and powder snow.
+    /// Lava only accepts 0 or 3. Invalid levels prevent the change.
     pub new_level: i32,
     pub reason: CauldronChangeReason,
     pub entity: Option<Arc<dyn EntityBase>>,
