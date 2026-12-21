@@ -688,4 +688,113 @@ mod test {
             );
         }
     }
+
+    fn blocks_with_block_entities() -> impl Iterator<Item = &'static pumpkin_data::Block> {
+        (0..pumpkin_data::BlockId::COUNT)
+            .filter_map(pumpkin_data::BlockId::new)
+            .map(pumpkin_data::BlockId::to_block)
+            .filter(|block| block.has_block_entity())
+    }
+
+    /// Vanilla `EntityBlock.newBlockEntity` gives every state an entity of the block's own type.
+    #[test]
+    fn every_block_state_creates_an_entity_of_its_blocks_type() {
+        use super::create_block_entity_for_state;
+        let pos = BlockPos::new(1, 64, 2);
+        let mut mismatches = Vec::new();
+        for block in blocks_with_block_entities() {
+            for state in block.states {
+                match create_block_entity_for_state(state.id, pos) {
+                    Some(entity) if entity.get_id() == u32::from(block.block_entity_type) => {}
+                    Some(entity) => mismatches.push(format!(
+                        "{}: created `{}`",
+                        block.name,
+                        entity.resource_location()
+                    )),
+                    None => mismatches.push(format!("{}: no block entity", block.name)),
+                }
+            }
+        }
+        mismatches.dedup();
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// Vanilla `StructureBlockEntity` and `TestBlockEntity` read their mode from the
+    /// block state they are created for.
+    #[test]
+    fn structure_and_test_block_entities_take_their_mode_from_the_state() {
+        use super::{
+            create_block_entity_for_state,
+            structure_block::StructureBlockBlockEntity,
+            test_block::{TestBlockBlockEntity, TestBlockMode},
+        };
+        use pumpkin_data::Block;
+        let pos = BlockPos::new(0, 64, 0);
+        for state in Block::STRUCTURE_BLOCK.states {
+            let entity = create_block_entity_for_state(state.id, pos);
+            let structure = entity
+                .as_ref()
+                .and_then(|e| e.as_any().downcast_ref::<StructureBlockBlockEntity>());
+            assert_eq!(
+                structure.map(StructureBlockBlockEntity::mode),
+                StructureBlockBlockEntity::mode_from_block_state(state.id),
+                "structure block state {}",
+                state.id.as_u16()
+            );
+        }
+        for state in Block::TEST_BLOCK.states {
+            let entity = create_block_entity_for_state(state.id, pos);
+            let test_block = entity
+                .as_ref()
+                .and_then(|e| e.as_any().downcast_ref::<TestBlockBlockEntity>());
+            assert_eq!(
+                test_block.map(TestBlockBlockEntity::mode),
+                TestBlockMode::from_block_state(state.id),
+                "test block state {}",
+                state.id.as_u16()
+            );
+        }
+    }
+
+    /// Block entity types whose vanilla 26.4.1 block returns a server-side ticker from
+    /// `getTicker`. They have to be in the world's ticking set, or they stop working.
+    #[test]
+    fn block_entities_with_a_vanilla_server_ticker_are_ticking() {
+        const SERVER_TICKED: &[&str] = &[
+            "furnace",
+            "blast_furnace",
+            "smoker",
+            "brewing_stand",
+            "beacon",
+            "beehive",
+            "bell",
+            "campfire",
+            "conduit",
+            "crafter",
+            "creaking_heart",
+            "daylight_detector",
+            "end_gateway",
+            "hopper",
+            "jukebox",
+            "mob_spawner",
+            "trial_spawner",
+            "potent_sulfur",
+            "sculk_sensor",
+            "calibrated_sculk_sensor",
+            "sculk_shrieker",
+            "shulker_box",
+            "piston",
+        ];
+        let pos = BlockPos::new(0, 64, 0);
+        for &name in SERVER_TICKED {
+            let index = BLOCK_ENTITY_TYPES
+                .iter()
+                .position(|&candidate| candidate == name);
+            let entity = index.and_then(|index| create_block_entity(index as u16, pos));
+            assert!(
+                entity.is_some_and(|entity| entity.is_ticking()),
+                "`{name}` has a vanilla server ticker but is not ticking"
+            );
+        }
+    }
 }

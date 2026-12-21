@@ -51,11 +51,12 @@ fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
         return false;
     }
 
-    if entity.get_living_entity().is_some() {
-        return true;
-    }
+    entity.get_living_entity().is_some() || non_living_type_blocks_building(base_entity.entity_type)
+}
 
-    let entity_type = base_entity.entity_type;
+/// Vanilla `Entity.blocksBuilding` for entities that are not living: set by `EndCrystal`,
+/// `FallingBlockEntity`, `PrimedTnt`, `AbstractMinecart` and `AbstractBoat`.
+fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
     entity_type == &EntityType::END_CRYSTAL
         || entity_type == &EntityType::FALLING_BLOCK
         || entity_type == &EntityType::TNT
@@ -401,6 +402,40 @@ impl BlockRegistry {
             ),
         );
         Ok(Some((final_block_pos, new_state)))
+    }
+}
+
+#[cfg(test)]
+mod obstruction_tests {
+    use super::non_living_type_blocks_building;
+    use pumpkin_data::entity::EntityType;
+
+    /// Non-living vanilla entities with `blocksBuilding`: end crystal, falling block, TNT,
+    /// minecarts and boats.
+    fn vanilla_blocks_building(name: &str) -> bool {
+        matches!(name, "end_crystal" | "falling_block" | "tnt" | "minecart")
+            || name.ends_with("_minecart")
+            || name.ends_with("_boat")
+            || name.ends_with("_raft")
+    }
+
+    #[test]
+    fn non_living_entities_block_placement_like_vanilla() {
+        let mut mismatches = Vec::new();
+        for entity_type in EntityType::ALL {
+            if !entity_type.attributes.is_empty() {
+                // Living entities always block, which the caller checks first.
+                continue;
+            }
+            let expected = vanilla_blocks_building(entity_type.resource_name);
+            if non_living_type_blocks_building(entity_type) != expected {
+                mismatches.push(format!(
+                    "{}: expected {expected}",
+                    entity_type.resource_name
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
 }
 

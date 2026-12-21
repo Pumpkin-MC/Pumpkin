@@ -607,3 +607,83 @@ impl BlockBehaviour for CopperGolemStatueBlock {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{get_next, get_weather_state};
+    use pumpkin_data::block_properties::has_random_ticks;
+    use pumpkin_data::{Block, BlockId};
+
+    fn copper_blocks() -> impl Iterator<Item = &'static Block> {
+        (0..BlockId::COUNT)
+            .filter_map(BlockId::new)
+            .map(BlockId::to_block)
+            .filter(|block| block.name.contains("copper"))
+    }
+
+    /// Vanilla copper blocks tick randomly exactly when `getNext` has a next stage.
+    #[test]
+    fn copper_blocks_with_a_next_stage_are_exactly_the_randomly_ticking_ones() {
+        let mut mismatches = Vec::new();
+        for block in copper_blocks() {
+            for state in block.states {
+                let ticks = has_random_ticks(state.id);
+                let next = get_next(block);
+                if ticks != next.is_some() {
+                    mismatches.push(format!(
+                        "{} (state {}): random ticks {ticks}, next {:?}",
+                        block.name,
+                        state.id.as_u16(),
+                        next.map(|b| b.name)
+                    ));
+                }
+            }
+        }
+        mismatches.dedup_by(|a, b| a.split(' ').next() == b.split(' ').next());
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// Each next stage is one weather state further, as in vanilla
+    /// `WeatheringCopper.NEXT_BY_BLOCK`.
+    #[test]
+    fn next_stage_is_one_weather_state_further() {
+        for block in copper_blocks() {
+            let Some(next) = get_next(block) else {
+                continue;
+            };
+            let (Some(age), Some(next_age)) = (get_weather_state(block), get_weather_state(next))
+            else {
+                panic!("{} -> {} is missing a weather state", block.name, next.name);
+            };
+            assert_eq!(
+                next_age as u8,
+                age as u8 + 1,
+                "{} -> {} skips a stage",
+                block.name,
+                next.name
+            );
+        }
+    }
+
+    /// Vanilla `getNext` uses `withPropertiesOf`, so oxidizing keeps every property.
+    #[test]
+    fn weathering_keeps_every_property() {
+        for block in copper_blocks() {
+            let Some(next) = get_next(block) else {
+                continue;
+            };
+            for state in block.states {
+                let next_state = next.with_properties_of(block, state.id);
+                let before: Vec<_> = block
+                    .property_values(state.id)
+                    .map(|p| (p.key_str(), p.value_str()))
+                    .collect();
+                let after: Vec<_> = next
+                    .property_values(next_state)
+                    .map(|p| (p.key_str(), p.value_str()))
+                    .collect();
+                assert_eq!(before, after, "{} -> {}", block.name, next.name);
+            }
+        }
+    }
+}

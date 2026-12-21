@@ -505,6 +505,12 @@ pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
     fluids: FxHashMap<u16, Arc<dyn FluidBehaviour>>,
+    /// Type name of each entry in `behaviours`, so tests can check which family a block resolves to.
+    #[cfg(test)]
+    behaviour_names: Vec<&'static str>,
+    /// `register_override` calls that did not replace any earlier registration.
+    #[cfg(test)]
+    overrides_without_target: Vec<&'static str>,
 }
 
 impl Default for BlockRegistry {
@@ -513,6 +519,10 @@ impl Default for BlockRegistry {
             block_indices: [NO_BEHAVIOUR; pumpkin_data::BlockId::COUNT as usize],
             behaviours: Vec::new(),
             fluids: FxHashMap::default(),
+            #[cfg(test)]
+            behaviour_names: Vec::new(),
+            #[cfg(test)]
+            overrides_without_target: Vec::new(),
         }
     }
 }
@@ -580,6 +590,18 @@ impl BlockRegistry {
             .filter(|idx| *idx != NO_BEHAVIOUR)
             .expect("Too many block behaviours for the index table");
         self.behaviours.push(Arc::new(block));
+        #[cfg(test)]
+        {
+            self.behaviour_names.push(std::any::type_name::<T>());
+            if allow_override
+                && ids
+                    .iter()
+                    .all(|i| self.block_indices[i.as_u16() as usize] == NO_BEHAVIOUR)
+            {
+                self.overrides_without_target
+                    .push(std::any::type_name::<T>());
+            }
+        }
         for i in ids {
             let slot = &mut self.block_indices[i.as_u16() as usize];
             debug_assert!(
@@ -1288,8 +1310,116 @@ impl BlockRegistry {
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::tag::{self, Taggable};
+    use pumpkin_data::{Block, BlockId};
+
+    fn all_blocks() -> impl Iterator<Item = &'static Block> {
+        (0..BlockId::COUNT)
+            .filter_map(BlockId::new)
+            .map(BlockId::to_block)
+    }
+
+    /// Short type name (`DoorBlock`) of the behaviour `block` resolves to.
+    fn behaviour_of(registry: &super::BlockRegistry, block: &Block) -> Option<&'static str> {
+        let idx = registry.block_indices[block.id.as_u16() as usize];
+        (idx != super::NO_BEHAVIOUR).then(|| {
+            let name = registry.behaviour_names[idx as usize];
+            name.rsplit("::").next().unwrap_or(name)
+        })
+    }
+
     #[test]
     fn default_registry_has_no_unintended_duplicate_registrations() {
         let _registry = super::default_registry();
+    }
+
+    #[test]
+    fn every_override_replaces_an_earlier_registration() {
+        let registry = super::default_registry();
+        assert!(
+            registry.overrides_without_target.is_empty(),
+            "register_override without a broader registration to replace: {:?}",
+            registry.overrides_without_target
+        );
+    }
+
+    /// Vanilla uses one class per family (copper variants extend it), so every member
+    /// must resolve to the family behaviour.
+    #[test]
+    fn block_families_resolve_to_their_vanilla_behaviour() {
+        let registry = super::default_registry();
+        let families: [(&tag::Tag, &str); 5] = [
+            (&tag::Block::MINECRAFT_DOORS, "DoorBlock"),
+            (&tag::Block::MINECRAFT_TRAPDOORS, "TrapDoorBlock"),
+            (&tag::Block::MINECRAFT_STAIRS, "StairBlock"),
+            (&tag::Block::MINECRAFT_SLABS, "SlabBlock"),
+            (&tag::Block::MINECRAFT_CHAINS, "ChainBlock"),
+        ];
+        let mut mismatches = Vec::new();
+        for (family, expected) in families {
+            for block in all_blocks().filter(|block| block.has_tag(family)) {
+                let actual = behaviour_of(&registry, block);
+                if actual != Some(expected) {
+                    mismatches.push(format!("{}: {actual:?}, expected {expected}", block.name));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// Vanilla `BrushableBlock`, `CopperChestBlock`, `CopperGolemStatueBlock` and
+    /// `TrappedChestBlock` are their own classes, not the falling or chest family.
+    #[test]
+    fn special_blocks_are_not_shadowed_by_broader_families() {
+        let registry = super::default_registry();
+        let mut expected: Vec<(&Block, &str)> = vec![
+            (&Block::SUSPICIOUS_SAND, "BrushableBlock"),
+            (&Block::SUSPICIOUS_GRAVEL, "BrushableBlock"),
+            (&Block::TRAPPED_CHEST, "TrappedChestBlock"),
+            (&Block::CHEST, "ChestBlock"),
+        ];
+        for block in all_blocks() {
+            if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+                expected.push((block, "CopperChestBlock"));
+            }
+            if block.has_tag(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES) {
+                expected.push((block, "CopperGolemStatueBlock"));
+            }
+        }
+        for (block, behaviour) in expected {
+            assert_eq!(
+                behaviour_of(&registry, block),
+                Some(behaviour),
+                "{} resolves to the wrong behaviour",
+                block.name
+            );
+        }
+    }
+
+    /// Vanilla `shouldChangedStateKeepBlockEntity` is only true within `#copper_chests`
+    /// and within `#copper_golem_statues`.
+    #[test]
+    fn only_copper_chests_and_statues_keep_block_entities_across_block_changes() {
+        let registry = super::default_registry();
+        let with_entity: Vec<&Block> = all_blocks().filter(|b| b.has_block_entity()).collect();
+        let mut mismatches = Vec::new();
+        for new in &with_entity {
+            let behaviour = registry.get_pumpkin_block(new.id);
+            for old in &with_entity {
+                if new.id == old.id {
+                    continue;
+                }
+                let both_in =
+                    |family: &'static tag::Tag| new.has_tag(family) && old.has_tag(family);
+                let expected = both_in(&tag::Block::MINECRAFT_COPPER_CHESTS)
+                    || both_in(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES);
+                let actual =
+                    behaviour.is_some_and(|b| b.should_changed_state_keep_block_entity(old));
+                if actual != expected {
+                    mismatches.push(format!("{} -> {}: {actual}", old.name, new.name));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
 }
