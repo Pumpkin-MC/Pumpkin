@@ -70,7 +70,6 @@ pub type TaskWork<T = ()> = Box<dyn FnOnce(TaskContext) -> TaskFuture<T> + Send 
 pub struct TaskRequest<T = ()> {
     pub(crate) domain: ExecutionDomain,
     pub(crate) parent: Option<TaskContext>,
-    pub(crate) retained_bytes: usize,
     pub(crate) work: TaskWork<T>,
 }
 
@@ -83,7 +82,6 @@ impl<T> TaskRequest<T> {
         Self {
             domain,
             parent: None,
-            retained_bytes: std::mem::size_of::<F>().saturating_add(std::mem::size_of::<Fut>()),
             work: Box::new(move |context| Box::pin(work(context))),
         }
     }
@@ -96,17 +94,6 @@ impl<T> TaskRequest<T> {
         let mut request = Self::new(parent.domain(), work);
         request.parent = Some(parent.clone());
         request
-    }
-
-    /// Adds the size of heap allocations the request keeps alive.
-    ///
-    /// The estimate starts with the size of the closure and its future. For a
-    /// captured buffer, add the size of its backing allocation. This estimate
-    /// is for region queues. Global and world queues limit only the task count.
-    #[must_use]
-    pub const fn with_retained_bytes(mut self, bytes: usize) -> Self {
-        self.retained_bytes = self.retained_bytes.saturating_add(bytes);
-        self
     }
 
     #[must_use]
