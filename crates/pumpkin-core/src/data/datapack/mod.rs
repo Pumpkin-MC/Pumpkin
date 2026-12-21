@@ -26,14 +26,16 @@ use pumpkin_world::world_info::{
     DEFAULT_ENABLED_DATA_PACK, Dimensions, GeneratorSettings, LevelData, WorldInfoError,
     feature_flags,
 };
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, Once, RwLock};
 use tracing::{info, warn};
 
+use arc_swap::ArcSwap;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::registry::RegistryEntryData;
+use pumpkin_data::registry::{Registry, RegistryEntryData};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use pumpkin_protocol::codec::synced_registries::SyncedRegistries;
 use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
@@ -103,6 +105,14 @@ pub struct DatapackManager {
     item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
     slot_sources: RwLock<HashMap<String, serde_json::Value>>,
     tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
+    synced_registries: ArcSwap<SyncedRegistrySnapshot>,
+    synced_registries_refresh: Mutex<()>,
+    advertised: Once,
+}
+
+pub struct SyncedRegistrySnapshot {
+    pub registries: Box<[Registry]>,
+    pub holders: Arc<SyncedRegistries>,
 }
 
 fn share_function_bodies(
@@ -221,7 +231,7 @@ impl Default for DatapackManager {
 impl DatapackManager {
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        let manager = Self {
             loaded_packs: RwLock::new(Vec::new()),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
@@ -242,7 +252,15 @@ impl DatapackManager {
             item_modifiers: RwLock::new(HashMap::new()),
             slot_sources: RwLock::new(HashMap::new()),
             tags: RwLock::new(HashMap::new()),
-        }
+            synced_registries: ArcSwap::from_pointee(SyncedRegistrySnapshot {
+                registries: Box::default(),
+                holders: SyncedRegistries::vanilla(),
+            }),
+            synced_registries_refresh: Mutex::new(()),
+            advertised: Once::new(),
+        };
+        manager.refresh_synced_registries(false);
+        manager
     }
 
     pub fn load_all(
@@ -423,6 +441,41 @@ impl DatapackManager {
             .tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
+        self.refresh_synced_registries(false);
+    }
+
+    fn refresh_synced_registries(&self, freeze: bool) {
+        let _refresh = self
+            .synced_registries_refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut registries = if freeze {
+            self.dynamic_registry_manager
+                .get_synced_registries_for_client()
+        } else {
+            self.dynamic_registry_manager.get_synced_registries()
+        };
+        if let Some(test_instances) = registries
+            .iter_mut()
+            .find(|registry| registry.registry_id == "minecraft:test_instance")
+        {
+            test_instances.registry_entries = self.get_test_instance_registry_entries();
+        }
+        let holders = Arc::new(SyncedRegistries::new(&registries));
+        SyncedRegistries::set_server(holders.clone());
+        self.synced_registries
+            .store(Arc::new(SyncedRegistrySnapshot {
+                registries: registries.into_boxed_slice(),
+                holders,
+            }));
+    }
+
+    /// The registries as advertised to clients. The first call freezes the dynamic registries.
+    #[must_use]
+    pub fn synced_registries(&self) -> Arc<SyncedRegistrySnapshot> {
+        self.advertised
+            .call_once(|| self.refresh_synced_registries(true));
+        self.synced_registries.load_full()
     }
 
     #[must_use]
@@ -925,20 +978,6 @@ impl DatapackManager {
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
             .contains_entry(registry_id, entry_id)
-    }
-
-    #[must_use]
-    pub fn get_all_synced_registries(&self) -> Vec<pumpkin_data::registry::Registry> {
-        let mut registries = self
-            .dynamic_registry_manager
-            .get_synced_registries_for_client();
-        if let Some(test_instances) = registries
-            .iter_mut()
-            .find(|registry| registry.registry_id == "minecraft:test_instance")
-        {
-            test_instances.registry_entries = self.get_test_instance_registry_entries();
-        }
-        registries
     }
 
     #[must_use]
@@ -3440,6 +3479,61 @@ mod tests {
     }
 
     #[test]
+    fn the_first_advertised_snapshot_holds_datapack_and_plugin_entries() {
+        use pumpkin_protocol::codec::synced_registries::HolderRegistry;
+
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/crest");
+        std::fs::create_dir_all(pack.join("data/test/banner_pattern")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/banner_pattern/crest.json"),
+            r#"{"asset_id":"test:crest","translation_key":"block.test.crest"}"#,
+        )
+        .unwrap();
+
+        let manager = DatapackManager::new();
+        manager.load_all(
+            world.path(),
+            &["file/crest".to_owned()],
+            &super::RecipeManager::new(),
+        );
+        manager
+            .register_dynamic_registry_entry(
+                "minecraft:worldgen/biome",
+                "plugin:added".into(),
+                Box::new([]),
+                255,
+            )
+            .unwrap();
+
+        let snapshot = manager.synced_registries();
+        assert!(
+            snapshot
+                .holders
+                .entry_id(HolderRegistry::BannerPattern, "test:crest")
+                .is_some()
+        );
+        assert!(snapshot.registries.iter().any(|registry| {
+            registry.registry_id == "minecraft:worldgen/biome"
+                && registry
+                    .registry_entries
+                    .iter()
+                    .any(|entry| entry.entry_id == "plugin:added")
+        }));
+        assert!(
+            manager
+                .register_dynamic_registry_entry(
+                    "minecraft:worldgen/biome",
+                    "plugin:late".into(),
+                    Box::new([]),
+                    255,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn reload_keeps_plugin_biome_raw_ids() {
         let world = tempfile::tempdir().unwrap();
         let pack = world.path().join("datapacks/biomes");
@@ -3629,7 +3723,7 @@ mod tests {
                 .len()
                 >= 30
         );
-        let synced = manager.get_all_synced_registries();
+        let synced = &manager.synced_registries().registries;
         assert!(
             synced
                 .iter()

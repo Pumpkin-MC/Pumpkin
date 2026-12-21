@@ -143,6 +143,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:silverfish_wakes_friends", |test| silverfish::test_silverfish_wakes_friends(test, true));
         register_test_function("pumpkin:silverfish_wakes_friends_without_griefing", |test| silverfish::test_silverfish_wakes_friends(test, false));
         register_test_function("pumpkin:shulker_box_open_blocked", world_interaction::test_shulker_box_open_blocked);
+        register_test_function("pumpkin:painting_placement_uses_item_variant", world_interaction::test_painting_placement_uses_item_variant);
         register_test_function("pumpkin:sleep_skips_daytime_thunderstorm", world_interaction::test_sleep_skips_daytime_thunderstorm);
         register_test_function("pumpkin:sleeper_wakes_at_daytime", world_interaction::test_sleeper_wakes_at_daytime);
         register_test_function("pumpkin:wake_up_stands_beside_bed", world_interaction::test_wake_up_stands_beside_bed);

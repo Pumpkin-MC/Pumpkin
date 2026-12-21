@@ -435,6 +435,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:observer_detects_redstone_lamp_state_change" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/observer_detects_redstone_lamp_state_change.json"
         )),
+        "pumpkin:painting_placement_uses_item_variant" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/painting_placement_uses_item_variant.json"
+        )),
         "pumpkin:piglin_brute_attacks_wither_skeleton" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piglin_brute_attacks_wither_skeleton.json"
         )),
@@ -1086,6 +1089,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:oak_button_30_tick_pulse",
         "pumpkin:observer_chain_propagates_pulse",
         "pumpkin:observer_detects_redstone_lamp_state_change",
+        "pumpkin:painting_placement_uses_item_variant",
         "pumpkin:piglin_brute_attacks_wither_skeleton",
         "pumpkin:piglin_parity",
         "pumpkin:piston_and_sticky_piston",

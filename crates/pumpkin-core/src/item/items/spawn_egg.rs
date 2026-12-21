@@ -15,10 +15,11 @@ use pumpkin_data::data_component_impl::{
     AxolotlVariantImpl, CatCollarImpl, CatSoundVariantImpl, CatVariantImpl,
     ChickenSoundVariantImpl, ChickenVariantImpl, CowSoundVariantImpl, CowVariantImpl,
     CustomNameImpl, EntityDataImpl, FoxVariantImpl, FrogVariantImpl, HorseVariantImpl,
-    LlamaVariantImpl, MooshroomVariantImpl, ParrotVariantImpl, PigSoundVariantImpl, PigVariantImpl,
-    RabbitVariantImpl, SalmonSizeImpl, SheepColorImpl, ShulkerColorImpl, TropicalFishBaseColorImpl,
-    TropicalFishPatternColorImpl, TropicalFishPatternImpl, VillagerVariantImpl, WolfCollarImpl,
-    WolfSoundVariantImpl, WolfVariantImpl, ZombieNautilusVariantImpl,
+    LlamaVariantImpl, MooshroomVariantImpl, PaintingVariantImpl, ParrotVariantImpl,
+    PigSoundVariantImpl, PigVariantImpl, RabbitVariantImpl, SalmonSizeImpl, SheepColorImpl,
+    ShulkerColorImpl, TropicalFishBaseColorImpl, TropicalFishPatternColorImpl,
+    TropicalFishPatternImpl, VillagerVariantImpl, WolfCollarImpl, WolfSoundVariantImpl,
+    WolfVariantImpl, ZombieNautilusVariantImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::entity::entity_from_egg;
@@ -207,6 +208,13 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         ChickenSoundVariantImpl,
     );
 
+    if let Some(comp) = item.get_data_component::<PaintingVariantImpl>()
+        && mob
+            .cast_any()
+            .is::<crate::entity::decoration::painting::PaintingEntity>()
+    {
+        mob.set_variant_name(&comp.value);
+    }
     if let Some(comp) = item.get_data_component::<CatCollarImpl>()
         && let Some(color) =
             DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
