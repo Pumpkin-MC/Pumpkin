@@ -1096,7 +1096,7 @@ impl<'a> Explosion<'a> {
                         continue;
                     }
                     if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, items) {
+                        for stack in finish_loot(world, block, pos, None, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }

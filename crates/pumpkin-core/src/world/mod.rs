@@ -7682,6 +7682,13 @@ impl World {
                 broken_block_state,
                 cause,
             );
+        crate::block::blocks::beehive::BeehiveBlock::player_will_destroy(
+            self,
+            position,
+            broken_block,
+            broken_block_state,
+            cause,
+        );
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
@@ -8015,12 +8022,13 @@ impl World {
             ..Default::default()
         };
         let mut items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
+        let tool_for_components = params.tool.as_ref();
         if !items.is_empty()
             && let Some(block_entity) = self.get_block_entity(position)
         {
             for stack in &mut items {
                 if Block::from_item_id(stack.item.id) == Some(block) {
-                    block_entity.collect_item_components(stack);
+                    block_entity.collect_loot_components(stack, tool_for_components);
                 }
             }
         }

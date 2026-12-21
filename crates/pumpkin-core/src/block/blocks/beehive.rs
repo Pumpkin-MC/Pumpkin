@@ -1,31 +1,36 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::block::blocks::campfire::CampfireBlock;
+use crate::block::entities::BlockEntity;
 use crate::block::entities::beehive::BeehiveBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, BlockMetadata, ExplodeArgs, GetComparatorOutputArgs,
+    BlockBehaviour, BlockMetadata, ExplodeArgs, ExplosionRemoval, GetComparatorOutputArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs, UseWithItemArgs,
 };
-use crate::entity::item::ItemEntity;
+use crate::entity::EntityBase;
 use crate::entity::passive::bee::BeeEntity;
-use crate::entity::{Entity, EntityBase};
+use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent;
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::block_properties::BeeNestLikeProperties;
+use pumpkin_data::data_component_impl::BlockStateImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockId, BlockState, BlockStateId};
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::random::RandomImpl;
 use pumpkin_world::world::BlockFlags;
-use rand::RngExt;
 
 pub struct BeehiveBlock;
 
@@ -38,7 +43,50 @@ impl BlockMetadata for BeehiveBlock {
 impl BeehiveBlock {
     const MAX_HONEY_LEVEL: u8 = 5;
 
-    /// Vanilla `BeehiveBlock.angerNearbyBees`.
+    fn set_honey_level_component(stack: &mut ItemStack, honey_level: u8) {
+        stack.set_data_component(BlockStateImpl {
+            properties: Cow::Owned(vec![(
+                Cow::Borrowed("honey_level"),
+                Cow::Owned(honey_level.to_string()),
+            )]),
+        });
+    }
+
+    pub fn player_will_destroy(
+        world: &Arc<World>,
+        position: &BlockPos,
+        broken_block: &Block,
+        state: &'static BlockState,
+        cause: Option<&Arc<Player>>,
+    ) {
+        if !broken_block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+            return;
+        }
+        let Some(player) = cause else {
+            return;
+        };
+        if !player.is_creative() || !world.level_info.load().game_rules.block_drops {
+            return;
+        }
+        let Some(entity) = world.get_block_entity(position) else {
+            return;
+        };
+        let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>() else {
+            return;
+        };
+        let honey_level = BeeNestLikeProperties::from_state_id(state.id).honey_level;
+        if hive.is_empty() && honey_level == 0 {
+            return;
+        }
+        let Some(item) = Item::from_id(broken_block.item_id) else {
+            return;
+        };
+        let mut stack = ItemStack::new(1, item);
+        hive.collect_item_components(&mut stack);
+        Self::set_honey_level_component(&mut stack, honey_level);
+        world.spawn_item_at(position.to_f64(), stack);
+    }
+
     pub(crate) fn anger_nearby_bees(world: &World, pos: &BlockPos) {
         let min = pos.to_f64();
         let search_box = BoundingBox::new(min, min.add_raw(1.0, 1.0, 1.0)).expand(8.0, 6.0, 8.0);
@@ -47,7 +95,6 @@ impl BeehiveBlock {
             return;
         }
 
-        let mut rng = rand::rng();
         for entity in world.get_entities_at_box(&search_box) {
             let Some(mob) = entity.get_mob() else {
                 continue;
@@ -56,7 +103,12 @@ impl BeehiveBlock {
                 continue;
             }
             if mob.get_mob_entity().get_target().is_none() {
-                let anger_target = players[rng.random_range(0..players.len())].clone();
+                let idx = world
+                    .random
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .next_bounded_i32(players.len() as i32) as usize;
+                let anger_target = players[idx].clone();
                 mob.set_mob_target(
                     Some(anger_target as Arc<dyn EntityBase>),
                     TargetReason::Angry,
@@ -104,11 +156,7 @@ impl BeehiveBlock {
         drops = event.harvested_items;
 
         for drop_item in drops {
-            let item_entity = Arc::new(ItemEntity::new(
-                Entity::new(args.world.clone(), drop_pos, &EntityType::ITEM),
-                drop_item,
-            ));
-            args.world.spawn_entity(item_entity);
+            args.world.drop_stack(args.position, drop_item);
         }
 
         args.world.play_sound(
@@ -117,8 +165,11 @@ impl BeehiveBlock {
             &args.player.position(),
         );
         args.player.damage_item_in_slot(args.equipment_slot, 1);
-        args.world
-            .emit_game_event(GameEvent::Shear.name(), args.position.to_centered_f64());
+        args.world.emit_game_event_with_context(
+            GameEvent::Shear.name(),
+            args.position.to_centered_f64(),
+            &GameEventContext::new(Some(args.player.as_ref()), None),
+        );
         true
     }
 
@@ -140,9 +191,9 @@ impl BeehiveBlock {
             return false;
         }
 
-        args.item_stack
-            .decrement_unless_creative(args.player.gamemode.load(), 1);
-        args.world.play_sound(
+        args.item_stack.decrement(1);
+        args.world.play_sound_expect(
+            args.player,
             Sound::ItemBottleFill,
             SoundCategory::Blocks,
             &args.player.position(),
@@ -165,15 +216,28 @@ impl BeehiveBlock {
                 args.player.drop_item(harvested);
             }
         }
+        if args.item_stack.is_empty() {
+            args.item_stack.clear();
+        }
         if inserted_into_inventory {
             args.player.sync_inventory_to_client();
         }
 
-        args.world.emit_game_event(
+        args.world.emit_game_event_with_context(
             GameEvent::FluidPickup.name(),
             args.position.to_centered_f64(),
+            &GameEventContext::new(Some(args.player.as_ref()), None),
         );
         true
+    }
+
+    fn is_bee_releasing_explosion_source(source: &dyn EntityBase) -> bool {
+        let entity_type = source.get_entity().entity_type;
+        entity_type == &EntityType::TNT
+            || entity_type == &EntityType::CREEPER
+            || entity_type == &EntityType::WITHER_SKULL
+            || entity_type == &EntityType::WITHER
+            || entity_type == &EntityType::TNT_MINECART
     }
 }
 
@@ -223,7 +287,6 @@ impl BlockBehaviour for BeehiveBlock {
             Self::anger_nearby_bees(args.world, args.position);
         }
 
-        // Vanilla `releaseBeesAndResetHoneyLevel` resets before releasing.
         // A target listener's change to the hive stands.
         let mut props = BeeNestLikeProperties::from_state_id(state_id);
         props.honey_level = 0;
@@ -248,10 +311,21 @@ impl BlockBehaviour for BeehiveBlock {
             // The honey is already taken, so the hive resets even if a listener moved the
             // player. Bees only target a player still in this world.
             let player = Arc::ptr_eq(&args.player.world(), args.world).then_some(args.player);
-            hive.release_occupants(args.world, reset_state, true, player);
+            hive.empty_all_living_from_hive(args.world, reset_state, player);
         }
 
         BlockActionResult::Success
+    }
+
+    fn remove_on_explosion(&self, args: &ExplodeArgs<'_>, state: BlockStateId) -> ExplosionRemoval {
+        if let Some(source) = args.explosion.source()
+            && Self::is_bee_releasing_explosion_source(source)
+            && let Some(entity) = args.world.get_block_entity(args.position)
+            && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
+        {
+            hive.empty_all_living_from_hive(args.world, state, None);
+        }
+        ExplosionRemoval::Default
     }
 
     fn explode(&self, args: ExplodeArgs<'_>) {
@@ -266,9 +340,14 @@ impl BlockBehaviour for BeehiveBlock {
             && let Some(entity) = args.world.get_block_entity(args.position)
             && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
-            hive.release_for_fire();
+            hive.empty_all_living_from_hive(args.world, args.state_id, None);
         }
         args.state_id
+    }
+
+    fn collect_pick_item_components(&self, state_id: BlockStateId, stack: &mut ItemStack) {
+        let honey_level = BeeNestLikeProperties::from_state_id(state_id).honey_level;
+        Self::set_honey_level_component(stack, honey_level);
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

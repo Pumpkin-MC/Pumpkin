@@ -150,10 +150,18 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Copies the block entity's state on the item stack dropped for it.
     fn collect_item_components(&self, _stack: &mut ItemStack) {}
 
+    /// Copies components onto a loot-table block drop, with the mining tool when available.
+    fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.collect_item_components(stack);
+    }
+
     /// Copies all implicit components onto a Creative Ctrl+Pick Block item stack (`BlockEntity.collectComponents`).
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.collect_item_components(stack);
     }
+
+    /// Removes NBT keys already carried as implicit item components.
+    fn remove_components_from_tag(&self, _nbt: &mut NbtCompound) {}
 
     /// Restores the state from the item stack the block was placed from.
     fn apply_item_components(&self, _stack: &ItemStack) {}
