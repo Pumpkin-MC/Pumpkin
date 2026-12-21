@@ -870,20 +870,23 @@ mod tests {
         let temp_dir = tempdir().unwrap();
         let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
         let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
-        let unreadable = br#"{
-  "minecraft:adventure/adventuring_time": {
-    "criteria": {"minecraft:taiga": "not a timestamp"},
+        let unreadable = format!(
+            r#"{{
+  "minecraft:adventure/adventuring_time": {{
+    "criteria": {{"minecraft:taiga": "not a timestamp"}},
     "done": false
-  },
-  "DataVersion": 5136
-}"#;
-        std::fs::write(&pa.path, unreadable).unwrap();
+  }},
+  "DataVersion": {}
+}}"#,
+            pumpkin_data::game_version::WORLD_VERSION
+        );
+        std::fs::write(&pa.path, &unreadable).unwrap();
 
         assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
         assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
         pa.save().await.unwrap();
 
-        assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable);
+        assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable.as_bytes());
 
         std::fs::write(&pa.path, b"{}").unwrap();
         pa.reload().unwrap();
@@ -904,14 +907,21 @@ mod tests {
         let dir = tempdir().unwrap();
         let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
         let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
-        std::fs::write(&pa.path, br#"{
-          "minecraft:adventure/adventuring_time": {
-            "criteria": {"minecraft:taiga": "2026-12-16 02:05:20 +0100", "pack:extra": "2026-12-16 01:05:20 +0000"},
+        std::fs::write(
+            &pa.path,
+            format!(
+                r#"{{
+          "minecraft:adventure/adventuring_time": {{
+            "criteria": {{"minecraft:taiga": "2026-12-16 02:05:20 +0100", "pack:extra": "2026-12-16 01:05:20 +0000"}},
             "done": true
-          },
-          "pack:custom": {"criteria": {"criterion": "2026-12-16 03:05:20 +0200"}, "done": true},
-          "DataVersion": 5136
-        }"#).unwrap();
+          }},
+          "pack:custom": {{"criteria": {{"criterion": "2026-12-16 03:05:20 +0200"}}, "done": true}},
+          "DataVersion": {}
+        }}"#,
+                pumpkin_data::game_version::WORLD_VERSION
+            ),
+        )
+        .unwrap();
 
         let adv = Advancement::ADVENTURE_ADVENTURING_TIME;
         pa.load().unwrap();

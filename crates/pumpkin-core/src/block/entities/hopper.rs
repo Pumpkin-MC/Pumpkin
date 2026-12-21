@@ -103,6 +103,10 @@ impl BlockEntity for HopperBlockEntity {
         hopper
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.ticked_game_time
             .store(world.get_world_age(), Ordering::Relaxed);
@@ -200,6 +204,10 @@ impl BlockEntity for HopperBlockEntity {
 
     fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
         self.metadata.get_custom_name()
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.cooldown_changed(saved)
     }
 }
 

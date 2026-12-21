@@ -1,6 +1,10 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// Vanilla `new TickThrottler(20, 1480)` for creative drops.
+const DROP_SPAM_INCREMENT_STEP: i32 = 20;
+const DROP_SPAM_THRESHOLD: i32 = 1480;
+
 impl JavaClient {
     pub fn handle_set_creative_slot(
         &self,
@@ -53,8 +57,16 @@ impl JavaClient {
             player_screen_handler.send_content_updates();
             drop(player_screen_handler);
         } else if is_negative && is_legal {
-            // Item drop
-            player.drop_item(item_stack);
+            if self.drop_spam_count.load(Ordering::Relaxed) < DROP_SPAM_THRESHOLD {
+                self.drop_spam_count
+                    .fetch_add(DROP_SPAM_INCREMENT_STEP, Ordering::Relaxed);
+                player.drop_item(item_stack);
+            } else {
+                warn!(
+                    "Player {} was dropping items too fast in creative mode, ignoring.",
+                    player.gameprofile.name
+                );
+            }
         }
         Ok(())
     }

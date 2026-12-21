@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::block::BlockPlaceContext;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
@@ -35,6 +36,17 @@ impl JavaClient {
         let Ok(hand) = Hand::from_packet_id(use_item_on.hand.0) else {
             return Err(BlockPlacingError::InvalidHand);
         };
+
+        let world = player.world();
+        if world.is_in_spawn_protection(player, &position) {
+            player.send_system_message(&TextComponent::translate_cross(
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
+                [TextComponent::text(player.gameprofile.name.clone())],
+            ));
+            player.sync_block_state(&world, position);
+            return Ok(());
+        }
 
         if player.gamemode.load() == GameMode::Spectator {
             let entity = &player.get_entity();
@@ -184,15 +196,13 @@ impl JavaClient {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
-                should_try_decrement = Self::run_is_block_place(
-                    player,
-                    block,
-                    server,
-                    use_item_on,
-                    position,
-                    face,
-                    &item,
-                )?;
+                let place_context = BlockPlaceContext {
+                    clicked_pos: position,
+                    clicked_face: face,
+                    cursor_pos,
+                };
+                should_try_decrement =
+                    Self::run_is_block_place(player, block, server, &place_context, &item)?;
             }
         }
 
@@ -283,20 +293,13 @@ impl JavaClient {
         player: &Arc<Player>,
         block: &'static Block,
         server: &Arc<Server>,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
+        place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
-        match server.block_registry.place_block(
-            player,
-            block,
-            server,
-            use_item_on,
-            location,
-            face,
-            held_stack,
-        ) {
+        match server
+            .block_registry
+            .place_block(player, block, server, place_context, held_stack)
+        {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,

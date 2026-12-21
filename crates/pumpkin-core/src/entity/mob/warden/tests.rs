@@ -469,6 +469,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
         SculkShriekerBlock.on_scheduled_tick(OnScheduledTickArgs {
             world: &world,
             block,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
         let entities = world.entities.load();
@@ -2563,6 +2564,7 @@ async fn landing_is_heard_once_across_sections_unless_the_support_dampens_it() -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn warden_hears_only_a_committed_placement() -> TestResult {
+    use crate::block::BlockPlaceContext;
     use crate::{
         plugin::{
             BoxFuture, EventRwHandler,
@@ -2573,7 +2575,6 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
     use pumpkin_data::{
         Block, BlockDirection, dimension::Dimension, item::Item, item_stack::ItemStack,
     };
-    use pumpkin_protocol::java::server::play::SUseItemOn;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use std::sync::atomic::AtomicBool;
 
@@ -2622,14 +2623,10 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
         Block::STONE.default_state.id,
         BlockFlags::NOTIFY_ALL,
     );
-    let packet = SUseItemOn {
-        hand: VarInt(0),
-        position: support,
-        face: VarInt(1),
+    let place_context = BlockPlaceContext {
+        clicked_pos: support,
+        clicked_face: BlockDirection::Up,
         cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-        inside_block: false,
-        is_against_world_border: false,
-        sequence: VarInt(0),
     };
     for (placed, expected) in [(false, &Block::DIRT), (true, &Block::STONE)] {
         let result = server
@@ -2638,9 +2635,7 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
                 &player,
                 &Block::STONE,
                 &server,
-                &packet,
-                support,
-                BlockDirection::Up,
+                &place_context,
                 &ItemStack::new(1, &Item::STONE),
             )
             .map_err(|_| "placement failed")?;

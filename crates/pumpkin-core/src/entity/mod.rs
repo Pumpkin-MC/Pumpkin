@@ -1256,6 +1256,17 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
+        let ticks = self.get_living_entity().map_or_else(
+            || {
+                entity
+                    .world
+                    .load()
+                    .get_entity_by_id(entity.entity_id)
+                    .and_then(|owner| owner.get_living_entity().map(|l| l.burning_ticks(ticks)))
+                    .unwrap_or(ticks)
+            },
+            |living| living.burning_ticks(ticks),
+        );
         let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
             entity.entity_id,
             ticks as f32 / 20.0,
