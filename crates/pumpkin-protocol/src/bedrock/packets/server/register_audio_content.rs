@@ -8,7 +8,7 @@ use crate::{
 
 /// Sent by the client to register service-signed audio content for the authenticated player session.
 #[derive(Debug)]
-#[packet(330)]
+#[packet(360)]
 pub struct SRegisterAudioContent {
     pub registrations: Vec<AudioContentRegistrationEntry>,
 }
