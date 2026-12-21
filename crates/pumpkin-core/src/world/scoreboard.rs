@@ -1517,8 +1517,8 @@ mod tests {
             "Kills",
             BedrockSortOrder::Ascending,
         );
-        for value in 0..3 {
-            board = board.score(format!("{value}{}", "é".repeat(450_000)), "kills", value);
+        for value in 0..60 {
+            board = board.score(format!("{value}{}", "é".repeat(16_000)), "kills", value);
         }
         let packets = board.build().objective_packets("kills");
         let [
@@ -1546,7 +1546,7 @@ mod tests {
             }));
         }
         scores.sort_unstable();
-        assert_eq!(scores, [0, 1, 2]);
+        assert!(scores.into_iter().eq(0..60));
         Ok(())
     }
 
