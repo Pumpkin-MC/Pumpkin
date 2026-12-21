@@ -545,12 +545,12 @@ impl JavaClient {
             if stale() {
                 break;
             }
-            let Some(chunk_data) = chunk_data else {
+            let Some((chunk_data, missing)) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
             match self.send_tracked_chunk_packet(chunk_data).await {
-                Ok(()) => outcome.sent.push(pos),
+                Ok(()) => outcome.record_java_send(pos, missing),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
         }

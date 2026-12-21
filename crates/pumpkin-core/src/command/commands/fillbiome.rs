@@ -177,15 +177,26 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         } else {
             &mut raw
         };
-        if let Some(data) = payload.get_or_insert_with(|| {
+        if let Some((data, missing)) = payload.get_or_insert_with(|| {
             packet
                 .encode(&world.level.loaded_chunks, view)
                 .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
                 .ok()
         }) && std::ptr::eq(player.world().as_ref(), world)
             && settings.same_rules(&world.anti_xray.load())
+            && client.try_enqueue_packet_data(data.clone())
+            && !missing.is_empty()
         {
-            client.try_enqueue_packet(data.clone());
+            let mut sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if std::ptr::eq(player.world().as_ref(), world)
+                && sender.is_chunk_sent(&pos)
+                && settings.same_rules(&world.anti_xray.load())
+            {
+                sender.track_missing_faces(pos, *missing, &world.level.loaded_chunks);
+            }
         }
     }
 }

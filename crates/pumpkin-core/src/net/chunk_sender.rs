@@ -1,14 +1,16 @@
 use bytes::Bytes;
 use dashmap::DashMap;
 use rayon::prelude::*;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
 use std::sync::{Arc, Weak};
 use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
-use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings};
+use crate::net::java::chunk_data::anti_xray::{
+    AntiXray, AntiXraySettings, LoadedChunks, MissingFaces,
+};
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -47,11 +49,12 @@ impl PreparedChunk {
                 .encode(&batch.loaded_chunks, anti_xray)
                 .ok()
         };
-        let payload =
+        let (payload, missing) =
             anti_xray.map_or_else(encode, |rules| rules.encode_once(&self.chunk, encode))?;
         Some(EncodedChunk {
             position: self.position,
             payload,
+            missing,
             chunk_ref: Arc::downgrade(&self.chunk),
         })
     }
@@ -112,10 +115,18 @@ pub enum DeliveryFailure {
 #[derive(Default)]
 pub struct ChunkSendOutcome {
     pub sent: Vec<Vector2<i32>>,
+    pub(crate) missing_faces: Vec<(Vector2<i32>, MissingFaces)>,
     pub failed: Vec<(Vector2<i32>, DeliveryFailure)>,
 }
 
 impl ChunkSendOutcome {
+    pub(crate) fn record_java_send(&mut self, pos: Vector2<i32>, missing: MissingFaces) {
+        self.sent.push(pos);
+        if !missing.is_empty() {
+            self.missing_faces.push((pos, missing));
+        }
+    }
+
     /// A chunk with no reported outcome was never attempted -> deferred.
     #[must_use]
     pub fn failure(&self, pos: Vector2<i32>) -> DeliveryFailure {
@@ -138,7 +149,7 @@ impl ChunkSendOutcome {
 
 pub struct PreparedBatch {
     pub chunks: Vec<PreparedChunk>,
-    pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    pub loaded_chunks: Arc<LoadedChunks>,
     pub biome_zoom_seed: i64,
     pub has_skylight: bool,
     pub epoch_snapshot: u32,
@@ -151,6 +162,7 @@ pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
     pub chunk_ref: Weak<ChunkData>,
+    missing: MissingFaces,
 }
 
 impl EncodedChunk {
@@ -178,6 +190,8 @@ pub struct ChunkSender {
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Only active rules affect the view. A slow client must not retain an obsolete packet cache.
     anti_xray: Option<Weak<AntiXray>>,
+    /// Only held chunks with replacements on an unpublished neighbor's face.
+    missing_faces: FxHashMap<Vector2<i32>, MissingFaces>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
@@ -206,6 +220,7 @@ impl ChunkSender {
             pending_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
             anti_xray: None,
+            missing_faces: FxHashMap::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
@@ -224,6 +239,7 @@ impl ChunkSender {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
         self.anti_xray = None;
+        self.missing_faces.clear();
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
@@ -414,12 +430,68 @@ impl ChunkSender {
         self.pending_chunks.insert(pos);
     }
 
+    pub(crate) fn track_missing_faces(
+        &mut self,
+        pos: Vector2<i32>,
+        missing: MissingFaces,
+        loaded: &LoadedChunks,
+    ) {
+        // The center packet and a batch can finish out of order. A notification
+        // can also precede this commit if the packet was cached or awaited the writer.
+        *self.missing_faces.entry(pos).or_default() |= missing;
+        for (face, dx, dz) in MissingFaces::DIRECTIONS {
+            if missing.contains(face) {
+                self.check_face(pos, face, pos.add_raw(dx, dz), loaded);
+            }
+        }
+    }
+
+    pub(crate) fn neighbor_loaded(&mut self, neighbor: Vector2<i32>, loaded: &LoadedChunks) {
+        if !self.missing_faces.is_empty() {
+            for (face, dx, dz) in MissingFaces::DIRECTIONS {
+                self.check_face(neighbor.add_raw(-dx, -dz), face, neighbor, loaded);
+            }
+        }
+    }
+
+    fn check_face(
+        &mut self,
+        pos: Vector2<i32>,
+        face: MissingFaces,
+        adjacent: Vector2<i32>,
+        loaded: &LoadedChunks,
+    ) {
+        let Some(missing) = self.missing_faces.get_mut(&pos) else {
+            return;
+        };
+        if !missing.contains(face) {
+            return;
+        }
+        let Some(neighbor) = loaded.get(&adjacent).map(|entry| entry.value().clone()) else {
+            return;
+        };
+        missing.remove(face);
+        if missing.is_empty() {
+            self.missing_faces.remove(&pos);
+        }
+        if self.pending_chunks.contains(&pos) || self.parked_chunks.contains_key(&pos) {
+            return;
+        }
+        if let Some(rules) = self.anti_xray.as_ref().and_then(Weak::upgrade)
+            && let Some(chunk) = loaded.get(&pos).map(|entry| entry.value().clone())
+            && rules.may_expose(&chunk, &neighbor, face)
+        {
+            self.pending_chunks.insert(pos);
+        }
+    }
+
     pub(crate) fn sync_anti_xray(&mut self, settings: &AntiXraySettings) {
         let rules = settings.rules.as_ref();
         if self.anti_xray.as_ref().map(Weak::as_ptr) == rules.map(Arc::as_ptr) {
             return;
         }
         self.anti_xray = rules.map(Arc::downgrade);
+        self.missing_faces.clear();
         // Keep existing delivery tokens and plugin retry delays. The normal batch quota
         // drains these positions, including any old packets still waiting on the writer.
         for &pos in &self.sent_chunks {
@@ -430,6 +502,7 @@ impl ChunkSender {
     }
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
+        self.missing_faces.remove(&pos);
         self.pending_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
@@ -692,7 +765,14 @@ impl ChunkSender {
                     });
                 }
                 // Not queued (closed, buffer full) -> offered again later
-                Enqueued::Dropped => self.park(chunk.position),
+                Enqueued::Dropped => {
+                    self.park(chunk.position);
+                    continue;
+                }
+            }
+            self.missing_faces.remove(&chunk.position);
+            if !chunk.missing.is_empty() {
+                self.track_missing_faces(chunk.position, chunk.missing, &batch.loaded_chunks);
             }
         }
 
@@ -846,6 +926,74 @@ mod tests {
             ChunkSender::encode_batch_shared(&batch, &DashMap::new())[0].payload,
             raw[0].payload
         );
+    }
+
+    #[test]
+    fn anti_xray_corrects_only_provisional_faces_when_the_neighbor_arrives() {
+        let pos = Vector2::new(-1, -2);
+        let east = pos.add_raw(1, 0);
+        let batch = batch_for(pos, 0);
+        let chunk = &batch.chunks[0].chunk;
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        chunk.section.set_block_absolute_y(
+            BlockPalette::SIZE - 1,
+            4,
+            3,
+            Block::DIAMOND_ORE.default_state.id,
+        );
+        let settings = AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        );
+        let rules = settings.rules.as_deref().unwrap();
+        batch.loaded_chunks.insert(pos, chunk.clone());
+        let raw = DashMap::new();
+        let packet = ChunkSender::encode_batch_for(&batch, &raw, Some(rules))
+            .pop()
+            .unwrap();
+        assert_eq!(packet.missing, MissingFaces::EAST);
+        let mut sender = ChunkSender::new();
+        sender.sync_anti_xray(&settings);
+        sender.mark_sent_out_of_band(pos);
+        sender.track_missing_faces(pos, packet.missing, &batch.loaded_chunks);
+        sender.neighbor_loaded(pos.add_raw(-1, 0), &batch.loaded_chunks);
+        assert!(sender.pending_chunks.is_empty());
+
+        let neighbor = ChunkData::empty_sync(east.x, east.y);
+        neighbor
+            .section
+            .set_block_absolute_y(0, 4, 3, Block::STONE.default_state.id);
+        batch.loaded_chunks.insert(east, neighbor.clone());
+        sender.neighbor_loaded(east, &batch.loaded_chunks);
+        assert!(sender.pending_chunks.is_empty());
+        assert!(sender.missing_faces.is_empty());
+
+        batch.loaded_chunks.remove(&east);
+        sender.track_missing_faces(pos, packet.missing, &batch.loaded_chunks);
+        neighbor
+            .section
+            .set_block_absolute_y(0, 4, 3, Block::AIR.default_state.id);
+        batch.loaded_chunks.insert(east, neighbor);
+        sender.neighbor_loaded(east, &batch.loaded_chunks);
+        assert!(sender.pending_chunks.remove(&pos));
+        // A second client can still receive the shared packet after the event.
+        sender.track_missing_faces(pos, packet.missing, &batch.loaded_chunks);
+        assert!(sender.pending_chunks.remove(&pos));
+        rules.encoded_chunks.clear();
+        let corrected = ChunkSender::encode_batch_for(&batch, &raw, Some(rules))
+            .pop()
+            .unwrap();
+        assert_ne!(corrected.payload, packet.payload);
+        assert_eq!(
+            corrected.payload,
+            ChunkSender::encode_batch_shared(&batch, &raw)[0].payload
+        );
+        assert!(corrected.missing.is_empty());
     }
 
     #[test]

@@ -6655,12 +6655,8 @@ impl World {
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         let settings = self.anti_xray.load_full();
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
+        let outcome = java_client.send_chunks(&[chunk]).await;
+        if outcome.sent.contains(&center_chunk) {
             let mut sender = player
                 .chunk_sender
                 .lock()
@@ -6671,7 +6667,11 @@ impl World {
                 let current = self.anti_xray.load();
                 sender.sync_anti_xray(&current);
                 sender.mark_sent_out_of_band(center_chunk);
-                if !settings.same_rules(&current) {
+                if settings.same_rules(&current) {
+                    for (pos, missing) in outcome.missing_faces {
+                        sender.track_missing_faces(pos, missing, &self.level.loaded_chunks);
+                    }
+                } else {
                     sender.enqueue_chunk(center_chunk);
                 }
             }
@@ -9664,8 +9664,11 @@ impl World {
                     pos.0.y < rules.max_block_height
                         && rules.is_target(self.get_block_state_id(&pos))
                         && BlockDirection::all().into_iter().all(|face| {
-                            self.get_block_state_id_if_loaded(&pos.offset(face.to_offset()))
-                                .is_some_and(|id| rules.is_solid(id))
+                            let neighbor = pos.offset(face.to_offset());
+                            self.get_block_state_id_if_loaded(&neighbor).map_or_else(
+                                || rules.is_hide_mode() && neighbor.chunk_position() != chunk_pos,
+                                |id| rules.is_solid(id),
+                            )
                         })
                 });
                 self.sync_block_entity(&entity, !hidden);

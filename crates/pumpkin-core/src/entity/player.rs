@@ -3913,8 +3913,11 @@ impl Player {
         if let Ok(listener) = self.chunk_listener.try_lock()
             && let Ok(mut sender) = self.chunk_sender.try_lock()
         {
+            let world = self.living_entity.entity.world.load();
             let watched = self.watched_section.load();
             while let Ok((pos, _)) = listener.try_recv() {
+                // A neighbor just outside the view can expose the edge of a held chunk.
+                sender.neighbor_loaded(pos, &world.level.loaded_chunks);
                 if watched.is_within_distance(pos.x, pos.y) {
                     sender.enqueue_chunk(pos);
                 }

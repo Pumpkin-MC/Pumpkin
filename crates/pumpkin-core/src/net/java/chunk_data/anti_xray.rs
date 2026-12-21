@@ -23,7 +23,36 @@ pub const BYPASS_PERMISSION: &str = "paper.antixray.bypass";
 const SIDE: usize = BlockPalette::SIZE;
 const LAST: usize = SIDE - 1;
 
-pub(super) type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
+pub type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
+
+bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct MissingFaces: u8 {
+        const WEST = 1;
+        const EAST = 2;
+        const NORTH = 4;
+        const SOUTH = 8;
+    }
+}
+
+impl MissingFaces {
+    pub(crate) const DIRECTIONS: [(Self, i32, i32); 4] = [
+        (Self::WEST, -1, 0),
+        (Self::EAST, 1, 0),
+        (Self::NORTH, 0, -1),
+        (Self::SOUTH, 0, 1),
+    ];
+
+    // Local (x, z) on this chunk and its touching neighbor.
+    const fn coordinates(self, i: usize) -> ((usize, usize), (usize, usize)) {
+        match self {
+            Self::WEST => ((0, i), (LAST, i)),
+            Self::EAST => ((LAST, i), (0, i)),
+            Self::NORTH => ((i, 0), (i, LAST)),
+            _ => ((i, LAST), (i, 0)),
+        }
+    }
+}
 
 bitflags! {
     #[derive(Clone, Copy, Default)]
@@ -95,7 +124,7 @@ impl AntiXraySettings {
 
 pub struct MaskedChunk {
     source: Weak<ChunkData>,
-    payload: OnceLock<Option<Bytes>>,
+    payload: OnceLock<Option<(Bytes, MissingFaces)>>,
 }
 
 pub struct AntiXray {
@@ -175,8 +204,8 @@ impl AntiXray {
     pub(crate) fn encode_once(
         &self,
         chunk: &SyncChunk,
-        encode: impl FnOnce() -> Option<Bytes>,
-    ) -> Option<Bytes> {
+        encode: impl FnOnce() -> Option<(Bytes, MissingFaces)>,
+    ) -> Option<(Bytes, MissingFaces)> {
         let new_slot = || {
             Arc::new(MaskedChunk {
                 source: Arc::downgrade(chunk),
@@ -212,6 +241,56 @@ impl AntiXray {
         self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
+    pub(crate) const fn is_hide_mode(&self) -> bool {
+        matches!(self.engine, Engine::Hide(_))
+    }
+
+    fn section_count(&self, chunk: &ChunkData) -> usize {
+        let height = self
+            .max_block_height
+            .saturating_sub(chunk.section.min_y)
+            .max(0);
+        (height as usize / SIDE).min(chunk.section.count)
+    }
+
+    pub(crate) fn may_expose(
+        &self,
+        chunk: &ChunkData,
+        neighbor: &ChunkData,
+        face: MissingFaces,
+    ) -> bool {
+        // Called under the sender lock. Never wait for either palette lock.
+        // On contention let the ordinary Rayon encoder do the full check.
+        let Ok(inside) = chunk.section.block_sections.try_read() else {
+            return true;
+        };
+        let Ok(outside) = neighbor.section.block_sections.try_read() else {
+            return true;
+        };
+        for (source, adjacent) in inside
+            .iter()
+            .zip(outside.iter())
+            .take(self.section_count(chunk))
+        {
+            if matches!(adjacent, BlockPalette::Homogeneous(id) if self.is_solid(*id))
+                || !source.contains_matching(|id| self.is_target(id))
+            {
+                continue;
+            }
+            for y in 0..SIDE {
+                for i in 0..SIDE {
+                    let ((x, z), (nx, nz)) = face.coordinates(i);
+                    if self.is_target(source.get(x, y, z))
+                        && !self.is_solid(adjacent.get(nx, y, nz))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn is_target(&self, id: BlockStateId) -> bool {
         self.states[usize::from(id.as_u16())].contains(State::TARGET)
     }
@@ -245,6 +324,15 @@ struct SectionMask {
 }
 
 impl SectionMask {
+    const fn face_mut(&mut self, direction: MissingFaces) -> &mut [u16; SIDE] {
+        match direction {
+            MissingFaces::WEST => &mut self.west,
+            MissingFaces::EAST => &mut self.east,
+            MissingFaces::NORTH => &mut self.north,
+            _ => &mut self.south,
+        }
+    }
+
     fn find_hidden(&mut self, rules: &AntiXray, palettes: &[BlockPalette], index: usize) -> bool {
         // One bit per X. Dense replacement lists would otherwise read six
         // neighbors for almost every block. The two extra layers span sections.
@@ -314,6 +402,7 @@ pub(super) struct ChunkMask<'a> {
     rules: &'a AntiXray,
     min_y: i32,
     sections: Vec<SectionMask>,
+    missing: MissingFaces,
     random_state: u32,
 }
 
@@ -324,26 +413,29 @@ impl<'a> ChunkMask<'a> {
         loaded: &LoadedChunks,
     ) -> Result<Self, WritingError> {
         let min_y = chunk.section.min_y;
-        let count = rules.max_block_height.saturating_sub(min_y).max(0) as usize / SIDE;
-        let mut sections = vec![SectionMask::default(); count.min(chunk.section.count)];
+        let mut sections = vec![SectionMask::default(); rules.section_count(chunk)];
 
         // Copy just the touching faces. Release each map guard and read lock before
         // taking the next one, including the center chunk's lock in the packet writer.
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let mut missing = MissingFaces::empty();
+        for (direction, dx, dz) in MissingFaces::DIRECTIONS {
             let pos = Vector2::new(chunk.x + dx, chunk.z + dz);
             let Some(neighbor) = loaded.get(&pos).map(|entry| entry.value().clone()) else {
+                // An unpublished neighbor is not air. Never disclose a buried ore
+                // in the first packet, even for the center sent ahead of a teleport.
+                if rules.is_hide_mode() {
+                    missing.insert(direction);
+                    for section in &mut sections {
+                        section.face_mut(direction).fill(u16::MAX);
+                    }
+                }
                 continue;
             };
             let palettes = neighbor.section.block_sections.read().map_err(|_| {
                 WritingError::Message("neighbor block_sections read lock poisoned".into())
             })?;
             for (section, palette) in sections.iter_mut().zip(palettes.iter()) {
-                let face = match (dx, dz) {
-                    (-1, _) => &mut section.west,
-                    (1, _) => &mut section.east,
-                    (_, -1) => &mut section.north,
-                    _ => &mut section.south,
-                };
+                let face = section.face_mut(direction);
                 if let BlockPalette::Homogeneous(id) = palette {
                     if rules.is_solid(*id) {
                         face.fill(u16::MAX);
@@ -352,12 +444,7 @@ impl<'a> ChunkMask<'a> {
                 }
                 for (y, row) in face.iter_mut().enumerate() {
                     for i in 0..SIDE {
-                        let (x, z) = match (dx, dz) {
-                            (-1, _) => (LAST, i),
-                            (1, _) => (0, i),
-                            (_, -1) => (i, LAST),
-                            _ => (i, 0),
-                        };
+                        let (_, (x, z)) = direction.coordinates(i);
                         *row |= u16::from(rules.is_solid(palette.get(x, y, z))) << i;
                     }
                 }
@@ -371,6 +458,7 @@ impl<'a> ChunkMask<'a> {
             rules,
             min_y,
             sections,
+            missing,
             random_state,
         })
     }
@@ -411,6 +499,33 @@ impl<'a> ChunkMask<'a> {
                 palette.get(x, y, z)
             }
         }))
+    }
+
+    pub(super) fn missing_faces(&self) -> MissingFaces {
+        let mut affected = MissingFaces::empty();
+        // Only a replacement on the missing face can need a later correction.
+        for section in &self.sections {
+            if affected == self.missing {
+                break;
+            }
+            for layer in &section.hidden {
+                if layer[0] != 0 {
+                    affected.insert(MissingFaces::NORTH);
+                }
+                if layer[LAST] != 0 {
+                    affected.insert(MissingFaces::SOUTH);
+                }
+                let columns = layer.iter().fold(0, |columns, row| columns | row);
+                if columns & 1 != 0 {
+                    affected.insert(MissingFaces::WEST);
+                }
+                if columns & (1 << LAST) != 0 {
+                    affected.insert(MissingFaces::EAST);
+                }
+            }
+            affected &= self.missing;
+        }
+        affected
     }
 
     pub(super) fn hides(&self, pos: &BlockPos) -> bool {
@@ -520,10 +635,12 @@ mod tests {
                 .unwrap_or(&sections[below])
                 .get(LAST, LAST, 3)
         };
-        assert_eq!(projected(), ore);
+        // A newly generated chunk can be sent before the adjacent chunk is published.
+        assert_eq!(projected(), Block::DEEPSLATE.default_state.id);
         let east = ChunkData::empty_sync(1, 0);
+        loaded.insert(Vector2::new(1, 0), east.clone());
+        assert_eq!(projected(), ore);
         east.section.set_block_absolute_y(0, -1, 3, stone);
-        loaded.insert(Vector2::new(1, 0), east);
         assert_eq!(projected(), Block::DEEPSLATE.default_state.id);
         center
             .section

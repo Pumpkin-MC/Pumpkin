@@ -1,6 +1,6 @@
 //! `LEVEL_CHUNK_WITH_LIGHT`: heightmaps, block and biome sections, block entities, light.
 
-use super::anti_xray::{AntiXray, ChunkMask, LoadedChunks};
+use super::anti_xray::{AntiXray, ChunkMask, LoadedChunks, MissingFaces};
 use super::light;
 use super::util::write_compound_nbt;
 use bytes::{Buf, Bytes};
@@ -68,7 +68,7 @@ impl CChunkData<'_> {
         &self,
         loaded: &LoadedChunks,
         anti_xray: Option<&AntiXray>,
-    ) -> Result<Bytes, WritingError> {
+    ) -> Result<(Bytes, MissingFaces), WritingError> {
         let mut mask = anti_xray
             .filter(|rules| rules.max_block_height > self.chunk.section.min_y)
             .map(|rules| ChunkMask::new(rules, self.chunk, loaded))
@@ -91,7 +91,11 @@ impl CChunkData<'_> {
         self.write_tail(&mut buf, CURRENT_MC_VERSION, mask.as_ref())?;
         let mut packet = Bytes::from(buf);
         packet.advance(skip);
-        Ok(packet)
+        Ok((
+            packet,
+            mask.as_ref()
+                .map_or_else(MissingFaces::empty, ChunkMask::missing_faces),
+        ))
     }
 
     fn section_length(len: usize) -> Result<VarInt, WritingError> {
@@ -304,7 +308,7 @@ mod tests {
             packet
                 .write_packet_data(&mut streamed, &CURRENT_MC_VERSION)
                 .unwrap();
-            assert_eq!(packet.encode(&loaded, None).unwrap(), streamed);
+            assert_eq!(packet.encode(&loaded, None).unwrap().0, streamed);
         }
     }
 
