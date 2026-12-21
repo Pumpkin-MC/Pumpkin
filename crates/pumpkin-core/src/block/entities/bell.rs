@@ -204,6 +204,10 @@ impl BlockEntity for BellBlockEntity {
         Self::new(position)
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         if self.ringing.load() {
             self.ring_ticks.fetch_add(1);

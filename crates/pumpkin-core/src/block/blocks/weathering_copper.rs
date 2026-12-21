@@ -20,17 +20,11 @@ use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
 
-use crate::block::blocks::chain::ChainBlock;
-use crate::block::blocks::doors::DoorBlock;
-use crate::block::blocks::slabs::SlabBlock;
-use crate::block::blocks::stairs::StairBlock;
-use crate::block::blocks::trapdoor::TrapDoorBlock;
 use crate::block::entities::copper_golem_statue::CopperGolemStatueBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, BlockMetadata, BrokenArgs, CanPlaceAtArgs, CanUpdateAtArgs,
-    GetComparatorOutputArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
-    OnPlaceArgs, OnStateReplacedArgs, PathComputationType, PlacedArgs, RandomTickArgs,
+    BlockBehaviour, BlockMetadata, GetComparatorOutputArgs, GetStateForNeighborUpdateArgs,
+    NormalUseArgs, OnPlaceArgs, OnStateReplacedArgs, PathComputationType, RandomTickArgs,
     UseWithItemArgs,
 };
 use crate::entity::EntityBase;
@@ -278,12 +272,6 @@ pub fn scan_neighbor_oxidation_levels(
 pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) {
     use rand::RngExt;
 
-    // 1. Roll base degradation chance (~5.69%)
-    if rand::rng().random::<f32>() >= BASE_DEGRADATION_CHANCE {
-        return;
-    }
-
-    // 2. Must be an oxidizable block with a next state
     let Some(current_age) = get_weather_state(block) else {
         return;
     };
@@ -291,14 +279,16 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
         return;
     };
 
-    // 3. Scan neighbors within Manhattan distance 4
+    if rand::rng().random::<f32>() >= BASE_DEGRADATION_CHANCE {
+        return;
+    }
+
     let Some((same_age_count, higher_age_count)) =
         scan_neighbor_oxidation_levels(world, position, current_age)
     else {
         return;
     };
 
-    // 4. Calculate chance: ((higher + 1) / (higher + same + 1))^2 * chance_modifier
     let ratio = (higher_age_count + 1) as f32 / (higher_age_count + same_age_count + 1) as f32;
     let chance = ratio * ratio * get_chance_modifier(current_age);
 
@@ -306,14 +296,11 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
         return;
     }
 
-    // 5. Apply state change
     let current_state_id = world.get_block_state_id(position);
     let new_state_id = next_block.with_properties_of(block, current_state_id);
 
     world.set_block_state(position, new_state_id, BlockFlags::NOTIFY_ALL);
 
-    // Special handling for multi-block structures:
-    // Door: update upper half if present
     if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
         if door_props.half == DoubleBlockHalf::Lower {
@@ -343,37 +330,39 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
     }
 }
 
-// ---------------------------------------------------------------------------
-// Block implementations
-// ---------------------------------------------------------------------------
+macro_rules! impl_weathering_copper {
+    ($ty:ty) => {
+        impl ChangeOverTimeBlock<WeatherState> for $ty {
+            fn get_age(&self, block: &Block) -> Option<WeatherState> {
+                get_weather_state(block)
+            }
+
+            fn get_chance_modifier(&self, age: WeatherState) -> f32 {
+                get_chance_modifier(age)
+            }
+
+            fn get_next(&self, block: &Block) -> Option<&'static Block> {
+                get_next(block)
+            }
+
+            fn get_previous(&self, block: &Block) -> Option<&'static Block> {
+                get_previous(block)
+            }
+
+            fn get_first(&self, block: &Block) -> Option<&'static Block> {
+                get_first(block)
+            }
+        }
+
+        impl WeatheringCopper for $ty {}
+    };
+}
 
 /// Weathering behavior for copper blocks without a specialized handler.
 #[derive(Default)]
 pub struct WeatheringCopperBlock;
 
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperBlock {}
+impl_weathering_copper!(WeatheringCopperBlock);
 
 impl BlockMetadata for WeatheringCopperBlock {
     fn ids() -> Box<[BlockId]> {
@@ -401,395 +390,11 @@ impl BlockBehaviour for WeatheringCopperBlock {
     }
 }
 
-/// Weathering copper chain blocks.
-#[derive(Default)]
-pub struct WeatheringCopperChainBlock;
-
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperChainBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperChainBlock {}
-
-impl BlockMetadata for WeatheringCopperChainBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::COPPER_CHAIN,
-            BlockId::EXPOSED_COPPER_CHAIN,
-            BlockId::WEATHERED_COPPER_CHAIN,
-            BlockId::OXIDIZED_COPPER_CHAIN,
-        ]
-        .into()
-    }
-}
-
-impl BlockBehaviour for WeatheringCopperChainBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        ChainBlock.on_place(args)
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        ChainBlock.get_state_for_neighbor_update(args)
-    }
-
-    fn random_tick(&self, args: RandomTickArgs<'_>) {
-        change_over_time(args.world, args.position, args.block);
-    }
-
-    fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        ChainBlock.is_pathfindable(state, computation_type)
-    }
-}
-
-/// Weathering copper stair blocks.
-#[derive(Default)]
-pub struct WeatheringCopperStairBlock;
-
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperStairBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperStairBlock {}
-
-impl BlockMetadata for WeatheringCopperStairBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::CUT_COPPER_STAIRS,
-            BlockId::EXPOSED_CUT_COPPER_STAIRS,
-            BlockId::WEATHERED_CUT_COPPER_STAIRS,
-            BlockId::OXIDIZED_CUT_COPPER_STAIRS,
-        ]
-        .into()
-    }
-}
-
-impl BlockBehaviour for WeatheringCopperStairBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        StairBlock.on_place(args)
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        StairBlock.get_state_for_neighbor_update(args)
-    }
-
-    fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        StairBlock.on_neighbor_update(args);
-    }
-
-    fn rotate(
-        &self,
-        block: &Block,
-        state_id: BlockStateId,
-        rotation: Rotation,
-    ) -> &'static BlockState {
-        StairBlock.rotate(block, state_id, rotation)
-    }
-
-    fn mirror(&self, block: &Block, state_id: BlockStateId, mirror: Mirror) -> &'static BlockState {
-        StairBlock.mirror(block, state_id, mirror)
-    }
-
-    fn random_tick(&self, args: RandomTickArgs<'_>) {
-        change_over_time(args.world, args.position, args.block);
-    }
-
-    fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        StairBlock.is_pathfindable(state, computation_type)
-    }
-}
-
-/// Weathering copper trapdoor blocks.
-#[derive(Default)]
-pub struct WeatheringCopperTrapDoorBlock;
-
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperTrapDoorBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperTrapDoorBlock {}
-
-impl BlockMetadata for WeatheringCopperTrapDoorBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::COPPER_TRAPDOOR,
-            BlockId::EXPOSED_COPPER_TRAPDOOR,
-            BlockId::WEATHERED_COPPER_TRAPDOOR,
-            BlockId::OXIDIZED_COPPER_TRAPDOOR,
-        ]
-        .into()
-    }
-}
-
-impl BlockBehaviour for WeatheringCopperTrapDoorBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        TrapDoorBlock.on_place(args)
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        TrapDoorBlock.get_state_for_neighbor_update(args)
-    }
-
-    fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        TrapDoorBlock.normal_use(args)
-    }
-
-    fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        TrapDoorBlock.on_neighbor_update(args);
-    }
-
-    fn random_tick(&self, args: RandomTickArgs<'_>) {
-        change_over_time(args.world, args.position, args.block);
-    }
-
-    fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        TrapDoorBlock.is_pathfindable(state, computation_type)
-    }
-}
-
-/// Weathering copper slab blocks.
-#[derive(Default)]
-pub struct WeatheringCopperSlabBlock;
-
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperSlabBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperSlabBlock {}
-
-impl BlockMetadata for WeatheringCopperSlabBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::CUT_COPPER_SLAB,
-            BlockId::EXPOSED_CUT_COPPER_SLAB,
-            BlockId::WEATHERED_CUT_COPPER_SLAB,
-            BlockId::OXIDIZED_CUT_COPPER_SLAB,
-        ]
-        .into()
-    }
-}
-
-impl BlockBehaviour for WeatheringCopperSlabBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        SlabBlock.on_place(args)
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        SlabBlock.get_state_for_neighbor_update(args)
-    }
-
-    fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
-        SlabBlock.can_update_at(args)
-    }
-
-    fn random_tick(&self, args: RandomTickArgs<'_>) {
-        change_over_time(args.world, args.position, args.block);
-    }
-
-    fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        SlabBlock.is_pathfindable(state, computation_type)
-    }
-}
-
-/// Weathering copper door blocks.
-#[derive(Default)]
-pub struct WeatheringCopperDoorBlock;
-
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperDoorBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperDoorBlock {}
-
-impl BlockMetadata for WeatheringCopperDoorBlock {
-    fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::COPPER_DOOR,
-            BlockId::EXPOSED_COPPER_DOOR,
-            BlockId::WEATHERED_COPPER_DOOR,
-            BlockId::OXIDIZED_COPPER_DOOR,
-        ]
-        .into()
-    }
-}
-
-impl BlockBehaviour for WeatheringCopperDoorBlock {
-    fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        DoorBlock.on_place(args)
-    }
-
-    fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        DoorBlock.normal_use(args)
-    }
-
-    fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        DoorBlock.can_place_at(args)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        DoorBlock.placed(args);
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        DoorBlock.broken(args);
-    }
-
-    fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        DoorBlock.on_neighbor_update(args);
-    }
-
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        DoorBlock.get_state_for_neighbor_update(args)
-    }
-
-    fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
-        DoorBlock.on_state_replaced(args);
-    }
-
-    fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
-        let door_props = OakDoorLikeProperties::from_state_id(state_id);
-        if door_props.half == DoubleBlockHalf::Lower {
-            change_over_time(args.world, args.position, args.block);
-        }
-    }
-
-    fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        DoorBlock.is_pathfindable(state, computation_type)
-    }
-}
-
 /// Weathering copper grate blocks.
 #[derive(Default)]
 pub struct WeatheringCopperGrateBlock;
 
-impl ChangeOverTimeBlock<WeatherState> for WeatheringCopperGrateBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for WeatheringCopperGrateBlock {}
+impl_weathering_copper!(WeatheringCopperGrateBlock);
 
 impl BlockMetadata for WeatheringCopperGrateBlock {
     fn ids() -> Box<[BlockId]> {
@@ -839,29 +444,7 @@ impl BlockBehaviour for WeatheringCopperGrateBlock {
 #[pumpkin_block_from_tag("minecraft:copper_golem_statues")]
 pub struct CopperGolemStatueBlock;
 
-impl ChangeOverTimeBlock<WeatherState> for CopperGolemStatueBlock {
-    fn get_age(&self, block: &Block) -> Option<WeatherState> {
-        get_weather_state(block)
-    }
-
-    fn get_chance_modifier(&self, age: WeatherState) -> f32 {
-        get_chance_modifier(age)
-    }
-
-    fn get_next(&self, block: &Block) -> Option<&'static Block> {
-        get_next(block)
-    }
-
-    fn get_previous(&self, block: &Block) -> Option<&'static Block> {
-        get_previous(block)
-    }
-
-    fn get_first(&self, block: &Block) -> Option<&'static Block> {
-        get_first(block)
-    }
-}
-
-impl WeatheringCopper for CopperGolemStatueBlock {}
+impl_weathering_copper!(CopperGolemStatueBlock);
 
 impl CopperGolemStatueBlock {
     const fn next_pose(pose: CopperGolemPose) -> CopperGolemPose {
@@ -897,18 +480,15 @@ impl CopperGolemStatueBlock {
 }
 
 impl BlockBehaviour for CopperGolemStatueBlock {
+    fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
+        old_block.has_tag(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES)
+    }
+
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = CopperGolemStatueLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_horizontal_facing().opposite();
         props.waterlogged = args.replacing.water_source();
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        if args.world.get_block_entity(args.position).is_none() {
-            args.world
-                .add_block_entity(Arc::new(CopperGolemStatueBlockEntity::new(*args.position)));
-        }
     }
 
     fn get_state_for_neighbor_update(
@@ -1025,5 +605,85 @@ impl BlockBehaviour for CopperGolemStatueBlock {
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{get_next, get_weather_state};
+    use pumpkin_data::block_properties::has_random_ticks;
+    use pumpkin_data::{Block, BlockId};
+
+    fn copper_blocks() -> impl Iterator<Item = &'static Block> {
+        (0..BlockId::COUNT)
+            .filter_map(BlockId::new)
+            .map(BlockId::to_block)
+            .filter(|block| block.name.contains("copper"))
+    }
+
+    /// Vanilla copper blocks tick randomly exactly when `getNext` has a next stage.
+    #[test]
+    fn copper_blocks_with_a_next_stage_are_exactly_the_randomly_ticking_ones() {
+        let mut mismatches = Vec::new();
+        for block in copper_blocks() {
+            for state in block.states {
+                let ticks = has_random_ticks(state.id);
+                let next = get_next(block);
+                if ticks != next.is_some() {
+                    mismatches.push(format!(
+                        "{} (state {}): random ticks {ticks}, next {:?}",
+                        block.name,
+                        state.id.as_u16(),
+                        next.map(|b| b.name)
+                    ));
+                }
+            }
+        }
+        mismatches.dedup_by(|a, b| a.split(' ').next() == b.split(' ').next());
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// Each next stage is one weather state further, as in vanilla
+    /// `WeatheringCopper.NEXT_BY_BLOCK`.
+    #[test]
+    fn next_stage_is_one_weather_state_further() {
+        for block in copper_blocks() {
+            let Some(next) = get_next(block) else {
+                continue;
+            };
+            let (Some(age), Some(next_age)) = (get_weather_state(block), get_weather_state(next))
+            else {
+                panic!("{} -> {} is missing a weather state", block.name, next.name);
+            };
+            assert_eq!(
+                next_age as u8,
+                age as u8 + 1,
+                "{} -> {} skips a stage",
+                block.name,
+                next.name
+            );
+        }
+    }
+
+    /// Vanilla `getNext` uses `withPropertiesOf`, so oxidizing keeps every property.
+    #[test]
+    fn weathering_keeps_every_property() {
+        for block in copper_blocks() {
+            let Some(next) = get_next(block) else {
+                continue;
+            };
+            for state in block.states {
+                let next_state = next.with_properties_of(block, state.id);
+                let before: Vec<_> = block
+                    .property_values(state.id)
+                    .map(|p| (p.key_str(), p.value_str()))
+                    .collect();
+                let after: Vec<_> = next
+                    .property_values(next_state)
+                    .map(|p| (p.key_str(), p.value_str()))
+                    .collect();
+                assert_eq!(before, after, "{} -> {}", block.name, next.name);
+            }
+        }
     }
 }

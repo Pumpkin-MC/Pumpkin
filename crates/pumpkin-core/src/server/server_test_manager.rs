@@ -2121,6 +2121,7 @@ impl GameTestWorld for ServerGameTestWorld {
             pumpkin_block.random_tick(crate::block::RandomTickArgs {
                 world: &self.world,
                 block,
+                state_id,
                 position,
             });
         }
