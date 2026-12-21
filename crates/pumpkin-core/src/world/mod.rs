@@ -5684,7 +5684,8 @@ impl World {
             return false;
         };
         let generation = player.respawn_death_generation();
-        let completed = self.respawn_player_locked(player, alive, generation).await;
+        let outcome = self.respawn_player_locked(player, alive, generation).await;
+        let completed = matches!(outcome, FinishRespawn::Complete | FinishRespawn::Superseded);
         player.set_respawn_incomplete(!completed);
         drop(lock);
         completed
@@ -5696,9 +5697,9 @@ impl World {
         player: &Arc<Player>,
         alive: bool,
         expected_death_generation: u64,
-    ) -> bool {
+    ) -> FinishRespawn {
         if player.respawn_death_generation() != expected_death_generation {
-            return false;
+            return FinishRespawn::Incomplete;
         }
         player.clear_respawn_recovery();
         player.start_respawn_chunk_tracking();
@@ -5879,10 +5880,10 @@ impl World {
             }
 
             if !target_world.can_enter_chunk(player, position).await {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             if player.respawn_death_generation() != attempt_death_generation {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             let anchor_failed = {
                 let _ownership = player.lock_world_rule_sync();
@@ -5892,7 +5893,7 @@ impl World {
                         .get_online_player_by_uuid(player.gameprofile.id)
                         .is_none()
                 {
-                    return false;
+                    return FinishRespawn::Incomplete;
                 }
                 anchor_charge
                     .as_ref()
@@ -5911,7 +5912,7 @@ impl World {
                 // Detach from the old world before publishing into the new one, so no
                 // observer sees the player in a world whose chunk manager doesn't match.
                 if self.remove_player(player, false).await.is_none() {
-                    return false;
+                    return FinishRespawn::Incomplete;
                 }
                 player.unload_watched_chunks(self).await;
                 player.change_world_chunks(&self.level, &target_world);
@@ -5944,14 +5945,14 @@ impl World {
                     .await;
             }
             if player.respawn_death_generation() != attempt_death_generation {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             if !Arc::ptr_eq(&player.world(), &target_world) {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
                 if target_world.uuid == self.uuid {
-                    return false;
+                    return FinishRespawn::Incomplete;
                 }
                 position = player.get_entity().pos.load();
                 yaw = player.get_entity().yaw.load();
@@ -6009,14 +6010,14 @@ impl World {
                 )
                 .await;
             if player.respawn_death_generation() != attempt_death_generation {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             if !Arc::ptr_eq(&player.world(), &target_world) {
-                return false;
+                return FinishRespawn::Incomplete;
             }
             if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
                 if target_world.uuid == self.uuid {
-                    return false;
+                    return FinishRespawn::Incomplete;
                 }
                 position = player.get_entity().pos.load();
                 yaw = player.get_entity().yaw.load();
@@ -6064,7 +6065,7 @@ impl World {
                 || !Arc::ptr_eq(&player.world(), &target_world)
             {
                 player.clear_respawn_recovery();
-                return false;
+                return FinishRespawn::Incomplete;
             }
             let Some(checkpoint) = player.set_respawn_checkpoint(
                 attempt_death_generation,
@@ -6075,7 +6076,7 @@ impl World {
                 (chunk_epoch, center_chunk_floor),
             ) else {
                 player.clear_respawn_recovery();
-                return false;
+                return FinishRespawn::Incomplete;
             };
             player
                 .living_entity
@@ -6090,12 +6091,11 @@ impl World {
                 .finish_respawn_player_locked(player, &checkpoint)
                 .await
             {
-                FinishRespawn::Complete => true,
                 FinishRespawn::Superseded => {
                     player.clear_respawn_recovery();
-                    true
+                    FinishRespawn::Superseded
                 }
-                FinishRespawn::Incomplete | FinishRespawn::Cancelled => false,
+                outcome => outcome,
             };
         }
     }

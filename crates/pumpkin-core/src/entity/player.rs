@@ -7758,58 +7758,48 @@ impl Player {
         if self.client.is_closed() {
             return;
         }
-        let pending = Some(self.capture_pending_plugin_respawn());
+        let pending = self.capture_pending_plugin_respawn();
         let player = self.clone();
         if let Some(task) = self.spawn_task(async move {
             let lock = player.respawn_lock.lock().await;
             if player.client.is_closed() {
                 return;
             }
-            if let Some(pending) = pending {
-                let Some(plan) = player.plan_deferred_respawn(&pending) else {
-                    return;
-                };
-                player.reset_mining();
-                let outcome = match plan {
-                    DeferredRespawnPlan::Checkpoint(checkpoint) => {
-                        if !Arc::ptr_eq(&checkpoint.world, &player.world())
-                            || !player.owns_respawn_checkpoint(checkpoint.id)
-                        {
-                            return;
-                        }
-                        match checkpoint
-                            .world
-                            .finish_respawn_player_locked(&player, &checkpoint)
-                            .await
-                        {
-                            crate::world::FinishRespawn::Superseded => {
-                                player.clear_respawn_recovery();
-                                crate::world::FinishRespawn::Superseded
-                            }
-                            other => other,
-                        }
+            let Some(plan) = player.plan_deferred_respawn(&pending) else {
+                return;
+            };
+            player.reset_mining();
+            let outcome = match plan {
+                DeferredRespawnPlan::Checkpoint(checkpoint) => {
+                    if !Arc::ptr_eq(&checkpoint.world, &player.world())
+                        || !player.owns_respawn_checkpoint(checkpoint.id)
+                    {
+                        return;
                     }
-                    DeferredRespawnPlan::Full { generation, alive } => {
-                        if player.respawn_checkpoint().is_some() {
-                            return;
+                    match checkpoint
+                        .world
+                        .finish_respawn_player_locked(&player, &checkpoint)
+                        .await
+                    {
+                        crate::world::FinishRespawn::Superseded => {
+                            player.clear_respawn_recovery();
+                            crate::world::FinishRespawn::Superseded
                         }
-                        if player
-                            .world()
-                            .clone()
-                            .respawn_player_locked(&player, alive, generation)
-                            .await
-                        {
-                            crate::world::FinishRespawn::Complete
-                        } else {
-                            crate::world::FinishRespawn::Incomplete
-                        }
+                        other => other,
                     }
-                };
-                player.finish_plugin_respawn_outcome(outcome);
-            } else {
-                player.reset_mining();
-                let _ = player.respawn_plugin_locked().await;
-            }
+                }
+                DeferredRespawnPlan::Full { generation, alive } => {
+                    if player.respawn_checkpoint().is_some() {
+                        return;
+                    }
+                    player
+                        .world()
+                        .clone()
+                        .respawn_player_locked(&player, alive, generation)
+                        .await
+                }
+            };
+            player.finish_plugin_respawn_outcome(outcome);
             drop(lock);
         }) {
             drop(task);
@@ -7875,15 +7865,11 @@ impl Player {
         } else if alive {
             self.clear_respawn_recovery();
             crate::world::FinishRespawn::Complete
-        } else if self
-            .world()
-            .clone()
-            .respawn_player_locked(self, false, generation)
-            .await
-        {
-            crate::world::FinishRespawn::Complete
         } else {
-            crate::world::FinishRespawn::Incomplete
+            self.world()
+                .clone()
+                .respawn_player_locked(self, false, generation)
+                .await
         };
         self.stop_respawn_chunk_tracking_if_idle();
         outcome
@@ -8167,16 +8153,10 @@ impl Player {
             }
         } else {
             let generation = self.respawn_death_generation();
-            if self
-                .world()
+            self.world()
                 .clone()
                 .respawn_player_locked(self, alive, generation)
                 .await
-            {
-                crate::world::FinishRespawn::Complete
-            } else {
-                crate::world::FinishRespawn::Incomplete
-            }
         };
         self.finish_plugin_respawn_outcome(outcome)
     }
