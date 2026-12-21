@@ -220,6 +220,9 @@ pub trait BlockEntity: Any + Send + Sync {
     fn to_experience_container(self: Arc<Self>) -> Option<Arc<dyn ExperienceContainer>> {
         None
     }
+
+    /// Called when detached, including chunk unloads and replacements that suppress drops.
+    fn set_removed(&self, _world: &World) {}
 }
 
 fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {

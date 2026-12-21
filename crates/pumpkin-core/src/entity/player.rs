@@ -7527,6 +7527,10 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+        self.drop_item_without_stats(item_stack);
+    }
+
+    pub(crate) fn drop_item_without_stats(&self, item_stack: ItemStack) {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
         let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);

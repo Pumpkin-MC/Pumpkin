@@ -1,6 +1,5 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::block::entities::beacon::BeaconBlockEntity;
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::{
@@ -27,7 +26,10 @@ fn can_swap_into(
         return true;
     };
     let slot = &screen_handler.get_behaviour().slots[screen_slot];
-    slot.can_take_items(player.as_ref()) && (incoming.is_empty() || slot.can_insert(incoming))
+    slot.can_take_items(player.as_ref())
+        && (incoming.is_empty()
+            || (slot.can_insert(incoming)
+                && incoming.item_count <= slot.get_max_item_count_for_stack(incoming)))
 }
 
 /// Takes the output once per repetition, stopping when the ingredients no longer produce it.
@@ -198,7 +200,10 @@ impl BedrockClient {
                                 ) {
                                     let slot =
                                         &screen_handler.get_behaviour().slots[dest_screen_slot];
-                                    if !slot.can_insert(&dest_stack) {
+                                    if !slot.can_insert(&dest_stack)
+                                        || dest_stack.item_count
+                                            > slot.get_max_item_count_for_stack(&dest_stack)
+                                    {
                                         result = 1;
                                         break;
                                     }
@@ -731,42 +736,15 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             };
-                            let Some(beacon_entity) = beacon_handler
-                                .inventory
-                                .as_any()
-                                .downcast_ref::<BeaconBlockEntity>()
-                            else {
-                                result = 1;
-                                break;
-                            };
-                            if beacon_entity
-                                .payment
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .is_empty()
+                            if beacon_handler.can_use(player.as_ref())
+                                && beacon_handler.update_effects(
+                                    player.as_ref(),
+                                    (primary_effect_id.0 > 0).then(|| primary_effect_id.0 - 1),
+                                    (secondary_effect_id.0 > 0).then(|| secondary_effect_id.0 - 1),
+                                )
                             {
-                                result = 1;
-                                break;
-                            }
-                            let levels = beacon_entity.levels.load(Ordering::Relaxed);
-                            let primary_id =
-                                (primary_effect_id.0 > 0).then_some(primary_effect_id.0);
-                            let secondary_id =
-                                (secondary_effect_id.0 > 0).then_some(secondary_effect_id.0);
-
-                            if BeaconBlockEntity::validate_effects(primary_id, secondary_id, levels)
-                            {
-                                beacon_entity
-                                    .primary_effect
-                                    .store(primary_id.unwrap_or(-1), Ordering::Relaxed);
-                                beacon_entity
-                                    .secondary_effect
-                                    .store(secondary_id.unwrap_or(-1), Ordering::Relaxed);
-
-                                beacon_entity.remove_stack_specific(0, 1);
-                                beacon_entity.mark_dirty();
-                                let payment_stack = beacon_entity.get_stack(0);
-                                beacon_handler.sync_state();
+                                let payment_stack =
+                                    beacon_handler.get_behaviour().slots[0].get_stack();
                                 record_update(
                                     &mut updates,
                                     FullContainerName {
@@ -1007,8 +985,10 @@ fn touches_unroutable_slot(
     };
     slots.into_iter().flatten().any(|slot| {
         let name = slot.container_name.container_name;
-        matches!(name, ContainerName::Armor | ContainerName::Offhand)
-            && map_bedrock_container_slot(screen_handler, name, slot.slot_id).is_none()
+        matches!(
+            name,
+            ContainerName::Armor | ContainerName::Offhand | ContainerName::BeaconPayment
+        ) && map_bedrock_container_slot(screen_handler, name, slot.slot_id).is_none()
     })
 }
 
@@ -1133,10 +1113,11 @@ pub(crate) fn map_bedrock_container_slot(
             Some(pumpkin_data::screen::WindowType::Anvil)
         )
         .then_some(2),
-        ContainerName::BeaconPayment => matches!(
-            screen_handler.window_type(),
-            Some(pumpkin_data::screen::WindowType::Beacon)
-        )
+        ContainerName::BeaconPayment => (slot_id == 0
+            && matches!(
+                screen_handler.window_type(),
+                Some(pumpkin_data::screen::WindowType::Beacon)
+            ))
         .then_some(0),
         ContainerName::BrewingStandResult => (matches!(
             screen_handler.window_type(),
