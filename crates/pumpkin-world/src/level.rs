@@ -358,10 +358,6 @@ impl Level {
         crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
         let level_folder = Arc::new(folder);
 
-        if let Some(cache) = world_gen.global_structure_cache() {
-            cache.ensure_strongholds_generated();
-        }
-
         let chunk_saver = match &level_config.chunk {
             ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
             ChunkConfig::Anvil(config) => {

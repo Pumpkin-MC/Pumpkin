@@ -547,17 +547,14 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
-                level.clone(),
+            let world = World::load(
+                level,
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
-            world.attach_level_hooks();
-            worlds_vec.push(world);
+            );
+            worlds_vec.push(Self::prepare_world(world));
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -853,6 +850,20 @@ impl Server {
             .cloned()
     }
 
+    fn prepare_world(world: World) -> Arc<World> {
+        // A ring search can outlive a short-lived test world. Tests start it on first lookup.
+        #[cfg(not(test))]
+        if let Some(cache) = world.level.world_gen().global_structure_cache() {
+            cache.ensure_strongholds_generated();
+        }
+
+        let world = Arc::new(world);
+        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+        world.level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
+        world
+    }
+
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
     fn publish_world(
         self: &Arc<Self>,
@@ -871,10 +882,7 @@ impl Server {
         {
             world.metadata_save = sibling.metadata_save.clone();
         }
-        let world = Arc::new(world);
-        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-        world.level.world_portal.store(Arc::new(Some(portal)));
-        world.attach_level_hooks();
+        let world = Self::prepare_world(world);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
