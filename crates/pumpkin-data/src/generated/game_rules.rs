@@ -8,8 +8,8 @@ pub enum GameRule {
     AllowEnteringNetherUsingPortals,
     BlockDrops,
     BlockExplosionDropDecay,
-    CommandBlockOutput,
     CommandBlocksWork,
+    CommandBlockOutput,
     DrowningDamage,
     ElytraMovementCheck,
     EnderPearlsVanishOnDeath,
@@ -49,13 +49,13 @@ pub enum GameRule {
     SendCommandFeedback,
     ShowAdvancementMessages,
     ShowDeathMessages,
+    SpawnerBlocksWork,
     SpawnMobs,
     SpawnMonsters,
     SpawnPatrols,
     SpawnPhantoms,
     SpawnWanderingTraders,
     SpawnWardens,
-    SpawnerBlocksWork,
     SpectatorsGenerateChunks,
     SpreadVines,
     TntExplodes,
@@ -72,8 +72,8 @@ impl GameRule {
             Self::AllowEnteringNetherUsingPortals,
             Self::BlockDrops,
             Self::BlockExplosionDropDecay,
-            Self::CommandBlockOutput,
             Self::CommandBlocksWork,
+            Self::CommandBlockOutput,
             Self::DrowningDamage,
             Self::ElytraMovementCheck,
             Self::EnderPearlsVanishOnDeath,
@@ -113,13 +113,13 @@ impl GameRule {
             Self::SendCommandFeedback,
             Self::ShowAdvancementMessages,
             Self::ShowDeathMessages,
+            Self::SpawnerBlocksWork,
             Self::SpawnMobs,
             Self::SpawnMonsters,
             Self::SpawnPatrols,
             Self::SpawnPhantoms,
             Self::SpawnWanderingTraders,
             Self::SpawnWardens,
-            Self::SpawnerBlocksWork,
             Self::SpectatorsGenerateChunks,
             Self::SpreadVines,
             Self::TntExplodes,
@@ -127,6 +127,11 @@ impl GameRule {
             Self::UniversalAnger,
             Self::WaterSourceConversion,
         ]
+    }
+    #[doc = r" Resolves a vanilla game rule registry id."]
+    #[must_use]
+    pub fn from_registry_id(id: usize) -> Option<&'static Self> {
+        Self::all().get(id)
     }
     #[must_use]
     pub const fn int_bounds(&self) -> Option<(i32, i32)> {
@@ -157,8 +162,8 @@ impl fmt::Display for GameRule {
             }
             Self::BlockDrops => write!(f, "block_drops"),
             Self::BlockExplosionDropDecay => write!(f, "block_explosion_drop_decay"),
-            Self::CommandBlockOutput => write!(f, "command_block_output"),
             Self::CommandBlocksWork => write!(f, "command_blocks_work"),
+            Self::CommandBlockOutput => write!(f, "command_block_output"),
             Self::DrowningDamage => write!(f, "drowning_damage"),
             Self::ElytraMovementCheck => write!(f, "elytra_movement_check"),
             Self::EnderPearlsVanishOnDeath => write!(f, "ender_pearls_vanish_on_death"),
@@ -202,13 +207,13 @@ impl fmt::Display for GameRule {
             Self::SendCommandFeedback => write!(f, "send_command_feedback"),
             Self::ShowAdvancementMessages => write!(f, "show_advancement_messages"),
             Self::ShowDeathMessages => write!(f, "show_death_messages"),
+            Self::SpawnerBlocksWork => write!(f, "spawner_blocks_work"),
             Self::SpawnMobs => write!(f, "spawn_mobs"),
             Self::SpawnMonsters => write!(f, "spawn_monsters"),
             Self::SpawnPatrols => write!(f, "spawn_patrols"),
             Self::SpawnPhantoms => write!(f, "spawn_phantoms"),
             Self::SpawnWanderingTraders => write!(f, "spawn_wandering_traders"),
             Self::SpawnWardens => write!(f, "spawn_wardens"),
-            Self::SpawnerBlocksWork => write!(f, "spawner_blocks_work"),
             Self::SpectatorsGenerateChunks => write!(f, "spectators_generate_chunks"),
             Self::SpreadVines => write!(f, "spread_vines"),
             Self::TntExplodes => write!(f, "tnt_explodes"),
@@ -240,14 +245,14 @@ pub struct GameRuleRegistry {
     #[serde(default = "default_block_explosion_drop_decay")]
     #[serde(with = "as_string")]
     pub block_explosion_drop_decay: bool,
-    #[serde(rename = "command_block_output")]
-    #[serde(default = "default_command_block_output")]
-    #[serde(with = "as_string")]
-    pub command_block_output: bool,
     #[serde(rename = "command_blocks_work")]
     #[serde(default = "default_command_blocks_work")]
     #[serde(with = "as_string")]
     pub command_blocks_work: bool,
+    #[serde(rename = "command_block_output")]
+    #[serde(default = "default_command_block_output")]
+    #[serde(with = "as_string")]
+    pub command_block_output: bool,
     #[serde(rename = "drowning_damage")]
     #[serde(default = "default_drowning_damage")]
     #[serde(with = "as_string")]
@@ -404,6 +409,10 @@ pub struct GameRuleRegistry {
     #[serde(default = "default_show_death_messages")]
     #[serde(with = "as_string")]
     pub show_death_messages: bool,
+    #[serde(rename = "spawner_blocks_work")]
+    #[serde(default = "default_spawner_blocks_work")]
+    #[serde(with = "as_string")]
+    pub spawner_blocks_work: bool,
     #[serde(rename = "spawn_mobs")]
     #[serde(default = "default_spawn_mobs")]
     #[serde(with = "as_string")]
@@ -428,10 +437,6 @@ pub struct GameRuleRegistry {
     #[serde(default = "default_spawn_wardens")]
     #[serde(with = "as_string")]
     pub spawn_wardens: bool,
-    #[serde(rename = "spawner_blocks_work")]
-    #[serde(default = "default_spawner_blocks_work")]
-    #[serde(with = "as_string")]
-    pub spawner_blocks_work: bool,
     #[serde(rename = "spectators_generate_chunks")]
     #[serde(default = "default_spectators_generate_chunks")]
     #[serde(with = "as_string")]
@@ -481,8 +486,8 @@ impl GameRuleRegistry {
             GameRule::BlockExplosionDropDecay => {
                 GameRuleValue::Bool(&self.block_explosion_drop_decay)
             }
-            GameRule::CommandBlockOutput => GameRuleValue::Bool(&self.command_block_output),
             GameRule::CommandBlocksWork => GameRuleValue::Bool(&self.command_blocks_work),
+            GameRule::CommandBlockOutput => GameRuleValue::Bool(&self.command_block_output),
             GameRule::DrowningDamage => GameRuleValue::Bool(&self.drowning_damage),
             GameRule::ElytraMovementCheck => GameRuleValue::Bool(&self.elytra_movement_check),
             GameRule::EnderPearlsVanishOnDeath => {
@@ -542,13 +547,13 @@ impl GameRuleRegistry {
                 GameRuleValue::Bool(&self.show_advancement_messages)
             }
             GameRule::ShowDeathMessages => GameRuleValue::Bool(&self.show_death_messages),
+            GameRule::SpawnerBlocksWork => GameRuleValue::Bool(&self.spawner_blocks_work),
             GameRule::SpawnMobs => GameRuleValue::Bool(&self.spawn_mobs),
             GameRule::SpawnMonsters => GameRuleValue::Bool(&self.spawn_monsters),
             GameRule::SpawnPatrols => GameRuleValue::Bool(&self.spawn_patrols),
             GameRule::SpawnPhantoms => GameRuleValue::Bool(&self.spawn_phantoms),
             GameRule::SpawnWanderingTraders => GameRuleValue::Bool(&self.spawn_wandering_traders),
             GameRule::SpawnWardens => GameRuleValue::Bool(&self.spawn_wardens),
-            GameRule::SpawnerBlocksWork => GameRuleValue::Bool(&self.spawner_blocks_work),
             GameRule::SpectatorsGenerateChunks => {
                 GameRuleValue::Bool(&self.spectators_generate_chunks)
             }
@@ -570,8 +575,8 @@ impl GameRuleRegistry {
             GameRule::BlockExplosionDropDecay => {
                 GameRuleValue::Bool(&mut self.block_explosion_drop_decay)
             }
-            GameRule::CommandBlockOutput => GameRuleValue::Bool(&mut self.command_block_output),
             GameRule::CommandBlocksWork => GameRuleValue::Bool(&mut self.command_blocks_work),
+            GameRule::CommandBlockOutput => GameRuleValue::Bool(&mut self.command_block_output),
             GameRule::DrowningDamage => GameRuleValue::Bool(&mut self.drowning_damage),
             GameRule::ElytraMovementCheck => GameRuleValue::Bool(&mut self.elytra_movement_check),
             GameRule::EnderPearlsVanishOnDeath => {
@@ -635,6 +640,7 @@ impl GameRuleRegistry {
                 GameRuleValue::Bool(&mut self.show_advancement_messages)
             }
             GameRule::ShowDeathMessages => GameRuleValue::Bool(&mut self.show_death_messages),
+            GameRule::SpawnerBlocksWork => GameRuleValue::Bool(&mut self.spawner_blocks_work),
             GameRule::SpawnMobs => GameRuleValue::Bool(&mut self.spawn_mobs),
             GameRule::SpawnMonsters => GameRuleValue::Bool(&mut self.spawn_monsters),
             GameRule::SpawnPatrols => GameRuleValue::Bool(&mut self.spawn_patrols),
@@ -643,7 +649,6 @@ impl GameRuleRegistry {
                 GameRuleValue::Bool(&mut self.spawn_wandering_traders)
             }
             GameRule::SpawnWardens => GameRuleValue::Bool(&mut self.spawn_wardens),
-            GameRule::SpawnerBlocksWork => GameRuleValue::Bool(&mut self.spawner_blocks_work),
             GameRule::SpectatorsGenerateChunks => {
                 GameRuleValue::Bool(&mut self.spectators_generate_chunks)
             }
@@ -667,8 +672,8 @@ impl Default for GameRuleRegistry {
             allow_entering_nether_using_portals: true,
             block_drops: true,
             block_explosion_drop_decay: true,
-            command_block_output: true,
             command_blocks_work: true,
+            command_block_output: true,
             drowning_damage: true,
             elytra_movement_check: true,
             ender_pearls_vanish_on_death: true,
@@ -708,13 +713,13 @@ impl Default for GameRuleRegistry {
             send_command_feedback: true,
             show_advancement_messages: true,
             show_death_messages: true,
+            spawner_blocks_work: true,
             spawn_mobs: true,
             spawn_monsters: true,
             spawn_patrols: true,
             spawn_phantoms: true,
             spawn_wandering_traders: true,
             spawn_wardens: true,
-            spawner_blocks_work: true,
             spectators_generate_chunks: true,
             spread_vines: true,
             tnt_explodes: true,
@@ -739,11 +744,11 @@ fn default_block_drops() -> bool {
 fn default_block_explosion_drop_decay() -> bool {
     GameRuleRegistry::default().block_explosion_drop_decay
 }
-fn default_command_block_output() -> bool {
-    GameRuleRegistry::default().command_block_output
-}
 fn default_command_blocks_work() -> bool {
     GameRuleRegistry::default().command_blocks_work
+}
+fn default_command_block_output() -> bool {
+    GameRuleRegistry::default().command_block_output
 }
 fn default_drowning_damage() -> bool {
     GameRuleRegistry::default().drowning_damage
@@ -862,6 +867,9 @@ fn default_show_advancement_messages() -> bool {
 fn default_show_death_messages() -> bool {
     GameRuleRegistry::default().show_death_messages
 }
+fn default_spawner_blocks_work() -> bool {
+    GameRuleRegistry::default().spawner_blocks_work
+}
 fn default_spawn_mobs() -> bool {
     GameRuleRegistry::default().spawn_mobs
 }
@@ -879,9 +887,6 @@ fn default_spawn_wandering_traders() -> bool {
 }
 fn default_spawn_wardens() -> bool {
     GameRuleRegistry::default().spawn_wardens
-}
-fn default_spawner_blocks_work() -> bool {
-    GameRuleRegistry::default().spawner_blocks_work
 }
 fn default_spectators_generate_chunks() -> bool {
     GameRuleRegistry::default().spectators_generate_chunks

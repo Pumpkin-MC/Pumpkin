@@ -30,6 +30,8 @@ pub struct FishingBobberEntity {
     pub has_hit: AtomicBool,
     pub wait_countdown: AtomicI32,
     pub bite_countdown: AtomicI32,
+    pub time_reduction: i32,
+    pub luck_bonus: f32,
 }
 
 impl FishingBobberEntity {
@@ -38,15 +40,20 @@ impl FishingBobberEntity {
     const GRAVITY: f64 = 0.03;
 
     pub fn new(entity: Entity, owner: &Player) -> Self {
-        Self::new_with_rod(entity, owner, 0)
+        Self::new_with_rod(entity, owner, 0, 0.0)
     }
 
-    pub fn new_with_rod(entity: Entity, owner: &Player, time_reduction: i32) -> Self {
+    pub fn new_with_rod(
+        entity: Entity,
+        owner: &Player,
+        time_reduction: i32,
+        luck_bonus: f32,
+    ) -> Self {
         let mut owner_pos = owner.living_entity.entity.pos.load();
         owner_pos.y += owner.living_entity.entity.get_eye_height() - 0.1;
         entity.set_pos(owner_pos);
 
-        let wait_ticks = (rand::rng().random_range(100..=600) - time_reduction).max(0);
+        let wait_ticks = Self::roll_wait(time_reduction);
 
         Self {
             entity,
@@ -56,7 +63,20 @@ impl FishingBobberEntity {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(wait_ticks),
             bite_countdown: AtomicI32::new(0),
+            time_reduction,
+            luck_bonus,
         }
+    }
+
+    fn roll_wait(time_reduction: i32) -> i32 {
+        let wait = pumpkin_util::random::RandomImpl::next_inbetween_i32(
+            &mut pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
+                pumpkin_util::random::get_seed(),
+            ),
+            100,
+            600,
+        ) - time_reduction;
+        if wait > 0 { wait } else { -1 }
     }
 
     pub fn reel_in(&self, player: &Player, rod: &ItemStack) -> i32 {
@@ -86,9 +106,8 @@ impl FishingBobberEntity {
                 5
             };
         } else if self.bite_countdown.load(Ordering::Relaxed) > 0 {
-            let luck =
-                crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(rod, 0.0)
-                    + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
+            let luck = self.luck_bonus
+                + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
             let bobber_pos = self.entity.pos.load();
             let player_pos = player.get_entity().pos.load();
             let params = LootContextParameters {
@@ -197,19 +216,25 @@ impl FishingBobberEntity {
                 }
             } else {
                 let wait = self.wait_countdown.load(Ordering::Relaxed);
-                if wait > 0 {
-                    self.wait_countdown.store(wait - 1, Ordering::Relaxed);
-                } else {
-                    // Start bite
-                    self.bite_countdown.store(40, Ordering::Relaxed);
-                    self.wait_countdown
-                        .store(rand::random::<i32>().abs() % 600 + 100, Ordering::Relaxed);
+                match wait.cmp(&0) {
+                    std::cmp::Ordering::Greater => {
+                        self.wait_countdown.store(wait - 1, Ordering::Relaxed);
+                    }
+                    std::cmp::Ordering::Less => {
+                        self.wait_countdown
+                            .store(Self::roll_wait(self.time_reduction), Ordering::Relaxed);
+                    }
+                    std::cmp::Ordering::Equal => {
+                        self.bite_countdown.store(40, Ordering::Relaxed);
+                        self.wait_countdown
+                            .store(Self::roll_wait(self.time_reduction), Ordering::Relaxed);
 
-                    world.play_sound(
-                        Sound::EntityFishingBobberSplash,
-                        SoundCategory::Neutral,
-                        &entity.pos.load(),
-                    );
+                        world.play_sound(
+                            Sound::EntityFishingBobberSplash,
+                            SoundCategory::Neutral,
+                            &entity.pos.load(),
+                        );
+                    }
                 }
             }
         } else {
