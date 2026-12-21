@@ -12,7 +12,7 @@ use rand::RngExt;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs,
+    NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs, block_item,
 };
 use crate::entity::EntityBase;
 use crate::world::game_event::GameEventContext;
@@ -135,6 +135,10 @@ impl BlockBehaviour for CaveVinesBlock {
         } else {
             Block::CAVE_VINES_PLANT.default_state.id
         }
+    }
+
+    fn get_clone_item(&self, _block: &Block) -> Option<&'static Item> {
+        block_item(&Block::CAVE_VINES)
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
