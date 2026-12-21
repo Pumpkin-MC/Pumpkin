@@ -5615,16 +5615,12 @@ impl World {
         let checkpoint = if checkpoint.teleport_target.is_some() {
             checkpoint.clone()
         } else {
-            let target = {
-                let _callback_guard = player.respawn_callback_guard();
-                player.resolve_respawn_teleport_target(
-                    checkpoint.position,
-                    checkpoint.yaw,
-                    checkpoint.pitch,
-                    TeleportCause::Unknown,
-                )
-            };
-            let Some(target) = target else {
+            let Some(target) = player.resolve_respawn_teleport_target(
+                checkpoint.position,
+                checkpoint.yaw,
+                checkpoint.pitch,
+                TeleportCause::Unknown,
+            ) else {
                 player.record_respawn_teleport_cancelled(checkpoint.id);
                 return FinishRespawn::Incomplete;
             };
@@ -5805,9 +5801,7 @@ impl World {
             position,
         );
             if let Some(ref s) = server {
-                let callback_guard = player.respawn_callback_guard();
                 spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
-                drop(callback_guard);
             }
             let position = spawn_loc_event.spawn_pos;
 
@@ -5844,9 +5838,7 @@ impl World {
                         pitch,
                         cancelled: false,
                     };
-                    let callback_guard = player.respawn_callback_guard();
                     event = s.plugin_manager.fire(s, event).await;
-                    drop(callback_guard);
 
                     if event.cancelled {
                         transfer_cancelled = true;
@@ -5935,7 +5927,6 @@ impl World {
             let mut attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             // Notify plugins that the player has respawned (non-cancellable).
             if let Some(server) = self.server.upgrade() {
-                let callback_guard = player.respawn_callback_guard();
                 server
                     .plugin_manager
                     .fire(
@@ -5951,7 +5942,6 @@ impl World {
                         ),
                     )
                     .await;
-                drop(callback_guard);
             }
             if player.respawn_death_generation() != attempt_death_generation {
                 return false;

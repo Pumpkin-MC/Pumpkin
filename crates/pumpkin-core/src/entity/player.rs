@@ -14,7 +14,7 @@ use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
 use std::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
 };
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -742,6 +742,7 @@ enum TeleportDispatch {
 #[derive(Clone, Copy)]
 struct PendingPluginRespawn {
     death_generation: u64,
+    world_uuid: uuid::Uuid,
     checkpoint_id: Option<u64>,
     teleport_event_generation: u64,
 }
@@ -749,14 +750,6 @@ struct PendingPluginRespawn {
 enum DeferredRespawnPlan {
     Checkpoint(RespawnCheckpoint),
     Full { generation: u64, alive: bool },
-}
-
-pub(crate) struct RespawnCallbackGuard<'a>(&'a AtomicUsize);
-
-impl Drop for RespawnCallbackGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -922,7 +915,6 @@ pub struct Player {
     /// Whether the play join lifecycle has started.
     join_started: AtomicBool,
     respawn_attempt_counter: AtomicU64,
-    respawn_callback_depth: AtomicUsize,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1280,7 +1272,6 @@ impl Player {
             save_ready: AtomicBool::new(false),
             join_started: AtomicBool::new(true),
             respawn_attempt_counter: AtomicU64::new(0),
-            respawn_callback_depth: AtomicUsize::new(0),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -7724,6 +7715,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         PendingPluginRespawn {
             death_generation: state.death_generation,
+            world_uuid: self.world().uuid,
             checkpoint_id: checkpoint.as_ref().map(|checkpoint| checkpoint.id),
             teleport_event_generation: checkpoint
                 .as_ref()
@@ -7736,7 +7728,9 @@ impl Player {
             .respawn_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.death_generation != pending.death_generation {
+        if state.death_generation != pending.death_generation
+            || self.world().uuid != pending.world_uuid
+        {
             return None;
         }
         let checkpoint = self.respawn_checkpoint();
@@ -7764,8 +7758,7 @@ impl Player {
         if self.client.is_closed() {
             return;
         }
-        let from_callback = self.in_respawn_callback();
-        let pending = from_callback.then(|| self.capture_pending_plugin_respawn());
+        let pending = Some(self.capture_pending_plugin_respawn());
         let player = self.clone();
         if let Some(task) = self.spawn_task(async move {
             let lock = player.respawn_lock.lock().await;
@@ -8104,15 +8097,6 @@ impl Player {
             TeleportDispatch::Stale => RespawnTeleport::Superseded,
             TeleportDispatch::Failed => RespawnTeleport::Failed,
         }
-    }
-
-    pub(crate) fn respawn_callback_guard(&self) -> RespawnCallbackGuard<'_> {
-        self.respawn_callback_depth.fetch_add(1, Ordering::AcqRel);
-        RespawnCallbackGuard(&self.respawn_callback_depth)
-    }
-
-    pub(crate) fn in_respawn_callback(&self) -> bool {
-        self.respawn_callback_depth.load(Ordering::Acquire) > 0
     }
 
     pub fn mark_save_ready(&self) {
