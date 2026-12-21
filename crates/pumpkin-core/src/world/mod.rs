@@ -1786,21 +1786,18 @@ impl World {
         for recipient in recipients {
             let data = match &packet_data {
                 Some(data) => data,
-                None => {
-                    match JavaClient::serialize_packet_for_version(packet, CURRENT_MC_VERSION) {
-                        Ok(data) => packet_data.insert(data),
-                        Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => return,
-                        Err(err) => {
-                            error!(
-                                "Failed to serialize packet {} for version {:?}: {}",
-                                std::any::type_name::<P>(),
-                                CURRENT_MC_VERSION,
-                                err
-                            );
-                            return;
-                        }
+                None => match JavaClient::encode_packet(packet) {
+                    Ok(data) => packet_data.insert(data),
+                    Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => return,
+                    Err(err) => {
+                        error!(
+                            "Failed to serialize packet {}: {}",
+                            std::any::type_name::<P>(),
+                            err
+                        );
+                        return;
                     }
-                }
+                },
             };
             recipient.try_enqueue_packet(data.clone());
         }
