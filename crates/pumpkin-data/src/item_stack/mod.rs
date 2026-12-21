@@ -1358,25 +1358,46 @@ mod tests {
 
     #[test]
     fn map_decorations_survives_item_stack_nbt_roundtrip() {
+        let mut marker = NbtCompound::new();
+        marker.put_string("type", "minecraft:mansion".to_string());
+        marker.put_double("x", 128.0);
+        marker.put_double("z", -64.0);
+        marker.put_float("rotation", 0.0);
+        let mut decorations = NbtCompound::new();
+        decorations.put_compound("+", marker);
+
         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
         stack.patch.push((
             DataComponent::MapDecorations,
-            Some(MapDecorationsImpl.to_dyn()),
+            Some(
+                MapDecorationsImpl {
+                    decorations: Some(decorations.clone()),
+                }
+                .to_dyn(),
+            ),
         ));
 
         let compound = stack.to_nbt().expect("stack saves");
         let bytes = Nbt::new(String::new(), compound).write();
         let mut reader = NbtReadHelperJava::new(Cursor::new(bytes.as_ref()));
         let decoded = Nbt::read(&mut reader).expect("written item stack should re-read");
+        let loaded = ItemStack::read_item_stack(&decoded.root_tag).expect("stack should decode");
+        assert_eq!(
+            loaded
+                .get_data_component::<MapDecorationsImpl>()
+                .unwrap()
+                .decorations,
+            Some(decorations.clone())
+        );
         let components = decoded
             .root_tag
             .get_compound("components")
             .expect("components compound should survive");
 
-        assert!(matches!(
-            components.get("minecraft:map_decorations"),
-            Some(NbtTag::Compound(_))
-        ));
+        assert_eq!(
+            components.get_compound("minecraft:map_decorations"),
+            Some(&decorations)
+        );
     }
 
     // ── damage_item ───────────────────────────────────────────────
