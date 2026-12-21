@@ -5597,8 +5597,10 @@ impl World {
         match outcome {
             CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
             CenterChunkSend::Cancelled => {
-                player.clear_center_chunk_wait(checkpoint.id);
-                player.release_retained_respawn_chunks();
+                player.notify_center_chunk_cancelled(
+                    &[checkpoint.destination_chunk],
+                    checkpoint.chunk_epoch,
+                );
                 return FinishRespawn::Cancelled;
             }
             CenterChunkSend::Failed => {
@@ -5660,8 +5662,8 @@ impl World {
                 match outcome {
                     CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
                     CenterChunkSend::Cancelled => {
-                        player.clear_center_chunk_wait(checkpoint.id);
-                        player.release_retained_respawn_chunks();
+                        player
+                            .notify_center_chunk_cancelled(&[target_chunk], checkpoint.chunk_epoch);
                         return FinishRespawn::Cancelled;
                     }
                     CenterChunkSend::Failed => {

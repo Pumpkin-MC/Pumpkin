@@ -4119,16 +4119,18 @@ impl Player {
                         &world.encoded_chunk_cache,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                    let mut notify_cancelled = false;
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            if !cancelled.is_empty() {
-                                self.notify_center_chunk_cancelled(&cancelled, current_epoch);
-                            }
+                            notify_cancelled = !cancelled.is_empty();
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
+                    if notify_cancelled {
+                        self.notify_center_chunk_cancelled(&cancelled, batch.epoch_snapshot);
+                    }
                     self.pair_entities_in_chunks(&world, &commit.sent);
                     if !commit.sent.is_empty()
                         && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
@@ -7705,6 +7707,10 @@ impl Player {
         state.incomplete = true;
         drop(state);
         self.release_retained_respawn_chunks();
+        self.kick(
+            DisconnectReason::Kicked,
+            &TextComponent::text("Could not load the destination chunk."),
+        );
     }
 
     fn capture_pending_plugin_respawn(&self) -> PendingPluginRespawn {
