@@ -152,17 +152,9 @@ impl JavaClient {
                             &before,
                         );
                     } else {
-                        player.trigger_block_use(
-                            "minecraft:default_block_use",
-                            position,
-                            None,
-                        );
+                        player.trigger_block_use("minecraft:default_block_use", position, None);
                     }
-                    player.trigger_block_use(
-                        "minecraft:any_block_use",
-                        position,
-                        Some(&before),
-                    );
+                    player.trigger_block_use("minecraft:any_block_use", position, Some(&before));
                 }
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
 

@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(count, 1);
         assert!(matches!(
             registry["custom:blocks/dirt"].pools[0].condition,
-            DynamicLootCondition::RandomChance { chance: 0.0 }
+            DynamicLootCondition::Reference(ref name) if name == "custom:disabled"
         ));
     }
 }

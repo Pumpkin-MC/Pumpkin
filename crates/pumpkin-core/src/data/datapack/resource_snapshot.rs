@@ -18,6 +18,8 @@ pub struct ResourceSnapshot {
     pub(crate) recipes: Arc<[DynamicRecipe]>,
     pub(crate) context_int_providers: Arc<HashMap<String, pumpkin_nbt::tag::NbtTag>>,
     pub(crate) context_float_providers: Arc<HashMap<String, pumpkin_nbt::tag::NbtTag>>,
+    pub(crate) predicates:
+        Arc<HashMap<String, pumpkin_data::advancement_condition::ContextPredicate>>,
     pub(crate) loot_tables: Arc<HashMap<String, Arc<DynamicLootTable>>>,
     // Programmatic replacements invalidate their original datapack JSON.
     pub(crate) json: Arc<BTreeMap<(String, Identifier), Value>>,
@@ -60,6 +62,9 @@ impl ResourceSnapshot {
 
     pub(crate) fn insert_runtime_entry(&mut self, registry: &str, id: Identifier) {
         Arc::make_mut(&mut self.json).remove(&(registry.to_owned(), id.clone()));
+        if registry == "minecraft:predicate" {
+            Arc::make_mut(&mut self.predicates).remove(&id.to_string());
+        }
         Arc::make_mut(&mut self.registry_entries)
             .entry(registry.to_owned())
             .or_default()
@@ -68,6 +73,9 @@ impl ResourceSnapshot {
 
     pub(crate) fn remove_runtime_entry(&mut self, registry: &str, id: &Identifier) {
         Arc::make_mut(&mut self.json).remove(&(registry.to_owned(), id.clone()));
+        if registry == "minecraft:predicate" {
+            Arc::make_mut(&mut self.predicates).remove(&id.to_string());
+        }
         if let Some(entries) = Arc::make_mut(&mut self.registry_entries).get_mut(registry) {
             entries.remove(id);
         }

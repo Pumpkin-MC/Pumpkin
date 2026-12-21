@@ -108,6 +108,10 @@ impl Generator {
 
     pub(crate) fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
         match condition {
+            DynamicLootCondition::Context(value) => {
+                let value = self.predicate(value);
+                quote! { LootCondition::Context(#value) }
+            }
             DynamicLootCondition::None => quote! { LootCondition::None },
             DynamicLootCondition::Never => quote! { LootCondition::Never },
             DynamicLootCondition::SilkTouch => quote! { LootCondition::SilkTouch },
@@ -175,6 +179,13 @@ impl Generator {
                     LootEntityTarget::This => quote! { LootEntityTarget::This },
                     LootEntityTarget::Attacker => quote! { LootEntityTarget::Attacker },
                     LootEntityTarget::DirectAttacker => quote! { LootEntityTarget::DirectAttacker },
+                    LootEntityTarget::AttackingPlayer => {
+                        quote! { LootEntityTarget::AttackingPlayer }
+                    }
+                    LootEntityTarget::TargetEntity => quote! { LootEntityTarget::TargetEntity },
+                    LootEntityTarget::InteractingEntity => {
+                        quote! { LootEntityTarget::InteractingEntity }
+                    }
                 };
                 let predicate = self.predicate(predicate);
                 quote! { LootCondition::EntityProperties { target: #target, predicate: #predicate } }

@@ -593,6 +593,7 @@ impl DatapackManager {
             .map(|table| LootTableHandle::Snapshot {
                 table,
                 tables: snapshot.loot_tables.clone(),
+                predicates: snapshot.predicates.clone(),
             })
     }
 

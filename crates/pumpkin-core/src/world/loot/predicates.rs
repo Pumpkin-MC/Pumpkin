@@ -16,17 +16,26 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
+use crate::entity::predicate::execution;
+use pumpkin_data::advancement_condition::{ContextEntity, ContextLocation, ContextPlayer};
+
+use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World};
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,
     predicate: &Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    if predicate.is_null() {
+        return true;
+    }
     let entity = match target {
         LootEntityTarget::This => params.this_entity,
         LootEntityTarget::Attacker => params.killer_entity,
         LootEntityTarget::DirectAttacker => params.direct_killer_entity,
+        LootEntityTarget::AttackingPlayer => params.attacking_player,
+        LootEntityTarget::TargetEntity => params.target_entity,
+        LootEntityTarget::InteractingEntity => params.interacting_entity,
     };
     entity.is_some_and(|entity| entity_matches(entity, predicate, params))
 }
@@ -37,6 +46,15 @@ fn entity_matches(
     predicate: &Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    if let Some(compiled) = ContextEntity::compile(predicate) {
+        let world = entity.get_entity().world.load();
+        return execution::matches_optional_entity(
+            &compiled,
+            entity,
+            params.world.unwrap_or(&world),
+            params.position,
+        );
+    }
     let Some(properties) = predicate.as_object() else {
         return false;
     };
@@ -66,12 +84,12 @@ fn entity_matches(
                     bounds
                         .iter()
                         .all(|(k, v)| match k.strip_prefix("minecraft:").unwrap_or(k) {
-                            "x" => float_matches(dx, v),
-                            "y" => float_matches(dy, v),
-                            "z" => float_matches(dz, v),
+                            "x" => float_matches(dx.abs(), v),
+                            "y" => float_matches(dy.abs(), v),
+                            "z" => float_matches(dz.abs(), v),
                             "horizontal" => float_matches(horiz, v),
                             "absolute" => float_matches(abs, v),
-                            _ => true,
+                            _ => false,
                         })
                 })
             }
@@ -90,7 +108,7 @@ fn entity_matches(
                             "horizontal" => float_matches(horiz, v),
                             "vertical" => float_matches(vert, v),
                             "fall_distance" => float_matches(fall, v),
-                            _ => true,
+                            _ => false,
                         })
                 })
             }
@@ -112,13 +130,14 @@ fn entity_matches(
                                 })
                         }
                         "is_on_ground" => entity.get_entity().on_ground.load(Ordering::Relaxed),
+                        "is_in_water" => entity.get_entity().is_in_water(),
                         "is_flying" => {
                             entity.get_entity().is_fall_flying()
                                 || entity
                                     .get_player()
                                     .is_some_and(crate::entity::player::Player::is_flying)
                         }
-                        _ => true,
+                        _ => false,
                     };
                     actual == expected_val
                 })
@@ -245,54 +264,98 @@ fn match_type_specific(
     entity: &dyn EntityBase,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    let only_keys = |allowed: &[&str]| {
+        obj.keys().all(|key| {
+            matches!(key.as_str(), "type" | "minecraft:type") || allowed.contains(&key.as_str())
+        })
+    };
     match kind {
-        "cube_mob" | "slime" => obj.get("size").is_none_or(|size_exp| {
-            get_cube_mob_size(entity).is_some_and(|s| integer_matches(s, size_exp))
-        }),
-        "sheep" => obj
-            .get("sheared")
-            .and_then(Value::as_bool)
-            .is_none_or(|sheared_exp| get_sheep_sheared(entity).is_some_and(|s| s == sheared_exp)),
-        "raider" => {
-            let captain_ok = obj
-                .get("is_captain")
-                .and_then(Value::as_bool)
-                .is_none_or(|exp| get_raider_is_captain(entity).is_some_and(|cap| cap == exp));
-            let raid_ok = obj
-                .get("has_raid")
-                .and_then(Value::as_bool)
-                .is_none_or(|exp| get_raider_has_raid(entity).is_some_and(|raid| raid == exp));
-            captain_ok && raid_ok
+        "cube_mob" | "slime" => {
+            only_keys(&["size"])
+                && get_cube_mob_size(entity).is_some_and(|size| {
+                    obj.get("size")
+                        .filter(|value| !value.is_null())
+                        .is_none_or(|expected| integer_matches(size, expected))
+                })
         }
-        "fishing_hook" => obj
-            .get("in_open_water")
-            .and_then(Value::as_bool)
-            .is_none_or(|exp| {
-                get_fishing_hook_in_open_water(entity, params.world).is_some_and(|open| open == exp)
-            }),
+        "sheep" => {
+            only_keys(&["sheared"])
+                && get_sheep_sheared(entity).is_some_and(|sheared| {
+                    obj.get("sheared")
+                        .filter(|value| !value.is_null())
+                        .is_none_or(|expected| {
+                            expected
+                                .as_bool()
+                                .is_some_and(|expected| sheared == expected)
+                        })
+                })
+        }
+        "raider" => {
+            if !only_keys(&["has_raid", "is_captain"]) {
+                return false;
+            }
+            let (Some(has_raid), Some(is_captain)) =
+                (get_raider_has_raid(entity), get_raider_is_captain(entity))
+            else {
+                return false;
+            };
+            let expected = |name: &str| {
+                obj.get(name)
+                    .filter(|value| !value.is_null())
+                    .map_or(Some(false), Value::as_bool)
+            };
+            expected("has_raid") == Some(has_raid) && expected("is_captain") == Some(is_captain)
+        }
+        "fishing_hook" => {
+            only_keys(&["in_open_water"])
+                && match obj.get("in_open_water") {
+                    None => true,
+                    Some(value) if value.is_null() => true,
+                    Some(value) => value.as_bool().is_some_and(|expected| {
+                        get_fishing_hook_in_open_water(entity, params.world)
+                            .is_some_and(|actual| actual == expected)
+                    }),
+                }
+        }
         "player" => {
             let Some(player) = entity.get_player() else {
                 return false;
             };
-            let gm_ok = obj
-                .get("gamemode")
-                .and_then(Value::as_str)
-                .is_none_or(|gm| {
-                    player.gamemode.load().name() == gm.strip_prefix("minecraft:").unwrap_or(gm)
-                });
-            let lvl_ok = obj.get("level").is_none_or(|lvl| {
-                integer_matches(player.experience_level.load(Ordering::Relaxed), lvl)
-            });
-            let look_ok = obj.get("looking_at").is_none_or(|look_pred| {
-                let target = player.get_target_entity(&player.world(), 64.0);
-                target.is_some_and(|t| entity_matches(t.as_ref(), look_pred, params))
-            });
-            gm_ok && lvl_ok && look_ok
+            let mut predicate = obj.clone();
+            predicate.remove("type");
+            predicate.remove("minecraft:type");
+            ContextPlayer::compile(&Value::Object(predicate)).is_some_and(|predicate| {
+                execution::matches_player(&predicate, player)
+                    && execution::matches_looking_at(
+                        predicate.looking_at.as_deref(),
+                        player,
+                        &player.world(),
+                    )
+            })
         }
-        "lightning" => obj
-            .get("blocks_set_on_fire")
-            .is_none_or(|b| integer_matches(0, b)),
-        _ => true,
+        "lightning" => {
+            if !only_keys(&["blocks_set_on_fire", "entity_struck"]) {
+                return false;
+            }
+            let Some(bolt) = entity
+                .cast_any()
+                .downcast_ref::<crate::entity::lightning::LightningBoltEntity>()
+            else {
+                return false;
+            };
+            obj.get("blocks_set_on_fire")
+                .filter(|value| !value.is_null())
+                .is_none_or(|expected| integer_matches(bolt.get_blocks_set_on_fire(), expected))
+                && obj
+                    .get("entity_struck")
+                    .filter(|value| !value.is_null())
+                    .is_none_or(|expected| {
+                        bolt.hit_entities()
+                            .iter()
+                            .any(|struck| entity_matches(struck.as_ref(), expected, params))
+                    })
+        }
+        _ => false,
     }
 }
 
@@ -372,7 +435,7 @@ pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {
         Value::String(value) => NbtTag::String(value.clone().into()),
         Value::Number(value) => {
             if let Some(value) = value.as_i64() {
-                i32::try_from(value).map_or_else(|_| NbtTag::Long(value), NbtTag::Int)
+                i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int)
             } else if value.is_f64() {
                 NbtTag::Double(value.as_f64()?)
             } else {
@@ -468,7 +531,7 @@ fn float_matches(actual: f64, expected: &Value) -> bool {
                 })
             })
         },
-        |value| (actual - value).abs() < f64::EPSILON,
+        |value| actual == value,
     )
 }
 
@@ -553,6 +616,10 @@ pub(super) fn matches_tool(predicate: &Value, params: &LootContextParameters<'_>
 }
 
 pub(super) fn item_matches(tool: &ItemStack, predicate: &Value) -> bool {
+    if let Some(predicate) = pumpkin_data::advancement_condition::StackPredicate::compile(predicate)
+    {
+        return predicate.matches(tool);
+    }
     let Some(predicate) = predicate.as_object() else {
         return false;
     };
@@ -664,13 +731,7 @@ fn match_enchantments(tool: &ItemStack, requirements: &Value, stored: bool) -> b
     };
 
     requirements.as_array().map_or_else(
-        || {
-            if requirements.is_object() {
-                check_requirement(requirements)
-            } else {
-                false
-            }
-        },
+        || requirements.is_object() && check_requirement(requirements),
         |req_array| req_array.iter().all(check_requirement),
     )
 }
@@ -692,7 +753,7 @@ fn match_damage(tool: &ItemStack, requirements: &Value) -> bool {
         .all(|(k, v)| match k.strip_prefix("minecraft:").unwrap_or(k) {
             "durability" => integer_matches(durability_left, v),
             "damage" => integer_matches(damage_taken, v),
-            _ => true,
+            _ => false,
         })
 }
 
@@ -715,6 +776,23 @@ pub(super) fn matches_location(
     predicate: &Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    if let Some(compiled) = ContextLocation::compile(predicate) {
+        let Some(origin) = params.position else {
+            return false;
+        };
+        let position = [
+            origin.x + f64::from(offset[0]),
+            origin.y + f64::from(offset[1]),
+            origin.z + f64::from(offset[2]),
+        ];
+        if !compiled.requires_world() {
+            return compiled.matches_position(position);
+        }
+        let Some(world) = params.world else {
+            return false;
+        };
+        return execution::matches_location(&compiled, world, position);
+    }
     let (Some(origin), Some(predicate)) = (params.position, predicate.as_object()) else {
         return false;
     };
@@ -779,7 +857,7 @@ pub(super) fn matches_location(
                                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
                                 block.name == name || block.is_tagged_with(name) == Some(true)
                             }),
-                            _ => true,
+                            _ => false,
                         })
                 })
             }
@@ -801,7 +879,7 @@ pub(super) fn matches_location(
                             "light" | "composite" => integer_matches(total, v),
                             "block" => integer_matches(block_light, v),
                             "sky" => integer_matches(sky_light, v),
-                            _ => true,
+                            _ => false,
                         })
                 } else {
                     false
@@ -814,7 +892,7 @@ pub(super) fn matches_location(
                         "x" => float_matches(target_pos.x, v),
                         "y" => float_matches(target_pos.y, v),
                         "z" => float_matches(target_pos.z, v),
-                        _ => true,
+                        _ => false,
                     })
             }),
             "can_see_sky" => {
@@ -860,14 +938,35 @@ pub(super) fn matches_damage_source(predicate: &Value, params: &LootContextParam
             "direct_entity" => matches_entity(LootEntityTarget::DirectAttacker, expected, params),
             "tags" => expected.as_array().is_some_and(|tags| {
                 tags.iter().all(|tag| {
-                    let Some(name) = tag.get("id").and_then(Value::as_str) else {
+                    let Some(expected) = tag.get("expected").and_then(Value::as_bool) else {
                         return false;
                     };
-                    let exp = tag.get("expected").and_then(Value::as_bool).unwrap_or(true);
-                    let clean_tag = name.trim_start_matches('#');
-                    params
-                        .damage_type
-                        .is_some_and(|dt| dt.is_tagged_with(clean_tag) == Some(exp))
+                    let Some(holder_set) = tag.get("id") else {
+                        return false;
+                    };
+                    let matches = |pattern: &str| {
+                        params.damage_type.is_some_and(|damage| {
+                            pattern.strip_prefix('#').map_or_else(
+                                || {
+                                    pumpkin_data::damage::DamageType::from_name(
+                                        pattern.strip_prefix("minecraft:").unwrap_or(pattern),
+                                    )
+                                    .is_some_and(|kind| kind.id == damage.id)
+                                },
+                                |tag| damage.is_tagged_with(tag) == Some(true),
+                            )
+                        })
+                    };
+                    let actual = match holder_set {
+                        Value::String(pattern) => matches(pattern),
+                        Value::Array(patterns) => patterns
+                            .iter()
+                            .map(|pattern| pattern.as_str().map(matches))
+                            .collect::<Option<Vec<_>>>()
+                            .is_some_and(|matches| matches.into_iter().any(|matches| matches)),
+                        _ => false,
+                    };
+                    actual == expected
                 })
             }),
             "is_projectile" => expected.as_bool().is_some_and(|exp| {
@@ -905,7 +1004,7 @@ pub(super) fn matches_damage_source(predicate: &Value, params: &LootContextParam
                 };
                 is_direct == exp
             }),
-            _ => true,
+            _ => false,
         },
     )
 }
@@ -915,7 +1014,9 @@ pub(super) fn matches_time(
     period: Option<u64>,
     params: &LootContextParameters<'_>,
 ) -> bool {
-    let time = params.world_time;
+    let Some(time) = super::context_world_time(params) else {
+        return false;
+    };
     let effective_time = match period {
         Some(p) if p > 0 => time % p,
         _ => time,
@@ -927,7 +1028,7 @@ pub(super) fn matches_value(
     value: LootNumberProvider,
     range: &Value,
     _params: &LootContextParameters<'_>,
-    rng: &mut Xoroshiro,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     let num = match value {
         LootNumberProvider::Constant(c) => c as f32,
@@ -944,4 +1045,45 @@ pub(super) fn matches_value(
         }
     };
     float_matches(f64::from(num), range)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::{damage::DamageType, item::Item};
+    use serde_json::json;
+
+    #[test]
+    fn unknown_numeric_and_damage_keys_do_not_match() {
+        assert!(!integer_matches(5, &json!({"unexpected": 5})));
+        assert!(!float_matches(5.0, &json!({"unexpected": 5.0})));
+        assert!(!match_damage(
+            &ItemStack::new(1, &Item::DIAMOND_SWORD),
+            &json!({"unexpected": 0})
+        ));
+    }
+
+    #[test]
+    fn damage_source_tags_require_expected_and_reject_unknown_keys() {
+        let params = LootContextParameters {
+            damage_type: Some(DamageType::GENERIC),
+            ..Default::default()
+        };
+        assert!(matches_damage_source(
+            &json!({"tags": [{"id": "minecraft:generic", "expected": true}]}),
+            &params
+        ));
+        assert!(!matches_damage_source(
+            &json!({"tags": [{"id": "minecraft:generic", "expected": false}]}),
+            &params
+        ));
+        assert!(!matches_damage_source(
+            &json!({"tags": [{"id": "minecraft:generic"}]}),
+            &params
+        ));
+        assert!(!matches_damage_source(
+            &json!({"unexpected": true}),
+            &params
+        ));
+    }
 }

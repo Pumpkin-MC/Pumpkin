@@ -1,3 +1,6 @@
+mod player;
+pub use player::{ContextPlayer, PlayerAdvancementPredicate};
+
 use super::{FloatBounds, IntBounds, ItemPredicate, MobEffectsPredicate, TagOrIdMatcher, Value};
 use crate::{
     advancement_definition::ItemStackTemplate,
@@ -27,6 +30,16 @@ pub enum ContextPredicate {
     MatchBlock(ContextBlock),
     MatchTool(Option<StackPredicate>),
     RandomChance(f32),
+    Constant(bool),
+    EnchantmentActive(bool),
+    Time {
+        clock: Option<Identifier>,
+        period: Option<i64>,
+        bounds: IntBounds,
+    },
+    Loot(pumpkin_util::loot_table::DynamicLootCondition),
+    Reference(Identifier),
+    DamageSource(Option<super::DamageSourceContextPredicate>),
     Weather {
         raining: Option<bool>,
         thundering: Option<bool>,
@@ -43,15 +56,39 @@ pub enum EntityPart {
     Location(ContextLocation),
     SteppingOn(ContextLocation),
     Equipment(Vec<EquipmentRequirement>),
+    Slots(Vec<SlotRequirement>),
     Flags(Vec<(EntityFlag, bool)>),
     Distance([Option<FloatBounds>; 5]),
     Vehicle(Box<ContextEntity>),
     Passenger(Box<ContextEntity>),
+    Player(ContextPlayer),
     PlayerLookingAt(Option<Box<ContextEntity>>),
     Lightning {
         blocks_set_on_fire: Option<IntBounds>,
         entity_struck: Option<Box<ContextEntity>>,
     },
+    CubeMob {
+        size: Option<IntBounds>,
+    },
+    Sheep {
+        sheared: Option<bool>,
+    },
+    Raider {
+        has_raid: Option<bool>,
+        is_captain: Option<bool>,
+    },
+    PeriodicTick(i64),
+    Movement([Option<FloatBounds>; 7]),
+    MovementAffectedBy(ContextLocation),
+    TargetedEntity(Box<ContextEntity>),
+    Team(String),
+    Effects(MobEffectsPredicate),
+    EntityTags {
+        any_of: Option<Vec<String>>,
+        all_of: Option<Vec<String>>,
+        none_of: Option<Vec<String>>,
+    },
+    FishingHook,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +102,12 @@ pub enum EntityFlag {
     Baby,
     InWater,
     FallFlying,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotRequirement {
+    pub slots: &'static [usize],
+    pub predicate: StackPredicate,
 }
 
 #[derive(Clone, PartialEq)]
@@ -122,8 +165,8 @@ impl StackPredicate {
         }
     }
 
-    pub(super) fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
+    pub fn compile(value: &Value) -> Option<Self> {
+        validate_keys(value, &["items", "count", "components", "predicates"])?;
         let components = optional(value, "components", |value| {
             let components = value
                 .as_object()?
@@ -206,14 +249,14 @@ impl PartialComponent {
         match kind {
             "potion_contents" => Some(Self::Potion(PotionPredicate::compile(value)?)),
             "damage" => {
-                value.as_object()?;
+                validate_keys(value, &["damage", "durability"])?;
                 Some(Self::Damage {
                     damage: optional(value, "damage", component_int_bounds)?,
                     durability: optional(value, "durability", component_int_bounds)?,
                 })
             }
             "jukebox_playable" => {
-                value.as_object()?;
+                validate_keys(value, &["song"])?;
                 Some(Self::JukeboxPlayable(optional(value, "song", ids)?))
             }
             "enchantments" | "stored_enchantments" => {
@@ -221,7 +264,7 @@ impl PartialComponent {
                     .as_array()?
                     .iter()
                     .map(|value| {
-                        value.as_object()?;
+                        validate_keys(value, &["enchantments", "levels"])?;
                         Some(EnchantmentRequirement {
                             enchantments: optional(value, "enchantments", ids)?,
                             levels: optional(value, "levels", component_int_bounds)?,
@@ -296,8 +339,8 @@ pub struct PotionPredicate {
 }
 
 impl PotionPredicate {
-    pub(super) fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
+    pub fn compile(value: &Value) -> Option<Self> {
+        validate_keys(value, &["potions", "effects"])?;
         Some(Self {
             potions: optional(value, "potions", ids)?,
             effects: optional(value, "effects", PotionEffectCollection::compile)?,
@@ -353,7 +396,7 @@ impl PotionEffectCollection {
     fn compile(value: &Value) -> Option<Self> {
         let effect = |value: &Value| {
             value.as_object()?.values().try_for_each(|instance| {
-                instance.as_object()?;
+                validate_keys(instance, &["duration", "amplifier", "ambient", "visible"])?;
                 optional(instance, "duration", component_int_bounds)?;
                 optional(instance, "amplifier", component_int_bounds)?;
                 optional(instance, "ambient", Value::as_bool)?;
@@ -362,7 +405,7 @@ impl PotionEffectCollection {
             })?;
             Some(MobEffectsPredicate::from_value(value))
         };
-        value.as_object()?;
+        validate_keys(value, &["contains", "count", "size"])?;
         Some(Self {
             contains: optional(value, "contains", |value| {
                 value.as_array()?.iter().map(effect).collect::<Option<_>>()
@@ -373,6 +416,7 @@ impl PotionEffectCollection {
                     .as_array()?
                     .iter()
                     .map(|value| {
+                        validate_keys(value, &["test", "count"])?;
                         Some((
                             effect(value.get("test")?)?,
                             component_int_bounds(value.get("count")?)?,
@@ -404,9 +448,17 @@ impl PotionEffectCollection {
 }
 
 fn component_int_bounds(value: &Value) -> Option<IntBounds> {
-    super::compile::int_bounds(value)
-        .then(|| IntBounds::from_value(value))
-        .flatten()
+    if !super::compile::int_bounds(value) {
+        return None;
+    }
+    if value.is_object() {
+        validate_keys(value, &["min", "max"])?;
+    }
+    let bounds = IntBounds::from_value(value)?;
+    for value in [bounds.min, bounds.max].into_iter().flatten() {
+        i32::try_from(value).ok()?;
+    }
+    Some(bounds)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -429,13 +481,24 @@ pub struct ContextBlock {
 
 impl ContextBlock {
     pub(super) fn compile(value: &Value, match_block: bool) -> Option<Self> {
-        let fields = value.as_object()?;
-        if fields.keys().any(|key| match key.as_str() {
-            "blocks" | "state" | "nbt" | "components" | "predicates" => false,
-            "type" => !match_block,
-            _ => true,
-        }) {
-            return None;
+        if match_block {
+            validate_keys(
+                value,
+                &[
+                    "type",
+                    "condition",
+                    "blocks",
+                    "state",
+                    "nbt",
+                    "components",
+                    "predicates",
+                ],
+            )?;
+        } else {
+            validate_keys(
+                value,
+                &["blocks", "state", "nbt", "components", "predicates"],
+            )?;
         }
         if value.get("nbt").is_some_and(|value| !value.is_null()) {
             return None;
@@ -464,19 +527,89 @@ impl ContextBlock {
 }
 
 impl ContextPredicate {
-    pub(crate) fn compile(value: &Value) -> Option<Self> {
+    #[must_use]
+    pub fn validate_references<'a>(
+        &self,
+        lookup: &impl Fn(&Identifier) -> Option<std::borrow::Cow<'a, Self>>,
+    ) -> bool {
+        fn visit<'a>(
+            predicate: &ContextPredicate,
+            lookup: &impl Fn(&Identifier) -> Option<std::borrow::Cow<'a, ContextPredicate>>,
+            active: &mut Vec<Identifier>,
+        ) -> bool {
+            match predicate {
+                ContextPredicate::Reference(id) => {
+                    if active.len() >= 64 || active.contains(id) {
+                        return false;
+                    }
+                    let Some(predicate) = lookup(id) else {
+                        return false;
+                    };
+                    active.push(id.clone());
+                    let valid = visit(predicate.as_ref(), lookup, active);
+                    active.pop();
+                    valid
+                }
+                ContextPredicate::AllOf(terms) | ContextPredicate::AnyOf(terms) => {
+                    terms.iter().all(|term| visit(term, lookup, active))
+                }
+                ContextPredicate::Inverted(term) => visit(term, lookup, active),
+                _ => true,
+            }
+        }
+        visit(self, lookup, &mut Vec::new())
+    }
+
+    #[must_use]
+    pub fn compile(value: &Value) -> Option<Self> {
+        if let Some(name) = value.as_str() {
+            return Some(Self::Reference(Identifier::parse(name).ok()?));
+        }
+        if let Some(terms) = value.as_array() {
+            return Some(Self::AllOf(
+                terms.iter().map(Self::compile).collect::<Option<_>>()?,
+            ));
+        }
         let kind = value
-            .get("type")?
+            .get("type")
+            .or_else(|| value.get("condition"))?
             .as_str()?
             .strip_prefix("minecraft:")
-            .unwrap_or(value.get("type")?.as_str()?);
+            .unwrap_or(
+                value
+                    .get("type")
+                    .or_else(|| value.get("condition"))?
+                    .as_str()?,
+            );
         Some(match kind {
-            "all_of" => Self::AllOf(terms(value)?),
-            "any_of" => Self::AnyOf(terms(value)?),
-            "inverted" => Self::Inverted(Box::new(Self::compile(value.get("term")?)?)),
+            "all_of" => {
+                validate_keys(value, &["type", "condition", "terms"])?;
+                Self::AllOf(terms(value)?)
+            }
+            "any_of" => {
+                validate_keys(value, &["type", "condition", "terms"])?;
+                Self::AnyOf(terms(value)?)
+            }
+            "inverted" => {
+                validate_keys(value, &["type", "condition", "term"])?;
+                Self::Inverted(Box::new(Self::compile(value.get("term")?)?))
+            }
+            "reference" => {
+                validate_keys(value, &["type", "condition", "name"])?;
+                Self::Reference(Identifier::parse(value.get("name")?.as_str()?).ok()?)
+            }
             "entity_properties" => {
+                validate_keys(value, &["type", "condition", "entity", "predicate"])?;
                 let target = value.get("entity")?.as_str()?;
-                if target != "this" {
+                if !matches!(
+                    target,
+                    "this"
+                        | "attacker"
+                        | "direct_attacker"
+                        | "attacking_player"
+                        | "target_entity"
+                        | "interacting_entity"
+                ) {
                     return None;
                 }
                 Self::Entity {
@@ -484,22 +617,65 @@ impl ContextPredicate {
                     predicate: optional(value, "predicate", ContextEntity::compile)?,
                 }
             }
-            "location_check" => Self::Location {
-                offset: [
-                    integer_offset(value, "offsetX")?,
-                    integer_offset(value, "offsetY")?,
-                    integer_offset(value, "offsetZ")?,
-                ],
-                predicate: optional(value, "predicate", ContextLocation::compile)?,
-            },
+            "location_check" => {
+                validate_keys(
+                    value,
+                    &[
+                        "type",
+                        "condition",
+                        "offsetX",
+                        "offsetY",
+                        "offsetZ",
+                        "predicate",
+                    ],
+                )?;
+                Self::Location {
+                    offset: [
+                        integer_offset(value, "offsetX")?,
+                        integer_offset(value, "offsetY")?,
+                        integer_offset(value, "offsetZ")?,
+                    ],
+                    predicate: optional(value, "predicate", ContextLocation::compile)?,
+                }
+            }
             "match_block" => Self::MatchBlock(ContextBlock::compile(value, true)?),
-            "match_tool" => Self::MatchTool(optional(value, "predicate", StackPredicate::compile)?),
-            "weather_check" => Self::Weather {
-                raining: optional(value, "raining", Value::as_bool)?,
-                thundering: optional(value, "thundering", Value::as_bool)?,
-            },
+            "match_tool" => {
+                validate_keys(value, &["type", "condition", "predicate"])?;
+                Self::MatchTool(optional(value, "predicate", StackPredicate::compile)?)
+            }
+            "weather_check" => {
+                validate_keys(value, &["type", "condition", "raining", "thundering"])?;
+                Self::Weather {
+                    raining: optional(value, "raining", Value::as_bool)?,
+                    thundering: optional(value, "thundering", Value::as_bool)?,
+                }
+            }
             "random_chance" => {
+                validate_keys(value, &["type", "condition", "chance"])?;
                 let chance = value.get("chance")?;
+                if chance
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        matches!(kind, "enchantment_level" | "minecraft:enchantment_level")
+                    })
+                {
+                    let amount = chance.get("amount")?;
+                    if !amount.is_number() {
+                        if amount
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|kind| kind != "linear" && kind != "minecraft:linear")
+                        {
+                            return None;
+                        }
+                        amount.get("base")?.as_f64()?;
+                        amount.get("per_level_above_first")?.as_f64()?;
+                    }
+                    return Some(Self::Loot(
+                        pumpkin_util::loot_table::parser::parse_condition(value)?,
+                    ));
+                }
                 let chance = chance.as_f64().or_else(|| {
                     (chance
                         .get("type")?
@@ -515,13 +691,115 @@ impl ContextPredicate {
                 )]
                 Self::RandomChance(chance as f32)
             }
+            "enchantment_active_check" => {
+                validate_keys(value, &["type", "condition", "active"])?;
+                Self::EnchantmentActive(value.get("active")?.as_bool()?)
+            }
+            "int_value_check" => {
+                validate_keys(value, &["type", "condition", "value", "test"])?;
+                let number = constant_number(value.get("value")?)?.as_i64()?;
+                i32::try_from(number).ok()?;
+                let bounds = component_int_bounds(&constant_bounds(value.get("test")?)?)?;
+                Self::Constant(bounds.matches(number))
+            }
+            "float_value_check" => {
+                validate_keys(value, &["type", "condition", "value", "test"])?;
+                let number = codec_float(constant_number(value.get("value")?)?.as_f64()?);
+                let bounds = double_bounds(&constant_bounds(value.get("test")?)?)?;
+                Self::Constant(
+                    FloatBounds {
+                        min: bounds.min.map(codec_float),
+                        max: bounds.max.map(codec_float),
+                    }
+                    .matches(number),
+                )
+            }
+            "time_check" => {
+                validate_keys(value, &["type", "condition", "clock", "period", "value"])?;
+                let period = optional(value, "period", Value::as_i64)?;
+                if period == Some(0) {
+                    return None;
+                }
+                Self::Time {
+                    clock: optional(value, "clock", |value| {
+                        Identifier::parse(value.as_str()?).ok()
+                    })?,
+                    period,
+                    bounds: component_int_bounds(&constant_bounds(value.get("value")?)?)?,
+                }
+            }
+            "random_chance_with_enchanted_bonus" => {
+                validate_keys(
+                    value,
+                    &[
+                        "type",
+                        "condition",
+                        "enchantment",
+                        "unenchanted_chance",
+                        "enchanted_chance",
+                    ],
+                )?;
+                crate::enchantment::Enchantment::from_name(
+                    value
+                        .get("enchantment")?
+                        .as_str()?
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(value.get("enchantment")?.as_str()?),
+                )?;
+                value.get("unenchanted_chance")?.as_f64()?;
+                let chance = value.get("enchanted_chance")?;
+                if !chance.is_number() {
+                    if chance
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind != "linear" && kind != "minecraft:linear")
+                    {
+                        return None;
+                    }
+                    chance.get("base")?.as_f64()?;
+                    chance.get("per_level_above_first")?.as_f64()?;
+                }
+                Self::Loot(pumpkin_util::loot_table::parser::parse_condition(value)?)
+            }
+            "damage_source_properties" => {
+                validate_keys(value, &["type", "condition", "predicate"])?;
+                Self::DamageSource(optional(
+                    value,
+                    "predicate",
+                    super::DamageSourceContextPredicate::compile,
+                )?)
+            }
+            "survives_explosion" | "killed_by_player" => {
+                validate_keys(value, &["type", "condition"])?;
+                Self::Loot(pumpkin_util::loot_table::parser::parse_condition(value)?)
+            }
+            "value_check" => {
+                validate_keys(value, &["type", "condition", "value", "range"])?;
+                double_bounds(value.get("range")?)?;
+                Self::Loot(pumpkin_util::loot_table::parser::parse_condition(value)?)
+            }
+            "table_bonus" => {
+                validate_keys(value, &["type", "condition", "enchantment", "chances"])?;
+                crate::enchantment::Enchantment::from_name(
+                    value
+                        .get("enchantment")?
+                        .as_str()?
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(value.get("enchantment")?.as_str()?),
+                )?;
+                let chances = value.get("chances")?.as_array()?;
+                if chances.is_empty() || !chances.iter().all(Value::is_number) {
+                    return None;
+                }
+                Self::Loot(pumpkin_util::loot_table::parser::parse_condition(value)?)
+            }
             _ => return None,
         })
     }
 }
 
 impl ContextEntity {
-    pub(super) fn compile(value: &Value) -> Option<Self> {
+    pub fn compile(value: &Value) -> Option<Self> {
         let mut parts = Vec::new();
         for (name, value) in value
             .as_object()?
@@ -539,6 +817,9 @@ impl ContextEntity {
                                 "cat/variant" => DataComponent::CatVariant,
                                 "wolf/variant" => DataComponent::WolfVariant,
                                 "frog/variant" => DataComponent::FrogVariant,
+                                "sheep/color" => DataComponent::SheepColor,
+                                "chicken/variant" => DataComponent::ChickenVariant,
+                                "mooshroom/variant" => DataComponent::MooshroomVariant,
                                 _ => return None,
                             };
                             Some((component, value.as_str()?.to_owned()))
@@ -548,34 +829,95 @@ impl ContextEntity {
                 "location" => EntityPart::Location(ContextLocation::compile(value)?),
                 "stepping_on" => EntityPart::SteppingOn(ContextLocation::compile(value)?),
                 "equipment" => EntityPart::Equipment(equipment(value)?),
+                "slots" => EntityPart::Slots(
+                    value
+                        .as_object()?
+                        .iter()
+                        .map(|(name, value)| {
+                            Some(SlotRequirement {
+                                slots: crate::slot_ranges::get_slot_range(name)?,
+                                predicate: StackPredicate::compile(value)?,
+                            })
+                        })
+                        .collect::<Option<_>>()?,
+                ),
                 "flags" => EntityPart::Flags(flags(value)?),
                 "distance" => EntityPart::Distance(distance_bounds(value)?),
                 "vehicle" => EntityPart::Vehicle(Box::new(Self::compile(value)?)),
                 "passenger" => EntityPart::Passenger(Box::new(Self::compile(value)?)),
                 "type_specific/lightning" => {
-                    value.as_object()?;
+                    validate_keys(value, &["blocks_set_on_fire", "entity_struck"])?;
                     EntityPart::Lightning {
-                        blocks_set_on_fire: optional(value, "blocks_set_on_fire", |value| {
-                            super::compile::int_bounds(value)
-                                .then(|| IntBounds::from_value(value))
-                                .flatten()
-                        })?,
+                        blocks_set_on_fire: optional(
+                            value,
+                            "blocks_set_on_fire",
+                            component_int_bounds,
+                        )?,
                         entity_struck: optional(value, "entity_struck", |value| {
                             Self::compile(value).map(Box::new)
                         })?,
                     }
                 }
-                "type_specific/player" => {
-                    let fields = value.as_object()?;
-                    if fields
-                        .iter()
-                        .any(|(name, value)| name != "looking_at" && !value.is_null())
+                "type_specific/cube_mob" => {
+                    validate_keys(value, &["size"])?;
+                    EntityPart::CubeMob {
+                        size: optional(value, "size", component_int_bounds)?,
+                    }
+                }
+                "type_specific/sheep" => {
+                    validate_keys(value, &["sheared"])?;
+                    EntityPart::Sheep {
+                        sheared: optional(value, "sheared", Value::as_bool)?,
+                    }
+                }
+                "type_specific/raider" => {
+                    validate_keys(value, &["has_raid", "is_captain"])?;
+                    EntityPart::Raider {
+                        has_raid: optional(value, "has_raid", Value::as_bool)?,
+                        is_captain: optional(value, "is_captain", Value::as_bool)?,
+                    }
+                }
+                "type_specific/player" => EntityPart::Player(ContextPlayer::compile(value)?),
+                "type_specific/fishing_hook" => {
+                    validate_keys(value, &["in_open_water"])?;
+                    if value
+                        .get("in_open_water")
+                        .is_some_and(|value| !value.is_null())
                     {
                         return None;
                     }
-                    EntityPart::PlayerLookingAt(optional(value, "looking_at", |value| {
-                        Self::compile(value).map(Box::new)
-                    })?)
+                    EntityPart::FishingHook
+                }
+                "periodic_tick" => {
+                    let period = value.as_i64()?;
+                    if period <= 0 || period > i64::from(i32::MAX) {
+                        return None;
+                    }
+                    EntityPart::PeriodicTick(period)
+                }
+                "movement" => EntityPart::Movement(movement_bounds(value)?),
+                "movement_affected_by" => {
+                    EntityPart::MovementAffectedBy(ContextLocation::compile(value)?)
+                }
+                "targeted_entity" => EntityPart::TargetedEntity(Box::new(Self::compile(value)?)),
+                "team" => EntityPart::Team(value.as_str()?.to_owned()),
+                "effects" => EntityPart::Effects(mob_effects(value)?),
+                "entity_tags" => {
+                    validate_keys(value, &["any_of", "all_of", "none_of"])?;
+                    let tags = |name| {
+                        optional(value, name, |value| {
+                            value
+                                .as_array()?
+                                .iter()
+                                .map(|tag| tag.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                    };
+                    EntityPart::EntityTags {
+                        any_of: tags("any_of")?,
+                        all_of: tags("all_of")?,
+                        none_of: tags("none_of")?,
+                    }
                 }
                 _ => return None,
             });
@@ -585,7 +927,24 @@ impl ContextEntity {
 }
 
 impl ContextLocation {
-    pub(super) fn compile(value: &Value) -> Option<Self> {
+    pub const fn requires_world(&self) -> bool {
+        self.dimension.is_some()
+            || self.biomes.is_some()
+            || self.structures.is_some()
+            || self.smokey.is_some()
+            || self.block.is_some()
+            || self.light.is_some()
+            || self.can_see_sky.is_some()
+    }
+
+    pub fn matches_position(&self, position: [f64; 3]) -> bool {
+        self.position
+            .iter()
+            .zip(position)
+            .all(|(bounds, actual)| bounds.as_ref().is_none_or(|bounds| bounds.matches(actual)))
+    }
+
+    pub fn compile(value: &Value) -> Option<Self> {
         validate_keys(
             value,
             &[
@@ -632,6 +991,38 @@ impl ContextLocation {
             can_see_sky: optional(value, "can_see_sky", Value::as_bool)?,
         })
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "FloatValueCheck and its constant bounds use Codec.FLOAT"
+)]
+fn codec_float(value: f64) -> f64 {
+    f64::from(value as f32)
+}
+
+fn constant_bounds(value: &Value) -> Option<Value> {
+    if value.is_number() {
+        return Some(value.clone());
+    }
+    validate_keys(value, &["min", "max"])?;
+    let mut result = serde_json::Map::new();
+    for key in ["min", "max"] {
+        if let Some(value) = value.get(key).filter(|value| !value.is_null()) {
+            result.insert(key.to_owned(), constant_number(value)?.clone());
+        }
+    }
+    Some(Value::Object(result))
+}
+
+fn constant_number(value: &Value) -> Option<&Value> {
+    if value.is_number() {
+        return Some(value);
+    }
+    let kind = value.get("type")?.as_str()?;
+    matches!(kind, "constant" | "minecraft:constant")
+        .then(|| value.get("value"))
+        .flatten()
 }
 
 fn terms(value: &Value) -> Option<Vec<ContextPredicate>> {
@@ -692,6 +1083,43 @@ fn equipment(value: &Value) -> Option<Vec<EquipmentRequirement>> {
     Some(result)
 }
 
+fn movement_bounds(value: &Value) -> Option<[Option<FloatBounds>; 7]> {
+    let axes = [
+        "x",
+        "y",
+        "z",
+        "speed",
+        "horizontal_speed",
+        "vertical_speed",
+        "fall_distance",
+    ];
+    validate_keys(value, &axes)?;
+    let mut bounds = [None, None, None, None, None, None, None];
+    for (index, axis) in axes.iter().enumerate() {
+        bounds[index] = optional(value, axis, double_bounds)?;
+    }
+    Some(bounds)
+}
+
+fn mob_effects(value: &Value) -> Option<MobEffectsPredicate> {
+    for (effect, fields) in value.as_object()? {
+        let name = effect.strip_prefix("minecraft:").unwrap_or(effect);
+        crate::effect::StatusEffect::from_name(name)?;
+        validate_keys(fields, &["amplifier", "duration", "ambient", "visible"])?;
+        for name in ["amplifier", "duration"] {
+            if fields.get(name).is_some_and(|value| !value.is_null()) {
+                component_int_bounds(fields.get(name)?)?;
+            }
+        }
+        for name in ["ambient", "visible"] {
+            if fields.get(name).is_some_and(|value| !value.is_null()) {
+                fields.get(name)?.as_bool()?;
+            }
+        }
+    }
+    Some(MobEffectsPredicate::from_value(value))
+}
+
 pub(super) fn distance_bounds(value: &Value) -> Option<[Option<FloatBounds>; 5]> {
     let axes = ["x", "y", "z", "horizontal", "absolute"];
     validate_keys(value, &axes)?;
@@ -709,7 +1137,7 @@ pub(super) fn double_bounds(value: &Value) -> Option<FloatBounds> {
             max: Some(value),
         });
     }
-    value.as_object()?;
+    validate_keys(value, &["min", "max"])?;
     let min = optional(value, "min", Value::as_f64)?;
     let max = optional(value, "max", Value::as_f64)?;
     if min.zip(max).is_some_and(|(min, max)| min > max) {
@@ -866,5 +1294,117 @@ mod tests {
         assert!(condition.matches(&ItemStack::new(1, &Item::MUSIC_DISC_CAT)));
         assert!(!condition.matches(&ItemStack::new(1, &Item::STONE)));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shared_condition_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn invalid_player_and_condition_constraints_do_not_compile() {
+        for player in [
+            json!({"level":{"min":5,"max":2}}),
+            json!({"gamemode":"survival"}),
+            json!({"stats":[{"type":"minecraft:custom","stat":"minecraft:missing"}]}),
+            json!({"input":{"jump":1}}),
+            json!({"food":{"saturation":{"unexpected":1}}}),
+        ] {
+            assert!(ContextPlayer::compile(&player).is_none(), "{player}");
+        }
+        for condition in [
+            json!({"type":"inverted","term":{"type":"match_tool","predicate":{"unknown":true}}}),
+            json!({"type":"value_check","value":1,"range":{"bogus":1}}),
+            json!({"type":"table_bonus","enchantment":"minecraft:looting","chances":[0,"bad"]}),
+            json!({"type":"time_check","period":0,"value":1}),
+        ] {
+            assert!(
+                ContextPredicate::compile(&condition).is_none(),
+                "{condition}"
+            );
+        }
+    }
+
+    #[test]
+    fn entity_predicates_reject_unknown_and_malformed_fields() {
+        for entity in [
+            json!({"minecraft:type_specific/lightning": {"unexpected": true}}),
+            json!({"minecraft:type_specific/lightning": {"blocks_set_on_fire": {"min": 1, "bogus": 2}}}),
+            json!({"minecraft:type_specific/cube_mob": {"size": {"min": 2, "max": 1}}}),
+            json!({"minecraft:type_specific/sheep": {"sheared": 1}}),
+            json!({"minecraft:type_specific/raider": {"has_raid": true, "unknown": false}}),
+            json!({"minecraft:components": {"minecraft:unknown/variant": "minecraft:test"}}),
+            json!({"minecraft:vehicle": {"minecraft:unknown": {}}}),
+            json!({"minecraft:periodic_tick": 0}),
+            json!({"minecraft:periodic_tick": 1.5}),
+            json!({"minecraft:movement": {"speed": {"min": 2, "max": 1}}}),
+            json!({"minecraft:movement": {"bogus": 1}}),
+            json!({"minecraft:team": 5}),
+            json!({"minecraft:effects": {"minecraft:missing": {}}}),
+            json!({"minecraft:effects": {"minecraft:speed": {"bogus": true}}}),
+            json!({"minecraft:entity_tags": {"all_of": [1]}}),
+            json!({"minecraft:movement_affected_by": {"fluid": "minecraft:water"}}),
+            json!({"minecraft:type_specific/fishing_hook": {"in_open_water": true}}),
+        ] {
+            assert!(ContextEntity::compile(&entity).is_none(), "{entity}");
+        }
+    }
+
+    #[test]
+    fn entity_predicates_compile_supported_vanilla_subtypes() {
+        for entity in [
+            json!({"minecraft:components": {"minecraft:sheep/color": "minecraft:red"}}),
+            json!({"minecraft:components": {"minecraft:chicken/variant": "minecraft:warm"}}),
+            json!({"minecraft:components": {"minecraft:mooshroom/variant": "minecraft:brown"}}),
+            json!({"minecraft:type_specific/cube_mob": {"size": {"min": 2}}}),
+            json!({"minecraft:type_specific/sheep": {"sheared": false}}),
+            json!({"minecraft:type_specific/raider": {"has_raid": true, "is_captain": false}}),
+            json!({"minecraft:type_specific/lightning": {
+                "blocks_set_on_fire": {"min": 0},
+                "entity_struck": {"minecraft:entity_type": "minecraft:pig"}
+            }}),
+            json!({"minecraft:periodic_tick": 5}),
+            json!({"minecraft:movement": {
+                "x": {"min": -2, "max": 2},
+                "speed": {"max": 3},
+                "fall_distance": {"min": 1}
+            }}),
+            json!({"minecraft:movement_affected_by": {"block": {"blocks": "minecraft:ice"}}}),
+            json!({"minecraft:targeted_entity": {"minecraft:entity_type": "minecraft:player"}}),
+            json!({"minecraft:team": "red"}),
+            json!({"minecraft:effects": {"minecraft:speed": {
+                "amplifier": {"min": 1},
+                "duration": {"min": 20},
+                "ambient": false,
+                "visible": true
+            }}}),
+            json!({"minecraft:entity_tags": {
+                "any_of": ["a", "b"],
+                "all_of": ["a"],
+                "none_of": ["c"]
+            }}),
+            json!({"minecraft:type_specific/fishing_hook": {}}),
+        ] {
+            assert!(ContextEntity::compile(&entity).is_some(), "{entity}");
+        }
+    }
+
+    #[test]
+    fn object_reference_conditions_compile() {
+        let predicate = ContextPredicate::compile(&json!({
+            "type": "minecraft:reference",
+            "name": "example:referenced"
+        }))
+        .expect("reference should compile");
+        assert!(matches!(predicate, ContextPredicate::Reference(_)));
+        assert!(
+            ContextPredicate::compile(&json!({
+                "type": "minecraft:reference",
+                "name": "example:referenced",
+                "unexpected": true
+            }))
+            .is_none()
+        );
     }
 }

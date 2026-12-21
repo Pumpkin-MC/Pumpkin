@@ -946,7 +946,7 @@ fn time_check_and_predicate_reference_evaluation() {
     let table_time = parse_loot_table(time_json).unwrap();
 
     let day_params = LootContextParameters {
-        world_time: 12000,
+        world_time: Some(12000),
         ..Default::default()
     };
     assert_eq!(
@@ -955,10 +955,26 @@ fn time_check_and_predicate_reference_evaluation() {
     );
 
     let night_params = LootContextParameters {
-        world_time: 20000,
+        world_time: Some(20000),
         ..Default::default()
     };
     assert!(generate_dynamic_loot_with_context(&table_time, 0, &night_params).is_empty());
+
+    let midnight_json = r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","conditions":[{"condition":"minecraft:time_check","value":0}]}]}]}"#;
+    let table_midnight = parse_loot_table(midnight_json).unwrap();
+    let midnight_params = LootContextParameters {
+        world_time: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        generate_dynamic_loot_with_context(&table_midnight, 0, &midnight_params).len(),
+        1
+    );
+    assert!(
+        generate_dynamic_loot_with_context(&table_midnight, 0, &LootContextParameters::default())
+            .is_empty(),
+        "missing world time must not be treated as midnight"
+    );
 
     let shears = ItemStack::new(1, &Item::SHEARS);
     let params_shears = LootContextParameters {

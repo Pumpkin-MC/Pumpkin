@@ -171,8 +171,9 @@ impl Serialize for AdvancementProgress {
         let mut criteria = HashMap::new();
         for (name, progress) in &self.criteria {
             if let Some(obtained) = progress.0 {
-                let date = time::OffsetDateTime::from_unix_timestamp_nanos(timestamp_nanos(obtained))
-                    .map_err(serde::ser::Error::custom)?;
+                let date =
+                    time::OffsetDateTime::from_unix_timestamp_nanos(timestamp_nanos(obtained))
+                        .map_err(serde::ser::Error::custom)?;
                 criteria.insert(
                     name,
                     date.format(format).map_err(serde::ser::Error::custom)?,
@@ -405,14 +406,12 @@ impl PlayerAdvancement {
             }
             let trigger = criterion.trigger.to_string();
             let conditions = criterion.conditions().clone();
-            let listeners = self.active_listeners
-                .entry(trigger)
-                .or_default();
+            let listeners = self.active_listeners.entry(trigger).or_default();
             Arc::make_mut(listeners).push(ActiveCriterionListener {
-                    advancement: advancement.clone(),
-                    criterion: name.clone(),
-                    conditions,
-                });
+                advancement: advancement.clone(),
+                criterion: name.clone(),
+                conditions,
+            });
         }
     }
 
@@ -422,7 +421,8 @@ impl PlayerAdvancement {
                 .active_listeners
                 .get_mut(&criterion.trigger.to_string())
             {
-                Arc::make_mut(listeners).retain(|listener| listener.advancement.id != advancement.id);
+                Arc::make_mut(listeners)
+                    .retain(|listener| listener.advancement.id != advancement.id);
             }
         }
     }
@@ -723,10 +723,16 @@ impl PlayerAdvancement {
     /// Runs the callback-producing side effects of a completed award.
     ///
     /// This must only be called after releasing the player's advancement lock.
-    pub fn finish_award(player: &Arc<Player>, advancement: &Advancement, result: &AdvancementAward) {
-        if let Some(definition) = result.resources.as_ref().and_then(|resources| {
-            resources.definitions.get(&advancement.id)
-        }) {
+    pub fn finish_award(
+        player: &Arc<Player>,
+        advancement: &Advancement,
+        result: &AdvancementAward,
+    ) {
+        if let Some(definition) = result
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.definitions.get(&advancement.id))
+        {
             Self::finish_definition_award(player, definition, result);
         }
     }

@@ -3276,15 +3276,23 @@ impl LivingEntity {
             let is_thundering = world.is_thundering();
 
             let has_player_kill = self.last_hurt_by_player_memory_time.load(Relaxed) > 0;
+            let attacking_player = if has_player_kill {
+                self.get_last_hurt_by_player()
+            } else {
+                None
+            };
 
             let params = LootContextParameters {
                 killed_by_player: Some(has_player_kill),
+                attacking_player: attacking_player
+                    .as_ref()
+                    .map(|player| player.as_ref() as &dyn EntityBase),
                 world: Some(&world),
                 this_entity: Some(dyn_self.as_ref()),
                 killer_entity: killer,
                 direct_killer_entity: source,
                 position: Some(self.entity.pos.load()),
-                world_time: world.level_info.load().day_time as u64,
+                world_time: Some(world.level_info.load().day_time as u64),
                 damage_type: Some(damage_type),
                 tool,
                 is_raining: Some(is_raining),

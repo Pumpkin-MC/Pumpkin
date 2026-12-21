@@ -296,6 +296,26 @@ fn compile_resources(
 ) -> Result<Arc<super::resource_snapshot::ResourceSnapshot>, String> {
     let mut snapshot = super::resource_snapshot::ResourceSnapshot::from(definitions);
     let json = decode_resource_bodies(resources, context, &mut snapshot)?;
+    snapshot.predicates = Arc::new(
+        json.iter()
+            .filter(|((registry, _), _)| registry == "minecraft:predicate")
+            .map(|((_, id), value)| {
+                pumpkin_data::advancement_condition::ContextPredicate::compile(value)
+                    .map(|predicate| (id.to_string(), predicate))
+                    .ok_or_else(|| format!("{id}: predicate cannot be represented at runtime"))
+            })
+            .collect::<Result<_, _>>()?,
+    );
+    for (id, predicate) in snapshot.predicates.iter() {
+        if !predicate.validate_references(&|id| {
+            snapshot
+                .predicates
+                .get(&id.to_string())
+                .map(std::borrow::Cow::Borrowed)
+        }) {
+            return Err(format!("{id}: missing or recursive predicate reference"));
+        }
+    }
     let mut loot_tables = std::collections::HashMap::new();
     for ((registry, id), value) in &json {
         if registry == "minecraft:loot_table" {

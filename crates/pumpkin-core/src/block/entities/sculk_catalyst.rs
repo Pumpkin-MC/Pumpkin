@@ -4,11 +4,11 @@ use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
 };
-use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_data::{
     Block, block_properties::SculkCatalystLikeProperties, game_event::GameEvent,
     particle::Particle, sound::Sound,
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;

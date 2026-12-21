@@ -27,6 +27,7 @@ pub fn build() -> TokenStream {
     let mut category_from_name_arms = Vec::new();
     let mut custom_stat_variants = Vec::new();
     let mut custom_stat_from_id_arms = Vec::new();
+    let mut custom_stat_from_name_arms = Vec::new();
 
     for (category_name, data) in &stats_data {
         let category_ident = format_ident!(
@@ -47,6 +48,8 @@ pub fn build() -> TokenStream {
                 let stat_id = entry.id;
                 custom_stat_variants.push(quote! { #stat_ident = #stat_id });
                 custom_stat_from_id_arms.push(quote! { #stat_id => Some(Self::#stat_ident) });
+                let name = stat_name.strip_prefix("minecraft:").unwrap_or(stat_name);
+                custom_stat_from_name_arms.push(quote! { #name => Some(Self::#stat_ident) });
             }
         }
     }
@@ -94,6 +97,14 @@ pub fn build() -> TokenStream {
         }
 
         impl CustomStatistic {
+            #[must_use]
+            pub fn from_registry_key(name: &str) -> Option<Self> {
+                match name.strip_prefix("minecraft:").unwrap_or(name) {
+                    #(#custom_stat_from_name_arms,)*
+                    _ => None,
+                }
+            }
+
             #[must_use]
             pub const fn from_i32(id: i32) -> Option<Self> {
                 match id {

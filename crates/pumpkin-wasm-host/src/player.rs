@@ -2870,7 +2870,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let target_adv = tab_id
             .as_deref()
             .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
-        let response = player.advancements.lock_ignore_poison().set_selected_tab(target_adv);
+        let response = player
+            .advancements
+            .lock_ignore_poison()
+            .set_selected_tab(target_adv);
         if let Some(response) = response {
             player.try_send_client_packet(&response);
         }

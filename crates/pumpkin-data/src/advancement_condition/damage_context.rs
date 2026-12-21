@@ -58,7 +58,9 @@ impl DamageSourceContextPredicate {
                             Value::String(pattern) => vec![pattern.clone()],
                             _ => return None,
                         };
-                        patterns.iter().all(|pattern| valid_damage_type_pattern(pattern))
+                        patterns
+                            .iter()
+                            .all(|pattern| valid_damage_type_pattern(pattern))
                             .then_some((patterns, expected))
                     })
                     .collect()
@@ -81,9 +83,7 @@ fn valid_damage_type_pattern(pattern: &str) -> bool {
                 )
                 .is_some())
     } else {
-        crate::damage::DamageType::from_name(
-            pattern.strip_prefix("minecraft:").unwrap_or(pattern),
-        )
-        .is_some()
+        crate::damage::DamageType::from_name(pattern.strip_prefix("minecraft:").unwrap_or(pattern))
+            .is_some()
     }
 }

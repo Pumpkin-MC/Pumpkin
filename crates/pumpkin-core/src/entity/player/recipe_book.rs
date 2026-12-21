@@ -70,7 +70,10 @@ impl Player {
         let count = learned.len();
         if !learned.is_empty() && server.advanced_config.recipe.send_recipes {
             let known = self.known_recipes();
-            let learned = learned.into_iter().filter(|key| known.contains(key)).collect();
+            let learned = learned
+                .into_iter()
+                .filter(|key| known.contains(key))
+                .collect();
             self.try_send_client_packet(&CRecipeBookAdd::for_keys(
                 false,
                 &resources.recipes,

@@ -827,5 +827,4 @@ mod tests {
         );
         assert!(!invalid.is_supported());
     }
-
 }

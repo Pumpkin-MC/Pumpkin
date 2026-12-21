@@ -393,8 +393,8 @@ impl Player {
                         blocks.matches(pumpkin_data::tag::RegistryKey::Block, block.name)
                     }) && predicate::matches_block_properties(block, state, properties)
                         && item
-                        .as_ref()
-                        .is_none_or(|predicate| predicate.matches(tool))
+                            .as_ref()
+                            .is_none_or(|predicate| predicate.matches(tool))
                         && expected
                             .as_ref()
                             .is_none_or(|bounds| bounds.matches(occupants))
@@ -662,8 +662,7 @@ impl Player {
         let direct = living
             .and_then(|living| living.get_last_damage_direct_entity())
             .and_then(|entity_id| world.get_entity_by_id(entity_id));
-        let cause = last_damage
-            .and_then(|(_, entity_id)| world.get_entity_by_id(entity_id));
+        let cause = last_damage.and_then(|(_, entity_id)| world.get_entity_by_id(entity_id));
         let source = last_damage.map_or_else(
             || predicate::DamageEventContext {
                 kind: DamageType::PLAYER_ATTACK,
@@ -707,7 +706,7 @@ impl Player {
                     })
             }
             CriterionConditions::PlayerHurtEntity(predicate)
-            | CriterionConditions::EntityHurtPlayer(predicate) => predicate.matches_with_context(
+            | CriterionConditions::EntityHurtPlayer(predicate) => predicate.matches_with_damage(
                 event.blocked,
                 event
                     .kind
@@ -716,6 +715,7 @@ impl Player {
                     .kind
                     .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_MACE_SMASH),
                 Some(f64::from(event.dealt)),
+                Some(f64::from(event.taken)),
                 event
                     .direct
                     .map(|direct| direct.get_entity().entity_type.resource_name),
@@ -858,7 +858,10 @@ impl Player {
 
         for listener in matched {
             let award = {
-                let mut adv = player.advancements.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut adv = player
+                    .advancements
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // A completion can reload the datapacks before the next listener runs.
                 if !std::sync::Arc::ptr_eq(&adv.definitions, &definitions) {
                     break;
@@ -973,14 +976,17 @@ impl Player {
                     blocked: false,
                 };
                 Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::KilledByEntity { entity, killing_blow } => {
+                    CriterionConditions::KilledByEntity {
+                        entity,
+                        killing_blow,
+                    } => {
                         entity.as_ref().is_none_or(|entity| {
                             victim.as_ref().is_some_and(|victim| {
                                 predicate::matches_event_entity(entity, self, victim.as_ref())
                             })
-                        }) && killing_blow.as_ref().is_none_or(|blow| {
-                            event.matches_source(blow, &world, origin)
-                        })
+                        }) && killing_blow
+                            .as_ref()
+                            .is_none_or(|blow| event.matches_source(blow, &world, origin))
                     }
                     CriterionConditions::PlayerKilledEntity(pred) => {
                         let entity_matches = pred.entity().is_none_or(|entity| {
@@ -1054,7 +1060,7 @@ impl Player {
                     });
 
                 self.trigger_criterion_event("minecraft:location", |cond| match cond {
-                    CriterionConditions::Location(pred) => pred.matches(
+                    CriterionConditions::Location(pred) => pred.matches_with_structure(
                         (pos.x, pos.y, pos.z),
                         Some(biome),
                         Some(dimension),
@@ -1063,6 +1069,11 @@ impl Player {
                         None,
                         stepping_block,
                         feet_item.as_deref(),
+                        |structures| {
+                            world.level.has_saved_structure_piece(&block_pos, |id| {
+                                structures.matches_identifier(id)
+                            })
+                        },
                     ),
                     _ => false,
                 });
@@ -1283,10 +1294,7 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::FallFromHeight {
-                distance_y,
-                ..
-            } => {
+            AdvancementTrigger::FallFromHeight { distance_y, .. } => {
                 self.trigger_criterion_event("minecraft:fall_from_height", |cond| match cond {
                     CriterionConditions::FallFromHeight {
                         distance_y: Some(bounds),
@@ -1630,12 +1638,8 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
         let blowback = Advancement::ADVENTURE_BLOWBACK;
         let origin = player.position();
-        let victim = crate::entity::r#type::from_type(
-            &EntityType::BREEZE,
-            origin,
-            &world,
-            Uuid::new_v4(),
-        );
+        let victim =
+            crate::entity::r#type::from_type(&EntityType::BREEZE, origin, &world, Uuid::new_v4());
         let direct = crate::entity::r#type::from_type(
             &EntityType::BREEZE_WIND_CHARGE,
             origin,
@@ -2340,8 +2344,8 @@ async fn bee_nest_destroyed_state_matches_the_destroyed_block_state()
         data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
     };
     use pumpkin_data::{
-        Block, advancement_definition::AdvancementDefinitions, dimension::Dimension,
-        item::Item, item_stack::ItemStack,
+        Block, advancement_definition::AdvancementDefinitions, dimension::Dimension, item::Item,
+        item_stack::ItemStack,
     };
     use pumpkin_util::identifier::Identifier;
     use std::sync::Arc;
@@ -2445,7 +2449,9 @@ async fn multiple_inventory_item_predicates_can_match_one_stack()
     };
 
     let apple = ItemStack::new(1, &Item::APPLE);
-    player.inventory.set_stack_in_hand(Hand::Right, apple.clone());
+    player
+        .inventory
+        .set_stack_in_hand(Hand::Right, apple.clone());
     player.trigger_inventory_changed(std::slice::from_ref(&apple));
     assert!(done());
 
@@ -2462,8 +2468,7 @@ async fn inventory_slot_counts_cover_the_vanilla_player_container()
         data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
     };
     use pumpkin_data::{
-        advancement_definition::AdvancementDefinitions, dimension::Dimension,
-        item_stack::ItemStack,
+        advancement_definition::AdvancementDefinitions, dimension::Dimension, item_stack::ItemStack,
     };
     use pumpkin_util::identifier::Identifier;
     use std::sync::Arc;

@@ -5,6 +5,7 @@ pub use serde_json::Value as LootPredicateValue;
 /// Conditions required for an entry or pool to be eligible for loot generation.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum LootCondition {
+    Context(&'static std::sync::LazyLock<serde_json::Value>),
     #[default]
     None,
     Never,
@@ -76,6 +77,9 @@ pub enum LootEntityTarget {
     This,
     Attacker,
     DirectAttacker,
+    AttackingPlayer,
+    TargetEntity,
+    InteractingEntity,
 }
 
 /// Bonus count formulas when tools have fortune or looting enchantments.
@@ -177,6 +181,7 @@ pub type ChestLootTable = LootTable;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum DynamicLootCondition {
+    Context(serde_json::Value),
     #[default]
     None,
     Never,
@@ -246,6 +251,7 @@ pub enum DynamicLootCondition {
 impl From<LootCondition> for DynamicLootCondition {
     fn from(condition: LootCondition) -> Self {
         match condition {
+            LootCondition::Context(value) => Self::Context((**value).clone()),
             LootCondition::None => Self::None,
             LootCondition::Never => Self::Never,
             LootCondition::SilkTouch => Self::SilkTouch,

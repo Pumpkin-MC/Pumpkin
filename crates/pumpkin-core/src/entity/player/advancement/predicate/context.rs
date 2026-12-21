@@ -1,97 +1,26 @@
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "the module is private and these re-exports stay crate-visible"
+)]
+
+pub(crate) use crate::entity::predicate::execution::{
+    matches_block, matches_block_properties, matches_distance, matches_entity, matches_location,
+    matches_loot_context,
+};
+
 use pumpkin_data::{
     BlockStateId,
-    advancement_condition::{
-        ContextBlock, ContextEntity, ContextLocation, ContextPredicate, CriterionConditions,
-        DamageContextPredicate, DamageSourceContextPredicate, EntityFlag, EntityPart, FloatBounds,
-    },
-    damage::DamageType,
-    data_component_impl::EquipmentSlot,
+    advancement_condition::{ContextPredicate, CriterionConditions},
     item_stack::ItemStack,
-    tag::{RegistryKey, Taggable},
 };
-use pumpkin_util::{
-    math::{position::BlockPos, vector3::Vector3},
-    random::RandomImpl,
-};
+use pumpkin_util::math::position::BlockPos;
 
 use crate::{
     entity::{EntityBase, player::Player},
-    world::World,
+    world::loot::LootContextParameters,
 };
 
-pub(crate) struct DamageEventContext<'a> {
-    pub kind: DamageType,
-    pub direct: Option<&'a dyn EntityBase>,
-    pub cause: Option<&'a dyn EntityBase>,
-    pub dealt: f32,
-    pub taken: f32,
-    pub blocked: bool,
-}
-
-impl DamageEventContext<'_> {
-    pub(crate) fn matches(&self, predicate: &DamageContextPredicate, player: &Player) -> bool {
-        let world = player.world();
-        let origin = player.position();
-        let matches_cause = predicate.source_entity.as_ref().is_none_or(|predicate| {
-            self.cause
-                .is_some_and(|entity| matches_entity(predicate, entity, &world, origin))
-        });
-        predicate
-            .dealt
-            .as_ref()
-            .is_none_or(|bounds| bounds.matches(f64::from(self.dealt)))
-            && predicate
-                .taken
-                .as_ref()
-                .is_none_or(|bounds| bounds.matches(f64::from(self.taken)))
-            && matches_cause
-            && predicate
-                .blocked
-                .is_none_or(|expected| self.blocked == expected)
-            && predicate
-                .damage_type
-                .as_ref()
-                .is_none_or(|predicate| self.matches_source(predicate, &world, origin))
-    }
-
-    pub(crate) fn matches_source(
-        &self,
-        predicate: &DamageSourceContextPredicate,
-        world: &World,
-        origin: Vector3<f64>,
-    ) -> bool {
-        let matches = |condition: &Option<ContextEntity>, entity: Option<&dyn EntityBase>| {
-            condition.as_ref().is_none_or(|condition| {
-                entity.is_some_and(|entity| matches_entity(condition, entity, world, origin))
-            })
-        };
-        predicate
-            .tags
-            .iter()
-            .all(|(types, expected)| {
-                let matches = types.iter().any(|pattern| {
-                    pattern.strip_prefix('#').map_or_else(
-                        || {
-                            DamageType::from_name(
-                                pattern.strip_prefix("minecraft:").unwrap_or(pattern),
-                            )
-                            .is_some_and(|kind| kind.id == self.kind.id)
-                        },
-                        |tag| self.kind.is_tagged_with(tag).unwrap_or(false),
-                    )
-                });
-                matches == *expected
-            })
-            && matches(&predicate.direct_entity, self.direct)
-            && matches(&predicate.source_entity, self.cause)
-            && predicate.is_direct.is_none_or(|expected| {
-                let id = |entity: Option<&dyn EntityBase>| {
-                    entity.map(|entity| entity.get_entity().entity_uuid)
-                };
-                (id(self.direct) == id(self.cause)) == expected
-            })
-    }
-}
+pub(crate) use crate::entity::predicate::execution::DamageEventContext;
 
 pub trait MatchesPlayerCondition {
     fn matches_player(&self, player: &Player) -> bool;
@@ -120,15 +49,14 @@ pub(crate) fn matches_event_entity(
     player: &Player,
     subject: &dyn EntityBase,
 ) -> bool {
-    let origin = player.position();
-    matches_context(
+    let world = player.world();
+    matches_loot_context(
         predicate,
-        &Context {
-            subject,
-            world: &player.world(),
-            origin,
-            state: None,
-            tool: None,
+        &LootContextParameters {
+            world: Some(&world),
+            this_entity: Some(subject),
+            position: Some(player.position()),
+            ..Default::default()
         },
     )
 }
@@ -140,359 +68,18 @@ pub(crate) fn matches_block_location(
     state: BlockStateId,
     tool: Option<&ItemStack>,
 ) -> bool {
-    matches_context(
+    let world = player.world();
+    matches_loot_context(
         predicate,
-        &Context {
-            subject: player,
-            world: &player.world(),
-            origin: position.to_centered_f64(),
-            state: Some(state),
-            tool,
+        &LootContextParameters {
+            world: Some(&world),
+            this_entity: Some(player),
+            position: Some(position.to_centered_f64()),
+            block_state: Some(state.to_state()),
+            tool: tool.cloned(),
+            ..Default::default()
         },
     )
-}
-
-struct Context<'a> {
-    subject: &'a dyn EntityBase,
-    world: &'a World,
-    origin: Vector3<f64>,
-    state: Option<BlockStateId>,
-    tool: Option<&'a ItemStack>,
-}
-
-fn matches_context(predicate: &ContextPredicate, context: &Context<'_>) -> bool {
-    let Context {
-        subject,
-        world,
-        origin,
-        state,
-        tool,
-    } = *context;
-    match predicate {
-        ContextPredicate::AllOf(terms) => terms.iter().all(|term| matches_context(term, context)),
-        ContextPredicate::AnyOf(terms) => terms.iter().any(|term| matches_context(term, context)),
-        ContextPredicate::Inverted(term) => !matches_context(term, context),
-        ContextPredicate::Entity { target, predicate } => {
-            target == "this"
-                && predicate
-                    .as_ref()
-                    .is_none_or(|predicate| matches_entity(predicate, subject, world, origin))
-        }
-        ContextPredicate::Location { offset, predicate } => {
-            predicate.as_ref().is_none_or(|predicate| {
-                let pos = origin;
-                matches_location(
-                    predicate,
-                    world,
-                    [
-                        pos.x + f64::from(offset[0]),
-                        pos.y + f64::from(offset[1]),
-                        pos.z + f64::from(offset[2]),
-                    ],
-                )
-            })
-        }
-        ContextPredicate::MatchBlock(predicate) => {
-            state.is_some_and(|state| matches_block(predicate, state))
-        }
-        ContextPredicate::MatchTool(predicate) => tool.is_some_and(|tool| {
-            predicate
-                .as_ref()
-                .is_none_or(|predicate| predicate.matches(tool))
-        }),
-        ContextPredicate::Weather {
-            raining,
-            thundering,
-        } => {
-            raining.is_none_or(|expected| world.is_raining() == expected)
-                && thundering.is_none_or(|expected| world.is_thunderstorm() == expected)
-        }
-        ContextPredicate::RandomChance(chance) => {
-            world
-                .random
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next_f32()
-                < *chance
-        }
-    }
-}
-
-pub(super) fn matches_entity(
-    predicate: &ContextEntity,
-    entity: &dyn EntityBase,
-    world: &World,
-    origin: pumpkin_util::math::vector3::Vector3<f64>,
-) -> bool {
-    predicate.0.iter().all(|part| match part {
-        EntityPart::Types(types) => types.matches(
-            RegistryKey::EntityType,
-            entity.get_entity().entity_type.resource_name,
-        ),
-        EntityPart::VariantComponents(components) => {
-            components.iter().all(|(component, expected)| {
-                entity.get_component(*component).is_some_and(|actual| {
-                    actual
-                        .write_data()
-                        .extract_string()
-                        .is_some_and(|actual| super::matches_id(expected, actual))
-                })
-            })
-        }
-        EntityPart::Location(location) => {
-            let pos = entity.get_entity().pos.load();
-            matches_location(location, world, [pos.x, pos.y, pos.z])
-        }
-        EntityPart::SteppingOn(location) => {
-            let entity = entity.get_entity();
-            entity.on_ground.load(std::sync::atomic::Ordering::Relaxed) && {
-                let pos = entity.get_on_pos();
-                matches_location(
-                    location,
-                    world,
-                    [
-                        f64::from(pos.0.x) + 0.5,
-                        f64::from(pos.0.y) + 0.5,
-                        f64::from(pos.0.z) + 0.5,
-                    ],
-                )
-            }
-        }
-        EntityPart::Vehicle(vehicle) => entity
-            .get_entity()
-            .get_vehicle()
-            .is_some_and(|entity| matches_entity(vehicle, entity.as_ref(), world, origin)),
-        EntityPart::Passenger(passenger) => {
-            let passengers = entity
-                .get_entity()
-                .passengers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            passengers
-                .iter()
-                .any(|entity| matches_entity(passenger, entity.as_ref(), world, origin))
-        }
-        EntityPart::Lightning {
-            blocks_set_on_fire,
-            entity_struck,
-        } => entity
-            .cast_any()
-            .downcast_ref::<crate::entity::lightning::LightningBoltEntity>()
-            .is_some_and(|bolt| {
-                blocks_set_on_fire
-                    .as_ref()
-                    .is_none_or(|bounds| bounds.matches(i64::from(bolt.get_blocks_set_on_fire())))
-                    && entity_struck.as_ref().is_none_or(|predicate| {
-                        bolt.hit_entities()
-                            .iter()
-                            .any(|entity| matches_entity(predicate, entity.as_ref(), world, origin))
-                    })
-            }),
-        EntityPart::PlayerLookingAt(predicate) => entity.get_player().is_some_and(|player| {
-            predicate.as_ref().is_none_or(|predicate| {
-                let from = player.get_eye_pos();
-                let to = from + player.get_looking_vector() * 100.0;
-                let search = pumpkin_util::math::boundingbox::BoundingBox::new(
-                    Vector3::new(from.x.min(to.x), from.y.min(to.y), from.z.min(to.z)),
-                    Vector3::new(from.x.max(to.x), from.y.max(to.y), from.z.max(to.z)),
-                )
-                .expand_all(1.0);
-                crate::entity::projectile::nearest_entity_hit(
-                    player.get_entity(),
-                    world,
-                    &search,
-                    from,
-                    to,
-                    0.0,
-                    |entity| !entity.is_spectator(),
-                )
-                .is_some_and(|(target, _)| {
-                    matches_entity(predicate, target.as_ref(), world, player.position())
-                        && player.get_entity().has_line_of_sight(target.get_entity())
-                })
-            })
-        }),
-        EntityPart::Flags(flags) => flags.iter().all(|(flag, expected)| {
-            matches_flag(flag, entity).is_none_or(|actual| actual == *expected)
-        }),
-        EntityPart::Distance(bounds) => {
-            let pos = entity.get_entity().pos.load();
-            matches_distance(
-                bounds,
-                [origin.x - pos.x, origin.y - pos.y, origin.z - pos.z],
-            )
-        }
-        EntityPart::Equipment(slots) => {
-            let Some(living) = entity.get_living_entity() else {
-                return false;
-            };
-            slots.iter().all(|requirement| {
-                let slot = &requirement.slot;
-                let predicate = &requirement.predicate;
-                let stack = if *slot == EquipmentSlot::MAIN_HAND {
-                    living.held_item(entity)
-                } else if *slot == EquipmentSlot::OFF_HAND {
-                    living.off_hand_item(entity)
-                } else {
-                    living
-                        .entity_equipment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(slot)
-                };
-                predicate.matches(&stack)
-            })
-        }
-    })
-}
-
-fn matches_flag(flag: &EntityFlag, entity: &dyn EntityBase) -> Option<bool> {
-    use std::sync::atomic::Ordering::Relaxed;
-    let base = entity.get_entity();
-    Some(match flag {
-        EntityFlag::OnGround => base.on_ground.load(Relaxed),
-        EntityFlag::OnFire => entity.is_on_fire(),
-        EntityFlag::Sneaking => base.sneaking.load(Relaxed),
-        EntityFlag::Sprinting => base.sprinting.load(Relaxed),
-        EntityFlag::Swimming => base.swimming.load(Relaxed),
-        EntityFlag::InWater => base.is_in_water(),
-        EntityFlag::Flying => entity.get_living_entity().is_some_and(|_| {
-            base.is_fall_flying() || entity.get_player().is_some_and(Player::is_flying)
-        }),
-        EntityFlag::FallFlying => {
-            entity.get_living_entity()?;
-            base.is_fall_flying()
-        }
-        EntityFlag::Baby => entity.get_living_entity()?.is_baby(),
-    })
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "DistancePredicate.matches narrows coordinate differences to float before arithmetic"
-)]
-pub(crate) fn matches_distance(bounds: &[Option<FloatBounds>; 5], delta: [f64; 3]) -> bool {
-    let [x, y, z] = delta.map(|value| value as f32);
-    for (bounds, value) in bounds[..3].iter().zip([x, y, z]) {
-        if bounds
-            .as_ref()
-            .is_some_and(|bounds| !bounds.matches(f64::from(value.abs())))
-        {
-            return false;
-        }
-    }
-    for (bounds, value) in bounds[3..]
-        .iter()
-        .zip([x * x + z * z, x * x + y * y + z * z])
-    {
-        if bounds.as_ref().is_some_and(|bounds| {
-            let value = f64::from(value);
-            bounds.min.is_some_and(|min| value < min * min)
-                || bounds.max.is_some_and(|max| value > max * max)
-        }) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn matches_location(
-    predicate: &ContextLocation,
-    world: &World,
-    position: [f64; 3],
-) -> bool {
-    if predicate
-        .position
-        .iter()
-        .zip(position)
-        .any(|(bounds, actual)| {
-            bounds
-                .as_ref()
-                .is_some_and(|bounds| !bounds.matches(actual))
-        })
-    {
-        return false;
-    }
-    if predicate
-        .dimension
-        .as_ref()
-        .is_some_and(|expected| !super::matches_id(expected, world.dimension.minecraft_name))
-    {
-        return false;
-    }
-    let block_pos = BlockPos::containing(position[0], position[1], position[2]);
-    if let Some(biomes) = &predicate.biomes {
-        if !world.is_loaded(&block_pos) {
-            return false;
-        }
-        let Some(raw_id) = world.level.try_get_biome_id(&block_pos) else {
-            return false;
-        };
-        let name = world.server.upgrade().and_then(|server| {
-            server
-                .datapack_manager
-                .dynamic_registry_manager
-                .get_entry_id("minecraft:worldgen/biome", u32::from(raw_id))
-        });
-        if !name
-            .as_ref()
-            .is_some_and(|name| biomes.matches(RegistryKey::WorldgenBiome, name))
-        {
-            return false;
-        }
-    }
-    if predicate.structures.as_ref().is_some_and(|structures| {
-        !world.is_loaded(&block_pos)
-            || !world
-                .level
-                .has_saved_structure_piece(&block_pos, |id| structures.matches_identifier(id))
-    }) {
-        return false;
-    }
-    if predicate.smokey.is_some_and(|expected| {
-        !world.is_loaded(&block_pos)
-            || crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(world, &block_pos)
-                != expected
-    }) {
-        return false;
-    }
-    if predicate.light.as_ref().is_some_and(|light| {
-        !world.is_loaded(&block_pos)
-            || !light.matches(i64::from(world.get_max_local_raw_brightness(&block_pos)))
-    }) || predicate.can_see_sky.is_some_and(|expected| {
-        !world.is_loaded(&block_pos) || expected != world.can_see_sky(&block_pos)
-    }) {
-        return false;
-    }
-    predicate.block.as_ref().is_none_or(|predicate| {
-        world
-            .get_block_state_if_loaded(&block_pos)
-            .is_some_and(|state| matches_block(predicate, state.id))
-    })
-}
-
-pub(crate) fn matches_block(predicate: &ContextBlock, state: BlockStateId) -> bool {
-    let block = state.to_block();
-    predicate
-        .blocks
-        .as_ref()
-        .is_none_or(|blocks| blocks.matches(RegistryKey::Block, block.name))
-        && matches_block_properties(block, state, &predicate.properties)
-}
-
-pub(crate) fn matches_block_properties(
-    block: &pumpkin_data::Block,
-    state: BlockStateId,
-    properties: &[(String, String)],
-) -> bool {
-    properties.iter().all(|(name, value)| {
-            block.parse_property(name, value).is_ok_and(|expected| {
-                block
-                    .get_property(state, expected.key())
-                    .is_some_and(|actual| actual == expected)
-            })
-        })
 }
 
 #[cfg(test)]
@@ -502,8 +89,16 @@ mod tests {
     use crate::{
         data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
     };
+    use pumpkin_data::{
+        advancement_condition::{
+            ContextEntity, DamageSourceContextPredicate, EntityFlag, EntityPart, FloatBounds,
+        },
+        damage::DamageType,
+        data_component_impl::EquipmentSlot,
+    };
     use pumpkin_data::{advancement_definition::AdvancementDefinition, dimension::Dimension};
     use pumpkin_util::identifier::Identifier;
+    use pumpkin_util::{math::vector3::Vector3, random::RandomImpl};
 
     fn definition(
         context: &DefinitionCodecContext,
@@ -514,6 +109,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers the shared predicate booleans, optional entities and random ordering"
+    )]
     async fn context_booleans_optional_entities_and_event_order_match_vanilla()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_util::random::legacy_rand::LegacyRand;
@@ -557,14 +156,19 @@ mod tests {
             assert!(condition.is_supported(), "{condition:?}");
             assert_eq!(condition.matches_player(&player), expected, "{condition:?}");
         }
-        let unsupported = definition(
+        let optional_attacker = definition(
             &context,
             &serde_json::json!({
                 "type": "inverted",
                 "term": {"type": "entity_properties", "entity": "attacker"}
             }),
         )?;
-        assert!(!unsupported.criteria["a"].conditions().is_supported());
+        assert!(optional_attacker.criteria["a"].conditions().is_supported());
+        assert!(
+            !optional_attacker.criteria["a"]
+                .conditions()
+                .matches_player(&player)
+        );
         assert!(
             !ContextPredicate::Entity {
                 target: "foo".to_owned(),
@@ -864,10 +468,11 @@ mod tests {
                 .ok_or("missing criterion")?
                 .conditions();
             let CriterionConditions::KilledByEntity {
-                entity: Some(ContextPredicate::Entity {
-                    predicate: Some(entity),
-                    ..
-                }),
+                entity:
+                    Some(ContextPredicate::Entity {
+                        predicate: Some(entity),
+                        ..
+                    }),
                 ..
             } = conditions.as_ref()
             else {
@@ -974,12 +579,8 @@ mod tests {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Damage")?;
         let origin = player.position();
-        let arrow = crate::entity::r#type::from_type(
-            &EntityType::ARROW,
-            origin,
-            &world,
-            Uuid::new_v4(),
-        );
+        let arrow =
+            crate::entity::r#type::from_type(&EntityType::ARROW, origin, &world, Uuid::new_v4());
         let entity = |kind: &'static str| {
             ContextEntity(vec![EntityPart::Types(TagOrIdMatcher {
                 patterns: vec![kind.to_owned()],

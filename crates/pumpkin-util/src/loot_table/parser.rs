@@ -90,6 +90,46 @@ fn scalar(value: &Value) -> Option<f64> {
         .or_else(|| value.get("value").and_then(Value::as_f64))
 }
 
+fn constant_scalar(value: &Value, integral: bool) -> Option<f64> {
+    let number = if value.is_number() {
+        value
+    } else {
+        if kind(value) != "constant" {
+            return None;
+        }
+        value.get("value")?
+    };
+    if integral {
+        i32::try_from(number.as_i64()?).ok().map(f64::from)
+    } else {
+        number.as_f64()
+    }
+}
+
+fn constant_range(value: &Value, integral: bool) -> Option<()> {
+    if value.is_number() {
+        constant_scalar(value, integral)?;
+        return Some(());
+    }
+    let fields = value.as_object()?;
+    if fields.keys().any(|key| key != "min" && key != "max") {
+        return None;
+    }
+    let min = fields
+        .get("min")
+        .filter(|value| !value.is_null())
+        .map_or(Some(f64::NEG_INFINITY), |value| {
+            constant_scalar(value, integral)
+        })?;
+    let max = fields
+        .get("max")
+        .filter(|value| !value.is_null())
+        .map_or(Some(f64::INFINITY), |value| {
+            constant_scalar(value, integral)
+        })?;
+    (min <= max).then_some(())
+}
+
 fn level_based_chance(value: &Value) -> Option<(f32, f32)> {
     if let Some(value) = value.as_f64() {
         return Some((value as f32, 0.0));
@@ -240,7 +280,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             return None;
         }
         if let Some(key) = value.as_str() {
-            return (self.predicates)(key).and_then(|value| self.condition(&value, depth + 1));
+            return (self.predicates)(key).map(|_| Condition::Reference(key.to_owned()));
         }
         if let Some(conditions) = value.as_array() {
             return Some(all(conditions
@@ -357,6 +397,26 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                 raining: value.get("raining").and_then(Value::as_bool),
                 thundering: value.get("thundering").and_then(Value::as_bool),
             },
+            "enchantment_active_check" => {
+                value.get("active")?.as_bool()?;
+                Condition::Context(value.clone())
+            }
+            "int_value_check" | "float_value_check" => {
+                let integral = kind(value) == "int_value_check";
+                constant_scalar(value.get("value")?, integral)?;
+                constant_range(value.get("test")?, integral)?;
+                Condition::Context(value.clone())
+            }
+            "time_check" if value.get("clock").is_some() => {
+                crate::identifier::Identifier::parse(value.get("clock")?.as_str()?).ok()?;
+                constant_range(value.get("value")?, true)?;
+                if let Some(period) = value.get("period").filter(|value| !value.is_null())
+                    && period.as_i64()? == 0
+                {
+                    return None;
+                }
+                Condition::Context(value.clone())
+            }
             "time_check" => {
                 let period = value.get("period").and_then(Value::as_u64);
                 let value = value.get("value").cloned().unwrap_or(Value::Null);
@@ -369,9 +429,8 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             }
             "reference" => {
                 let name = value.get("name").and_then(Value::as_str)?;
-                (self.predicates)(name)
-                    .and_then(|value| self.condition(&value, depth + 1))
-                    .unwrap_or_else(|| Condition::Reference(name.to_owned()))
+                (self.predicates)(name)?;
+                Condition::Reference(name.to_owned())
             }
             _ => return None,
         })
@@ -397,9 +456,18 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             Some("this") => LootEntityTarget::This,
             Some("attacker" | "killer") => LootEntityTarget::Attacker,
             Some("direct_attacker" | "direct_killer") => LootEntityTarget::DirectAttacker,
+            Some("attacking_player") => LootEntityTarget::AttackingPlayer,
+            Some("target_entity") => LootEntityTarget::TargetEntity,
+            Some("interacting_entity") => LootEntityTarget::InteractingEntity,
             _ => return None,
         };
-        let mut predicate = value.get("predicate")?.as_object()?.clone();
+        let Some(predicate) = value.get("predicate").filter(|value| !value.is_null()) else {
+            return Some(Condition::EntityProperties {
+                target,
+                predicate: Value::Null,
+            });
+        };
+        let mut predicate = predicate.as_object()?.clone();
         let mut conditions = Vec::new();
         if target == LootEntityTarget::This {
             for key in ["minecraft:flags", "flags"] {

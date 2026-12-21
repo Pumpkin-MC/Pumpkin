@@ -2,8 +2,8 @@ mod compile;
 mod context;
 mod damage_context;
 pub use context::{
-    ContextBlock, ContextEntity, ContextLocation, ContextPredicate, EntityFlag, EntityPart,
-    EquipmentRequirement,
+    ContextBlock, ContextEntity, ContextLocation, ContextPlayer, ContextPredicate, EntityFlag,
+    EntityPart, EquipmentRequirement, PlayerAdvancementPredicate, StackPredicate,
 };
 pub use damage_context::{DamageContextPredicate, DamageSourceContextPredicate};
 
@@ -394,7 +394,7 @@ pub struct LocationPredicate {
     pub block: Option<TagOrIdMatcher>,
     pub can_see_sky: Option<bool>,
     pub smokey: Option<bool>,
-    pub structure: Option<String>,
+    pub structure: Option<TagOrIdMatcher>,
     pub stepping_on: Option<TagOrIdMatcher>,
     pub feet_item: Option<TagOrIdMatcher>,
 }
@@ -412,6 +412,33 @@ impl LocationPredicate {
         smokey: Option<bool>,
         stepping_block: Option<&str>,
         feet_item: Option<&str>,
+    ) -> bool {
+        self.matches_with_structure(
+            pos,
+            biome,
+            dimension,
+            step_block,
+            can_see_sky,
+            smokey,
+            stepping_block,
+            feet_item,
+            |_| false,
+        )
+    }
+
+    #[must_use]
+    #[expect(clippy::too_many_arguments)]
+    pub fn matches_with_structure(
+        &self,
+        pos: (f64, f64, f64),
+        biome: Option<&str>,
+        dimension: Option<&str>,
+        step_block: Option<&str>,
+        can_see_sky: Option<bool>,
+        smokey: Option<bool>,
+        stepping_block: Option<&str>,
+        feet_item: Option<&str>,
+        structure_matches: impl FnOnce(&TagOrIdMatcher) -> bool,
     ) -> bool {
         if let Some(x) = &self.x
             && !x.matches(pos.0)
@@ -478,7 +505,7 @@ impl LocationPredicate {
         {
             return false;
         }
-        self.structure.is_none()
+        self.structure.as_ref().is_none_or(structure_matches)
     }
 
     #[must_use]
@@ -531,10 +558,7 @@ impl LocationPredicate {
         let structure = loc_map
             .get("structures")
             .or_else(|| loc_map.get("structure"))
-            .map(|v| {
-                v.as_str()
-                    .map_or_else(|| v.to_string(), ToString::to_string)
-            });
+            .and_then(TagOrIdMatcher::from_value);
 
         let player_pred = map.get("player").and_then(|p| p.get("predicate"));
         let stepping_on = player_pred
@@ -1106,6 +1130,26 @@ impl DamagePredicate {
         damage: Option<f64>,
         direct_entity_type: Option<&str>,
     ) -> bool {
+        self.matches_with_damage(
+            is_blocked,
+            is_deflector,
+            is_mace_smash,
+            damage,
+            damage,
+            direct_entity_type,
+        )
+    }
+
+    #[must_use]
+    pub fn matches_with_damage(
+        &self,
+        is_blocked: bool,
+        is_deflector: bool,
+        is_mace_smash: bool,
+        dealt_damage: Option<f64>,
+        taken_damage: Option<f64>,
+        direct_entity_type: Option<&str>,
+    ) -> bool {
         if let Some(blocked) = self.blocked
             && blocked != is_blocked
         {
@@ -1130,7 +1174,7 @@ impl DamagePredicate {
             }
         }
         if let Some(dealt) = &self.dealt {
-            let Some(d) = damage else {
+            let Some(d) = dealt_damage else {
                 return false;
             };
             if !dealt.matches(d) {
@@ -1138,7 +1182,7 @@ impl DamagePredicate {
             }
         }
         if let Some(taken) = &self.taken {
-            let Some(d) = damage else {
+            let Some(d) = taken_damage else {
                 return false;
             };
             if !taken.matches(d) {
@@ -1906,7 +1950,10 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                 }),
                 can_see_sky: l.can_see_sky,
                 smokey: l.smokey,
-                structure: l.structure.map(ToString::to_string),
+                structure: l.structure.map(|structure| TagOrIdMatcher {
+                    match_none: false,
+                    patterns: vec![structure.to_string()],
+                }),
                 stepping_on: l.stepping_on.map(|b| TagOrIdMatcher {
                     match_none: false,
                     patterns: vec![b.to_string()],
@@ -2719,6 +2766,9 @@ pub fn matches_inventory_condition(
 }
 
 /// Evaluates conditions for `minecraft:location`.
+///
+/// Compatibility wrapper for callers without world/structure context. Active advancement and loot
+/// evaluation use `ContextLocation` and `LocationPredicate::matches_with_structure` instead.
 #[expect(
     clippy::too_many_arguments,
     reason = "location condition has many properties"
@@ -2763,6 +2813,9 @@ pub fn matches_entity_condition(
 }
 
 /// Evaluates conditions for `minecraft:entity_hurt_player` and `minecraft:player_hurt_entity`.
+///
+/// Compatibility wrapper for callers that only have one damage amount. Active event dispatch uses
+/// `DamagePredicate::matches_with_damage` with separate dealt and taken amounts.
 #[must_use]
 pub fn matches_damage_condition(
     cond: &Value,
@@ -3020,6 +3073,47 @@ mod tests {
         assert!(matches_damage_condition(&cond, true, true, None));
         assert!(!matches_damage_condition(&cond, false, true, None));
         assert!(!matches_damage_condition(&cond, true, false, None));
+        let ranged = json!({"damage":{"dealt":{"min":2,"max":5}}});
+        for (damage, expected) in [
+            (Some(1.0), false),
+            (Some(2.0), true),
+            (Some(5.0), true),
+            (Some(6.0), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                matches_damage_condition(&ranged, false, false, damage),
+                expected
+            );
+        }
+        assert!(matches_damage_condition(&json!({}), false, false, None));
+    }
+
+    #[test]
+    fn damage_predicate_matches_dealt_and_taken_bounds_independently() {
+        let predicate = DamagePredicate::from_value(&json!({
+            "dealt": {"min": 2.0, "max": 4.0},
+            "taken": {"min": 1.0}
+        }));
+        for (dealt, taken, expected) in [
+            (Some(2.0), Some(1.0), true),
+            (Some(4.0), Some(1.0), true),
+            (Some(2.5), Some(9.0), true),
+            (Some(1.999), Some(1.0), false),
+            (Some(4.001), Some(1.0), false),
+            (Some(2.5), Some(0.999), false),
+            (None, Some(1.0), false),
+            (Some(2.5), None, false),
+        ] {
+            assert_eq!(
+                predicate.matches_with_damage(false, false, false, dealt, taken, None,),
+                expected,
+                "dealt={dealt:?} taken={taken:?}"
+            );
+        }
+        assert!(
+            DamagePredicate::default().matches_with_damage(false, false, false, None, None, None)
+        );
     }
 
     #[test]
@@ -3044,6 +3138,57 @@ mod tests {
                 None,
             ));
         }
+    }
+
+    #[test]
+    fn location_predicate_matches_structures_only_with_structure_context() {
+        let predicate = LocationPredicate::from_value(&json!({
+            "player": {
+                "type": "minecraft:entity_properties",
+                "entity": "this",
+                "predicate": {
+                    "minecraft:location": {
+                        "dimension": "minecraft:overworld",
+                        "position": {"y": {"min": 64.0, "max": 66.0}},
+                        "structures": "minecraft:fortress"
+                    }
+                }
+            }
+        }));
+        let matches = |position, dimension, structure: Option<&str>| {
+            predicate.matches_with_structure(
+                position,
+                Some("plains"),
+                Some(dimension),
+                None,
+                None,
+                None,
+                None,
+                None,
+                |structures| structure.is_some_and(|id| structures.matches_identifier(id)),
+            )
+        };
+        assert!(matches(
+            (0.0, 65.0, 0.0),
+            "minecraft:overworld",
+            Some("minecraft:fortress")
+        ));
+        assert!(!matches(
+            (0.0, 65.0, 0.0),
+            "minecraft:overworld",
+            Some("minecraft:desert_pyramid")
+        ));
+        assert!(!matches((0.0, 65.0, 0.0), "minecraft:overworld", None));
+        assert!(!matches(
+            (0.0, 63.0, 0.0),
+            "minecraft:overworld",
+            Some("minecraft:fortress")
+        ));
+        assert!(!matches(
+            (0.0, 65.0, 0.0),
+            "minecraft:the_nether",
+            Some("minecraft:fortress")
+        ));
     }
 
     #[test]

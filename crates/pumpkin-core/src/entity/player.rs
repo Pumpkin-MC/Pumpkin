@@ -8,8 +8,8 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
-use core::f32;
 use self::advancement::trigger::InventoryAdvancementEvent;
+use core::f32;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
@@ -8836,7 +8836,8 @@ impl Player {
     }
 
     fn queue_inventory_advancement(&self, event: InventoryAdvancementEvent) {
-        self.advancement_inventory_changes.lock()
+        self.advancement_inventory_changes
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(event);
     }
@@ -10680,7 +10681,10 @@ impl InventoryPlayer for Player {
     }
 
     fn on_enchanted_item(&self, item: &ItemStack, levels: i32) {
-        self.queue_inventory_advancement(InventoryAdvancementEvent::Enchanted(item.clone(), levels));
+        self.queue_inventory_advancement(InventoryAdvancementEvent::Enchanted(
+            item.clone(),
+            levels,
+        ));
     }
 
     fn on_matched_recipe_crafted(
@@ -10689,7 +10693,10 @@ impl InventoryPlayer for Player {
         ingredients: &[pumpkin_data::item_stack::ItemStack],
         _result: &pumpkin_data::item_stack::ItemStack,
     ) {
-        self.queue_inventory_advancement(InventoryAdvancementEvent::Crafted(recipe_id.to_owned(), ingredients.to_vec()));
+        self.queue_inventory_advancement(InventoryAdvancementEvent::Crafted(
+            recipe_id.to_owned(),
+            ingredients.to_vec(),
+        ));
     }
 
     fn on_brewed_potion(&self, item: &ItemStack) {

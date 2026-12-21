@@ -98,7 +98,10 @@ pub(super) fn grant(
             .with_output(CommandSender::Dummy)
             .with_silent();
         let _ = server.datapack_manager.execute_function_in_snapshot(
-            &server, &source, &function.to_string(), resources,
+            &server,
+            &source,
+            &function.to_string(),
+            resources,
         );
     }
 }
