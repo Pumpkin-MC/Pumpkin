@@ -5711,12 +5711,17 @@ impl World {
             )
         };
 
-        let mut skip_anchor = false;
-        let mut suppress_change_world_event = false;
+        let mut bypass_respawn_point = false;
+        let mut invalidate_respawn_point = false;
         loop {
             // Get respawn position and dimension
+            let calculated = if bypass_respawn_point {
+                None
+            } else {
+                player.calculate_respawn_point().await
+            };
             let (position, yaw, pitch, respawn_dimension, anchor_charge) =
-                if !skip_anchor && let Some(respawn) = player.calculate_respawn_point().await {
+                if let Some(respawn) = calculated {
                     (
                         respawn.position,
                         respawn.yaw,
@@ -5726,11 +5731,12 @@ impl World {
                     )
                 } else {
                     // No valid respawn point - send notification if player had one set
-                    if player
-                        .respawn_point
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_some()
+                    if (!bypass_respawn_point || invalidate_respawn_point)
+                        && player
+                            .respawn_point
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .is_some()
                     {
                         player
                             .send_client_packet(&CGameEvent::new(
@@ -5803,10 +5809,7 @@ impl World {
             let mut transfer_cancelled = false;
             // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
             // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
-            let (resolved_world, position, yaw, pitch) = if suppress_change_world_event {
-                suppress_change_world_event = false;
-                (candidate_world.clone(), position, yaw, pitch)
-            } else if let Some(new_world) = candidate_world {
+            let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
                 if let Some(ref s) = server {
                     let mut event = PlayerChangeWorldEvent {
                         player: player.clone(),
@@ -5852,8 +5855,8 @@ impl World {
                 );
 
             if transfer_cancelled && anchor_charge.is_some() {
-                skip_anchor = true;
-                suppress_change_world_event = true;
+                bypass_respawn_point = true;
+                invalidate_respawn_point = false;
                 continue;
             }
 
@@ -5863,14 +5866,24 @@ impl World {
             if player.respawn_death_generation() != attempt_death_generation {
                 return false;
             }
-            if let Some(charge) = anchor_charge
-                && !player.consume_respawn_anchor_charge(&charge)
-            {
-                if !skip_anchor {
-                    skip_anchor = true;
-                    continue;
+            let anchor_failed = {
+                let _ownership = player.lock_world_rule_sync();
+                if player.respawn_death_generation() != attempt_death_generation
+                    || !Arc::ptr_eq(&player.world(), self)
+                    || self
+                        .get_online_player_by_uuid(player.gameprofile.id)
+                        .is_none()
+                {
+                    return false;
                 }
-                return false;
+                anchor_charge
+                    .as_ref()
+                    .is_some_and(|charge| !player.consume_respawn_anchor_charge(charge))
+            };
+            if anchor_failed {
+                bypass_respawn_point = true;
+                invalidate_respawn_point = true;
+                continue;
             }
             if target_world.uuid != self.uuid {
                 debug!(
@@ -6882,9 +6895,13 @@ impl World {
         fire_event: bool,
         remove_from_list: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player = Self::take_from_list(&self.players, player);
-        // Out of the level already, so only the tab list entry goes.
-        let left_credits = removed_player.is_none() && self.leave_credits(player);
+        let (mut removed_player, left_credits) = {
+            let _ownership = player.lock_world_rule_sync();
+            let removed_player = Self::take_from_list(&self.players, player);
+            // Out of the level already, so only the tab list entry goes.
+            let left_credits = removed_player.is_none() && self.leave_credits(player);
+            (removed_player, left_credits)
+        };
         if left_credits {
             removed_player = Some(player.clone());
         } else if let Some(ref player) = removed_player {
@@ -7695,6 +7712,7 @@ impl World {
         on_write: impl FnOnce(Option<u64>),
     ) -> Option<BlockChange> {
         let on_write = std::cell::RefCell::new(Some(on_write));
+        let anchor_revision = std::cell::Cell::new(None);
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
@@ -7737,6 +7755,23 @@ impl World {
                                 removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
                             self.custom_block_entity_data.remove(position);
                         }
+                        if old != block_state_id {
+                            let old_block = Block::from_state_id(old);
+                            let new_block = Block::from_state_id(block_state_id);
+                            let old_is_anchor = old_block == &Block::RESPAWN_ANCHOR;
+                            let new_is_anchor = new_block == &Block::RESPAWN_ANCHOR;
+                            if old_is_anchor || new_is_anchor {
+                                let mut revisions = self
+                                    .anchor_revisions
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let revision = revisions.entry(*position).or_default();
+                                if old_is_anchor != new_is_anchor {
+                                    *revision = revision.wrapping_add(1);
+                                }
+                                anchor_revision.set(Some(*revision));
+                            }
+                        }
                         true
                     },
                 )?;
@@ -7744,27 +7779,8 @@ impl World {
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
                 }
-                let anchor_revision = if replaced_block_state_id == block_state_id {
-                    None
-                } else {
-                    let old_block = Block::from_state_id(replaced_block_state_id);
-                    let new_block = Block::from_state_id(block_state_id);
-                    let old_is_anchor = old_block == &Block::RESPAWN_ANCHOR;
-                    let new_is_anchor = new_block == &Block::RESPAWN_ANCHOR;
-                    (old_is_anchor || new_is_anchor).then(|| {
-                        let mut revisions = self
-                            .anchor_revisions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let revision = revisions.entry(*position).or_default();
-                        if old_is_anchor != new_is_anchor {
-                            *revision = revision.wrapping_add(1);
-                        }
-                        *revision
-                    })
-                };
                 if let Some(on_write) = on_write.borrow_mut().take() {
-                    on_write(anchor_revision);
+                    on_write(anchor_revision.get());
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,
