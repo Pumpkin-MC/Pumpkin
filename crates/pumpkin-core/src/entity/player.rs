@@ -1628,15 +1628,10 @@ impl Player {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ready = sender.fail_delivery(dropped);
+        let (mut ready, cancelled) = sender.fail_delivery_with_cancelled(dropped);
         let delivered = sender.mark_delivered(deliveries);
         ready.extend(delivered.iter().copied());
         drop(sender);
-        let cancelled: Vec<_> = dropped
-            .iter()
-            .filter(|(_, _, failure)| *failure == DeliveryFailure::Cancelled)
-            .map(|(pos, _, _)| *pos)
-            .collect();
         if !cancelled.is_empty() {
             player.notify_center_chunk_cancelled(&cancelled, epoch);
         }
