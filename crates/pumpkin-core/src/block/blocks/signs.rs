@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::block::entities::hanging_sign::HangingSignBlockEntity;
-use crate::block::entities::sign::{SIGN_EDIT_RANGE_BUFFER, SignBlockEntity, SignEntityRef, Text};
+use crate::block::entities::sign::{SIGN_EDIT_RANGE_BUFFER, SignEntityRef, Text};
 use crate::command::CommandSender;
 use crate::command::context::command_source::CommandSource;
 use bytes::Bytes;
@@ -34,8 +33,6 @@ use crate::block::CanPlaceAtArgs;
 use crate::block::GetStateForNeighborUpdateArgs;
 use crate::block::NormalUseArgs;
 use crate::block::OnPlaceArgs;
-use crate::block::OnStateReplacedArgs;
-use crate::block::PlacedArgs;
 use crate::block::PlayerPlacedArgs;
 use crate::block::UseWithItemArgs;
 use crate::block::registry::BlockActionResult;
@@ -335,16 +332,6 @@ impl BlockBehaviour for SignBlock {
         Self::apply_placement_properties(actual_block, &placement)
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        if args.block.name.contains("hanging") {
-            args.world
-                .add_block_entity(Arc::new(HangingSignBlockEntity::empty(*args.position)));
-        } else {
-            args.world
-                .add_block_entity(Arc::new(SignBlockEntity::empty(*args.position)));
-        }
-    }
-
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(sign) = SignEntityRef::from_block_entity(&*block_entity)
@@ -401,9 +388,8 @@ impl BlockBehaviour for SignBlock {
         }
 
         let clicked_face = args
-            .use_item_on
-            .and_then(|u| pumpkin_data::BlockDirection::try_from(u.face.0).ok())
-            .unwrap_or(pumpkin_data::BlockDirection::Up);
+            .place_context
+            .map_or(pumpkin_data::BlockDirection::Up, |ctx| ctx.clicked_face);
 
         // Detection for floor-to-wall attachment (broken rn)
         if is_hanging && clicked_face == BlockDirection::Up {
@@ -452,10 +438,6 @@ impl BlockBehaviour for SignBlock {
                 }
             }
         }
-    }
-
-    fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
-        args.world.remove_block_entity(args.position);
     }
 
     fn get_state_for_neighbor_update(

@@ -88,7 +88,7 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        let state_id = args.state_id;
         let props = OakLeavesLikeProperties::from_state_id(state_id);
         let updated_props = update_distance(&**args.world, args.position, props);
         let new_state_id = updated_props.to_state_id(args.block);
@@ -99,7 +99,7 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        let state_id = args.state_id;
         let props = OakLeavesLikeProperties::from_state_id(state_id);
         if !props.persistent && props.distance == DECAY_DISTANCE {
             let event = crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(

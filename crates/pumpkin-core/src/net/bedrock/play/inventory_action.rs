@@ -314,24 +314,17 @@ impl BedrockClient {
                                 if let Some(placed_block) =
                                     pumpkin_data::Block::from_item_id(item_id)
                                 {
-                                    let dummy_use_item_on =
-                                        pumpkin_protocol::java::server::play::SUseItemOn {
-                                            hand: VarInt(0),
-                                            position: data.block_position,
-                                            face: VarInt(i32::from(data.block_face)),
-                                            cursor_pos: data.click_position,
-                                            inside_block: false,
-                                            is_against_world_border: false,
-                                            sequence: VarInt(0),
-                                        };
+                                    let place_context = crate::block::BlockPlaceContext {
+                                        clicked_pos: data.block_position,
+                                        clicked_face: face,
+                                        cursor_pos: data.click_position,
+                                    };
 
                                     if let Ok(Some(_)) = server.block_registry.place_block(
                                         player,
                                         placed_block,
                                         &server,
-                                        &dummy_use_item_on,
-                                        data.block_position,
-                                        face,
+                                        &place_context,
                                         &stack,
                                     ) && player.gamemode.load() != GameMode::Creative
                                     {

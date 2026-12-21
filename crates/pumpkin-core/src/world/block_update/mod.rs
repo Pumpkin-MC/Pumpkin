@@ -13,6 +13,7 @@ mod updater;
 
 use std::sync::Arc;
 
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{Block, BlockDirection, BlockStateId, block_properties::is_air};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
@@ -99,12 +100,8 @@ impl World {
         source_block: &Block,
         include_fluid: bool,
     ) {
-        let (block, fluid) = if include_fluid {
-            let (block, fluid) = self.get_block_and_fluid(position);
-            (block, Some(fluid))
-        } else {
-            (self.get_block(position), None)
-        };
+        let (block, state_id) = self.get_block_and_state_id(position);
+        let fluid = include_fluid.then(|| Fluid::of_block_state(state_id));
 
         // Build the event only for listeners; this runs for every neighbor update.
         if updater::physics_listeners()
