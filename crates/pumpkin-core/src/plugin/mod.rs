@@ -2066,9 +2066,10 @@ impl PluginManager {
         plugins.iter().any(|p| p.metadata.name == name)
     }
 
-    /// The running plugin `name` as `unload_loaded` takes it, and whether its loader can unload it.
+    /// The running plugin `name` as `unload_loaded` takes it, the file it came from, and whether
+    /// its loader can unload it.
     #[must_use]
-    pub fn active_plugin(&self, name: &str) -> Option<(PluginId, bool)> {
+    pub fn active_plugin(&self, name: &str) -> Option<(PluginId, PathBuf, bool)> {
         let plugins = self
             .plugins
             .read()
@@ -2082,7 +2083,7 @@ impl PluginManager {
                     token: p.token,
                     manager: self.id,
                 };
-                (id, p.loader.can_unload())
+                (id, p.path.clone(), p.loader.can_unload())
             })
     }
 

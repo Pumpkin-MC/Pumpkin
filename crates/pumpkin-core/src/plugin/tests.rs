@@ -674,6 +674,33 @@ async fn hot_reloaded_owner_brings_its_children_back() {
     assert!(manager.is_plugin_active("c"));
 }
 
+/// The reload command reports a child that did not come back instead of plain success.
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_children_reports_a_child_without_its_loader() {
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let child_loader = Arc::new(TestLoader::default());
+    let child = child_loader.add("c", ok(), ok());
+    // Only the first load of the owner registers the child's loader
+    let owner = loader.add(
+        "p",
+        registers_one_of(Arc::new(SyncMutex::new(vec![child_loader]))),
+        ok(),
+    );
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let manager = &server.plugin_manager;
+    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+    assert!(manager.try_load_plugin(&server, &child).await.is_ok());
+
+    let children = manager.loaded_through("p").await;
+    assert!(manager.unload_plugin("p").await.is_ok());
+    assert!(manager.try_load_plugin(&server, &owner).await.is_ok());
+    let failed = manager.restore_children(&server, children).await;
+    let failed: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(failed, ["c"]);
+    assert!(!manager.is_plugin_active("c"));
+}
+
 /// A loader hook handing out one of `loaders` per load.
 fn registers_one_of(loaders: Arc<SyncMutex<Vec<Arc<TestLoader>>>>) -> Hook {
     hook(move |context| {

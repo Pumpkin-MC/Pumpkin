@@ -378,30 +378,45 @@ impl CommandExecutor for ReloadExecutor {
             let running = server_clone.plugin_manager.active_plugin(&plugin_name);
             let was_loaded = running.is_some();
             // Its unload takes the plugins loaded through it along, they come back after it
-            let children = match running {
-                Some((id, can_unload)) => {
+            // The file of the copy that is unloaded, not of the entry looked up before the wait
+            let (children, path) = match running {
+                Some((id, path, can_unload)) => {
                     let unloaded =
                         unload_for_reload(&server_clone, &source_clone, &id, can_unload).await;
                     let Some(children) = unloaded else {
                         return;
                     };
-                    children
+                    (children, path)
                 }
-                None => Vec::new(),
+                None => (Vec::new(), entry.path.clone()),
             };
 
             let loaded = server_clone
                 .plugin_manager
-                .try_load_plugin(&server_clone, &entry.path)
+                .try_load_plugin(&server_clone, &path)
                 .await;
             let result = match loaded {
                 // Without metadata the entry is listed by its file name, not the declared one
                 Ok(loaded) if loaded.name == plugin_name || entry.metadata.is_none() => {
-                    if !children.is_empty() {
-                        server_clone
-                            .plugin_manager
-                            .restore_children(&server_clone, children)
-                            .await;
+                    let failed = server_clone
+                        .plugin_manager
+                        .restore_children(&server_clone, children)
+                        .await;
+                    if !failed.is_empty() {
+                        let failed: Vec<String> = failed
+                            .iter()
+                            .map(|(child, e)| format!("{child} ({e})"))
+                            .collect();
+                        source_clone.send_feedback(
+                            TextComponent::text(format!(
+                                "Plugin {plugin_name} reloaded, but plugins loaded through it \
+                                 did not come back: {}",
+                                failed.join(", ")
+                            ))
+                            .color_named(NamedColor::Yellow),
+                            true,
+                        );
+                        return;
                     }
                     Ok(())
                 }
@@ -411,7 +426,7 @@ impl CommandExecutor for ReloadExecutor {
                     &loaded,
                     format!(
                         "Plugin {plugin_name} was not reloaded: {} now declares {}",
-                        entry.path.display(),
+                        path.display(),
                         loaded.name
                     ),
                 )

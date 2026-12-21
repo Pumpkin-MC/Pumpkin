@@ -231,18 +231,21 @@ impl PluginManager {
                 if !matches!(task.await, Ok(Ok(()))) {
                     return;
                 }
+                // Logged there, nobody to report to
                 self.restore_children(server, children).await;
             }
             Ok(_) => {}
         }
     }
 
-    /// Loads `children` from `loaded_through` again once their owner is back.
+    /// Loads `children` from `loaded_through` again once their owner is back. Returns the ones
+    /// that did not come back, with why.
     pub async fn restore_children(
         self: &Arc<Self>,
         server: &Arc<Server>,
         children: Vec<(String, PathBuf)>,
-    ) {
+    ) -> Vec<(String, ManagerError)> {
+        let mut failed = Vec::new();
         // Owners come first, but a child may depend on one found after it. Those go
         // again for as long as a pass still loads something
         let mut pending = children;
@@ -260,14 +263,16 @@ impl PluginManager {
                     }
                     Err(e) => {
                         error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                        failed.push((child, e));
                     }
                 }
             }
             if !loaded || blocked.is_empty() {
                 for (child, _, e) in blocked {
                     error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                    failed.push((child, e));
                 }
-                break;
+                return failed;
             }
             pending = blocked
                 .into_iter()
