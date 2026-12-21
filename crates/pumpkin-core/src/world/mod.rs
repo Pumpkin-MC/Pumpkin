@@ -3344,6 +3344,8 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        // Collected ticks leave their chunk, so it must stay loaded until they ran.
+        let unloads = self.level.hold_unloads();
         self.level
             .get_tick_data(&mut tick_data, &active_chunks, random_tick_speed);
 
@@ -3358,9 +3360,6 @@ impl World {
             let Some((pos, scheduled_block)) = next else {
                 break;
             };
-            // TODO: vanilla unloads chunks only between ticks. Here the chunk worker can unload
-            // a chunk after its ticks were drained; the tick then reads air and is lost. The
-            // same goes for the fluid ticks below.
             let (block, state_id) = self.get_block_and_state_id(&pos);
             if block.id != scheduled_block.id {
                 continue;
@@ -3395,6 +3394,7 @@ impl World {
                 pumpkin_fluid.on_scheduled_tick(self, fluid, &pos);
             }
         }
+        drop(unloads);
 
         // 3. Parallel Random Ticks via Rayon
         // TODO: vanilla runs these in order too; observers on crops get their tick order from it.
@@ -12628,6 +12628,81 @@ mod tests {
         *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::default();
         assert!(world.entity_chunks_to_clean().contains(&chunk));
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunks_stay_loaded_while_scheduled_ticks_run() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::plugin::api::events::{EventPriority, block::block_physics::BlockPhysicsEvent};
+        use pumpkin_world::{chunk::ChunkData, tick::TickPriority, world::BlockFlags};
+
+        /// Records from inside the observer tick whether the scheduler may unload chunks.
+        struct Probe(Arc<Mutex<Vec<bool>>>);
+
+        impl EventRwHandler<BlockPhysicsEvent> for Probe {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(event.world.level.unloads_held());
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let pos = BlockPos::new(1, 64, 1);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(chunk).collect());
+        world
+            .level
+            .load_entity_chunk(chunk)
+            .await
+            .ok_or("entity chunk")?;
+        world.set_block_state(&pos, Block::OBSERVER.default_state.id, BlockFlags::empty());
+        let held = Arc::new(Mutex::new(Vec::new()));
+        server.plugin_manager.register_blocking(
+            Arc::new(Probe(held.clone())),
+            EventPriority::Normal,
+            None,
+        );
+
+        world.schedule_block_tick(&Block::OBSERVER, pos, 1, TickPriority::Normal);
+        let recorded = || {
+            held.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        // Block ticks wait until the entity chunk is ready.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while recorded().is_empty() {
+                world.tick_chunks();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let held = recorded();
+        assert!(
+            held.iter().all(|&held| held),
+            "unloads were allowed mid-dispatch"
+        );
+        assert!(!world.level.unloads_held());
+        server.shutdown().await;
         Ok(())
     }
 

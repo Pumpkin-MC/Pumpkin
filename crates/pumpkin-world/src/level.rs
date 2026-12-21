@@ -98,6 +98,9 @@ pub struct Level {
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
+    /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
+    /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
+    tick_dispatches: Mutex<usize>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     /// Chunks that may hold scheduled ticks. A plain set: iterating a `DashSet` allocates
     /// per shard, every tick. Lock order: `loaded_chunks` shard, this set, then a scheduler.
@@ -194,6 +197,27 @@ impl Drop for VeinOwner<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.pos);
+    }
+}
+
+/// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
+pub struct UnloadHold<'a>(&'a Level);
+
+impl Drop for UnloadHold<'_> {
+    fn drop(&mut self) {
+        *self.0.lock_tick_dispatches() -= 1;
+    }
+}
+
+/// The unload checks, locked so the scheduler can unpublish a chunk before any of them change.
+pub(crate) struct UnloadGate<'a> {
+    veins: std::sync::MutexGuard<'a, FxHashSet<Vector2<i32>>>,
+    tick_dispatches: std::sync::MutexGuard<'a, usize>,
+}
+
+impl UnloadGate<'_> {
+    pub(crate) fn defers(&self, pos: Vector2<i32>) -> bool {
+        *self.tick_dispatches > 0 || self.veins.contains(&pos)
     }
 }
 
@@ -433,6 +457,7 @@ impl Level {
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
+            tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: Mutex::default(),
             entity_tick_updates: Mutex::default(),
@@ -1424,6 +1449,36 @@ impl Level {
             .then_some(guard)
     }
 
+    fn lock_tick_dispatches(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.tick_dispatches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps every chunk published until the hold drops. Take it before collecting scheduled
+    /// ticks and drop it once they ran.
+    #[must_use = "unloads resume when the hold drops"]
+    pub fn hold_unloads(&self) -> UnloadHold<'_> {
+        *self.lock_tick_dispatches() += 1;
+        UnloadHold(self)
+    }
+
+    /// Whether an [`UnloadHold`] is active.
+    pub fn unloads_held(&self) -> bool {
+        *self.lock_tick_dispatches() > 0
+    }
+
+    /// Locks vein reservations before tick dispatches, the order every caller uses.
+    pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
+        UnloadGate {
+            veins: self
+                .finishing_veins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            tick_dispatches: self.lock_tick_dispatches(),
+        }
+    }
+
     pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
@@ -1719,6 +1774,29 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn unload_hold_defers_every_unload_until_dropped() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(3, -2);
+        assert!(!level.unload_gate().defers(pos));
+        let outer = level.hold_unloads();
+        let inner = level.hold_unloads();
+        assert!(level.unloads_held());
+        assert!(level.unload_gate().defers(pos));
+        drop(inner);
+        assert!(level.unload_gate().defers(pos));
+        drop(outer);
+        assert!(!level.unload_gate().defers(pos));
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
