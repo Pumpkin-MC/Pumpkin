@@ -282,6 +282,15 @@ struct Layout {
 /// read; as entry points take and return primitives, every object dies when the call returns.
 #[derive(Default)]
 struct Plain {
+    /// `wire_types` and `object_wire_types`, once made.
+    wire_types: std::cell::OnceCell<BTreeSet<String>>,
+    object_wire_types: std::cell::OnceCell<BTreeSet<String>>,
+    /// The methods the lambdas call and whether each takes its receiver, for `entry_point`.
+    lambda_targets: std::cell::OnceCell<HashSet<(Key, bool)>>,
+    /// What `family` found, first asked by `host::host_interfaces`, which fills no more ids.
+    families: std::cell::RefCell<HashMap<String, Vec<i64>>>,
+    /// What `collections::foreign_implementors` answers from.
+    foreign_implemented: std::cell::OnceCell<HashSet<String>>,
     classes: HashMap<String, Layout>,
     /// Class ids from 1, so a zeroed header is never a class.
     ids: HashMap<String, i64>,
@@ -505,7 +514,22 @@ impl Plain {
 
     /// The types that cross to the server as its objects: the server checks that an `Object`,
     /// an `Iterable` or an `Iterator` it receives is one of its wrappers.
-    fn wire_types(&self) -> BTreeSet<String> {
+    /// Read once per call site, so it is made once: `host::host_interfaces`, its first reader,
+    /// is the last to fill what it is made of.
+    fn wire_types(&self) -> &BTreeSet<String> {
+        self.wire_types.get_or_init(|| self.make_wire_types())
+    }
+
+    /// `wire_types` and `Object`, which crosses to the server as `equals`'s argument does.
+    fn object_wire_types(&self) -> &BTreeSet<String> {
+        self.object_wire_types.get_or_init(|| {
+            let mut types = self.wire_types().clone();
+            types.insert("java/lang/Object".to_owned());
+            types
+        })
+    }
+
+    fn make_wire_types(&self) -> BTreeSet<String> {
         let mut types: BTreeSet<String> = self
             .foreign
             .iter()
@@ -589,11 +613,27 @@ impl Plain {
 
     /// Ids of `class` and its subclasses, or of an interface's implementations.
     fn family(&self, class: &str) -> Vec<i64> {
-        self.ids
+        if let Some(known) = self.families.borrow().get(class) {
+            return known.clone();
+        }
+        let mut family: Vec<i64> = self
+            .ids
             .iter()
             .filter(|(other, _)| self.is_a(other, class))
             .map(|(_, &id)| id)
-            .collect()
+            .collect();
+        family.sort_unstable();
+        self.families
+            .borrow_mut()
+            .insert(class.to_owned(), family.clone());
+        family
+    }
+
+    /// The concrete classes whose objects are instances of `name`, a class or an interface.
+    fn receivers<'s>(&'s self, name: &str) -> impl Iterator<Item = &'s String> + 's {
+        let subclasses = self.instances.get(name).into_iter().flatten();
+        let implementors = self.implementors.get(name).into_iter().flatten();
+        subclasses.chain(implementors)
     }
 
     /// The methods an instance call can reach, with the class ids that select each one; one
@@ -1878,11 +1918,13 @@ fn initializable(
                 || compiled(&(name.clone(), "<clinit>".to_owned(), "()V".to_owned()));
             let parent = match info.super_class.as_deref() {
                 None | Some("java/lang/Object") => true,
-                // The JDK's exceptions initialize nothing a program can observe.
+                // The JDK's exceptions and `Random` initialize nothing a program can observe.
                 Some(parent) => {
                     ready.contains(parent)
                         || (!classes.contains_key(parent)
-                            && (exceptions::is_throwable(parent) || host.contains(parent)))
+                            && (exceptions::is_throwable(parent)
+                                || parent == library::RANDOM
+                                || host.contains(parent)))
                 }
             };
             let interfaces = default_superinterfaces(name, classes)
@@ -1934,9 +1976,7 @@ fn comparison_targets(plain: &Plain) -> Vec<Key> {
         .into_iter()
         .flat_map(|(interface, name, descriptor)| {
             plain
-                .concrete
-                .iter()
-                .filter(move |class| plain.is_a(class, interface))
+                .receivers(interface)
                 .filter_map(move |class| plain.resolve(class, name, descriptor))
         })
         .collect()
@@ -1948,9 +1988,7 @@ fn function_targets(plain: &Plain) -> Vec<Key> {
         .into_iter()
         .flat_map(|(interface, name, descriptor)| {
             plain
-                .concrete
-                .iter()
-                .filter(move |class| plain.is_a(class, interface))
+                .receivers(interface)
                 .filter_map(move |class| plain.resolve(class, name, descriptor))
         })
         .collect()
@@ -2320,7 +2358,7 @@ fn step(
         {
             let (key, op) = host::host_key(opcode, context.plain).expect("clave del servidor");
             let (arguments, returned) =
-                host::wires(&key.2, &context.plain.wire_types()).ok_or("tipos del servidor")?;
+                host::wires(&key.2, context.plain.wire_types()).ok_or("tipos del servidor")?;
             for wire in arguments.iter().rev() {
                 pop(stack, wire.kind())?;
             }
@@ -3096,9 +3134,8 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
         .flat_map(|member| {
             let key = member_key(member);
             plain
-                .concrete
-                .iter()
-                .filter(|class| !collections::modelled(class) && plain.is_a(class, &key.0))
+                .receivers(&key.0)
+                .filter(|class| !collections::modelled(class))
                 .filter_map(|class| plain.resolve(class, &key.1, &key.2))
                 .collect::<Vec<_>>()
         })
@@ -3271,9 +3308,15 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     let lambda_body = host::against_minecraft(&plain.host_classes)
         && (!plain.server_mixins.is_empty() || plain.neoforge || plain.installed)
         && plain
-            .lambdas
-            .values()
-            .any(|lambda| lambda.instance != is_static && lambda.target == key(candidate));
+            .lambda_targets
+            .get_or_init(|| {
+                plain
+                    .lambdas
+                    .values()
+                    .map(|lambda| (lambda.target.clone(), lambda.instance))
+                    .collect()
+            })
+            .contains(&(key(candidate), !is_static));
     // A NeoForge listener the server calls by its annotation, on its object if not static.
     let subscriber = plain.subscribers.contains(&key(candidate));
     // A JAR enum the server reads as `StringRepresentable` (the values of a block's
@@ -3649,8 +3692,13 @@ fn select<'a, 'bytes>(
     }
 }
 
+/// Functions generated before a batch of them compiles, which bounds the memory they take.
+const PENDING_FUNCTIONS: usize = 2048;
+
 struct Emitter<'m> {
     module: &'m mut ObjectModule,
+    /// Generated functions that `flush` compiles and defines, in this order.
+    pending: Vec<(FuncId, cranelift_codegen::Context)>,
     fmod: FuncId,
     fmodf: FuncId,
     calloc: FuncId,
@@ -4069,6 +4117,79 @@ fn read_after_refusal(
     builder.switch_to_block(propagate);
     exceptions::unwind(builder, result);
     builder.switch_to_block(done);
+}
+
+impl Emitter<'_> {
+    /// Defines a generated function: its machine code is made with its batch's.
+    fn define(&mut self, id: FuncId, context: cranelift_codegen::Context) -> Result<()> {
+        self.pending.push((id, context));
+        if self.pending.len() >= PENDING_FUNCTIONS {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Compiles the pending functions on every core and defines them in the order they were
+    /// generated, so the object is the one a single thread writes.
+    fn flush(&mut self) -> Result<()> {
+        /// Cranelift recurses over large functions deeper than a thread's default stack.
+        const STACK: usize = 64 << 20;
+        let mut pending: Vec<_> = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(id, context)| std::sync::Mutex::new((id, context, None)))
+            .collect();
+        let isa = self.module.isa();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(pending.len());
+        std::thread::scope(|scope| -> std::io::Result<()> {
+            for _ in 0..threads {
+                std::thread::Builder::new()
+                    .name("pumpkin-aot".to_owned())
+                    .stack_size(STACK)
+                    .spawn_scoped(scope, || {
+                        while let Some(function) =
+                            pending.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                            let mut function = function
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let failure = function
+                                .1
+                                .compile(isa, &mut Default::default())
+                                .err()
+                                .map(|error| error.inner.to_string());
+                            function.2 = failure;
+                        }
+                    })?;
+            }
+            Ok(())
+        })?;
+        for function in &mut pending {
+            let (id, context, failure) = function
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(failure) = failure.take() {
+                return Err(failure.into());
+            }
+            let buffer = &context.compiled_code().ok_or("función sin compilar")?.buffer;
+            let relocations: Vec<_> = buffer
+                .relocs()
+                .iter()
+                .map(|relocation| {
+                    cranelift_module::ModuleReloc::from_mach_reloc(relocation, &context.func, *id)
+                })
+                .collect();
+            self.module.define_function_bytes(
+                *id,
+                u64::from(buffer.min_alignment),
+                buffer.data(),
+                &relocations,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> Signature {
@@ -4516,7 +4637,7 @@ impl Emitter<'_> {
         }
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 
@@ -4556,7 +4677,7 @@ impl Emitter<'_> {
             b.switch_to_block(host_block);
             let mut own = stack.clone();
             let (arguments, wire) =
-                host::wires(&member.name_and_type.descriptor, &plain.wire_types())
+                host::wires(&member.name_and_type.descriptor, plain.wire_types())
                     .ok_or("tipos del servidor")?;
             self.host_call(
                 b, slot, &arguments, wire, true, &mut own, status, arena, result,
@@ -4715,7 +4836,7 @@ impl Emitter<'_> {
         b.ins().return_(&results);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 
@@ -4948,7 +5069,7 @@ impl Emitter<'_> {
                         eprintln!("HOSTCALL {}.{}{} -> {}.{}{}", candidate.class, candidate.method.name, candidate.method.descriptor, key.0, key.1, key.2);
                     }
                     let (arguments, returned) =
-                        host::wires(&key.2, &plain.wire_types()).ok_or("tipos del servidor")?;
+                        host::wires(&key.2, plain.wire_types()).ok_or("tipos del servidor")?;
                     match op {
                         host::HostOp::Call | host::HostOp::Static => {
                             self.host_call(
@@ -6145,13 +6266,12 @@ impl Emitter<'_> {
                     });
                     if let Some((merged, module, key)) = &merged {
                         // An `Object` crosses as the server's, as `equals`'s argument does.
-                        let mut types = plain.wire_types();
-                        types.insert("java/lang/Object".to_owned());
+                        let types = plain.object_wire_types();
                         let wired = plain
                             .host_slots
                             .get(key)
                             .copied()
-                            .zip(host::wires(&key.2, &types));
+                            .zip(host::wires(&key.2, types));
                         let value = if let Some((slot, (wires, wire))) = wired {
                             let values = &arguments[1..arguments.len() - 2];
                             let word = self.host_word(&mut b, slot, arguments[0], &wires, values, status, arena)?;
@@ -6450,7 +6570,7 @@ impl Emitter<'_> {
         }
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 
@@ -6482,7 +6602,7 @@ impl Emitter<'_> {
         b.ins().return_(&[]);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(id)
     }
 
@@ -6721,7 +6841,7 @@ impl Emitter<'_> {
         b.ins().return_(&[]);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 
@@ -6883,7 +7003,7 @@ impl Emitter<'_> {
         b.ins().return_(&[code]);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 }
@@ -6927,7 +7047,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 116] = [
+const LIBRARY_MODELS: [&[u8]; 117] = [
     // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
     include_bytes!("jdk/library/CollectionsOf.class"),
     // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
@@ -6944,6 +7064,7 @@ const LIBRARY_MODELS: [&[u8]; 116] = [
     include_bytes!("jdk/library/AtomicBoolean.class"),
     include_bytes!("jdk/library/OptionalInt.class"),
     include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
+    include_bytes!("jdk/library/ThreadLocalRandom.class"),
     include_bytes!("jdk/library/PriorityQueue$1.class"),
     include_bytes!("jdk/library/ArrayDeque.class"),
     include_bytes!("jdk/library/ArrayDeque$1.class"),
@@ -7159,7 +7280,7 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
 
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 34] = [
+const MINECRAFT_MODELS: [&[u8]; 35] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -7187,6 +7308,7 @@ const MINECRAFT_MODELS: [&[u8]; 34] = [
     include_bytes!("jdk/library/AtomicBoolean.class"),
     include_bytes!("jdk/library/OptionalInt.class"),
     include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
+    include_bytes!("jdk/library/ThreadLocalRandom.class"),
     include_bytes!("jdk/library/DecimalFormat.class"),
     include_bytes!("jdk/library/DecimalFormatSymbols.class"),
     include_bytes!("jdk/library/CharMatcher.class"),
@@ -7890,6 +8012,7 @@ fn compile_woven(
     let free = module.declare_function("free", Linkage::Import, &release)?;
     let mut emitter = Emitter {
         module: &mut module,
+        pending: Vec::new(),
         fmod,
         fmodf,
         calloc,
@@ -8576,6 +8699,7 @@ fn compile_woven(
             .map(|(id, ..)| *id);
         emitter.initializer(class, id, flag, &parents, clinit, (permanent, initializing))?;
     }
+    emitter.flush()?;
     Ok(Compiled {
         hosted_interfaces: plain
             .hosted_implements
@@ -10237,6 +10361,22 @@ public class PolyGsonTest {
             if ("k".equals(entry.getKey())) e2 = entry;
         }
         if (e1 == null || e2 == null || !e1.equals(e2) || e1.hashCode() != e2.hashCode()) return 71;
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        java.util.Random asRandom = random;
+        if (random != java.util.concurrent.ThreadLocalRandom.current()) return 72;
+        for (int i = 0; i < 200; i++) {
+            int inRange = random.nextInt(-3, 4);
+            if (inRange < -3 || inRange >= 4 || asRandom.nextInt(5) >= 5) return 73;
+            long wide = random.nextLong(-7L, 6L);
+            if (wide < -7 || wide >= 6 || random.nextLong(9L) >= 9 || random.nextLong(9L) < 0) return 74;
+            double real = random.nextDouble(2.0, 3.0);
+            if (real < 2 || real >= 3 || random.nextDouble(0.5) >= 0.5) return 75;
+        }
+        double one = sm5.length() - 1.0;
+        if (Math.nextAfter(one, 2.0) != Math.nextUp(one) || Math.nextAfter(one, -2.0) != Math.nextDown(one)) return 76;
+        if (Math.nextAfter(one, one) != one || Math.nextAfter(one - one, -1.0) != -Double.MIN_VALUE) return 77;
+        if (Math.nextAfter((float) one, 2.0) != 1.0000001f || Math.nextAfter(-(float) one, 0.0) != -0.99999994f) return 78;
+        if (!Double.isNaN(Math.nextAfter(Double.NaN, one))) return 79;
         return 0;
     }
 }

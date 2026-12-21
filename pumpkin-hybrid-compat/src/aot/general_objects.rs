@@ -505,7 +505,7 @@ impl Emitter<'_> {
         unsupported(&mut b);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(())
     }
 
@@ -572,9 +572,8 @@ impl Emitter<'_> {
             .copied()
             .and_then(|slot| {
                 // An `Object` argument goes to the server as `equals`'s does.
-                let mut types = plain.wire_types();
-                types.insert("java/lang/Object".to_owned());
-                let (wires, _) = super::host::wires(descriptor, &types)?;
+                let types = plain.object_wire_types();
+                let (wires, _) = super::host::wires(descriptor, types)?;
                 let block = b.create_block();
                 switch.set_entry(plain.ids[super::host::FOREIGN] as u128, block);
                 Some((slot, wires, block))
@@ -621,7 +620,7 @@ impl Emitter<'_> {
         unsupported(&mut b);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(id)
     }
 
@@ -981,7 +980,7 @@ impl Emitter<'_> {
         }
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(id)
     }
 
@@ -1384,7 +1383,7 @@ impl Emitter<'_> {
             b.ins().return_(&[address]);
             b.seal_all_blocks();
             b.finalize(config);
-            self.module.define_function(id, &mut context)?;
+            self.define(id, context)?;
             id
         };
         let name = {
@@ -1454,7 +1453,7 @@ impl Emitter<'_> {
             b.ins().return_(&[zero]);
             b.seal_all_blocks();
             b.finalize(config);
-            self.module.define_function(id, &mut context)?;
+            self.define(id, context)?;
             id
         };
         Ok(ClassHelpers {
@@ -1587,9 +1586,8 @@ impl Emitter<'_> {
             .get(&(interface.clone(), name.clone(), descriptor.clone()))
             .copied()
             .and_then(|slot| {
-                let mut types = plain.wire_types();
-                types.insert("java/lang/Object".to_owned());
-                Some((slot, super::host::wires(descriptor, &types)?.0))
+                let types = plain.object_wire_types();
+                Some((slot, super::host::wires(descriptor, types)?.0))
             });
         let mut targets = Vec::new();
         for class in &plain.concrete {
@@ -1686,7 +1684,7 @@ impl Emitter<'_> {
         }
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(id)
     }
 }

@@ -214,9 +214,16 @@ pub(super) fn modelled(class: &str) -> bool {
 /// reach the JAR's own method instead of a modelled collection.
 pub(super) fn foreign_implementors(plain: &Plain, interface: &str) -> bool {
     plain
-        .implements
-        .iter()
-        .any(|(class, all)| !modelled(class) && all.contains(interface))
+        .foreign_implemented
+        .get_or_init(|| {
+            plain
+                .implements
+                .iter()
+                .filter(|(class, _)| !modelled(class))
+                .flat_map(|(_, all)| all.iter().cloned())
+                .collect()
+        })
+        .contains(interface)
 }
 
 /// Module functions of the lists.

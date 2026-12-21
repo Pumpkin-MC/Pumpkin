@@ -100,6 +100,7 @@ pub(super) enum LibraryCall {
     Fdlibm(&'static str),
     /// A runtime routine of two `double`s, as fdlibm's `hypot` and `atan2`.
     Fdlibm2(&'static str),
+    NextAfterFloat,
 }
 
 /// The call a method key names, for method references whose target is one.
@@ -161,6 +162,8 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Math", "cbrt", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_cbrt"),
         ("java/lang/Math", "tanh", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_tanh"),
         ("java/lang/Math", "pow", "(DD)D") if HOTSPOT => C::Fdlibm2("pumpkin_hotspot_pow"),
+        (_, "nextAfter", "(DD)D") if math => C::Fdlibm2("pumpkin_next_after"),
+        (_, "nextAfter", "(FD)F") if math => C::NextAfterFloat,
         (_, "hypot", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_hypot"),
         (_, "atan2", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_atan2"),
         ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,
@@ -230,6 +233,7 @@ impl LibraryCall {
             | C::ToDegrees
             | C::Fdlibm(_) => (&[Double], Double),
             C::Fdlibm2(_) => (&[Double, Double], Double),
+            C::NextAfterFloat => (&[Float, Double], Float),
             C::RoundDouble => (&[Double], Long),
             C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
                 (&[Float], Int)
@@ -689,6 +693,23 @@ impl Emitter<'_> {
                 let routine = self
                     .module
                     .declare_function(name, Linkage::Import, &signature)?;
+                let routine = self.module.declare_func_in_func(routine, b.func);
+                let call = b.ins().call(routine, &[x, arguments[1]]);
+                b.inst_results(call)[0]
+            }
+            C::NextAfterFloat => {
+                let mut signature = self.module.make_signature();
+                signature
+                    .params
+                    .extend([types::F32, types::F64].map(cranelift_codegen::ir::AbiParam::new));
+                signature
+                    .returns
+                    .push(cranelift_codegen::ir::AbiParam::new(types::F32));
+                let routine = self.module.declare_function(
+                    "pumpkin_next_after_float",
+                    Linkage::Import,
+                    &signature,
+                )?;
                 let routine = self.module.declare_func_in_func(routine, b.func);
                 let call = b.ins().call(routine, &[x, arguments[1]]);
                 b.inst_results(call)[0]

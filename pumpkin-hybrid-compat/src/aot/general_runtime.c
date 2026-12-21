@@ -1942,6 +1942,29 @@ static int64_t double_bits(double d) {
     return bits;
 }
 
+/* Math.nextAfter(double, double) and (float, double): NaN if either is, `direction` if equal. */
+double pumpkin_next_after(double start, double direction) {
+    if (start != start || direction != direction) return start + direction;
+    if (start == direction) return direction;
+    int64_t bits;
+    memcpy(&bits, &start, 8);
+    if (start == 0) bits = direction > 0 ? 1 : (int64_t)0x8000000000000001ULL;
+    else bits += (start < direction) == (start > 0) ? 1 : -1;
+    memcpy(&start, &bits, 8);
+    return start;
+}
+
+float pumpkin_next_after_float(float start, double direction) {
+    if (start != start || direction != direction) return start + (float)direction;
+    if (start == direction) return (float)direction;
+    int32_t bits;
+    memcpy(&bits, &start, 4);
+    if (start == 0) bits = direction > 0 ? 1 : (int32_t)0x80000001U;
+    else bits += (start < direction) == (start > 0) ? 1 : -1;
+    memcpy(&start, &bits, 4);
+    return start;
+}
+
 int64_t pumpkin_random_op(int64_t op, int64_t self, int64_t a, int64_t b, int64_t status) {
     int64_t *r = ptr(self);
     switch (op) {

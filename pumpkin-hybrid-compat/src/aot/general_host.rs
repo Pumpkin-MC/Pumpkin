@@ -469,7 +469,7 @@ pub(super) fn host_interfaces(
     plain.foreign = foreign;
     plain.host_classes.clone_from(host_classes);
     // `Object`, `Iterable` and `Iterator` cross only to host classes, which check them.
-    let types = plain.wire_types();
+    let types = plain.wire_types().clone();
     let interface_types: BTreeSet<String> =
         plain.foreign.iter().chain(&plain.hosted).cloned().collect();
     let mut slots = BTreeMap::new();
@@ -512,7 +512,7 @@ pub(super) fn host_interfaces(
         }
     }
     // A slot for each method called on a mixed interface, for a server object's call.
-    let mixed_types = plain.wire_types();
+    let mixed_types = plain.wire_types().clone();
     for member in &members {
         let key = super::member_key(member);
         if !plain.mixed.contains(&key.0) || slots.contains_key(&key) {
@@ -551,7 +551,7 @@ pub(super) fn host_interfaces(
     // through `List` and `Collection` go to the server, which answers them or refuses. Also
     // `Set`, as a Bukkit section's `getKeys`, and `Map`, as `DispenserBlock.DISPENSER_REGISTRY`.
     if against_minecraft(&plain.host_classes) {
-        let types = plain.wire_types();
+        let types = plain.wire_types().clone();
         for member in &members {
             let key = super::member_key(member);
             if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection" | "java/util/Set" | "java/util/Map")

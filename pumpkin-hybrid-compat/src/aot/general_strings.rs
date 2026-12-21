@@ -582,7 +582,7 @@ impl Emitter<'_> {
         body(&mut b, &params, callee);
         b.seal_all_blocks();
         b.finalize(config);
-        self.module.define_function(id, &mut context)?;
+        self.define(id, context)?;
         Ok(id)
     }
 
