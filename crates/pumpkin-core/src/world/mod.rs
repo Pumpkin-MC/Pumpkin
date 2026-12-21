@@ -4555,7 +4555,7 @@ impl World {
             new_nether: true,
             edu_shared_uri_button_name: String::new(),
             edu_shared_uri_link_uri: String::new(),
-            override_force_experimental_gameplay_has_value: false,
+            override_force_experimental_gameplay: None,
             chat_restriction_level: 0,
             disable_player_interactions: false,
             server_editor_connection_policy: VarInt(0),

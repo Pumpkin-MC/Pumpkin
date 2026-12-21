@@ -5,11 +5,13 @@ use crate::serial::PacketWrite;
 #[derive(PacketWrite)]
 pub struct GatheringJoinInfo {
     experience_id: Uuid,
+    #[serial(max_length = 29)]
     experience_name: String,
-    experience_world_id: Uuid,
-    experience_world_name: String,
+    world_id: Option<Uuid>,
+    world_name: Option<String>,
+    #[serial(max_length = 60)]
     creator_id: String,
-    unknown_uuid_1: Uuid,
-    unknown_uuid_2: Uuid,
-    server_id: String,
+    target_id: Option<Uuid>,
+    scenario_id: Option<String>,
+    server_id: Option<String>,
 }

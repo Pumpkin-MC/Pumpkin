@@ -68,7 +68,7 @@ pub struct LevelSettings {
     pub new_nether: bool,
     pub edu_shared_uri_button_name: String,
     pub edu_shared_uri_link_uri: String,
-    pub override_force_experimental_gameplay_has_value: bool,
+    pub override_force_experimental_gameplay: Option<bool>,
     pub chat_restriction_level: i8,
     pub disable_player_interactions: bool,
     pub server_editor_connection_policy: VarInt,
