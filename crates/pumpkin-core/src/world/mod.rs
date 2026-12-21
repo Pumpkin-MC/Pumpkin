@@ -434,8 +434,10 @@ struct BlockChange {
     outgoing_entity: Option<Arc<dyn BlockEntity>>,
 }
 
-fn detach_before_callbacks(block: &Block) -> bool {
-    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
+fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
+    old == &Block::CREAKING_HEART
+        || old == &Block::SCULK_SHRIEKER
+        || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -7353,10 +7355,18 @@ impl World {
                         if !condition(old) {
                             return false;
                         }
-                        // A later placement can win before the removal callback runs.
-                        // Detach before a heart or shrieker callback can install a replacement.
-                        if detach_before_callbacks(old.to_block())
-                            && old.to_block() != block_state_id.to_block()
+                        let old_block = old.to_block();
+                        let new_block = block_state_id.to_block();
+                        // A later placement can install another entity of the same type
+                        // before the callbacks run. Claim the outgoing one with the write.
+                        if old_block != new_block
+                            && detach_before_callbacks(old_block, new_block)
+                            && !self
+                                .block_registry
+                                .get_pumpkin_block(new_block.id)
+                                .is_some_and(|block| {
+                                    block.should_changed_state_keep_block_entity(old_block)
+                                })
                         {
                             let mut pending = chunk
                                 .pending_block_entities
@@ -7470,12 +7480,8 @@ impl World {
             block_state_id = current;
         }
         if is_new_block
-            && !detach_before_callbacks(old_block)
             && old_block.has_block_entity()
-            && !self
-                .block_registry
-                .get_pumpkin_block(new_block.id)
-                .is_some_and(|block| block.should_changed_state_keep_block_entity(old_block))
+            && !detach_before_callbacks(old_block, new_block)
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
@@ -11565,6 +11571,64 @@ mod tests {
         assert!(!joined()?);
         creaking.set_transient(BlockPos::new(30, 64, 0));
         assert!(joined()?);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delayed_chest_removal_preserves_the_replacement_inventory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk.clone());
+        let copper = Block::COPPER_CHEST.default_state.id;
+        let flags = BlockFlags::NOTIFY_ALL;
+        world.set_block_state(&pos, Block::CHEST.default_state.id, flags);
+        let change = world
+            .write_block_state_if(&pos, copper, |_| true)
+            .ok_or("missing chunk")?;
+
+        // A second placement completes before the first write runs its removal callbacks.
+        world.set_block_state(&pos, Block::AIR.default_state.id, flags);
+        world.set_block_state(&pos, copper, flags);
+        let replacement = Arc::new(ChestBlockEntity::new(pos));
+        replacement.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+        world.add_block_entity(replacement);
+        world.on_block_state_set(&pos, change, copper, flags);
+
+        let live = world
+            .get_live_block_entity(&pos)
+            .ok_or("missing replacement")?;
+        assert_eq!(
+            live.get_inventory()
+                .ok_or("missing inventory")?
+                .get_stack(0)
+                .item_count,
+            5
+        );
+        let saved = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .cloned()
+            .ok_or("missing saved chest")?;
+        assert_eq!(
+            ChestBlockEntity::from_nbt(&saved, pos)
+                .get_stack(0)
+                .item_count,
+            5
+        );
         world.level.shutdown().await;
         Ok(())
     }

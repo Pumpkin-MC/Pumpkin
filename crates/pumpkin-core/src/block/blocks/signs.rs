@@ -33,7 +33,6 @@ use crate::block::CanPlaceAtArgs;
 use crate::block::GetStateForNeighborUpdateArgs;
 use crate::block::NormalUseArgs;
 use crate::block::OnPlaceArgs;
-use crate::block::OnStateReplacedArgs;
 use crate::block::PlayerPlacedArgs;
 use crate::block::UseWithItemArgs;
 use crate::block::registry::BlockActionResult;
@@ -439,10 +438,6 @@ impl BlockBehaviour for SignBlock {
                 }
             }
         }
-    }
-
-    fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
-        args.world.remove_block_entity(args.position);
     }
 
     fn get_state_for_neighbor_update(
