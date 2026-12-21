@@ -37,6 +37,14 @@ pub struct WardenEntity {
     emerge_ticks: Arc<AtomicI32>,
 }
 
+struct WardenBehavior;
+
+impl crate::entity::EntityBehavior for WardenBehavior {
+    fn can_ride(&self) -> bool {
+        false
+    }
+}
+
 struct EmergeGoal {
     emerge_ticks: Arc<AtomicI32>,
 }
@@ -75,7 +83,8 @@ impl Goal for EmergeGoal {
 }
 
 impl WardenEntity {
-    pub fn new(entity: Entity) -> Arc<Self> {
+    pub fn new(mut entity: Entity) -> Arc<Self> {
+        entity.behavior = Some(Arc::new(WardenBehavior));
         let mob_entity = MobEntity::new(entity);
         let emerge_ticks = Arc::new(AtomicI32::new(0));
         let warden = Self {

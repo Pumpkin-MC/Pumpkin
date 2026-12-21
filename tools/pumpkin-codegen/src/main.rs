@@ -65,6 +65,7 @@ mod frog_variant;
 mod game_event;
 mod game_rules;
 mod game_version;
+mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
@@ -190,6 +191,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (infested_blocks::build, "infested_blocks.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
@@ -267,11 +269,11 @@ pub fn main() {
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
     let filters: Vec<String> = std::env::args().skip(1).collect();
     if filters.iter().any(|f| f == "wit") {
-        wit::v0_2::main();
+        wit::v0_3::main();
         return;
     }
     let build_functions: Vec<_> = if filters.is_empty() {
-        wit::v0_2::main();
+        wit::v0_3::main();
         build_functions
     } else {
         build_functions

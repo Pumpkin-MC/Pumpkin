@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -11,10 +12,23 @@ use std::{array::from_fn, sync::Arc};
 
 use crate::block::entities::BlockEntity;
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
-use crate::world::World;
+use crate::entity::mob::shulker::ShulkerEntity;
+use crate::world::{BlockFlags, World};
+use crossbeam::atomic::AtomicCell;
+use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimationStatus {
+    Closed,
+    Opening,
+    Opened,
+    Closing,
+}
+
 pub struct ShulkerBoxBlockEntity {
+    animation: AtomicCell<AnimationStatus>,
+    progress: AtomicCell<f32>,
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub dirty: AtomicBool,
@@ -43,6 +57,8 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            animation: AtomicCell::new(AnimationStatus::Closed),
+            progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
@@ -64,6 +80,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        self.update_animation(world);
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
     }
@@ -181,8 +198,13 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
         // TODO: this.world.emitGameEvent(player, GameEvent.CONTAINER_CLOSE, this.pos);
     }
 
-    fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, _old: u16, new: u16) {
-        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, new as u8);
+    fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, old: u16, new: u16) {
+        // Viewer changes are batched per tick. Both sides need the first open event.
+        if old == 0 && new > 1 {
+            world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
+        }
+        let count = u8::try_from(new).unwrap_or(u8::MAX);
+        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, count);
     }
 }
 
@@ -198,8 +220,85 @@ impl ShulkerBoxBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            animation: AtomicCell::new(AnimationStatus::Closed),
+            progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.animation.load() == AnimationStatus::Closed
+    }
+
+    pub(crate) fn trigger_event(&self, viewers: u8) {
+        match viewers {
+            0 => self.animation.store(AnimationStatus::Closing),
+            1 => self.animation.store(AnimationStatus::Opening),
+            _ => {}
+        }
+    }
+
+    fn update_animation(&self, world: &Arc<World>) {
+        const STEP: f32 = 0.1;
+        const PUSH_MARGIN: f64 = 0.01;
+        let opening = match self.animation.load() {
+            AnimationStatus::Opening => true,
+            AnimationStatus::Closing => false,
+            _ => return,
+        };
+        let old = self.progress.load();
+        let progress = if opening {
+            (old + STEP).min(1.0)
+        } else {
+            (old - STEP).max(0.0)
+        };
+        self.progress.store(progress);
+        let finished = if opening {
+            progress == 1.0
+        } else {
+            progress == 0.0
+        };
+        if finished {
+            self.animation.store(if opening {
+                AnimationStatus::Opened
+            } else {
+                AnimationStatus::Closed
+            });
+        }
+        let (block, state) = world.get_block_and_state(&self.position);
+        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+            return;
+        }
+        if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
+            world
+                .block_registry
+                .update_neighbors(world, &self.position, BlockFlags::NOTIFY_ALL);
+            world.update_neighbors_at(&self.position, block, None);
+        }
+        if opening {
+            let direction = ShulkerBoxProperties::from_state_id(state.id)
+                .facing
+                .to_block_direction();
+            // Vanilla sweeps the full progress delta even though the lid extends only half a block.
+            let area =
+                ShulkerEntity::progress_aabb(1.0, direction, old, progress, self.position.to_f64());
+            let size = area.max - area.min;
+            let motion = direction.to_offset().to_f64().multiply(
+                size.x + PUSH_MARGIN,
+                size.y + PUSH_MARGIN,
+                size.z + PUSH_MARGIN,
+            );
+            for other in world.get_all_at_box(&area) {
+                if other.is_spectator() || other.piston_push_reaction() == PistonBehavior::Ignore {
+                    continue;
+                }
+                if let Some(shulker) = other.cast_any().downcast_ref::<ShulkerEntity>() {
+                    shulker.teleport_somewhere();
+                } else {
+                    other.move_by_shulker(other.as_ref(), motion);
+                }
+            }
         }
     }
 

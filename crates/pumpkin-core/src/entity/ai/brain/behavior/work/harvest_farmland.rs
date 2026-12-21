@@ -138,7 +138,7 @@ impl Behavior for HarvestFarmland {
             if is_crop_block(block) && is_max_age(block, state.id) {
                 tick.defer(move |mob| {
                     if world
-                        .break_block_if_state(&farmland_pos, state.id, BlockFlags::NOTIFY_ALL)
+                        .break_block_if_state(&farmland_pos, state.id, BlockFlags::NOTIFY_ALL, None)
                         .is_some()
                     {
                         emit_crop_event(&world, farmland_pos, mob, GameEvent::BlockDestroy);
