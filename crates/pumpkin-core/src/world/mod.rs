@@ -5157,8 +5157,10 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
-        chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
+        if !self
+            .send_center_chunk_after(player, || chunker::update_position(player))
+            .await
+        {
             return;
         }
 
@@ -5894,8 +5896,10 @@ impl World {
             )]);
 
         // Load chunks and send world info FIRST (before teleport packet)
-        target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+        if !target_world
+            .send_center_chunk_after(player, || target_world.send_world_info(player))
+            .await
+        {
             return;
         }
 
@@ -6636,45 +6640,72 @@ impl World {
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub async fn send_center_chunk(&self, player: &Player) -> bool {
+        self.send_center_chunk_after(player, || {}).await
+    }
+
+    pub(crate) async fn send_center_chunk_after(
+        &self,
+        player: &Player,
+        prepare: impl FnOnce(),
+    ) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
+            prepare();
             return true;
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let Some(chunk) = self
+        let sender = || {
+            player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        // Reserve before update_position makes the center visible to a concurrent tick.
+        let reservation = sender().reserve_center(center_chunk);
+        let stale = |sender: &crate::net::ChunkSender| {
+            player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                || !std::ptr::eq(player.world().as_ref(), self)
+                || !sender.owns_center(&reservation)
+        };
+        prepare();
+        let chunk = self
             .level
             .try_get_or_fetch_chunk(center_chunk, Arc::clone)
-            .await
-        else {
+            .await;
+        if stale(&sender()) {
+            return false;
+        }
+        let Some(chunk) = chunk else {
             player.kick(
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
             );
             return false;
         };
-        // A cancelled or deferred center send keeps the chunk pending. The batch path
-        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         let settings = self.anti_xray.load_full();
-        let outcome = java_client.send_chunks(&[chunk]).await;
-        if outcome.sent.contains(&center_chunk) {
-            let mut sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A world change resets the sender under this lock, after bumping the epoch,
-            // so the chunk of the old world is not recorded in the new world's sender
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
-                let current = self.anti_xray.load();
-                sender.sync_anti_xray(&current);
-                sender.mark_sent_out_of_band(center_chunk);
-                if settings.same_rules(&current) {
-                    for (pos, missing) in outcome.missing_faces {
-                        sender.track_missing_faces(pos, missing, &self.level.loaded_chunks);
-                    }
-                } else {
-                    sender.enqueue_chunk(center_chunk);
-                }
+        let outcome = java_client.send_chunks(std::slice::from_ref(&chunk)).await;
+        let mut sender = sender();
+        if stale(&sender) {
+            return false;
+        }
+        // A cancelled or deferred send stays pending for the normal batch retry.
+        if !outcome.sent.contains(&center_chunk) {
+            return true;
+        }
+        let current = self.anti_xray.load();
+        sender.sync_anti_xray(&current);
+        sender.finish_center(center_chunk, &chunk);
+        if settings.same_rules(&current)
+            && self
+                .level
+                .read_chunk_sync(&center_chunk, |loaded| Arc::ptr_eq(&chunk, loaded))
+                == Some(true)
+        {
+            for (pos, missing) in outcome.missing_faces {
+                sender.track_missing_faces(pos, missing, &self.level.loaded_chunks);
             }
+        } else {
+            sender.enqueue_chunk(center_chunk);
         }
         true
     }

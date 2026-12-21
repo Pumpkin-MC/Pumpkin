@@ -3919,7 +3919,7 @@ impl Player {
                 // A neighbor just outside the view can expose the edge of a held chunk.
                 sender.neighbor_loaded(pos, &world.level.loaded_chunks);
                 if watched.is_within_distance(pos.x, pos.y)
-                    && !sender.tracks_edge_source(pos, &chunk)
+                    && !sender.tracks_chunk_source(pos, &chunk)
                 {
                     sender.enqueue_chunk(pos);
                 }
@@ -3941,7 +3941,9 @@ impl Player {
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
                 if let Some(client) = self.client.java() {
-                    if self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                    // The pre-teleport batch stays open while its writer is awaited.
+                    if sender.center_in_flight()
+                        || self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
                         || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
                     {
                         return None;
@@ -3977,7 +3979,8 @@ impl Player {
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                            if current_epoch != batch.epoch_snapshot
+                            if sender.center_in_flight()
+                                || current_epoch != batch.epoch_snapshot
                                 || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
                             {
                                 return crate::net::JavaCommit::default();
@@ -6119,8 +6122,7 @@ impl Player {
 
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
-                new_world.send_world_info(&player);
-                if !new_world.send_center_chunk(&player).await {
+                if !new_world.send_center_chunk_after(&player, || new_world.send_world_info(&player)).await {
                     return false;
                 }
 

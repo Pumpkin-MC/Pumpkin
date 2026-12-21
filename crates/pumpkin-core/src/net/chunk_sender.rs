@@ -189,11 +189,18 @@ struct AwaitingDelivery {
 }
 
 #[derive(Debug)]
+enum CenterChunk {
+    Sending(Weak<()>),
+    Sent(Weak<ChunkData>),
+}
+
+#[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Only active rules affect the view. A slow client must not retain an obsolete packet cache.
     anti_xray: Option<Weak<AntiXray>>,
+    center: Option<(Vector2<i32>, CenterChunk)>,
     /// Only held chunks with replacements on an unpublished neighbor's face.
     missing_faces: FxHashMap<Vector2<i32>, ChunkEdges>,
     /// Neighbor notifications coalesce until the original chunk is ready.
@@ -228,6 +235,7 @@ impl ChunkSender {
             pending_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
             anti_xray: None,
+            center: None,
             missing_faces: FxHashMap::default(),
             ready_faces: FxHashMap::default(),
             edge_writes: Vec::new(),
@@ -249,6 +257,7 @@ impl ChunkSender {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
         self.anti_xray = None;
+        self.center = None;
         self.missing_faces.clear();
         self.ready_faces.clear();
         self.edge_writes.clear();
@@ -448,8 +457,41 @@ impl ChunkSender {
         self.edge_writes.retain(|(chunk, _)| *chunk != pos);
     }
 
-    /// A late load notification may refer to the exact chunk already sent before teleport.
-    pub(crate) fn tracks_edge_source(&self, pos: Vector2<i32>, source: &Weak<ChunkData>) -> bool {
+    /// The future owns the only strong reference. Dropping it releases the batch path
+    /// even on cancellation, without holding the sender lock across a writer await.
+    pub(crate) fn reserve_center(&mut self, pos: Vector2<i32>) -> Arc<()> {
+        // A same-world respawn can replace a held center with different layer choices.
+        // Keep a retry pending if the writer defers or the future is cancelled.
+        if self.is_chunk_sent(&pos) {
+            self.clear_edges(pos);
+            self.enqueue_chunk(pos);
+        }
+        let token = Arc::new(());
+        self.center = Some((pos, CenterChunk::Sending(Arc::downgrade(&token))));
+        token
+    }
+
+    pub(crate) fn center_in_flight(&self) -> bool {
+        matches!(&self.center, Some((_, CenterChunk::Sending(token))) if token.strong_count() != 0)
+    }
+
+    pub(crate) fn owns_center(&self, token: &Arc<()>) -> bool {
+        matches!(&self.center, Some((_, CenterChunk::Sending(active))) if active.as_ptr() == Arc::as_ptr(token))
+    }
+
+    pub(crate) fn finish_center(&mut self, pos: Vector2<i32>, chunk: &SyncChunk) {
+        self.mark_sent_out_of_band(pos);
+        self.center = Some((pos, CenterChunk::Sent(Arc::downgrade(chunk))));
+    }
+
+    /// The center's publication can arrive even after its last edge was resolved.
+    pub(crate) fn tracks_chunk_source(&self, pos: Vector2<i32>, source: &Weak<ChunkData>) -> bool {
+        if let Some((center, CenterChunk::Sent(sent))) = &self.center
+            && *center == pos
+            && sent.ptr_eq(source)
+        {
+            return true;
+        }
         self.missing_faces
             .get(&pos)
             .is_some_and(|edges| edges.source.ptr_eq(source))
@@ -461,8 +503,7 @@ impl ChunkSender {
         missing: ChunkEdges,
         loaded: &LoadedChunks,
     ) {
-        // The center packet and a batch can finish out of order. A notification
-        // can also precede this commit if the packet was cached or awaited the writer.
+        // A notification can precede this commit if the packet was cached or awaited the writer.
         let faces = missing.faces;
         if missing.has_masks() {
             self.ready_faces.remove(&pos);
@@ -655,6 +696,13 @@ impl ChunkSender {
     }
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
+        if self
+            .center
+            .as_ref()
+            .is_some_and(|(center, _)| *center == pos)
+        {
+            self.center = None;
+        }
         self.clear_edges(pos);
         self.pending_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
@@ -1195,9 +1243,9 @@ mod tests {
         }
         loaded.insert(Vector2::new(0, -1), east.clone());
         sender.track_missing_faces(pos, packet.missing, loaded);
-        assert!(sender.tracks_edge_source(pos, &Arc::downgrade(chunk)));
+        assert!(sender.tracks_chunk_source(pos, &Arc::downgrade(chunk)));
         let reloaded = ChunkData::empty_sync(pos.x, pos.y);
-        assert!(!sender.tracks_edge_source(pos, &Arc::downgrade(&reloaded)));
+        assert!(!sender.tracks_chunk_source(pos, &Arc::downgrade(&reloaded)));
         assert!(sender.take_edge_updates(loaded).is_empty());
         sender.mark_delivered(&[(pos, token)]);
         let busy = east.section.block_sections.write().unwrap();

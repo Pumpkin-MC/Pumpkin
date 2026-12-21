@@ -1762,7 +1762,9 @@ mod tests {
 
     #[derive(Default)]
     struct StallChunkBatch {
-        saw_chunk: AtomicBool,
+        stall_at_chunk: usize,
+        stall_at_end: bool,
+        chunks: AtomicUsize,
         entered: Notify,
         resume: Notify,
     }
@@ -1774,9 +1776,10 @@ mod tests {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION)
+                if (self.stall_at_end
+                    && event.packet_id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION))
                     || (event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION)
-                        && self.saw_chunk.swap(true, Ordering::Relaxed))
+                        && self.chunks.fetch_add(1, Ordering::Relaxed) + 1 == self.stall_at_chunk)
                 {
                     self.entered.notify_one();
                     self.resume.notified().await;
@@ -1802,7 +1805,11 @@ mod tests {
             player.chunk_sender.lock().unwrap().enqueue_chunk(pos);
         }
 
-        let handler = Arc::new(StallChunkBatch::default());
+        let handler = Arc::new(StallChunkBatch {
+            stall_at_chunk: 2,
+            stall_at_end: true,
+            ..Default::default()
+        });
         server
             .plugin_manager
             .register_blocking(handler.clone(), EventPriority::Normal, None);
@@ -1820,6 +1827,74 @@ mod tests {
             handler.resume.notify_one();
             ready?;
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_layer_sends_the_center_once_across_ticks_and_late_loads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use chunk_data::anti_xray::AntiXraySettings;
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE_LAYER,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let (player, mut peer) = java_sound_recipient(&server, &world, "LayerCenter")?;
+        let center = player.get_entity().chunk_pos.load();
+        player
+            .watched_section
+            .store(Cylindrical::new(center, 2u8.try_into()?));
+        let chunk = ChunkData::empty_sync(center.x, center.y);
+        world.level.loaded_chunks.insert(center, chunk.clone());
+        player.chunk_sender.lock().unwrap().enqueue_chunk(center);
+        let handler = Arc::new(StallChunkBatch {
+            stall_at_chunk: 1,
+            ..Default::default()
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        let (sent, ()) = timeout(Duration::from_secs(3), async {
+            tokio::join!(world.send_center_chunk(&player), async {
+                handler.entered.notified().await;
+                player.tick(&server);
+                handler.resume.notify_one();
+            })
+        })
+        .await?;
+        assert!(sent);
+        wait_for_java_packets(&player, &mut peer).await?;
+        assert_eq!(handler.chunks.load(Ordering::Relaxed), 1);
+
+        // Even a center with no provisional edges can get a delayed publication.
+        world.level.chunk_listener.process_new_chunk(center, &chunk);
+        player.tick(&server);
+        wait_for_java_packets(&player, &mut peer).await?;
+        assert_eq!(handler.chunks.load(Ordering::Relaxed), 1);
+
+        let replacement = ChunkData::empty_sync(center.x, center.y);
+        world
+            .level
+            .loaded_chunks
+            .insert(center, replacement.clone());
+        world
+            .level
+            .chunk_listener
+            .process_new_chunk(center, &replacement);
+        player.tick(&server);
+        wait_for_java_packets(&player, &mut peer).await?;
+        assert_eq!(handler.chunks.load(Ordering::Relaxed), 2);
         server.shutdown().await;
         Ok(())
     }
@@ -1885,7 +1960,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "DeferredCenter")?;
+        let (player, mut peer) = java_sound_recipient(&server, &world, "DeferredCenter")?;
         let center = player.get_entity().chunk_pos.load();
         world
             .level
@@ -1916,6 +1991,10 @@ mod tests {
         assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);
 
         blocker.resume.notify_one();
+        wait_for_java_packets(&player, &mut peer).await?;
+        player.tick(&server);
+        wait_for_java_packets(&player, &mut peer).await?;
+        assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 1);
         server.shutdown().await;
         Ok(())
     }
