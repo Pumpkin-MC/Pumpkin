@@ -6005,8 +6005,10 @@ impl World {
             player.get_entity().set_rotation(yaw, pitch);
             player.get_entity().last_pos.store(position);
             // Restore health last so pickups only resume at the respawn position.
-            player.living_entity.reset_state();
-            player.set_health(20.0);
+            player.living_entity.reset_state(!alive);
+            if !alive {
+                player.set_health(20.0);
+            }
 
             player.send_permission_lvl_update();
 

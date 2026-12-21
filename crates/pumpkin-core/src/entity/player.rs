@@ -8025,7 +8025,7 @@ impl Player {
             if self
                 .world()
                 .clone()
-                .respawn_player_locked(self, false, generation)
+                .respawn_player_locked(self, alive, generation)
                 .await
             {
                 crate::world::FinishRespawn::Complete

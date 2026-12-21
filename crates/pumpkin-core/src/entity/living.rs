@@ -4179,17 +4179,19 @@ impl LivingEntity {
         target.can_be_seen_as_enemy()
     }
 
-    pub fn reset_state(&self) {
+    pub fn reset_state(&self, restore_health: bool) {
         self.entity.reset_state();
 
-        // Restore to maximum health for this entity type
-        let max_health = self.get_max_health();
-        self.set_health(max_health);
+        if restore_health {
+            // Restore to maximum health for this entity type
+            let max_health = self.get_max_health();
+            self.set_health(max_health);
+            // Send health metadata
+            self.entity
+                .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
+        }
         // Clear any absorption
         self.absorption.store(0.0);
-        // Send health metadata
-        self.entity
-            .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
         self.reset_effects_and_attributes();
 
