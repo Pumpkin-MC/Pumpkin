@@ -546,6 +546,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:redstone_observer_indirect_changes" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_indirect_changes.json"
         )),
+        "pumpkin:redstone_observer_output_source" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_source.json"
+        )),
         "pumpkin:redstone_observer_output_through_block" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_through_block.json"
         )),
@@ -1171,6 +1174,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_observer_clock_bench",
         "pumpkin:redstone_observer_ignores_other_sides",
         "pumpkin:redstone_observer_indirect_changes",
+        "pumpkin:redstone_observer_output_source",
         "pumpkin:redstone_observer_output_through_block",
         "pumpkin:redstone_observer_pulse",
         "pumpkin:redstone_observer_pulse_length",

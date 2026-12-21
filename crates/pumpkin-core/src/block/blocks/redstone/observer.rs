@@ -124,8 +124,9 @@ impl ObserverBlock {
         let facing = props.facing.to_block_direction();
         let opposite_facing_pos = block_pos.offset(facing.opposite().to_offset());
 
+        // Vanilla `updateNeighborsInFront`: the observer is the source of both updates.
         world.update_neighbor(&opposite_facing_pos, block);
-        world.update_neighbors(&opposite_facing_pos, Some(facing));
+        world.update_neighbors_at(&opposite_facing_pos, block, Some(facing));
     }
 
     /// Vanilla `startSignal`. A change in another chunk dirties only that chunk, so the tick

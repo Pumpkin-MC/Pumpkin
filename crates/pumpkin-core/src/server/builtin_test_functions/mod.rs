@@ -168,6 +168,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:redstone_observer_ignores_other_sides", redstone_observer::test_redstone_observer_ignores_other_sides);
         register_test_function("pumpkin:redstone_observer_rapid_changes", redstone_observer::test_redstone_observer_rapid_changes);
         register_test_function("pumpkin:redstone_observer_output_through_block", redstone_observer::test_redstone_observer_output_through_block);
+        register_test_function("pumpkin:redstone_observer_output_source", redstone_observer::test_redstone_observer_output_source);
         register_test_function("pumpkin:redstone_observer_clock_bench", redstone_observer::test_redstone_observer_clock_bench);
         register_test_function("pumpkin:stone_button_pulse", redstone_inputs::test_stone_button_pulse);
         register_test_function("pumpkin:lever_toggles_power", redstone_inputs::test_lever_toggles_power);

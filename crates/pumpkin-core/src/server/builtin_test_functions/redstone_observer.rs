@@ -12,6 +12,7 @@ use pumpkin_util::{
     GameMode, Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
+use pumpkin_world::world::BlockFlags;
 
 type Trace = Arc<Mutex<Vec<bool>>>;
 
@@ -483,6 +484,59 @@ pub(super) async fn test_redstone_observer_output_through_block(
             let power =
                 RedstoneWireLikeProperties::from_state_id(test.block_state_id(&wire).await).power;
             test.assert_true(power == 0, format!("wire kept power {power} after removal"))
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Vanilla `updateNeighborsInFront` names the observer as the source of every output update.
+/// Frosted ice melts on an update from frosted ice, so a lone block two behind the observer
+/// must survive the pulse.
+pub(super) async fn test_redstone_observer_output_source(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 3, 6).await?;
+    test.build_floor(5, 6, &Block::STONE).await?;
+    let target = BlockPos::new(2, 1, 1);
+    let observer_pos = BlockPos::new(2, 1, 2);
+    let lone_ice = BlockPos::new(2, 1, 4);
+    test.set_block_default(&target, &Block::STONE).await?;
+    test.set_block(&observer_pos, observer(&test, Facing::North).await?)
+        .await?;
+    // Without updates, so the ice doesn't melt while it is built.
+    for pos in [BlockPos::new(2, 1, 3), lone_ice] {
+        test.world()
+            .set_block_state(
+                &test.absolute_pos(&pos),
+                Block::FROSTED_ICE.default_state.id,
+                BlockFlags::empty(),
+            )
+            .await?;
+    }
+    let trace = record_powered(&test, observer_pos);
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
+        .then_idle(8)
+        .then_execute(move |test| {
+            let trace = snapshot(&trace);
+            async move {
+                let block = Block::from_state_id(test.block_state_id(&lone_ice).await);
+                expect(
+                    &test,
+                    matches!(pulses(&trace).as_slice(), [(_, 2)]) && block == &Block::FROSTED_ICE,
+                    || {
+                        format!(
+                            "pulses {:?}, the lone ice became {}",
+                            pulses(&trace),
+                            block.name
+                        )
+                    },
+                )
+            }
         })
         .then_succeed();
     Ok(())
