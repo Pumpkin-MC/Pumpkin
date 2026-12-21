@@ -703,6 +703,11 @@ impl BundleContentsImpl {
         WeightFraction::new(1, u64::from(stack.get_max_stack_size().max(1)))
     }
 
+    #[must_use]
+    pub fn has_valid_weight(&self) -> bool {
+        self.content_weight().is_some()
+    }
+
     fn content_weight(&self) -> Option<WeightFraction> {
         let mut total = WeightFraction::ZERO;
         for item in &self.items {

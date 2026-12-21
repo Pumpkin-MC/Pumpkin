@@ -1017,8 +1017,18 @@ impl Server {
             .execute_function(server, &source, "#minecraft:load");
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+        let smithing_properties = recipe::encode_smithing_property_sets(&dynamic_recipes).ok();
         for player in self.get_all_players() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+                if java_client.version.load()
+                    == pumpkin_util::version::JavaMinecraftVersion::V_26_4_1
+                    && let Some(properties) = &smithing_properties
+                    && let Ok(packet) = java_client.serialize_packet(
+                        &pumpkin_protocol::java::client::play::CUpdateRecipes::new(properties),
+                    )
+                {
+                    java_client.try_enqueue_packet(packet);
+                }
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
                     &dynamic_recipes,

@@ -1,4 +1,13 @@
-use pumpkin_data::recipes::RecipeCategoryTypes;
+use super::dynamic_registry_loader::json_to_nbt_tag;
+use pumpkin_data::{
+    data_component::DataComponent,
+    data_component_impl::TrimImpl,
+    item::Item,
+    item_stack::{ItemStack, MAX_NBT_COUNT},
+    recipes::RecipeCategoryTypes,
+    tag::{RegistryKey, get_tag_ids},
+    trim_pattern::TrimPattern,
+};
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
@@ -378,14 +387,77 @@ fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutt
     })
 }
 
+fn parse_smithing_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
+    let item_id = |value: &Value| {
+        let id = value.as_str()?;
+        (Item::from_registry_key(id)? != &Item::AIR).then(|| normalize_id(id))
+    };
+    if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
+        let tag = normalize_id(tag);
+        return (!get_tag_ids(RegistryKey::Item, &tag)?.is_empty())
+            .then_some(OwnedRecipeIngredient::Tagged(tag));
+    }
+    if let Some(items) = value.as_array() {
+        let ids = items.iter().map(item_id).collect::<Option<Vec<_>>>()?;
+        return (!ids.is_empty()).then_some(OwnedRecipeIngredient::OneOf(ids));
+    }
+    item_id(value).map(OwnedRecipeIngredient::Simple)
+}
+
+fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
+    if let Some(count) = value.get("count") {
+        let count = u8::try_from(count.as_u64()?).ok()?;
+        if !(1..=MAX_NBT_COUNT).contains(&count) {
+            return None;
+        }
+    }
+    if let Some(components) = value.get("components") {
+        for (key, value) in components.as_object()? {
+            let component = DataComponent::try_from_name(key.trim_start_matches('!'))?;
+            if !component.is_persistent() {
+                return None;
+            }
+            if key.starts_with('!') {
+                if !value.as_object()?.is_empty() {
+                    return None;
+                }
+                continue;
+            }
+            // Validate before the NBT reader narrows max_stack_size to u8.
+            match component {
+                DataComponent::MaxStackSize
+                    if !(1..=u64::from(MAX_NBT_COUNT)).contains(&value.as_u64()?) =>
+                {
+                    return None;
+                }
+                DataComponent::MaxDamage if value.as_u64()? == 0 => return None,
+                DataComponent::Damage if value.as_i64()? < 0 => return None,
+                _ => {}
+            }
+        }
+    }
+    let result = ItemStack::read_item_stack_template(&json_to_nbt_tag(value))?;
+    if let Some(trim) = result.get_data_component::<TrimImpl>() {
+        trim.pattern_enum()?;
+        trim.material_enum()?;
+    }
+    Some(result)
+}
+
 fn parse_smithing_transform(
     recipe_id: String,
     value: &Value,
 ) -> Option<OwnedSmithingTransformRecipe> {
-    let template = parse_ingredient(value.get("template")?)?;
-    let base = parse_ingredient(value.get("base")?)?;
-    let addition = parse_ingredient(value.get("addition")?)?;
-    let result = parse_result(value.get("result")?)?;
+    let template = match value.get("template") {
+        Some(value) => Some(parse_smithing_ingredient(value)?),
+        None => None,
+    };
+    let base = parse_smithing_ingredient(value.get("base")?)?;
+    let addition = match value.get("addition") {
+        Some(value) => Some(parse_smithing_ingredient(value)?),
+        None => None,
+    };
+    let result = parse_smithing_result(value.get("result")?)?;
     Some(OwnedSmithingTransformRecipe {
         recipe_id,
         template,
@@ -396,22 +468,75 @@ fn parse_smithing_transform(
 }
 
 fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithingTrimRecipe> {
-    let template = parse_ingredient(value.get("template")?)?;
-    let base = parse_ingredient(value.get("base")?)?;
-    let addition = parse_ingredient(value.get("addition")?)?;
-    let pattern = value.get("pattern")?.as_str()?.to_string();
+    let template = parse_smithing_ingredient(value.get("template")?)?;
+    let base = parse_smithing_ingredient(value.get("base")?)?;
+    let addition = parse_smithing_ingredient(value.get("addition")?)?;
+    let pattern = TrimPattern::from_name(value.get("pattern")?.as_str()?)?;
     Some(OwnedSmithingTrimRecipe {
         recipe_id,
         template,
         base,
         addition,
-        pattern: normalize_id(&pattern),
+        pattern,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smithing_rejects_invalid_result_components() {
+        for size in [0, 100, 257] {
+            let recipe = serde_json::json!({
+                "type": "smithing_transform", "base": "stick",
+                "result": {"id": "oak_planks", "components": {"minecraft:max_stack_size": size}}
+            });
+            assert!(parse_recipe("test", "bad_size", &recipe.to_string()).is_none());
+        }
+    }
+
+    #[test]
+    fn smithing_trim_requires_a_known_pattern() {
+        let mut recipe = serde_json::json!({
+            "type": "smithing_trim", "template": "stick", "base": "iron_helmet",
+            "addition": "gold_ingot", "pattern": "test:missing"
+        });
+        assert!(parse_recipe("test", "trim", &recipe.to_string()).is_none());
+        recipe["pattern"] = "sentry".into();
+        assert!(parse_recipe("test", "trim", &recipe.to_string()).is_some());
+    }
+
+    #[test]
+    fn smithing_transform_allows_omitted_ingredients_but_rejects_malformed_ones() {
+        let input = r#"{"type":"smithing_transform","base":"minecraft:diamond_sword","result":{"id":"minecraft:netherite_sword"}}"#;
+        let Some(DynamicRecipe::SmithingTransform(recipe)) =
+            parse_recipe("test", "smithing", input)
+        else {
+            panic!("expected a smithing transform recipe");
+        };
+        assert!(recipe.template.is_none());
+        assert!(recipe.addition.is_none());
+        let tagged = input.replace("minecraft:diamond_sword", "#minecraft:trimmable_armor");
+        let Some(DynamicRecipe::SmithingTransform(tagged_recipe)) =
+            parse_recipe("test", "smithing", &tagged)
+        else {
+            panic!("expected a smithing transform recipe with a tag");
+        };
+        assert!(
+            matches!(tagged_recipe.base, OwnedRecipeIngredient::Tagged(tag) if tag == "minecraft:trimmable_armor")
+        );
+        for invalid in [
+            "42",
+            "[]",
+            r#"["stick",42]"#,
+            r#""air""#,
+            r#""test:missing""#,
+        ] {
+            let malformed = input.replace(r#""base""#, &format!(r#""template":{invalid},"base""#));
+            assert!(parse_recipe("test", "smithing", &malformed).is_none());
+        }
+    }
 
     #[test]
     fn parse_shaped_recipe() {

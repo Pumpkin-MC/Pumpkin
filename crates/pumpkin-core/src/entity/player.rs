@@ -316,6 +316,7 @@ use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
+use pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler;
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -8584,6 +8585,11 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
 
+        let original_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -8593,12 +8599,7 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = original_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8790,28 +8791,49 @@ impl Player {
             }
         }
 
-        if window_type == Some(WindowType::Smithing)
-            && slot == 3
-            && let Some(ref stack) = clicked_item
-            && !stack.is_empty()
-        {
-            let mut smith_event =
-                crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
-                    self.clone(),
-                    stack.item.registry_key.to_string(),
-                );
-            let prep_smith =
+        if window_type == Some(WindowType::Smithing) && slot == 3 {
+            // Inventory callbacks may have opened a different menu or changed the recipe.
+            let (stack, smithing_recipe) = {
+                let current = self
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !Arc::ptr_eq(&original_handler, &current) {
+                    return;
+                }
+                let handler = current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(output) = handler.get_behaviour().slots.get(3) else {
+                    return;
+                };
+                (
+                    output.get_cloned_stack(),
+                    handler
+                        .as_any()
+                        .downcast_ref::<SmithingTableScreenHandler>()
+                        .and_then(SmithingTableScreenHandler::recipe_used),
+                )
+            };
+            if !stack.is_empty() {
+                let mut smith_event =
+                    crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
+                        self.clone(),
+                        smithing_recipe.unwrap_or_else(|| stack.item.registry_key.to_string()),
+                    );
+                let prep_smith =
                 crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
                     self.clone(),
                     Some(stack.item.registry_key.to_string()),
                 );
-            if let Some(server) = self.world().server.upgrade() {
-                smith_event = server.plugin_manager.fire_blocking(&server, smith_event);
-                server.plugin_manager.fire_blocking(&server, prep_smith);
-            }
-            if smith_event.cancelled {
-                cancel_screen();
-                return;
+                if let Some(server) = self.world().server.upgrade() {
+                    smith_event = server.plugin_manager.fire_blocking(&server, smith_event);
+                    server.plugin_manager.fire_blocking(&server, prep_smith);
+                }
+                if smith_event.cancelled {
+                    cancel_screen();
+                    return;
+                }
             }
         }
 
@@ -8880,6 +8902,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if window_type == Some(WindowType::Smithing)
+            && !Arc::ptr_eq(&original_handler, &screen_handler_arc)
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -10990,20 +11017,17 @@ impl InventoryPlayer for Player {
     }
 
     fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
-        let key = item.item.registry_key.to_string();
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-        );
+        self.on_recipe_crafted_by_id(format!("minecraft:{}", item.item.registry_key));
+    }
+
+    fn on_recipe_crafted_by_id(&self, recipe_id: String) {
+        use crate::entity::player::advancement::trigger::AdvancementTrigger;
+
+        self.trigger_advancement(AdvancementTrigger::RecipeCrafted {
+            recipe_id: recipe_id.clone(),
+        });
+        self.trigger_advancement(AdvancementTrigger::RecipeUnlocked { recipe_id });
+        self.trigger_advancement(AdvancementTrigger::InventoryChanged);
     }
 
     fn on_brewed_potion(&self) {

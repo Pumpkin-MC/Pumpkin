@@ -1,6 +1,10 @@
 use std::sync::RwLock;
 
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+use pumpkin_inventory::smithing_table_screen_handler::smithing_property_sets;
+use pumpkin_protocol::java::client::play::CUpdateRecipes;
+use pumpkin_protocol::ser::WritingError;
+
 pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
 
 pub struct RecipeManager {
@@ -68,4 +72,15 @@ impl RecipeProvider for RecipeManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+}
+
+pub(crate) fn encode_smithing_property_sets(
+    recipes: &[DynamicRecipe],
+) -> Result<Vec<u8>, WritingError> {
+    let [template, base, addition] = smithing_property_sets(recipes);
+    CUpdateRecipes::encode_item_property_sets(&[
+        ("minecraft:smithing_template", &template),
+        ("minecraft:smithing_base", &base),
+        ("minecraft:smithing_addition", &addition),
+    ])
 }
