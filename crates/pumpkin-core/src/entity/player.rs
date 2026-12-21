@@ -7983,42 +7983,52 @@ impl Player {
     }
 
     pub fn consume_respawn_anchor_charge(&self, charge: &RespawnAnchorCharge) -> bool {
+        match self.begin_respawn_anchor_charge(charge) {
+            Ok(Some(write)) => {
+                charge.world.apply_block_state_write(write);
+                true
+            }
+            Ok(None) => true,
+            Err(()) => false,
+        }
+    }
+
+    pub(crate) fn begin_respawn_anchor_charge(
+        &self,
+        charge: &RespawnAnchorCharge,
+    ) -> Result<Option<crate::world::PendingBlockWrite>, ()> {
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
         if charge.already_consumed
             && self.respawn_anchor_debit_matches(&charge.world, &charge.position)
         {
-            return true;
+            return Ok(None);
         }
         let mut last_state_id = None;
         loop {
             let (block, state_id) = charge.world.get_block_and_state_id(&charge.position);
             if block != &Block::RESPAWN_ANCHOR {
-                return false;
+                return Err(());
             }
             let mut props = AnchorProperties::from_state_id(state_id);
             if props.charges == 0 {
-                return false;
+                return Err(());
             }
             props.charges -= 1;
-            if charge
-                .world
-                .set_block_state_if_committed(
-                    &charge.position,
-                    props.to_state_id(block),
-                    BlockFlags::NOTIFY_ALL,
-                    |current| current == state_id,
-                    |revision| {
-                        if let Some(revision) = revision {
-                            self.record_respawn_anchor_debit(charge, revision);
-                        }
-                    },
-                )
-                .is_some()
-            {
-                return true;
+            if let Some(write) = charge.world.write_block_state_if_committed(
+                &charge.position,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_ALL,
+                |current| current == state_id,
+                |revision| {
+                    if let Some(revision) = revision {
+                        self.record_respawn_anchor_debit(charge, revision);
+                    }
+                },
+            ) {
+                return Ok(Some(write));
             }
             if last_state_id == Some(state_id) {
-                return false;
+                return Err(());
             }
             last_state_id = Some(state_id);
         }

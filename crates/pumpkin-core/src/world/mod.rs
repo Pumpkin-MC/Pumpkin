@@ -434,6 +434,13 @@ struct BlockChange {
     outgoing_entity: Option<Arc<dyn BlockEntity>>,
 }
 
+pub(crate) struct PendingBlockWrite {
+    position: BlockPos,
+    change: BlockChange,
+    block_state_id: BlockStateId,
+    flags: BlockFlags,
+}
+
 fn detach_before_callbacks(block: &Block) -> bool {
     block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
 }
@@ -5885,7 +5892,7 @@ impl World {
             if player.respawn_death_generation() != attempt_death_generation {
                 return FinishRespawn::Incomplete;
             }
-            let anchor_failed = {
+            let anchor_result = {
                 let _ownership = player.lock_world_rule_sync();
                 if player.respawn_death_generation() != attempt_death_generation
                     || !Arc::ptr_eq(&player.world(), self)
@@ -5895,14 +5902,23 @@ impl World {
                 {
                     return FinishRespawn::Incomplete;
                 }
-                anchor_charge
-                    .as_ref()
-                    .is_some_and(|charge| !player.consume_respawn_anchor_charge(charge))
+                anchor_charge.as_ref().map(|charge| {
+                    (
+                        charge.world.clone(),
+                        player.begin_respawn_anchor_charge(charge),
+                    )
+                })
             };
-            if anchor_failed {
-                bypass_respawn_point = true;
-                invalidate_respawn_point = true;
-                continue;
+            if let Some((world, result)) = anchor_result {
+                if let Ok(write) = result {
+                    if let Some(write) = write {
+                        world.apply_block_state_write(write);
+                    }
+                } else {
+                    bypass_respawn_point = true;
+                    invalidate_respawn_point = true;
+                    continue;
+                }
             }
             if target_world.uuid != self.uuid {
                 debug!(
@@ -7683,14 +7699,50 @@ impl World {
         condition: impl Fn(BlockStateId) -> bool,
         on_commit: impl FnOnce(Option<u64>),
     ) -> Option<BlockStateId> {
+        let pending = self.write_block_state_if_committed(
+            position,
+            block_state_id,
+            flags,
+            condition,
+            on_commit,
+        )?;
+        Some(self.apply_block_state_write(pending))
+    }
+
+    pub(crate) fn write_block_state_if_committed(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId) -> bool,
+        on_commit: impl FnOnce(Option<u64>),
+    ) -> Option<PendingBlockWrite> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        let replaced_block_state_id =
+        let change =
             self.write_block_state_if_with(position, block_state_id, condition, |revision| {
                 on_commit(revision);
             })?;
-        Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+        Some(PendingBlockWrite {
+            position: *position,
+            change,
+            block_state_id,
+            flags,
+        })
+    }
+
+    pub(crate) fn apply_block_state_write(
+        self: &Arc<Self>,
+        pending: PendingBlockWrite,
+    ) -> BlockStateId {
+        let PendingBlockWrite {
+            position,
+            change,
+            block_state_id,
+            flags,
+        } = pending;
+        self.on_block_state_set(&position, change, block_state_id, flags)
     }
 
     pub fn anchor_revision(&self, position: &BlockPos) -> u64 {
