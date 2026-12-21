@@ -3,7 +3,7 @@
 use pumpkin_macros::packet;
 
 use crate::{
-    bedrock::types::{DisconnectFailReason, DisconnectMessages, DisconnectPacketMessages},
+    bedrock::types::{DisconnectFailReason, DisconnectPacketMessages},
     serial::{PacketRead, PacketWrite},
 };
 
@@ -17,6 +17,14 @@ pub struct BDisconnect {
     pub reason: DisconnectFailReason,
     /// Disconnect explanation message displayed to the user.
     pub messages: DisconnectMessages,
+}
+
+#[derive(Debug, PartialEq, Eq, PacketRead, PacketWrite)]
+#[repr(u32)]
+#[serial(varint)]
+pub enum DisconnectMessages {
+    Message(DisconnectPacketMessages) = 0,
+    Empty = 1,
 }
 
 impl BDisconnect {

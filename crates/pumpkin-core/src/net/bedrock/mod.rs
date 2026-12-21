@@ -27,7 +27,7 @@ use pumpkin_protocol::{
             bidi::{
                 BActorEvent, BAnimate, BBlockActorData, BContainerClose, BDisconnect, BEmote,
                 BEmoteList, BMobEquipment, BNetworkStackLatency, BPlayerHotbar,
-                BResourcePackChunkRequest, BRespawn, BText,
+                BResourcePackChunkRequest, BRespawn, BText, DisconnectMessages,
             },
             client::CClientCacheMissResponse,
             server::{
@@ -40,7 +40,7 @@ use pumpkin_protocol::{
                 SSetPlayerInventoryOptions, SShowCredits, SStonecutterSetRecipe, SSubClientLogin,
             },
         },
-        types::{DisconnectMessages, DisconnectPacketMessages, MissingBlobData},
+        types::{DisconnectPacketMessages, MissingBlobData},
     },
     packet::Packet,
     serial::{PacketRead, PacketReadSlice, PacketWrite},

@@ -3275,9 +3275,9 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             let p = pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
                 reason: data.reason.into(),
                 messages: if data.skip_message {
-                    pumpkin_protocol::bedrock::types::DisconnectMessages::Empty
+                    pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty
                 } else {
-                    pumpkin_protocol::bedrock::types::DisconnectMessages::Message(
+                    pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(
                         pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
                             message: data.message.clone(),
                             filtered_message: data.filtered_message.clone(),
@@ -3647,8 +3647,8 @@ pub fn deserialize_bedrock_serverbound_packet(
             use pumpkin_protocol::BServerPacket;
             let p = <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             let (skip_message, message, filtered_message) = match p.messages {
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(m) => (false, m.message, m.filtered_message),
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => (true, String::new(), String::new()),
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(m) => (false, m.message, m.filtered_message),
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => (true, String::new(), String::new()),
             };
             Some(BServerboundPacket::SDisconnect(crate::pumpkin::plugin::bedrock_packets::SDisconnect {
                 reason: p.reason.into(),
@@ -3802,19 +3802,23 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BDisc
             reason: self.reason.into(),
             skip_message: matches!(
                 self.messages,
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty
             ),
             message: match &self.messages {
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(msgs) => {
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(msgs) => {
                     msgs.message.to_string()
                 }
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => String::new(),
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => {
+                    String::new()
+                }
             },
             filtered_message: match &self.messages {
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Message(msgs) => {
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Message(msgs) => {
                     msgs.filtered_message.to_string()
                 }
-                pumpkin_protocol::bedrock::types::DisconnectMessages::Empty => String::new(),
+                pumpkin_protocol::bedrock::packets::bidi::DisconnectMessages::Empty => {
+                    String::new()
+                }
             },
         })
     }
