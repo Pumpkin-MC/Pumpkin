@@ -271,6 +271,17 @@ pub struct EffectSource<'a> {
     pub owner: Option<&'a dyn EntityBase>,
 }
 
+pub(crate) fn same_ignoring_damage(a: &ItemStack, b: &ItemStack) -> bool {
+    let without_damage = |stack: &ItemStack| {
+        let mut stack = stack.clone();
+        stack
+            .patch
+            .retain(|(id, _)| *id != pumpkin_data::data_component::DataComponent::Damage);
+        stack
+    };
+    without_damage(a).are_items_and_components_equal(&without_damage(b))
+}
+
 impl LivingEntity {
     pub(crate) const DEFAULT_OFF_GROUND_SPEED: f64 = 0.02;
     pub(crate) const FRICTION_SPEED_THRESHOLD: f64 = 0.6;
@@ -3952,6 +3963,11 @@ impl LivingEntity {
 
         on_blocked();
 
+        let use_before = self
+            .item_in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if let Some(player) = caller.get_player()
             && damage_blocked < f32::MAX
         {
@@ -3988,10 +4004,36 @@ impl LivingEntity {
                     }
                 }
                 if durability_damage > 0 {
-                    let broke = player.damage_item_in_slot(&slot, durability_damage);
-                    let empty = player.inventory.get_stack_in_hand(hand).is_empty();
-                    if broke && empty {
-                        self.clear_active_hand();
+                    player.damage_item_in_slot(&slot, durability_damage);
+                    let use_unchanged = match (
+                        &*self
+                            .item_in_use
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        &use_before,
+                    ) {
+                        (Some(now), Some(before)) => same_ignoring_damage(now, before),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    let still_using = *self
+                        .active_hand
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        == Some(hand);
+                    let held = player.inventory.get_stack_in_hand(hand);
+                    if still_using && use_unchanged {
+                        if held.is_empty()
+                            || !same_ignoring_damage(&held, &stack_before)
+                            || held.get_data_component::<BlocksAttacksImpl>().is_none()
+                        {
+                            self.clear_active_hand();
+                        } else {
+                            *self
+                                .item_in_use
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
+                        }
                     }
                 }
             } else if durability_damage > 0 {
