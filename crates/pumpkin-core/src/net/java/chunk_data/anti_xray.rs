@@ -2,17 +2,21 @@ use crate::net::chunk_sender::EncodedChunk;
 use crate::net::java::JavaClient;
 use crate::server::Server;
 use arc_swap::ArcSwap;
+use bitflags::bitflags;
 use dashmap::DashMap;
 use pumpkin_config::world::AntiXrayConfig;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::chunk::{ChunkData, palette::BlockPalette};
+use pumpkin_world::chunk::{
+    ChunkData,
+    palette::{BlockPalette, NetworkSerialization},
+};
 use pumpkin_world::level::SyncChunk;
 use rustc_hash::FxBuildHasher;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use tracing::warn;
 
 pub const BYPASS_PERMISSION: &str = "paper.antixray.bypass";
@@ -21,11 +25,32 @@ const LAST: usize = SIDE - 1;
 
 pub(super) type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
 
-#[derive(Clone, Copy, Default)]
-struct State {
-    solid: bool,
-    target: bool,
+bitflags! {
+    #[derive(Clone, Copy, Default)]
+    struct State: u8 {
+        const SOLID = 1;
+        const TARGET = 2;
+    }
 }
+
+// Solidity is shared across dimensions and command edits. Lava is applied per rule set.
+static BASE_STATES: LazyLock<Box<[State]>> = LazyLock::new(|| {
+    (0..BlockStateId::COUNT)
+        .filter_map(BlockStateId::new)
+        .map(|id| {
+            let solid = id.to_state().is_solid_block()
+                && !matches!(
+                    id.to_block_id(),
+                    BlockId::SPAWNER
+                        | BlockId::BARRIER
+                        | BlockId::SHULKER_BOX
+                        | BlockId::SLIME_BLOCK
+                        | BlockId::MANGROVE_ROOTS
+                );
+            if solid { State::SOLID } else { State::empty() }
+        })
+        .collect()
+});
 
 enum Engine {
     Hide(Option<BlockStateId>),
@@ -90,11 +115,14 @@ impl AntiXray {
             return None;
         }
 
-        let mut states = vec![State::default(); usize::from(BlockStateId::COUNT)];
+        let mut states = BASE_STATES.clone();
+        if config.lava_obscures {
+            states[usize::from(Block::LAVA.default_state.id.as_u16())].insert(State::SOLID);
+        }
         let mut add_target = |block: &Block| {
             if !block.default_state.is_air() {
                 for state in block.states {
-                    states[usize::from(state.id.as_u16())].target = true;
+                    states[usize::from(state.id.as_u16())].insert(State::TARGET);
                 }
             }
         };
@@ -125,22 +153,8 @@ impl AntiXray {
                 None
             })
         };
-        if !states.iter().any(|state| state.target) {
+        if !states.iter().any(|state| state.contains(State::TARGET)) {
             return None;
-        }
-
-        for id in (0..BlockStateId::COUNT).filter_map(BlockStateId::new) {
-            let solid = id.to_state().is_solid_block()
-                && !matches!(
-                    id.to_block_id(),
-                    BlockId::SPAWNER
-                        | BlockId::BARRIER
-                        | BlockId::SHULKER_BOX
-                        | BlockId::SLIME_BLOCK
-                        | BlockId::MANGROVE_ROOTS
-                );
-            states[usize::from(id.as_u16())].solid =
-                solid || (config.lava_obscures && id == Block::LAVA.default_state.id);
         }
 
         Some(Self {
@@ -148,7 +162,7 @@ impl AntiXray {
             max_block_height: config.max_block_height,
             update_radius: config.update_radius,
             use_permission: config.use_permission,
-            states: states.into_boxed_slice(),
+            states,
             engine,
         })
     }
@@ -164,11 +178,11 @@ impl AntiXray {
     }
 
     pub(crate) fn is_solid(&self, id: BlockStateId) -> bool {
-        self.states[usize::from(id.as_u16())].solid
+        self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
     pub(crate) fn is_target(&self, id: BlockStateId) -> bool {
-        self.states[usize::from(id.as_u16())].target
+        self.states[usize::from(id.as_u16())].contains(State::TARGET)
     }
 }
 
@@ -200,27 +214,41 @@ struct SectionMask {
 }
 
 impl SectionMask {
-    fn find_hidden(&mut self, rules: &AntiXray, palettes: &[BlockPalette], index: usize) {
+    fn find_hidden(&mut self, rules: &AntiXray, palettes: &[BlockPalette], index: usize) -> bool {
         // One bit per X. Dense replacement lists would otherwise read six
         // neighbors for almost every block. The two extra layers span sections.
         let mut solid = [[0u16; SIDE]; SIDE + 2];
-        for (y, hidden) in self.hidden.iter_mut().enumerate() {
-            for (z, row) in hidden.iter_mut().enumerate() {
-                let mut targets = 0;
-                for x in 0..SIDE {
-                    let id = palettes[index].get(x, y, z);
-                    let state = rules.states[usize::from(id.as_u16())];
-                    solid[y + 1][z] |= u16::from(state.solid) << x;
-                    targets |= u16::from(state.target) << x;
+        let palette = &palettes[index];
+        if let BlockPalette::Homogeneous(id) = palette {
+            // The caller already excluded homogeneous non-targets.
+            self.hidden.fill([u16::MAX; SIDE]);
+            if rules.is_solid(*id) {
+                solid[1..=SIDE].fill([u16::MAX; SIDE]);
+            }
+        } else {
+            for (y, hidden) in self.hidden.iter_mut().enumerate() {
+                for (z, row) in hidden.iter_mut().enumerate() {
+                    let mut targets = 0;
+                    for x in 0..SIDE {
+                        let id = palette.get(x, y, z);
+                        let state = rules.states[usize::from(id.as_u16())];
+                        solid[y + 1][z] |= u16::from(state.contains(State::SOLID)) << x;
+                        targets |= u16::from(state.contains(State::TARGET)) << x;
+                    }
+                    *row = targets;
                 }
-                *row = targets;
             }
         }
         for (layer, adjacent, y) in [
             (0, index.checked_sub(1).map(|i| &palettes[i]), LAST),
             (SIDE + 1, palettes.get(index + 1), 0),
         ] {
-            if let Some(palette) = adjacent {
+            let Some(palette) = adjacent else { continue };
+            if let BlockPalette::Homogeneous(id) = palette {
+                if rules.is_solid(*id) {
+                    solid[layer].fill(u16::MAX);
+                }
+            } else {
                 for (z, row) in solid[layer].iter_mut().enumerate() {
                     for x in 0..SIDE {
                         *row |= u16::from(rules.is_solid(palette.get(x, y, z))) << x;
@@ -228,9 +256,13 @@ impl SectionMask {
                 }
             }
         }
+        let mut any = 0;
         for (y, hidden) in self.hidden.iter_mut().enumerate() {
             let layer = &solid[y + 1];
             for (z, row) in hidden.iter_mut().enumerate() {
+                if *row == 0 {
+                    continue;
+                }
                 let west = (layer[z] << 1) | ((self.west[y] >> z) & 1);
                 let east = (layer[z] >> 1) | ((self.east[y] >> z) << LAST);
                 let north = if z == 0 { self.north[y] } else { layer[z - 1] };
@@ -240,8 +272,10 @@ impl SectionMask {
                     layer[z + 1]
                 };
                 *row &= west & east & north & south & solid[y][z] & solid[y + 2][z];
+                any |= *row;
             }
         }
+        any != 0
     }
 }
 
@@ -314,7 +348,7 @@ impl<'a> ChunkMask<'a> {
         &mut self,
         palettes: &[BlockPalette],
         index: usize,
-    ) -> Option<BlockPalette> {
+    ) -> Option<NetworkSerialization<u16>> {
         let mask = self.sections.get_mut(index)?;
         let rules = self.rules;
         let palette = &palettes[index];
@@ -336,11 +370,10 @@ impl<'a> ChunkMask<'a> {
             return None;
         }
 
-        mask.find_hidden(rules, palettes, index);
-        if mask.hidden.as_flattened().iter().all(|&row| row == 0) {
+        if !mask.find_hidden(rules, palettes, index) {
             return None;
         }
-        Some(BlockPalette::from_fn(|x, y, z| {
+        Some(BlockPalette::network_from_fn(|x, y, z| {
             if mask.hidden[y][z] & (1 << x) != 0 {
                 fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices))
             } else {
@@ -361,6 +394,25 @@ impl<'a> ChunkMask<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_world::chunk::palette::NetworkPalette;
+
+    fn unpack(network: NetworkSerialization<u16>) -> BlockPalette {
+        match network.palette {
+            NetworkPalette::Single(id) => BlockPalette::Homogeneous(BlockStateId::new(id).unwrap()),
+            NetworkPalette::Indirect(ids) => {
+                let states = ids
+                    .iter()
+                    .map(|&id| BlockStateId::new(id).unwrap())
+                    .collect::<Vec<_>>();
+                BlockPalette::from_palette_and_packed_data(
+                    &states,
+                    &network.packed_data,
+                    network.bits_per_entry,
+                )
+            }
+            NetworkPalette::Direct => panic!("unexpected direct palette for a small projection"),
+        }
+    }
 
     #[test]
     fn anti_xray_obfuscates_each_enclosed_target_with_weighted_non_entity_blocks() {
@@ -391,7 +443,7 @@ mod tests {
         source.set(8, 4, 5, chest);
         source.set(8, 8, 5, ender_chest);
         source.set(8, 12, 5, air);
-        let projected = mask.project(&[source], 0).unwrap();
+        let projected = unpack(mask.project(&[source], 0).unwrap());
         // First eight replacements in Paper's xorshift32 sequence for this seed.
         assert_eq!(
             std::array::from_fn(|i| projected.get(i + 1, 1, 1)),
@@ -432,6 +484,7 @@ mod tests {
             let sections = center.section.block_sections.read().unwrap();
             assert!(mask.project(&sections, below + 1).is_none());
             mask.project(&sections, below)
+                .map(unpack)
                 .as_ref()
                 .unwrap_or(&sections[below])
                 .get(LAST, LAST, 3)

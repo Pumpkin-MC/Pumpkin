@@ -386,21 +386,9 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                             })
                         })
                         .collect(),
-                    PaletteStorage::Indexed(indices) => indices
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key_index)| {
-                                let key_index = *key_index as usize;
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
+                    PaletteStorage::Indexed(indices) => {
+                        pack_indices(indices.as_flattened().as_flattened(), bits_per_entry)
+                    }
                 };
 
                 (data.palette.clone().into_boxed_slice(), packed_indices)
@@ -774,7 +762,109 @@ impl BiomePalette {
     }
 }
 
+fn pack_indices(indices: &[u8], bits_per_entry: u8) -> Box<[i64]> {
+    let bits = bits_per_entry as usize;
+    indices
+        .chunks(u64::BITS as usize / bits)
+        .map(|chunk| {
+            chunk.iter().enumerate().fold(0i64, |word, (i, &index)| {
+                debug_assert!(usize::from(index) < 1 << bits);
+                word | (i64::from(index) << (i * bits))
+            })
+        })
+        .collect()
+}
+
 impl BlockPalette {
+    /// Encodes a transient Java section without building a mutable world palette.
+    ///
+    /// Each position is evaluated exactly once, in Y, Z, X order.
+    #[must_use]
+    pub fn network_from_fn(
+        mut value_at: impl FnMut(usize, usize, usize) -> BlockStateId,
+    ) -> NetworkSerialization<u16> {
+        const LIMIT: usize = 1 << BLOCK_NETWORK_MAX_MAP_BITS;
+        const VACANT: u16 = u16::MAX;
+        let mut palette = [0u16; LIMIT];
+        let mut len = 0;
+        let mut indices = [0u8; Self::VOLUME];
+
+        // Most states fit in the short lookup table. Allocate the overflow map only
+        // for distinct registry IDs that share their low bits.
+        let mut slots = [(0u16, VACANT); LIMIT * 2];
+        let mut collisions = FxHashMap::default();
+        let mut state_at = |i| {
+            value_at(
+                i % Self::SIZE,
+                i / (Self::SIZE * Self::SIZE),
+                i / Self::SIZE % Self::SIZE,
+            )
+            .as_u16()
+        };
+        for i in 0..Self::VOLUME {
+            let id = state_at(i);
+            let slot_index = usize::from(id) % slots.len();
+            let (cached_id, cached_index) = &mut slots[slot_index];
+            let slot = if *cached_index == VACANT {
+                *cached_id = id;
+                cached_index
+            } else if *cached_id == id {
+                indices[i] = *cached_index as u8;
+                continue;
+            } else {
+                collisions.entry(id).or_insert(VACANT)
+            };
+            if *slot == VACANT {
+                if len == LIMIT {
+                    // Reuse the prefix without replaying a stateful projection.
+                    return Self::direct_network(|j| match j.cmp(&i) {
+                        std::cmp::Ordering::Less => palette[indices[j] as usize],
+                        std::cmp::Ordering::Equal => id,
+                        std::cmp::Ordering::Greater => state_at(j),
+                    });
+                }
+                *slot = len as u16;
+                palette[len] = id;
+                len += 1;
+            }
+            indices[i] = *slot as u8;
+        }
+        if len == 1 {
+            return NetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(palette[0]),
+                packed_data: Box::new([]),
+            };
+        }
+        let bits_per_entry = encompassing_bits(len).max(BLOCK_NETWORK_MIN_MAP_BITS);
+        NetworkSerialization {
+            bits_per_entry,
+            palette: NetworkPalette::Indirect(palette[..len].into()),
+            packed_data: pack_indices(&indices, bits_per_entry),
+        }
+    }
+
+    fn direct_network(mut state_at: impl FnMut(usize) -> u16) -> NetworkSerialization<u16> {
+        let bits = BLOCK_NETWORK_MAX_BITS as usize;
+        let per_word = u64::BITS as usize / bits;
+        let packed_data = (0..Self::VOLUME)
+            .step_by(per_word)
+            .map(|base| {
+                let count = per_word.min(Self::VOLUME - base);
+                (0..count).fold(0i64, |word, i| {
+                    let value = state_at(base + i);
+                    debug_assert!(usize::from(value) < 1 << bits);
+                    word | (i64::from(value) << (i * bits))
+                })
+            })
+            .collect();
+        NetworkSerialization {
+            bits_per_entry: BLOCK_NETWORK_MAX_BITS,
+            palette: NetworkPalette::Direct,
+            packed_data,
+        }
+    }
+
     /// Builds Bedrock's secondary water storage for blocks whose Java state also contains water.
     ///
     /// Bedrock expects mixed secondary storages to use a one-bit, air-first palette. The first
@@ -845,32 +935,11 @@ impl BlockPalette {
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.counts.len());
                 if raw_bits_per_entry > BLOCK_NETWORK_MAX_MAP_BITS {
-                    let bits_per_entry = BLOCK_NETWORK_MAX_BITS;
-                    let values_per_i64 = 64 / bits_per_entry;
-                    let mut packed_data =
-                        Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
-                    let mut current_idx = 0;
-                    while current_idx < Self::VOLUME {
-                        let mut acc = 0u64;
-                        for i in 0..values_per_i64 as usize {
-                            if current_idx + i < Self::VOLUME {
-                                let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
-                                let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
-                                let x = (current_idx + i) % Self::SIZE;
-                                let value = data.get(x, y, z).as_u16();
-                                debug_assert!((1u32 << bits_per_entry) > u32::from(value));
-                                acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
-                            }
-                        }
-                        packed_data.push(acc as i64);
-                        current_idx += values_per_i64 as usize;
-                    }
-
-                    NetworkSerialization {
-                        bits_per_entry,
-                        palette: NetworkPalette::Direct,
-                        packed_data: packed_data.into_boxed_slice(),
-                    }
+                    Self::direct_network(|i| {
+                        let y = i / (Self::SIZE * Self::SIZE);
+                        let z = i / Self::SIZE % Self::SIZE;
+                        data.get(i % Self::SIZE, y, z).as_u16()
+                    })
                 } else {
                     let bits_per_entry = raw_bits_per_entry.max(BLOCK_NETWORK_MIN_MAP_BITS);
                     let (palette, packed) = self.to_palette_and_packed_data(bits_per_entry);
@@ -1761,6 +1830,45 @@ mod tests {
             network_palette_values(mutated_network.palette),
             network_palette_values(bulk_network.palette)
         );
+    }
+
+    #[test]
+    fn projected_network_matches_materialized_palette_at_width_changes() {
+        for distinct in [1, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 258] {
+            // The high ID collides with zero. At 257 states the transition to
+            // direct IDs is on the last block, at 258 it has a long suffix.
+            let value = |i: usize| {
+                let n = if i + 1 == BlockPalette::VOLUME {
+                    distinct - 1
+                } else {
+                    i % (distinct - 1).max(1)
+                };
+                BlockStateId::new(if n == 1 { 1 << 15 } else { n as u16 }).unwrap()
+            };
+            let mut calls = 0;
+            let projected = BlockPalette::network_from_fn(|x, y, z| {
+                assert_eq!((y * BlockPalette::SIZE + z) * BlockPalette::SIZE + x, calls);
+                let id = value(calls);
+                calls += 1;
+                id
+            });
+            let reference = BlockPalette::from_fn(|x, y, z| {
+                value((y * BlockPalette::SIZE + z) * BlockPalette::SIZE + x)
+            })
+            .convert_network();
+            assert_eq!(calls, BlockPalette::VOLUME);
+            if distinct == 16 {
+                assert_eq!(projected.packed_data[0], 0x0edc_ba98_7654_3210);
+            } else if distinct == 257 {
+                assert_eq!(projected.packed_data[0], 0x0003_0002_8000_0000);
+            }
+            assert_eq!(projected.bits_per_entry, reference.bits_per_entry);
+            assert_eq!(projected.packed_data, reference.packed_data);
+            assert_eq!(
+                network_palette_values(projected.palette),
+                network_palette_values(reference.palette)
+            );
+        }
     }
 
     #[test]

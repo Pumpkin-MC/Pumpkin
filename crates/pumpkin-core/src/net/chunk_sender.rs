@@ -149,11 +149,9 @@ pub struct EncodedChunk {
 impl EncodedChunk {
     #[must_use]
     pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
-        let Some(held) = self.chunk_ref.upgrade() else {
-            return false;
-        };
-
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+        // The Weak keeps this allocation's address reserved even after unload.
+        self.position == candidate.position
+            && self.chunk_ref.as_ptr() == Arc::as_ptr(&candidate.chunk)
     }
 }
 
