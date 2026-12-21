@@ -31,6 +31,24 @@ pub(super) fn changed_plugin_files(event: &notify::Event) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether the directory scan finds the existing file `path`: it lies directly in the plugin
+/// directory, however the path is spelled.
+pub(super) fn in_plugin_dir(path: &Path) -> bool {
+    // A bare file name has an empty parent, the working directory
+    let parent = path
+        .parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .map(Path::canonicalize);
+    let dir = Path::new(PLUGIN_DIR).canonicalize();
+    matches!((parent, dir), (Some(Ok(parent)), Ok(dir)) if parent == dir)
+}
+
 impl PluginManager {
     /// Loads the `unloaded` plugins of `order` again, dependencies first. One that is loaded
     /// already is left alone.
@@ -54,7 +72,8 @@ impl PluginManager {
     ///
     /// Picks up files added since the last scan, which is what separates it from reloading
     /// plugins one by one. Plugins whose loader can't unload stay loaded, because the rescan
-    /// would skip their retained records and leave them inactive until restart.
+    /// would skip their retained records and leave them inactive until restart. Plugins loaded
+    /// from a file outside the plugin directory are loaded again from that file.
     pub async fn reload_all_plugins(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -83,6 +102,14 @@ impl PluginManager {
             self.restore_plugins(server, &unloading, &unloaded).await;
             return Err(e);
         }
+        // The rescan only finds files directly in the plugin directory. One loaded from
+        // elsewhere comes back on its own, unless its file is gone
+        let elsewhere: HashSet<String> = unloading
+            .iter()
+            .filter(|(name, path)| unloaded.contains(name) && path.exists() && !in_plugin_dir(path))
+            .map(|(name, _)| name.clone())
+            .collect();
+        self.restore_plugins(server, &unloading, &elsewhere).await;
         Ok(())
     }
 

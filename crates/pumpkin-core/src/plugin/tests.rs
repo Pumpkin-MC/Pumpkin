@@ -1367,3 +1367,14 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+/// Reload-all loads a plugin from outside the plugin directory again, the rescan misses it.
+#[test]
+fn file_outside_the_plugin_dir_is_not_scanned() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("p.wasm");
+    std::fs::write(&file, b"").unwrap();
+    assert!(!super::reloading::in_plugin_dir(&file));
+    // A bare file name sits in the working directory, not in the plugin directory
+    assert!(!super::reloading::in_plugin_dir(Path::new("p.wasm")));
+}
