@@ -588,6 +588,55 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn beacon_payment_refund_respects_item_spawn_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::ai::test_support,
+            plugin::{
+                BoxFuture, EventRwHandler,
+                api::events::{EventPriority, entity::item_spawn::ItemSpawnEvent},
+            },
+            server::Server,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item};
+        use pumpkin_inventory::{
+            beacon_screen_handler::create_beacon_handler, screen_handler::ScreenHandler,
+        };
+
+        struct CancelRefund(AtomicI32);
+        impl EventRwHandler<ItemSpawnEvent> for CancelRefund {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut ItemSpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.item_name == Item::EMERALD.registry_key {
+                    self.0.store(event.entity_id, Ordering::Relaxed);
+                    event.cancelled = true;
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Refund")?;
+        let listener = Arc::new(CancelRefund(AtomicI32::new(-1)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        let beacon = Arc::new(BeaconBlockEntity::new(BlockPos::new(8, 64, 8)));
+        let mut menu = create_beacon_handler(1, player.inventory(), beacon);
+        menu.get_behaviour().slots[0].set_stack(ItemStack::new(1, &Item::EMERALD));
+        menu.on_closed(player.as_ref());
+        let id = listener.0.load(Ordering::Relaxed);
+        assert_ne!(id, -1);
+        assert!(world.get_entity_by_id(id).is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn beacon_activation_and_effects_have_distinct_ranges()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{EntityBase, ai::test_support};

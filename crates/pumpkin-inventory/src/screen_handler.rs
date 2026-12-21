@@ -117,10 +117,13 @@ impl ScreenProperty {
     ///
     /// Updates the old value to the current value.
     pub fn has_changed(&mut self) -> bool {
+        self.changed_value().is_some()
+    }
+
+    fn changed_value(&mut self) -> Option<i32> {
         let value = self.get();
-        let has_changed = !value.eq(&self.old_value);
-        self.old_value = value;
-        has_changed
+        let previous = std::mem::replace(&mut self.old_value, value);
+        (value != previous).then_some(value)
     }
 }
 
@@ -485,9 +488,14 @@ pub trait ScreenHandler: Send + Sync {
             .previous_cursor_stack
             .set_received_stack(cursor_stack.clone());
 
-        for i in 0..behaviour.properties.len() {
-            let property_val = behaviour.properties[i].get();
-            behaviour.tracked_property_values[i] = property_val;
+        for (property, tracked) in behaviour
+            .properties
+            .iter_mut()
+            .zip(&mut behaviour.tracked_property_values)
+        {
+            let value = property.get();
+            property.old_value = value;
+            *tracked = value;
         }
 
         let next_revision = behaviour.next_revision();
@@ -527,18 +535,9 @@ pub trait ScreenHandler: Send + Sync {
             self.update_tracked_slot(i, stack);
         }
 
-        let behaviour = self.get_behaviour_mut();
-        let mut prop_vec = vec![];
-        for (idx, prop) in behaviour.properties.iter_mut().enumerate() {
-            let value = prop.get();
-            if prop.has_changed() {
-                prop_vec.push((idx, value));
-            }
-        }
-
-        for (idx, value) in prop_vec {
-            self.update_tracked_properties(idx as i32, value);
-            self.check_property_updates(idx as i32, value);
+        for (idx, value) in self.get_behaviour_mut().changed_properties() {
+            self.update_tracked_properties(idx, value);
+            self.check_property_updates(idx, value);
         }
 
         self.sync_state();
@@ -635,18 +634,9 @@ pub trait ScreenHandler: Send + Sync {
 
         self.check_cursor_stack_updates();
 
-        let behaviour = self.get_behaviour_mut();
-        let mut prop_vec = vec![];
-        for (idx, prop) in behaviour.properties.iter_mut().enumerate() {
-            let value = prop.get();
-            if prop.has_changed() {
-                prop_vec.push((idx, value));
-            }
-        }
-
-        for (idx, value) in prop_vec {
-            self.update_tracked_properties(idx as i32, value);
-            self.check_property_updates(idx as i32, value);
+        for (idx, value) in self.get_behaviour_mut().changed_properties() {
+            self.update_tracked_properties(idx, value);
+            self.check_property_updates(idx, value);
         }
     }
 
@@ -1487,6 +1477,16 @@ pub enum ClickType {
 }
 
 impl ScreenHandlerBehaviour {
+    fn changed_properties(&mut self) -> Vec<(i32, i32)> {
+        self.properties
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, property)| {
+                property.changed_value().map(|value| (index as i32, value))
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn new(sync_id: u8, window_type: Option<WindowType>) -> Self {
         Self {
@@ -1521,5 +1521,37 @@ impl ScreenHandlerBehaviour {
     pub fn next_revision(&self) -> u32 {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_and(32767, Ordering::Relaxed) & 32767
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicI32;
+
+    #[test]
+    fn shared_property_tracks_the_value_published_to_the_viewer() {
+        struct ChangingProperty(AtomicI32);
+
+        impl PropertyDelegate for ChangingProperty {
+            fn get_property(&self, _: i32) -> i32 {
+                // Simulate a second viewer updating the property between reads.
+                self.0.fetch_add(1, Ordering::Relaxed)
+            }
+
+            fn set_property(&self, _: i32, value: i32) {
+                self.0.store(value, Ordering::Relaxed);
+            }
+
+            fn get_properties_size(&self) -> i32 {
+                1
+            }
+        }
+
+        let mut screen = ScreenHandlerBehaviour::new(1, None);
+        let delegate = Arc::new(ChangingProperty(AtomicI32::new(0)));
+        screen.properties.push(ScreenProperty::new(delegate, 0));
+        assert_eq!(screen.changed_properties(), [(0, 1)]);
+        assert_eq!(screen.changed_properties(), [(0, 2)]);
     }
 }

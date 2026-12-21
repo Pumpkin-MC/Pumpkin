@@ -7533,7 +7533,11 @@ impl Player {
     pub(crate) fn drop_item_without_stats(&self, item_stack: ItemStack) {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
-        let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
+        let world = self.world();
+        let entity = Entity::new(world.clone(), item_pos, &EntityType::ITEM);
+        if !world.fire_item_spawn_event(&entity, &item_stack) {
+            return;
+        }
 
         let pitch = f64::from(self.living_entity.entity.pitch.load()).to_radians();
         let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
@@ -7555,7 +7559,7 @@ impl Player {
         let item_entity = Arc::new(ItemEntity::new_with_velocity(
             entity, item_stack, velocity, 40,
         ));
-        self.world().spawn_entity(item_entity);
+        world.spawn_entity(item_entity);
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
