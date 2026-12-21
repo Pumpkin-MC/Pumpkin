@@ -46,6 +46,7 @@ define_bindings! {
         "pumpkin:plugin/player@0.2.1.[method]player.open-ender-chest": async | store | trappable,
         "pumpkin:plugin/player@0.2.1.[method]player.open-gui": async | store | trappable,
         "pumpkin:plugin/player@0.2.1.[method]player.respawn": async | store | trappable,
+        "pumpkin:plugin/player@0.2.1.[method]player.respawn-with-outcome": async | store | trappable,
         "pumpkin:plugin/player@0.2.1.[method]player.set-experience-level": async | store | trappable,
         "pumpkin:plugin/player@0.2.1.[method]player.set-experience-points": async | store | trappable,
         "pumpkin:plugin/player@0.2.1.[method]player.set-experience-progress": async | store | trappable,

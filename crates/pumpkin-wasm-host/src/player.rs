@@ -3713,7 +3713,36 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         let player = accessor.get_res(&player)?;
         let runtime = tokio::runtime::Handle::current();
 
-        run_blocking(accessor, move || runtime.block_on(player.respawn())).await
+        run_blocking(accessor, move || {
+            let _ = runtime.block_on(player.respawn());
+        })
+        .await
+    }
+
+    async fn respawn_with_outcome(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<pumpkin::plugin::player::RespawnOutcome> {
+        let player = accessor.get_res(&player)?;
+        let runtime = tokio::runtime::Handle::current();
+        let outcome = run_blocking(accessor, move || runtime.block_on(player.respawn())).await?;
+        Ok(match outcome {
+            pumpkin_core::entity::player::RespawnOutcome::Completed => {
+                pumpkin::plugin::player::RespawnOutcome::Completed
+            }
+            pumpkin_core::entity::player::RespawnOutcome::Deferred => {
+                pumpkin::plugin::player::RespawnOutcome::Deferred
+            }
+            pumpkin_core::entity::player::RespawnOutcome::Incomplete => {
+                pumpkin::plugin::player::RespawnOutcome::Incomplete
+            }
+            pumpkin_core::entity::player::RespawnOutcome::Cancelled => {
+                pumpkin::plugin::player::RespawnOutcome::Cancelled
+            }
+            pumpkin_core::entity::player::RespawnOutcome::Superseded => {
+                pumpkin::plugin::player::RespawnOutcome::Superseded
+            }
+        })
     }
 
     async fn open_gui(

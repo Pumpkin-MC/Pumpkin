@@ -14,7 +14,7 @@ use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
 use std::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -715,6 +715,16 @@ pub struct RespawnAnchorDebit {
     pub anchor_revision: u64,
 }
 
+/// Result of a forced plugin respawn request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RespawnOutcome {
+    Completed,
+    Deferred,
+    Incomplete,
+    Cancelled,
+    Superseded,
+}
+
 /// Result of the final respawn teleport guarded by checkpoint ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RespawnTeleport {
@@ -739,7 +749,15 @@ struct PendingPluginRespawn {
 
 enum DeferredRespawnPlan {
     Checkpoint(RespawnCheckpoint),
-    Full(u64),
+    Full { generation: u64, alive: bool },
+}
+
+pub(crate) struct RespawnCallbackGuard<'a>(&'a AtomicUsize);
+
+impl Drop for RespawnCallbackGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -908,6 +926,7 @@ pub struct Player {
     /// Whether the play join lifecycle has started.
     join_started: AtomicBool,
     respawn_attempt_counter: AtomicU64,
+    respawn_callback_depth: AtomicUsize,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1266,6 +1285,7 @@ impl Player {
             save_ready: AtomicBool::new(false),
             join_started: AtomicBool::new(true),
             respawn_attempt_counter: AtomicU64::new(0),
+            respawn_callback_depth: AtomicUsize::new(0),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -7734,8 +7754,13 @@ impl Player {
             }
             (Some(_), _) => None,
             (None, Some(checkpoint)) => Some(DeferredRespawnPlan::Checkpoint(checkpoint)),
-            (None, None) => (self.living_entity.health.load() <= 0.0 || state.incomplete)
-                .then_some(DeferredRespawnPlan::Full(state.death_generation)),
+            (None, None) => {
+                let alive = self.living_entity.health.load() > 0.0;
+                (!alive || state.incomplete).then_some(DeferredRespawnPlan::Full {
+                    generation: state.death_generation,
+                    alive,
+                })
+            }
         }
     }
 
@@ -7743,74 +7768,63 @@ impl Player {
         if self.client.is_closed() {
             return;
         }
-        let pending = self.capture_pending_plugin_respawn();
+        let from_callback = self.in_respawn_callback();
+        let pending = from_callback.then(|| self.capture_pending_plugin_respawn());
         let player = self.clone();
         if let Some(task) = self.spawn_task(async move {
             let lock = player.respawn_lock.lock().await;
             if player.client.is_closed() {
                 return;
             }
-            let Some(plan) = player.plan_deferred_respawn(&pending) else {
-                return;
-            };
-            player.reset_mining();
-            let outcome = match plan {
-                DeferredRespawnPlan::Checkpoint(checkpoint) => {
-                    if !Arc::ptr_eq(&checkpoint.world, &player.world())
-                        || !player.owns_respawn_checkpoint(checkpoint.id)
-                    {
-                        return;
-                    }
-                    match checkpoint
-                        .world
-                        .finish_respawn_player_locked(&player, &checkpoint)
-                        .await
-                    {
-                        crate::world::FinishRespawn::Superseded => {
-                            player.clear_respawn_recovery();
-                            crate::world::FinishRespawn::Superseded
+            if let Some(pending) = pending {
+                let Some(plan) = player.plan_deferred_respawn(&pending) else {
+                    return;
+                };
+                player.reset_mining();
+                let outcome = match plan {
+                    DeferredRespawnPlan::Checkpoint(checkpoint) => {
+                        if !Arc::ptr_eq(&checkpoint.world, &player.world())
+                            || !player.owns_respawn_checkpoint(checkpoint.id)
+                        {
+                            return;
                         }
-                        other => other,
+                        match checkpoint
+                            .world
+                            .finish_respawn_player_locked(&player, &checkpoint)
+                            .await
+                        {
+                            crate::world::FinishRespawn::Superseded => {
+                                player.clear_respawn_recovery();
+                                crate::world::FinishRespawn::Superseded
+                            }
+                            other => other,
+                        }
                     }
-                }
-                DeferredRespawnPlan::Full(generation) => {
-                    if player.living_entity.health.load() > 0.0
-                        || player.respawn_checkpoint().is_some()
-                    {
-                        return;
+                    DeferredRespawnPlan::Full { generation, alive } => {
+                        if player.respawn_checkpoint().is_some() {
+                            return;
+                        }
+                        if player
+                            .world()
+                            .clone()
+                            .respawn_player_locked(&player, alive, generation)
+                            .await
+                        {
+                            crate::world::FinishRespawn::Complete
+                        } else {
+                            crate::world::FinishRespawn::Incomplete
+                        }
                     }
-                    if player
-                        .world()
-                        .clone()
-                        .respawn_player_locked(&player, false, generation)
-                        .await
-                    {
-                        crate::world::FinishRespawn::Complete
-                    } else {
-                        crate::world::FinishRespawn::Incomplete
-                    }
-                }
-            };
-            player.finish_plugin_respawn_outcome(outcome);
+                };
+                player.finish_plugin_respawn_outcome(outcome);
+            } else {
+                player.reset_mining();
+                let _ = player.respawn_plugin_locked().await;
+            }
             drop(lock);
         }) {
             drop(task);
         }
-    }
-
-    pub async fn respawn_attempt(self: &Arc<Self>) -> bool {
-        let lock = self.respawn_lock.lock().await;
-        let generation = self.respawn_death_generation();
-        let outcome = self.respawn_attempt_locked(generation).await;
-        self.set_respawn_incomplete(!matches!(
-            outcome,
-            crate::world::FinishRespawn::Complete | crate::world::FinishRespawn::Superseded
-        ));
-        drop(lock);
-        matches!(
-            outcome,
-            crate::world::FinishRespawn::Complete | crate::world::FinishRespawn::Superseded
-        )
     }
 
     pub(crate) async fn respawn_attempt_for_generation(
@@ -8096,6 +8110,15 @@ impl Player {
         }
     }
 
+    pub(crate) fn respawn_callback_guard(&self) -> RespawnCallbackGuard<'_> {
+        self.respawn_callback_depth.fetch_add(1, Ordering::AcqRel);
+        RespawnCallbackGuard(&self.respawn_callback_depth)
+    }
+
+    pub(crate) fn in_respawn_callback(&self) -> bool {
+        self.respawn_callback_depth.load(Ordering::Acquire) > 0
+    }
+
     pub fn mark_save_ready(&self) {
         self.save_ready.store(true, Ordering::Release);
     }
@@ -8178,17 +8201,23 @@ impl Player {
         self.finish_plugin_respawn_outcome(outcome)
     }
 
-    pub async fn respawn(self: &Arc<Self>) {
+    pub async fn respawn(self: &Arc<Self>) -> RespawnOutcome {
         let Ok(lock) = self.respawn_lock.try_lock() else {
             self.defer_plugin_respawn();
-            return;
+            return RespawnOutcome::Deferred;
         };
         if self.client.is_closed() {
-            return;
+            return RespawnOutcome::Incomplete;
         }
         self.reset_mining();
-        let _ = self.respawn_plugin_locked().await;
+        let outcome = self.respawn_plugin_locked().await;
         drop(lock);
+        match outcome {
+            crate::world::FinishRespawn::Complete => RespawnOutcome::Completed,
+            crate::world::FinishRespawn::Incomplete => RespawnOutcome::Incomplete,
+            crate::world::FinishRespawn::Cancelled => RespawnOutcome::Cancelled,
+            crate::world::FinishRespawn::Superseded => RespawnOutcome::Superseded,
+        }
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
