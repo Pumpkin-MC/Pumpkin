@@ -36,12 +36,19 @@ pub struct PreparedChunk {
 
 impl PreparedChunk {
     fn encode(&self, batch: &PreparedBatch, anti_xray: Option<&AntiXray>) -> Option<EncodedChunk> {
-        let biomes =
-            CachedChunkBiomeResolver::new(&self.chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
-                .fill_sections();
-        let payload = CChunkData::new(&self.chunk, &biomes, batch.has_skylight)
-            .encode(&batch.loaded_chunks, anti_xray)
-            .ok()?;
+        let encode = || {
+            let biomes = CachedChunkBiomeResolver::new(
+                &self.chunk,
+                &batch.loaded_chunks,
+                batch.biome_zoom_seed,
+            )
+            .fill_sections();
+            CChunkData::new(&self.chunk, &biomes, batch.has_skylight)
+                .encode(&batch.loaded_chunks, anti_xray)
+                .ok()
+        };
+        let payload =
+            anti_xray.map_or_else(encode, |rules| rules.encode_once(&self.chunk, encode))?;
         Some(EncodedChunk {
             position: self.position,
             payload,
@@ -576,15 +583,6 @@ impl ChunkSender {
         batch: &PreparedBatch,
         cache: &DashMap<Vector2<i32>, EncodedChunk>,
     ) -> Vec<EncodedChunk> {
-        Self::encode_batch_for(batch, cache, None)
-    }
-
-    pub(crate) fn encode_batch_for(
-        batch: &PreparedBatch,
-        raw_cache: &DashMap<Vector2<i32>, EncodedChunk>,
-        anti_xray: Option<&AntiXray>,
-    ) -> Vec<EncodedChunk> {
-        let cache = anti_xray.map_or(raw_cache, |rules| &rules.encoded_chunks);
         batch
             .chunks
             .par_iter()
@@ -596,10 +594,25 @@ impl ChunkSender {
                     return Some(cached.value().clone());
                 }
 
-                let encoded = candidate.encode(batch, anti_xray)?;
+                let encoded = candidate.encode(batch, None)?;
                 cache.insert(pos, encoded.clone());
                 Some(encoded)
             })
+            .collect()
+    }
+
+    pub(crate) fn encode_batch_for(
+        batch: &PreparedBatch,
+        raw_cache: &DashMap<Vector2<i32>, EncodedChunk>,
+        anti_xray: Option<&AntiXray>,
+    ) -> Vec<EncodedChunk> {
+        let Some(rules) = anti_xray else {
+            return Self::encode_batch_shared(batch, raw_cache);
+        };
+        batch
+            .chunks
+            .par_iter()
+            .filter_map(|candidate| candidate.encode(batch, Some(rules)))
             .collect()
     }
 
@@ -832,6 +845,39 @@ mod tests {
         assert_eq!(
             ChunkSender::encode_batch_shared(&batch, &DashMap::new())[0].payload,
             raw[0].payload
+        );
+    }
+
+    #[test]
+    fn anti_xray_shares_one_payload_until_chunk_reload_or_tick_end() {
+        let rules = AntiXray::new(
+            &AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let raw = DashMap::new();
+        let encode = |batch: &PreparedBatch| {
+            ChunkSender::encode_batch_for(batch, &raw, Some(&rules))
+                .pop()
+                .unwrap()
+        };
+        let pos = Vector2::new(1, -1);
+        let batch = batch_for(pos, 0);
+        let (first, second) = rayon::join(|| encode(&batch), || encode(&batch));
+        assert_eq!(first.payload.as_ptr(), second.payload.as_ptr());
+
+        let reloaded = batch_for(pos, 0);
+        let replacement = encode(&reloaded);
+        assert!(replacement.is_fresh_for(&reloaded.chunks[0]));
+        assert_ne!(first.payload.as_ptr(), replacement.payload.as_ptr());
+        rules.encoded_chunks.clear();
+        assert_ne!(
+            replacement.payload.as_ptr(),
+            encode(&reloaded).payload.as_ptr()
         );
     }
 
