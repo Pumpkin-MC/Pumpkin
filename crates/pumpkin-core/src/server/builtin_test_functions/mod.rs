@@ -1,4 +1,5 @@
 mod allay_interaction;
+mod block_placement_parity;
 mod block_tuning_and_invert;
 mod brewing_stand;
 mod bubble_columns;
@@ -137,6 +138,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:simulated_player_is_ephemeral", simulated_player::test_simulated_player_is_ephemeral);
         register_test_function("pumpkin:simulated_player_slot_change_stops_item_use", simulated_player::test_simulated_player_slot_change_stops_item_use);
         register_test_function("pumpkin:world_block_use_and_break", world_interaction::test_world_block_use_and_break);
+        register_test_function("pumpkin:mining_snow_layers_drops_loot", world_interaction::test_mining_snow_layers_drops_loot);
         register_test_function("pumpkin:mining_infested_stone_releases_silverfish", world_interaction::test_mining_infested_stone_releases_silverfish);
         register_test_function("pumpkin:silverfish_merges_with_deepslate", silverfish::test_silverfish_merges_with_deepslate);
         register_test_function("pumpkin:silverfish_wakes_friends", |test| silverfish::test_silverfish_wakes_friends(test, true));
@@ -317,6 +319,15 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:smoker_cooks_raw_beef", containers_and_hoppers_extended::test_smoker_cooks_raw_beef);
         register_test_function("pumpkin:crafter_crafts_iron_ingot_from_nuggets", containers_and_hoppers_extended::test_crafter_crafts_iron_ingot_from_nuggets);
         register_test_function("pumpkin:crafter_crafts_sticks_from_two_planks", containers_and_hoppers_extended::test_crafter_disabled_slots_skip_items);
+        register_test_function("pumpkin:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
+
+        // block_placement_parity
+        register_test_function("pumpkin:slab_placement_follows_the_click", block_placement_parity::test_slab_placement_follows_the_click);
+        register_test_function("pumpkin:trapdoor_placement_follows_the_click", block_placement_parity::test_trapdoor_placement_follows_the_click);
+        register_test_function("pumpkin:placement_replaces_like_vanilla", block_placement_parity::test_placement_replaces_like_vanilla);
+        register_test_function("pumpkin:placement_obstruction_and_game_modes", block_placement_parity::test_placement_obstruction_and_game_modes);
+        register_test_function("pumpkin:block_entity_replacement_side_effects", block_placement_parity::test_block_entity_replacement_side_effects);
+        register_test_function("pumpkin:suspicious_blocks_break_when_they_land", block_placement_parity::test_suspicious_blocks_break_when_they_land);
         register_test_function("pumpkin:barrel_and_trapped_chest_store_items", containers_and_hoppers_extended::test_barrel_and_trapped_chest_inventories);
 
         // walls_stairs_and_shapes

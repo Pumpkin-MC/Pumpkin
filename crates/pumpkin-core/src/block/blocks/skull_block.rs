@@ -1,8 +1,7 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
-use crate::block::entities::skull::SkullBlockEntity;
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs,
-    PathComputationType, PlacedArgs,
+    PathComputationType,
 };
 use crate::entity::EntityBase;
 use pumpkin_data::block_properties::{
@@ -10,7 +9,6 @@ use pumpkin_data::block_properties::{
 };
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId, FacingExt};
 use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 pub struct SkullBlock;
 
@@ -61,11 +59,6 @@ impl BlockMetadata for SkullBlock {
 }
 
 impl BlockBehaviour for SkullBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = SkullBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let powered = block_receives_redstone_power(args.world, args.position);
 

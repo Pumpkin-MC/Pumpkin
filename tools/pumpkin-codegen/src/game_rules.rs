@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, fs};
+use std::fs;
 
 use heck::{ToPascalCase, ToSnakeCase};
+use indexmap::IndexMap;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde::Deserialize;
@@ -15,7 +16,8 @@ enum RawGameRule {
 /// Generates the `TokenStream` for the `GameRule` enum, `GameRuleRegistry` struct, and their
 /// accessor methods with proper default values and integer bounds for each rule.
 pub fn build() -> TokenStream {
-    let game_rules: BTreeMap<String, RawGameRule> =
+    // Keep the JSON order: it is the vanilla registry order, which the network ids follow.
+    let game_rules: IndexMap<String, RawGameRule> =
         serde_json::from_str(&fs::read_to_string("../../assets/game_rules.json").unwrap())
             .expect("Failed to parse game_rules.json");
 
@@ -105,6 +107,12 @@ pub fn build() -> TokenStream {
                 &[
                     #enum_variants_list
                 ]
+            }
+
+            /// Resolves a vanilla game rule registry id.
+            #[must_use]
+            pub fn from_registry_id(id: usize) -> Option<&'static Self> {
+                Self::all().get(id)
             }
 
             #[must_use]
