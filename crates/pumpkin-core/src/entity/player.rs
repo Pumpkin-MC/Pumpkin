@@ -6541,7 +6541,7 @@ impl Player {
             .teleport_commit_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prepared = self.commit_teleport_locked(position, yaw, pitch);
+        let prepared = self.commit_teleport_locked(position, yaw, pitch, true);
         drop(guard);
         let _ = self.dispatch_teleport(prepared);
     }
@@ -6551,8 +6551,11 @@ impl Player {
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
+        clear_respawn_recovery: bool,
     ) -> PreparedTeleport {
-        self.clear_respawn_recovery();
+        if clear_respawn_recovery {
+            self.clear_respawn_recovery();
+        }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
@@ -8076,13 +8079,43 @@ impl Player {
         if self.world().uuid != world_uuid || !self.owns_respawn_checkpoint(checkpoint_id) {
             return RespawnTeleport::Superseded;
         }
-        let dispatch = self.commit_teleport_locked(position, yaw, pitch);
+        let dispatch = self.commit_teleport_locked(position, yaw, pitch, false);
+        let chunk_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         drop(guard);
-        match self.dispatch_teleport_tracked(dispatch).await {
+        let outcome = match self.dispatch_teleport_tracked(dispatch).await {
             TeleportDispatch::Sent => RespawnTeleport::Sent,
             TeleportDispatch::Stale => RespawnTeleport::Superseded,
             TeleportDispatch::Failed => RespawnTeleport::Failed,
+        };
+        match outcome {
+            RespawnTeleport::Failed => {
+                if !self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch)
+                    && self.owns_respawn_checkpoint(checkpoint_id)
+                {
+                    self.clear_respawn_recovery();
+                }
+            }
+            RespawnTeleport::Sent | RespawnTeleport::Superseded => {
+                if self.owns_respawn_checkpoint(checkpoint_id) {
+                    self.clear_respawn_recovery();
+                }
+            }
         }
+        outcome
+    }
+
+    fn update_respawn_checkpoint_epoch(&self, checkpoint_id: u64, chunk_epoch: u32) -> bool {
+        let mut guard = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(checkpoint) = guard.as_mut()
+            && checkpoint.id == checkpoint_id
+        {
+            checkpoint.chunk_epoch = chunk_epoch;
+            return true;
+        }
+        false
     }
 
     pub fn mark_save_ready(&self) {
