@@ -282,6 +282,7 @@ pub enum AdvancementCondition {
     AvoidVibration,
     BeeNestDestroyed {
         block: Option<&'static str>,
+        item: Option<ItemCondition>,
         num_bees_inside: Option<i32>,
     },
     ChanneledLightning {

@@ -1822,7 +1822,8 @@ pub enum CriterionConditions {
     AvoidVibration,
     BeeNestDestroyed {
         block: Option<String>,
-        num_bees_inside: Option<i32>,
+        item: Option<ItemPredicate>,
+        num_bees_inside: Option<IntBounds>,
     },
     ChanneledLightning {
         victim_type: Option<String>,
@@ -2212,10 +2213,15 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::AvoidVibration => Self::AvoidVibration,
             AC::BeeNestDestroyed {
                 block,
+                item,
                 num_bees_inside,
             } => Self::BeeNestDestroyed {
                 block: block.map(ToString::to_string),
-                num_bees_inside,
+                item: item.as_ref().map(from_item_condition),
+                num_bees_inside: num_bees_inside.map(|n| IntBounds {
+                    min: Some(i64::from(n)),
+                    max: Some(i64::from(n)),
+                }),
             },
             AC::ChanneledLightning { victim_type } => Self::ChanneledLightning {
                 victim_type: victim_type.map(ToString::to_string),
@@ -2405,7 +2411,14 @@ fn from_item_condition(i: &pumpkin_data::advancement_data::ItemCondition) -> Ite
                 max: i.durability_max,
             },
         ),
-        enchantments: Vec::new(),
+        enchantments: i
+            .enchantments
+            .iter()
+            .map(|e| EnchantmentPredicate {
+                enchantment: e.enchantment.to_string(),
+                min_level: e.min_level,
+            })
+            .collect(),
     }
 }
 
@@ -2670,10 +2683,8 @@ impl CriterionConditions {
                     .or_else(|| val.get("block"))
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                num_bees_inside: val
-                    .get("num_bees_inside")
-                    .and_then(Value::as_i64)
-                    .map(|v| v as i32),
+                item: val.get("item").map(ItemPredicate::from_value),
+                num_bees_inside: val.get("num_bees_inside").and_then(IntBounds::from_value),
             },
             "minecraft:channeled_lightning" => Self::ChanneledLightning {
                 victim_type: val
