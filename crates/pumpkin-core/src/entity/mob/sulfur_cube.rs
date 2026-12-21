@@ -935,20 +935,23 @@ impl Mob for SulfurCubeEntity {
             return;
         }
         let living = &self.mob_entity.living_entity;
-        let Some(taken) = living.pick_up_from(item, 1, |ground| {
-            // Event already dispatched, a concurrent insert may have filled BODY.
-            if self.has_body_item() {
-                return ItemStack::EMPTY.clone();
-            }
-            ground.split(1)
-        }) else {
-            return;
-        };
-        // TODO vanilla `SulfurCube.pickUpItem`: onItemPickup, setItemSlot(BODY, split(1)), absorb sound,
-        // setGuaranteedDrop, take. Pickup animation is after the body item is set.
-        self.mob_entity
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, taken);
-        self.play_sound(Sound::EntitySulfurCubeAbsorb);
+        living.pick_up_from(
+            item,
+            1,
+            |ground| {
+                // A concurrent insert may have filled BODY during the pickup event.
+                if self.has_body_item() {
+                    return ItemStack::EMPTY.clone();
+                }
+                ground.split(1)
+            },
+            |taken, original| {
+                living.on_item_pickup(item, original);
+                self.mob_entity
+                    .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, taken);
+                self.play_sound(Sound::EntitySulfurCubeAbsorb);
+            },
+        );
     }
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
@@ -1187,16 +1190,10 @@ impl Mob for SulfurCubeEntity {
             if is_swallowable_item(item_stack) {
                 let equipped = self.equip_item(item_stack);
                 if equipped {
-                    let before = item_stack.clone();
                     item_stack.decrement_unless_creative(player.gamemode.load(), 1);
                     self.get_entity().world.load().emit_game_event(
                         GameEvent::EntityInteract.name(),
                         self.get_entity().block_pos.load().to_centered_f64(),
-                    );
-                    player.trigger_entity_item_event(
-                        "minecraft:player_interacted_with_entity",
-                        self,
-                        &before,
                     );
                 }
                 return equipped;

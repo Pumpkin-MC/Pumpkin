@@ -647,25 +647,24 @@ impl Mob for FoxEntity {
             }
             stack.item_count
         };
-        let Some((taken, remainder)) =
-            self.mob_entity
-                .living_entity
-                .pick_up_from(item, planned, |ground| {
-                    let taken = ground.split(1);
-                    let remainder = ground.split(ground.item_count);
-                    (taken, remainder)
-                })
-        else {
-            return;
-        };
-        self.drop_item_stack(remainder);
-        let previous = self
-            .mob_entity
-            .set_item_slot(&EquipmentSlot::MAIN_HAND, taken);
-        self.mob_entity
-            .set_guaranteed_drop(&EquipmentSlot::MAIN_HAND);
-        self.spit_out_item(previous);
-        self.ticks_since_eaten.store(0, Ordering::Relaxed);
+        let living = &self.mob_entity.living_entity;
+        living.pick_up_from(
+            item,
+            planned,
+            |ground| {
+                let taken = ground.split(1);
+                let remainder = ground.split(ground.item_count);
+                (taken, remainder)
+            },
+            |(taken, remainder), _| {
+                self.drop_item_stack(remainder);
+                self.spit_out_item(self.main_hand_item());
+                living.on_item_pickup(item, &taken);
+                self.mob_entity
+                    .set_item_slot_and_drop_when_killed(&EquipmentSlot::MAIN_HAND, taken);
+                self.ticks_since_eaten.store(0, Ordering::Relaxed);
+            },
+        );
     }
 
     fn pre_drop_death_loot(&self) {

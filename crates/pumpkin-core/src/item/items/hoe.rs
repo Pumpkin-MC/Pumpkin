@@ -9,7 +9,6 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::{Block, tag};
-use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -79,9 +78,7 @@ impl ItemBehaviour for HoeItem {
                 }
             }
 
-            if player.gamemode.load() != GameMode::Creative {
-                let _ = item.damage_item(i32::from(result.entry.item_damage_per_use));
-            }
+            let _ = player.damage_item_stack(item, i32::from(result.entry.item_damage_per_use));
             return BlockActionResult::Success;
         }
         BlockActionResult::Pass

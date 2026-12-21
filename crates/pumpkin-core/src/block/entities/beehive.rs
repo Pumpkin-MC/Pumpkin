@@ -195,7 +195,7 @@ impl BlockEntity for BeehiveBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map_or(0, Vec::len);
-        player.trigger_destroyed_bee_nest(state.to_block(), tool, occupants);
+        player.trigger_destroyed_bee_nest(state, tool, occupants);
     }
 }
 

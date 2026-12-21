@@ -2780,8 +2780,9 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         };
         let mut guard = player.advancements.lock_ignore_poison();
         let revoked = guard.revoke_definition(&advancement, &criterion);
+        drop(guard);
         if revoked {
-            guard.flush_dirty(player, true);
+            PlayerAdvancement::flush_dirty(player, true);
         }
         Ok(revoked)
     }
@@ -2809,8 +2810,9 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
                 any_revoked = true;
             }
         }
+        drop(guard);
         if any_revoked {
-            guard.flush_dirty(player, true);
+            PlayerAdvancement::flush_dirty(player, true);
         }
         Ok(any_revoked)
     }
@@ -2868,8 +2870,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let target_adv = tab_id
             .as_deref()
             .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
-        let mut guard = player.advancements.lock_ignore_poison();
-        guard.set_selected_tab(target_adv);
+        let response = player.advancements.lock_ignore_poison().set_selected_tab(target_adv);
+        if let Some(response) = response {
+            player.try_send_client_packet(&response);
+        }
         Ok(())
     }
 
@@ -3949,10 +3953,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
                 guard.award_definition(&advancement, &criterion)
             };
 
-            PlayerAdvancement::finish_definition_award(&player, &advancement, result);
+            PlayerAdvancement::finish_definition_award(&player, &advancement, &result);
             if result.awarded() {
-                let mut guard = player.advancements.lock_ignore_poison();
-                guard.flush_dirty(&player, true);
+                PlayerAdvancement::flush_dirty(&player, true);
             }
             result.awarded()
         })
@@ -3986,10 +3989,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
                 result
             };
 
-            PlayerAdvancement::finish_definition_award(&player, &advancement, result);
+            PlayerAdvancement::finish_definition_award(&player, &advancement, &result);
             if result.awarded() {
-                let mut guard = player.advancements.lock_ignore_poison();
-                guard.flush_dirty(&player, true);
+                PlayerAdvancement::flush_dirty(&player, true);
             }
             result.awarded()
         })

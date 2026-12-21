@@ -1282,11 +1282,22 @@ impl DatapackManager {
         source: &CommandSource,
         name: &str,
     ) -> Result<usize, FunctionRunError> {
+        let snapshot = self.advancement_definitions.load_full();
+        self.execute_function_in_snapshot(server, source, name, &snapshot)
+    }
+
+    pub(crate) fn execute_function_in_snapshot(
+        &self,
+        server: &Arc<Server>,
+        source: &CommandSource,
+        name: &str,
+        snapshot: &resource_snapshot::ResourceSnapshot,
+    ) -> Result<usize, FunctionRunError> {
         let Ok(_guard) = FunctionChainGuard::enter() else {
             return Err(FunctionRunError::ChainLimitExceeded);
         };
 
-        self.visit_function_lines(name, |line| {
+        self.visit_function_lines_in_snapshot(name, snapshot, |line| {
             server
                 .command_dispatcher
                 .load()
@@ -1294,12 +1305,22 @@ impl DatapackManager {
         })
     }
 
+    #[cfg(test)]
     fn visit_function_lines(
         &self,
         name: &str,
-        mut visit: impl FnMut(&str),
+        visit: impl FnMut(&str),
     ) -> Result<usize, FunctionRunError> {
         let snapshot = self.advancement_definitions.load_full();
+        self.visit_function_lines_in_snapshot(name, &snapshot, visit)
+    }
+
+    fn visit_function_lines_in_snapshot(
+        &self,
+        name: &str,
+        snapshot: &resource_snapshot::ResourceSnapshot,
+        mut visit: impl FnMut(&str),
+    ) -> Result<usize, FunctionRunError> {
         let is_tag = name.starts_with('#');
         let ids =
             if let Some(tag) = name.strip_prefix('#') {

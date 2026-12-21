@@ -200,25 +200,141 @@ impl CriterionConditions {
                     (damage, entity) => [damage.err(), entity.err(), None],
                 }
             }
+            "minecraft:entity_killed_player"
+            | "minecraft:kill_mob_near_sculk_catalyst"
+            | "minecraft:player_killed_entity" => {
+                let blow = compile_field(
+                    fields,
+                    "killing_blow",
+                    super::DamageSourceContextPredicate::compile,
+                );
+                match (compile_entity("entity"), blow) {
+                    (Ok(entity), Ok(killing_blow)) => {
+                        return Some(Self::KilledByEntity {
+                            entity,
+                            killing_blow: killing_blow.map(Box::new),
+                        });
+                    }
+                    (entity, blow) => [entity.err(), blow.err(), None],
+                }
+            }
 
-            "minecraft:using_item" => match compile_item("item") {
-                Ok(item) => return Some(Self::UsingStack(item)),
+            "minecraft:using_item"
+            | "minecraft:consume_item"
+            | "minecraft:filled_bucket"
+            | "minecraft:used_totem"
+            | "minecraft:shot_crossbow" => match compile_item("item") {
+                Ok(item) => return Some(Self::StackEvent(item)),
                 Err(path) => [Some(path), None, None],
             },
+            "minecraft:inventory_changed" => {
+                let items = compile_field(fields, "items", |value| {
+                    value
+                        .as_array()?
+                        .iter()
+                        .map(super::context::StackPredicate::compile)
+                        .collect::<Option<Vec<_>>>()
+                });
+                let slots = compile_field(fields, "slots", |value| {
+                    let slots = value.as_object()?;
+                    let bounds = |name| {
+                        compile_field(slots, name, |value| {
+                            int_bounds(value)
+                                .then(|| super::IntBounds::from_value(value))
+                                .flatten()
+                        })
+                        .ok()
+                    };
+                    Some(super::InventorySlotsPredicate {
+                        empty: bounds("empty")?,
+                        full: bounds("full")?,
+                        occupied: bounds("occupied")?,
+                    })
+                });
+                match (items, slots) {
+                    (Ok(items), Ok(slots)) => {
+                        return Some(Self::InventoryStackEvent {
+                            items: items.unwrap_or_default(),
+                            slots,
+                        });
+                    }
+                    (items, slots) => [items.err(), slots.err(), None],
+                }
+            }
+            "minecraft:enchanted_item" => match (compile_item("item"), compile_bounds("levels")) {
+                (Ok(item), Ok(levels)) => return Some(Self::EnchantedStack { item, levels }),
+                (item, levels) => [item.err(), levels.err(), None],
+            },
+            "minecraft:brewed_potion" => {
+                match compile_field(fields, "potion", super::context::PotionPredicate::compile) {
+                    Ok(potion) => return Some(Self::BrewedPotionContents(potion)),
+                    Err(path) => [Some(path), None, None],
+                }
+            }
+            "minecraft:used_ender_eye" => {
+                match compile_field(fields, "distance", super::context::double_bounds) {
+                    Ok(distance) => return Some(Self::EnderEyeDistance(distance)),
+                    Err(path) => [Some(path), None, None],
+                }
+            }
+            "minecraft:default_block_use" | "minecraft:any_block_use" => {
+                match compile_entity("location") {
+                    Ok(location) => return Some(Self::BlockUse(location)),
+                    Err(path) => [Some(path), None, None],
+                }
+            }
+            "minecraft:enter_block" | "minecraft:slide_down_block" => {
+                match super::ContextBlock::compile(value, false) {
+                    Some(block) => return Some(Self::BlockContact(block)),
+                    None => [Some("block/state".to_owned()), None, None],
+                }
+            }
 
             "minecraft:nether_travel"
             | "minecraft:ride_entity_in_lava"
             | "minecraft:levitation"
             | "minecraft:fall_from_height"
             | "minecraft:fall_after_explosion" => {
+                let (allows_start, allows_duration, allows_cause) = match trigger {
+                    "minecraft:levitation" => (false, true, false),
+                    "minecraft:fall_after_explosion" => (true, false, true),
+                    _ => (true, false, false),
+                };
+                let invalid: Vec<_> = fields
+                    .keys()
+                    .filter(|name| {
+                        !matches!(name.as_str(), "distance")
+                            && !(allows_start && name.as_str() == "start_position")
+                            && !(allows_duration && name.as_str() == "duration")
+                            && !(allows_cause && name.as_str() == "cause")
+                    })
+                    .cloned()
+                    .collect();
+                if !invalid.is_empty() {
+                    return Some(Self::Unsupported {
+                        conditions: value.clone(),
+                        paths: invalid,
+                    });
+                }
                 let distance = compile_field(fields, "distance", super::context::distance_bounds);
-                let start_position =
-                    compile_field(fields, "start_position", super::ContextLocation::compile);
+                let start_position = if allows_start {
+                    compile_field(fields, "start_position", super::ContextLocation::compile)
+                } else {
+                    Ok(None)
+                };
                 match (
                     start_position,
                     distance,
-                    compile_bounds("duration"),
-                    compile_entity("cause"),
+                    if allows_duration {
+                        compile_bounds("duration")
+                    } else {
+                        Ok(None)
+                    },
+                    if allows_cause {
+                        compile_entity("cause")
+                    } else {
+                        Ok(None)
+                    },
                 ) {
                     (Ok(start_position), Ok(distance), Ok(duration), Ok(cause)) => {
                         return Some(Self::TravelDistance {
@@ -294,20 +410,31 @@ impl CriterionConditions {
             },
             "minecraft:bee_nest_destroyed" => {
                 let blocks = fields.get("blocks").filter(|value| !value.is_null());
+                let properties = compile_field(fields, "state", |value| {
+                    value
+                        .as_object()?
+                        .iter()
+                        .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                        .collect::<Option<Vec<_>>>()
+                });
                 match (
                     blocks.is_none_or(resolved_ids),
+                    properties,
                     compile_item("item"),
                     compile_bounds("num_bees_inside"),
                 ) {
-                    (true, Ok(item), Ok(occupants)) => {
+                    (true, Ok(properties), Ok(item), Ok(occupants)) => {
                         return Some(Self::DestroyedBeeNest {
                             blocks: blocks.and_then(super::TagOrIdMatcher::from_value),
+                            properties: properties.unwrap_or_default(),
                             item,
                             occupants,
                         });
                     }
-                    (valid, item, occupants) => [
-                        (!valid).then(|| "blocks".to_owned()),
+                    (valid, properties, item, occupants) => [
+                        (!valid)
+                            .then(|| "blocks".to_owned())
+                            .or_else(|| properties.err()),
                         item.err(),
                         occupants.err(),
                     ],
@@ -558,4 +685,147 @@ fn loot_table_holders(value: &Value) -> bool {
             .all(|value| value.is_object() || value.is_string() && resolved_ids(value)),
         _ => resolved_ids(value),
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CriterionConditions;
+    use crate::advancement_condition::{ContextEntity, EntityPart};
+    use serde_json::json;
+
+    #[test]
+    fn travel_conditions_reject_fields_from_other_distance_triggers() {
+        let cause = json!({
+            "type": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": {}
+        });
+        for (trigger, body) in [
+            ("minecraft:levitation", json!({"cause": cause.clone()})),
+            (
+                "minecraft:levitation",
+                json!({"start_position": {"block": {"blocks": "minecraft:stone"}}}),
+            ),
+            ("minecraft:nether_travel", json!({"duration": 20})),
+            (
+                "minecraft:fall_from_height",
+                json!({"cause": cause.clone()}),
+            ),
+        ] {
+            let compiled = CriterionConditions::compile(trigger, &body);
+            assert!(!compiled.is_supported(), "{trigger} accepted {body}");
+            assert!(!compiled.unsupported_paths().is_empty());
+        }
+
+        let fall = CriterionConditions::compile(
+            "minecraft:fall_after_explosion",
+            &json!({"cause": cause}),
+        );
+        assert!(fall.is_supported());
+        assert!(matches!(
+            fall,
+            CriterionConditions::TravelDistance { cause: Some(_), .. }
+        ));
+    }
+
+    #[test]
+    fn entity_properties_rejects_an_unknown_target_without_a_predicate() {
+        let compiled = CriterionConditions::compile(
+            "minecraft:started_riding",
+            &json!({"player": {"type": "minecraft:entity_properties", "entity": "foo"}}),
+        );
+        assert!(!compiled.is_supported());
+    }
+
+    #[test]
+    fn unknown_nested_predicate_fields_fail_closed() {
+        for entity in [
+            json!({"location": {"unknown": true}}),
+            json!({"location": {"position": {"unknown": 10}}}),
+            json!({"location": {"block": {"unknown": true}}}),
+            json!({"location": {"light": {"unknown": 10}}}),
+            json!({"equipment": {"unknown": {}}}),
+            json!({"distance": {"unknown": 10}}),
+            json!({"flags": {"unknown": true}}),
+        ] {
+            let compiled = CriterionConditions::compile(
+                "minecraft:started_riding",
+                &json!({"player": {
+                    "type": "minecraft:entity_properties", "entity": "this", "predicate": entity
+                }}),
+            );
+            assert!(!compiled.is_supported(), "{entity}");
+        }
+        for damage in [json!({"unknown": true}), json!({"type": {"unknown": true}})] {
+            let compiled = CriterionConditions::compile(
+                "minecraft:entity_hurt_player",
+                &json!({"damage": damage}),
+            );
+            assert!(!compiled.is_supported(), "{damage}");
+        }
+    }
+
+    #[test]
+    fn invalid_inventory_slot_bounds_fail_closed() {
+        let compiled = CriterionConditions::compile(
+            "minecraft:inventory_changed",
+            &json!({"slots": {"full": {"min": "not-a-number"}}}),
+        );
+        assert!(!compiled.is_supported());
+        assert_eq!(compiled.unsupported_paths(), ["slots"]);
+    }
+
+    #[test]
+    fn killed_entity_keeps_nested_source_predicates_and_rejects_unknown_tags() {
+        assert!(
+            crate::tag::get_tag_values(
+                crate::tag::RegistryKey::DamageType,
+                "minecraft:is_projectile"
+            )
+            .is_some()
+        );
+        let compiled = CriterionConditions::compile(
+            "minecraft:player_killed_entity",
+            &json!({
+                "entity": {
+                    "type": "minecraft:entity_properties",
+                    "entity": "this",
+                    "predicate": {"minecraft:entity_type": "minecraft:skeleton"}
+                },
+                "killing_blow": {
+                    "source_entity": {
+                        "minecraft:entity_type": "minecraft:player",
+                        "vehicle": {"minecraft:entity_type": "minecraft:boat"}
+                    },
+                    "is_direct": false,
+                    "tags": [{"id": "#minecraft:is_projectile", "expected": true}]
+                }
+            }),
+        );
+        let blow = match compiled {
+            CriterionConditions::KilledByEntity {
+                killing_blow: Some(blow),
+                ..
+            } => blow,
+            other => panic!("nested killed-entity predicate was dropped: {other:?}"),
+        };
+        assert!(matches!(
+            blow.source_entity,
+            Some(ContextEntity(parts))
+                if parts.len() == 2
+                    && parts.iter().any(|part| matches!(part, EntityPart::Vehicle(_)))
+        ));
+        assert_eq!(blow.is_direct, Some(false));
+        assert_eq!(
+            blow.tags,
+            vec![(vec!["#minecraft:is_projectile".to_owned()], true)]
+        );
+
+        let invalid = CriterionConditions::compile(
+            "minecraft:player_killed_entity",
+            &json!({"killing_blow": {"tags": [{"id": "#minecraft:not_a_tag", "expected": true}]}}),
+        );
+        assert!(!invalid.is_supported());
+    }
+
 }

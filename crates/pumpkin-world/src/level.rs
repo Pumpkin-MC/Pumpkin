@@ -1267,35 +1267,63 @@ impl Level {
                 && (*y0..=*y1).contains(&position.0.y)
                 && (*z0..=*z1).contains(&position.0.z)
         };
-        let tags = chunk.preserved_tags.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tags = chunk
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(pieces) = tags.get_compound("PumpkinStructurePieces") {
             return pieces.child_tags.iter().any(|(id, pieces)| {
-                matches_id(id) && pieces.extract_list().is_some_and(|pieces| {
-                    pieces.iter().any(|piece| piece.extract_int_array().is_some_and(contains))
-                })
+                matches_id(id)
+                    && pieces.extract_list().is_some_and(|pieces| {
+                        pieces
+                            .iter()
+                            .any(|piece| piece.extract_int_array().is_some_and(contains))
+                    })
             });
         }
-        let Some(references) = tags.get_compound("structures").and_then(|structure| structure.get_compound("References")) else {
+        let Some(references) = tags
+            .get_compound("structures")
+            .and_then(|structure| structure.get_compound("References"))
+        else {
             return false;
         };
-        let starts: Vec<_> = references.child_tags.iter().filter(|(id, _)| matches_id(id))
-            .filter_map(|(id, references)| Some((id.clone(), references.extract_long_array()?.to_vec())))
+        let starts: Vec<_> = references
+            .child_tags
+            .iter()
+            .filter(|(id, _)| matches_id(id))
+            .filter_map(|(id, references)| {
+                Some((id.clone(), references.extract_long_array()?.to_vec()))
+            })
             .collect();
         drop(tags);
-        starts.into_iter().any(|(id, references)| references.into_iter().any(|packed| {
-            let [x0, x1, x2, x3, z0, z1, z2, z3] = packed.to_le_bytes();
-            let start_pos = Vector2::new(i32::from_le_bytes([x0, x1, x2, x3]), i32::from_le_bytes([z0, z1, z2, z3]));
-            self.read_chunk_sync(&start_pos, Arc::clone).is_some_and(|start| {
-                let tags = start.preserved_tags.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                tags.get_compound("structures")
-                    .and_then(|structures| structures.get_compound("starts"))
-                    .and_then(|starts| starts.get_compound(&id))
-                    .and_then(|start| start.get_list("Children"))
-                    .is_some_and(|pieces| pieces.iter().any(|piece| {
-                        piece.extract_compound().and_then(|piece| piece.get_int_array("BB")).is_some_and(contains)
-                    }))
+        starts.into_iter().any(|(id, references)| {
+            references.into_iter().any(|packed| {
+                let [x0, x1, x2, x3, z0, z1, z2, z3] = packed.to_le_bytes();
+                let start_pos = Vector2::new(
+                    i32::from_le_bytes([x0, x1, x2, x3]),
+                    i32::from_le_bytes([z0, z1, z2, z3]),
+                );
+                self.read_chunk_sync(&start_pos, Arc::clone)
+                    .is_some_and(|start| {
+                        let tags = start
+                            .preserved_tags
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tags.get_compound("structures")
+                            .and_then(|structures| structures.get_compound("starts"))
+                            .and_then(|starts| starts.get_compound(&id))
+                            .and_then(|start| start.get_list("Children"))
+                            .is_some_and(|pieces| {
+                                pieces.iter().any(|piece| {
+                                    piece
+                                        .extract_compound()
+                                        .and_then(|piece| piece.get_int_array("BB"))
+                                        .is_some_and(contains)
+                                })
+                            })
+                    })
             })
-        }))
+        })
     }
 
     pub fn with_structure_spawn_bounds<R>(

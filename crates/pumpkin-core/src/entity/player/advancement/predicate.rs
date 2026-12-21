@@ -1,8 +1,8 @@
 mod context;
 pub use context::MatchesPlayerCondition;
 pub(crate) use context::{
-    DamageEventContext, matches_block_location, matches_distance, matches_event_entity,
-    matches_location,
+    DamageEventContext, matches_block, matches_block_location, matches_block_properties,
+    matches_distance, matches_event_entity, matches_location,
 };
 
 use std::sync::Arc;

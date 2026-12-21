@@ -131,7 +131,14 @@ pub enum LootEntryKind {
     Item(&'static str),
     Dynamic(&'static str),
     Empty,
-    Tag { name: &'static str, expand: bool },
+    Tag {
+        name: &'static str,
+        expand: bool,
+    },
+    Items {
+        names: &'static [Cow<'static, str>],
+        expand: bool,
+    },
     Alternatives(&'static [LootEntry]),
     Group(&'static [LootEntry]),
     Sequence(&'static [LootEntry]),
@@ -351,8 +358,14 @@ pub enum DynamicLootEntryKind {
     Item(String),
     Dynamic(String),
     Empty,
-    Tag { name: String, expand: bool },
-    Items { names: Vec<String>, expand: bool },
+    Tag {
+        name: String,
+        expand: bool,
+    },
+    Items {
+        names: Vec<Cow<'static, str>>,
+        expand: bool,
+    },
     Alternatives(Vec<DynamicLootEntry>),
     Group(Vec<DynamicLootEntry>),
     Sequence(Vec<DynamicLootEntry>),
@@ -379,6 +392,10 @@ impl From<LootEntry> for DynamicLootEntry {
                 LootEntryKind::Empty => DynamicLootEntryKind::Empty,
                 LootEntryKind::Tag { name, expand } => DynamicLootEntryKind::Tag {
                     name: name.into(),
+                    expand,
+                },
+                LootEntryKind::Items { names, expand } => DynamicLootEntryKind::Items {
+                    names: names.to_vec(),
                     expand,
                 },
                 LootEntryKind::Alternatives(entries) => {

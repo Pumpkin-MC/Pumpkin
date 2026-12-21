@@ -136,7 +136,7 @@ impl Action {
         };
 
         if matches!(self, Self::Grant) {
-            PlayerAdvancement::finish_definition_award(player, advancement, result);
+            PlayerAdvancement::finish_definition_award(player, advancement, &result);
         }
         performed
     }
@@ -164,22 +164,14 @@ impl Action {
         show_advancement: bool,
     ) -> i32 {
         if !show_advancement {
-            let mut guard = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.flush_dirty(player, true);
+            PlayerAdvancement::flush_dirty(player, true);
         }
         let count = advancements
             .iter()
             .filter(|advancement| self.perform_single(player, advancement))
             .count() as i32;
         if !show_advancement {
-            let mut guard = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.flush_dirty(player, false);
+            PlayerAdvancement::flush_dirty(player, false);
         }
         count
     }
@@ -208,7 +200,7 @@ impl Action {
         };
 
         if matches!(self, Self::Grant) {
-            PlayerAdvancement::finish_definition_award(player, advancement, result);
+            PlayerAdvancement::finish_definition_award(player, advancement, &result);
         }
         performed
     }

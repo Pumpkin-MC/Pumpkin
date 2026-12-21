@@ -1,12 +1,13 @@
-use super::{FloatBounds, IntBounds, ItemPredicate, TagOrIdMatcher, Value};
+use super::{FloatBounds, IntBounds, ItemPredicate, MobEffectsPredicate, TagOrIdMatcher, Value};
 use crate::{
     advancement_definition::ItemStackTemplate,
     data_component::DataComponent,
     data_component_impl::{
-        DataComponentImpl, EnchantmentsImpl, EquipmentSlot, JukeboxPlayableImpl,
-        StoredEnchantmentsImpl,
+        DamageImpl, DataComponentImpl, EnchantmentsImpl, EquipmentSlot, JukeboxPlayableImpl,
+        PotionContentsImpl, StoredEnchantmentsImpl,
     },
     item_stack::ItemStack,
+    potion::{Effect, Potion},
 };
 use pumpkin_util::identifier::Identifier;
 
@@ -145,7 +146,7 @@ impl StackPredicate {
         .unwrap_or_default();
         let mut base = value.clone();
         let fields = base.as_object_mut()?;
-        fields.remove("components");
+        fields.retain(|name, _| matches!(name.as_str(), "items" | "count"));
         let partial = optional(value, "predicates", |value| {
             value
                 .as_object()?
@@ -154,7 +155,6 @@ impl StackPredicate {
                 .collect::<Option<Vec<_>>>()
         })?
         .unwrap_or_default();
-        fields.remove("predicates");
         let mut unsupported = Vec::new();
         super::compile::item_constraints(&base, "item", true, &mut unsupported);
         unsupported.is_empty().then(|| Self {
@@ -182,6 +182,11 @@ impl StackPredicate {
 
 #[derive(Clone, Debug, PartialEq)]
 enum PartialComponent {
+    Potion(PotionPredicate),
+    Damage {
+        damage: Option<IntBounds>,
+        durability: Option<IntBounds>,
+    },
     JukeboxPlayable(Option<TagOrIdMatcher>),
     Enchantments {
         stored: bool,
@@ -199,6 +204,14 @@ impl PartialComponent {
     fn compile(key: &str, value: &Value) -> Option<Self> {
         let kind = key.strip_prefix("minecraft:").unwrap_or(key);
         match kind {
+            "potion_contents" => Some(Self::Potion(PotionPredicate::compile(value)?)),
+            "damage" => {
+                value.as_object()?;
+                Some(Self::Damage {
+                    damage: optional(value, "damage", component_int_bounds)?,
+                    durability: optional(value, "durability", component_int_bounds)?,
+                })
+            }
             "jukebox_playable" => {
                 value.as_object()?;
                 Some(Self::JukeboxPlayable(optional(value, "song", ids)?))
@@ -211,11 +224,7 @@ impl PartialComponent {
                         value.as_object()?;
                         Some(EnchantmentRequirement {
                             enchantments: optional(value, "enchantments", ids)?,
-                            levels: optional(value, "levels", |value| {
-                                super::compile::int_bounds(value)
-                                    .then(|| IntBounds::from_value(value))
-                                    .flatten()
-                            })?,
+                            levels: optional(value, "levels", component_int_bounds)?,
                         })
                     })
                     .collect::<Option<_>>()?;
@@ -230,6 +239,19 @@ impl PartialComponent {
 
     fn matches(&self, stack: &ItemStack) -> bool {
         match self {
+            Self::Potion(predicate) => stack
+                .get_data_component::<PotionContentsImpl>()
+                .is_some_and(|component| predicate.matches(component)),
+            Self::Damage { damage, durability } => stack
+                .get_data_component::<DamageImpl>()
+                .is_some_and(|component| {
+                    let current = i64::from(component.damage);
+                    let remaining = i64::from(stack.get_max_damage().unwrap_or_default()) - current;
+                    damage.as_ref().is_none_or(|bounds| bounds.matches(current))
+                        && durability
+                            .as_ref()
+                            .is_none_or(|bounds| bounds.matches(remaining))
+                }),
             Self::JukeboxPlayable(songs) => stack
                 .get_data_component::<JukeboxPlayableImpl>()
                 .is_some_and(|component| {
@@ -268,6 +290,126 @@ impl PartialComponent {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PotionPredicate {
+    potions: Option<TagOrIdMatcher>,
+    effects: Option<PotionEffectCollection>,
+}
+
+impl PotionPredicate {
+    pub(super) fn compile(value: &Value) -> Option<Self> {
+        value.as_object()?;
+        Some(Self {
+            potions: optional(value, "potions", ids)?,
+            effects: optional(value, "effects", PotionEffectCollection::compile)?,
+        })
+    }
+
+    #[must_use]
+    pub fn matches(&self, component: &PotionContentsImpl) -> bool {
+        let potion = component
+            .potion_id
+            .and_then(|id| u8::try_from(id).ok())
+            .and_then(Potion::from_id);
+        if self.potions.as_ref().is_some_and(|expected| {
+            !potion.is_some_and(|potion| expected.matches_identifier(potion.name))
+        }) {
+            return false;
+        }
+        let Some(expected) = &self.effects else {
+            return true;
+        };
+        let mut effects = potion.map_or_else(Vec::new, |potion| potion.effects.to_vec());
+        for effect in &component.custom_effects {
+            let Some(effect_type) =
+                crate::effect::StatusEffect::from_minecraft_name(&effect.effect_id)
+            else {
+                return false;
+            };
+            let Ok(amplifier) = u8::try_from(effect.amplifier) else {
+                return false;
+            };
+            effects.push(Effect {
+                effect_type,
+                duration: effect.duration,
+                amplifier,
+                ambient: effect.ambient,
+                show_particles: effect.show_particles,
+                show_icon: effect.show_icon,
+                blend: false,
+            });
+        }
+        expected.matches(&effects)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PotionEffectCollection {
+    contains: Vec<MobEffectsPredicate>,
+    counts: Vec<(MobEffectsPredicate, IntBounds)>,
+    size: Option<IntBounds>,
+}
+
+impl PotionEffectCollection {
+    fn compile(value: &Value) -> Option<Self> {
+        let effect = |value: &Value| {
+            value.as_object()?.values().try_for_each(|instance| {
+                instance.as_object()?;
+                optional(instance, "duration", component_int_bounds)?;
+                optional(instance, "amplifier", component_int_bounds)?;
+                optional(instance, "ambient", Value::as_bool)?;
+                optional(instance, "visible", Value::as_bool)?;
+                Some(())
+            })?;
+            Some(MobEffectsPredicate::from_value(value))
+        };
+        value.as_object()?;
+        Some(Self {
+            contains: optional(value, "contains", |value| {
+                value.as_array()?.iter().map(effect).collect::<Option<_>>()
+            })?
+            .unwrap_or_default(),
+            counts: optional(value, "count", |value| {
+                value
+                    .as_array()?
+                    .iter()
+                    .map(|value| {
+                        Some((
+                            effect(value.get("test")?)?,
+                            component_int_bounds(value.get("count")?)?,
+                        ))
+                    })
+                    .collect::<Option<_>>()
+            })?
+            .unwrap_or_default(),
+            size: optional(value, "size", component_int_bounds)?,
+        })
+    }
+
+    fn matches(&self, values: &[Effect]) -> bool {
+        self.size
+            .as_ref()
+            .is_none_or(|bounds| i64::try_from(values.len()).is_ok_and(|size| bounds.matches(size)))
+            && self
+                .contains
+                .iter()
+                .all(|predicate| values.iter().any(|value| predicate.matches_effect(value)))
+            && self.counts.iter().all(|(predicate, bounds)| {
+                let count = values
+                    .iter()
+                    .filter(|value| predicate.matches_effect(value))
+                    .count();
+                i64::try_from(count).is_ok_and(|count| bounds.matches(count))
+            })
+    }
+}
+
+fn component_int_bounds(value: &Value) -> Option<IntBounds> {
+    super::compile::int_bounds(value)
+        .then(|| IntBounds::from_value(value))
+        .flatten()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextLocation {
     pub position: [Option<FloatBounds>; 3],
     pub dimension: Option<String>,
@@ -275,6 +417,8 @@ pub struct ContextLocation {
     pub structures: Option<TagOrIdMatcher>,
     pub smokey: Option<bool>,
     pub block: Option<ContextBlock>,
+    pub light: Option<IntBounds>,
+    pub can_see_sky: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,8 +428,15 @@ pub struct ContextBlock {
 }
 
 impl ContextBlock {
-    fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
+    pub(super) fn compile(value: &Value, match_block: bool) -> Option<Self> {
+        let fields = value.as_object()?;
+        if fields.keys().any(|key| match key.as_str() {
+            "blocks" | "state" | "nbt" | "components" | "predicates" => false,
+            "type" => !match_block,
+            _ => true,
+        }) {
+            return None;
+        }
         if value.get("nbt").is_some_and(|value| !value.is_null()) {
             return None;
         }
@@ -323,10 +474,16 @@ impl ContextPredicate {
             "all_of" => Self::AllOf(terms(value)?),
             "any_of" => Self::AnyOf(terms(value)?),
             "inverted" => Self::Inverted(Box::new(Self::compile(value.get("term")?)?)),
-            "entity_properties" => Self::Entity {
-                target: value.get("entity")?.as_str()?.to_owned(),
-                predicate: optional(value, "predicate", ContextEntity::compile)?,
-            },
+            "entity_properties" => {
+                let target = value.get("entity")?.as_str()?;
+                if target != "this" {
+                    return None;
+                }
+                Self::Entity {
+                    target: target.to_owned(),
+                    predicate: optional(value, "predicate", ContextEntity::compile)?,
+                }
+            }
             "location_check" => Self::Location {
                 offset: [
                     integer_offset(value, "offsetX")?,
@@ -335,7 +492,7 @@ impl ContextPredicate {
                 ],
                 predicate: optional(value, "predicate", ContextLocation::compile)?,
             },
-            "match_block" => Self::MatchBlock(ContextBlock::compile(value)?),
+            "match_block" => Self::MatchBlock(ContextBlock::compile(value, true)?),
             "match_tool" => Self::MatchTool(optional(value, "predicate", StackPredicate::compile)?),
             "weather_check" => Self::Weather {
                 raining: optional(value, "raining", Value::as_bool)?,
@@ -429,16 +586,28 @@ impl ContextEntity {
 
 impl ContextLocation {
     pub(super) fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
-        for name in ["light", "fluid", "can_see_sky"] {
-            if value.get(name).is_some_and(|value| !value.is_null()) {
-                return None;
-            }
+        validate_keys(
+            value,
+            &[
+                "position",
+                "biomes",
+                "structures",
+                "dimension",
+                "smokey",
+                "light",
+                "block",
+                "fluid",
+                "can_see_sky",
+            ],
+        )?;
+        if value.get("fluid").is_some_and(|value| !value.is_null()) {
+            return None;
         }
         let mut position = [None, None, None];
         if let Some(bounds) = value.get("position").filter(|value| !value.is_null()) {
-            bounds.as_object()?;
-            for (index, axis) in ["x", "y", "z"].iter().enumerate() {
+            let axes = ["x", "y", "z"];
+            validate_keys(bounds, &axes)?;
+            for (index, axis) in axes.iter().enumerate() {
                 position[index] = optional(bounds, axis, double_bounds)?;
             }
         }
@@ -450,7 +619,17 @@ impl ContextLocation {
             biomes: optional(value, "biomes", ids)?,
             structures: optional(value, "structures", ids)?,
             smokey: optional(value, "smokey", Value::as_bool)?,
-            block: optional(value, "block", ContextBlock::compile)?,
+            block: optional(value, "block", |value| ContextBlock::compile(value, false))?,
+            light: optional(value, "light", |value| {
+                validate_keys(value, &["light"])?;
+                Some(
+                    optional(value, "light", component_int_bounds)?.unwrap_or(IntBounds {
+                        min: None,
+                        max: None,
+                    }),
+                )
+            })?,
+            can_see_sky: optional(value, "can_see_sky", Value::as_bool)?,
         })
     }
 }
@@ -480,6 +659,14 @@ pub(super) fn optional<T>(
         .map_or(Some(None), |value| decode(value).map(Some))
 }
 
+pub(super) fn validate_keys(value: &Value, allowed: &[&str]) -> Option<()> {
+    value
+        .as_object()?
+        .keys()
+        .all(|key| allowed.contains(&key.as_str()))
+        .then_some(())
+}
+
 pub(super) fn ids(value: &Value) -> Option<TagOrIdMatcher> {
     if super::compile::resolved_ids(value) {
         TagOrIdMatcher::from_value(value)
@@ -489,11 +676,12 @@ pub(super) fn ids(value: &Value) -> Option<TagOrIdMatcher> {
 }
 
 fn equipment(value: &Value) -> Option<Vec<EquipmentRequirement>> {
-    value.as_object()?;
-    let mut result = Vec::new();
-    for name in [
+    let slots = [
         "head", "chest", "legs", "feet", "body", "saddle", "mainhand", "offhand",
-    ] {
+    ];
+    validate_keys(value, &slots)?;
+    let mut result = Vec::new();
+    for name in slots {
         if let Some(item) = value.get(name).filter(|value| !value.is_null()) {
             result.push(EquipmentRequirement {
                 slot: EquipmentSlot::get_from_name(name)?.clone(),
@@ -505,9 +693,10 @@ fn equipment(value: &Value) -> Option<Vec<EquipmentRequirement>> {
 }
 
 pub(super) fn distance_bounds(value: &Value) -> Option<[Option<FloatBounds>; 5]> {
-    value.as_object()?;
+    let axes = ["x", "y", "z", "horizontal", "absolute"];
+    validate_keys(value, &axes)?;
     let mut bounds = [None, None, None, None, None];
-    for (index, axis) in ["x", "y", "z", "horizontal", "absolute"].iter().enumerate() {
+    for (index, axis) in axes.iter().enumerate() {
         bounds[index] = optional(value, axis, double_bounds)?;
     }
     Some(bounds)
@@ -530,9 +719,7 @@ pub(super) fn double_bounds(value: &Value) -> Option<FloatBounds> {
 }
 
 fn flags(value: &Value) -> Option<Vec<(EntityFlag, bool)>> {
-    value.as_object()?;
-    let mut flags = Vec::new();
-    for (name, flag) in [
+    let known_flags = [
         ("is_on_ground", EntityFlag::OnGround),
         ("is_on_fire", EntityFlag::OnFire),
         ("is_sneaking", EntityFlag::Sneaking),
@@ -542,7 +729,16 @@ fn flags(value: &Value) -> Option<Vec<(EntityFlag, bool)>> {
         ("is_baby", EntityFlag::Baby),
         ("is_in_water", EntityFlag::InWater),
         ("is_fall_flying", EntityFlag::FallFlying),
-    ] {
+    ];
+    let fields = value.as_object()?;
+    if fields
+        .keys()
+        .any(|key| !known_flags.iter().any(|(name, _)| key == name))
+    {
+        return None;
+    }
+    let mut flags = Vec::new();
+    for (name, flag) in known_flags {
         if let Some(expected) = optional(value, name, Value::as_bool)? {
             flags.push((flag, expected));
         }
@@ -553,8 +749,87 @@ fn flags(value: &Value) -> Option<Vec<(EntityFlag, bool)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{data_component_impl::DamageImpl, enchantment::Enchantment, item::Item};
+    use crate::{
+        data_component_impl::{DamageImpl, StatusEffectInstance},
+        enchantment::Enchantment,
+        item::Item,
+    };
     use serde_json::json;
+
+    #[test]
+    fn potion_component_checks_holder_and_effect_collection() -> Result<(), String> {
+        let predicate = StackPredicate::compile(&json!({
+            "items": "minecraft:potion",
+            "predicates": {"minecraft:potion_contents": {
+                "potions": ["minecraft:swiftness", "minecraft:long_swiftness"],
+                "effects": {"contains": [{"minecraft:speed":{"duration":{"max":3600}}}],
+                            "count": [{"test":{"minecraft:speed":{}},"count":1}],
+                            "size":1}
+            }}
+        }))
+        .ok_or("missing potion component predicate")?;
+        let mut stack = ItemStack::new(1, &Item::POTION);
+        assert!(!predicate.matches(&stack));
+        for (potion, expected) in [(Potion::SWIFTNESS, true), (Potion::LONG_SWIFTNESS, false)] {
+            stack.set_data_component(PotionContentsImpl {
+                potion_id: Some(i32::from(potion.id)),
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+            assert_eq!(predicate.matches(&stack), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn potion_effect_collections_match_each_effect_instance() -> Result<(), String> {
+        let contains = StackPredicate::compile(&json!({
+            "items": "minecraft:potion",
+            "predicates": {"minecraft:potion_contents": {"effects": {"contains": [{
+                "minecraft:speed": {},
+                "minecraft:strength": {}
+            }]}}}
+        }))
+        .ok_or("missing potion component predicate")?;
+        let counted = StackPredicate::compile(&json!({
+            "items": "minecraft:potion",
+            "predicates": {"minecraft:potion_contents": {"effects": {"count": [{
+                "test": {"minecraft:speed": {}, "minecraft:strength": {}},
+                "count": 2
+            }]}}}
+        }))
+        .ok_or("missing potion count predicate")?;
+        let mut stack = ItemStack::new(1, &Item::POTION);
+        let effect = |effect_id| StatusEffectInstance {
+            effect_id,
+            amplifier: 0,
+            duration: 100,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        };
+        stack.set_data_component(PotionContentsImpl {
+            potion_id: None,
+            custom_color: None,
+            custom_effects: vec![effect("minecraft:speed".into())],
+            custom_name: None,
+        });
+        assert!(contains.matches(&stack));
+        assert!(!counted.matches(&stack));
+        stack.set_data_component(PotionContentsImpl {
+            potion_id: None,
+            custom_color: None,
+            custom_effects: vec![
+                effect("minecraft:speed".into()),
+                effect("minecraft:strength".into()),
+            ],
+            custom_name: None,
+        });
+        assert!(contains.matches(&stack));
+        assert!(counted.matches(&stack));
+        Ok(())
+    }
 
     #[test]
     fn exact_and_partial_components_both_constrain_the_item() -> Result<(), String> {

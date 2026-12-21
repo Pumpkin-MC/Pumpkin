@@ -103,6 +103,7 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
+    experience_consumed: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
     // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
     pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
@@ -130,6 +131,8 @@ pub struct LivingEntity {
     last_damage_type: std::sync::Mutex<Option<DamageType>>,
     /// Entity id of the last damage source's causing entity, 0 when it had none.
     last_damage_attacker: AtomicI32,
+    /// Entity id of the last damage source's direct entity, 0 when it had none.
+    last_damage_direct_entity: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
 
     /// The entity ID of the living entity this one last hurt, 0 when there is none.
@@ -446,6 +449,17 @@ impl LivingEntity {
         !self.is_baby()
     }
 
+    /// Vanilla `wasExperienceConsumed`.
+    #[must_use]
+    pub fn was_experience_consumed(&self) -> bool {
+        self.experience_consumed.load(Relaxed)
+    }
+
+    /// Vanilla `skipDropExperience`.
+    pub fn skip_drop_experience(&self) {
+        self.experience_consumed.store(true, Relaxed);
+    }
+
     pub fn make_sound(&self, sound: Sound, category: SoundCategory, volume: f32, pitch: f32) {
         if self.entity.is_silent() {
             return;
@@ -529,6 +543,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
+            experience_consumed: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
@@ -549,6 +564,7 @@ impl LivingEntity {
             last_hurt_by_mob_timestamp: AtomicI32::new(0),
             last_damage_type: std::sync::Mutex::new(None),
             last_damage_attacker: AtomicI32::new(0),
+            last_damage_direct_entity: AtomicI32::new(0),
             last_damage_stamp: std::sync::atomic::AtomicI64::new(0),
             last_attacking_id: AtomicI32::new(0),
             last_attack_time: AtomicI32::new(0),
@@ -1020,18 +1036,18 @@ impl LivingEntity {
         }
     }
 
-    /// Vanilla `Mob.pickUpItem` steps shared by every mob: pickup event, `onItemPickup`, `take`,
-    /// then shrinking or discarding the item entity.
+    /// Claims items from the ground and runs the collector callback before the pickup animation.
     ///
     /// `take` moves items out of the ground stack under its lock, so a parallel pickup can't take
     /// the same items, and returns what the mob keeps. `planned` is the count the event reports.
     /// `None` when cancelled, already gone, or nothing moved.
-    pub fn pick_up_from<R>(
+    pub fn pick_up_from<R, T>(
         &self,
         item: &crate::entity::item::ItemEntity,
         planned: u8,
         take: impl FnOnce(&mut ItemStack) -> R,
-    ) -> Option<R> {
+        on_pickup: impl FnOnce(R, &ItemStack) -> T,
+    ) -> Option<T> {
         if planned == 0 {
             return None;
         }
@@ -1054,7 +1070,7 @@ impl LivingEntity {
             return None;
         }
 
-        let (before, kept, taken, emptied) = {
+        let (original, kept, taken, emptied) = {
             let mut ground = item
                 .get_item_stack()
                 .lock()
@@ -1079,17 +1095,17 @@ impl LivingEntity {
             return None;
         }
 
-        self.on_item_pickup(item, &before);
+        let result = on_pickup(kept, &original);
         self.send_pickup_animation(item.get_entity(), u32::from(taken));
         if emptied {
             item.get_entity().remove();
         } else {
             item.on_count_changed();
         }
-        Some(kept)
+        Some(result)
     }
 
-    /// Vanilla `LivingEntity.onItemPickup`, with the ground stack as it was before the pickup.
+    /// Vanilla `LivingEntity.onItemPickup`, with the ground stack at the point the criterion fires.
     pub(crate) fn on_item_pickup(&self, item: &crate::entity::item::ItemEntity, stack: &ItemStack) {
         let Some(owner) = item.get_owner_entity() else {
             return;
@@ -3220,6 +3236,9 @@ impl LivingEntity {
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
+            if perished && let (Some(killer), Some(player)) = (cause, dyn_self.get_player()) {
+                player.trigger_killed_by_entity(killer, source, damage_type);
+            }
             let emit_death_game_event = dyn_self
                 .get_mob()
                 .is_some_and(Mob::emits_entity_die_game_event);
@@ -3293,6 +3312,7 @@ impl LivingEntity {
                 && params.killed_by_player.unwrap_or(false)
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
+                && !self.was_experience_consumed()
             {
                 let amount = dyn_self.get_experience_reward(killer);
                 if amount > 0 {
@@ -3513,40 +3533,43 @@ impl LivingEntity {
                 self.entity.entity_type.id as i32,
                 1,
             );
-            if dyn_self.get_player().is_some() {
-                killer_player.increment_stat(
-                    StatisticCategory::Custom,
-                    CustomStatistic::PlayerKills as i32,
-                    1,
-                );
+            let statistic = if dyn_self.get_player().is_some() {
+                CustomStatistic::PlayerKills
             } else {
-                killer_player.increment_stat(
-                    StatisticCategory::Custom,
-                    CustomStatistic::MobKills as i32,
-                    1,
-                );
+                CustomStatistic::MobKills
+            };
+            killer_player.increment_custom_stat(statistic, 1);
 
-                // Worlds tick concurrently. Apply remote rewards on the player's own tick.
-                let credit = |trigger| {
-                    if Arc::ptr_eq(&killer_player.world(), &self.entity.world.load()) {
-                        killer_player.credit_kill(&pending, trigger);
-                    } else {
-                        pending.push(trigger);
-                    }
-                };
-                let resource_name = self.entity.entity_type.resource_name;
-                let distance = killer_player.position() - self.entity.pos.load();
-                credit(AdvancementTrigger::PlayerKilledEntity {
-                    entity_type_resource: format!("minecraft:{resource_name}"),
-                    horizontal_distance: distance.horizontal_length(),
-                    absolute_distance: distance.length(),
-                    damage_type,
-                    direct_entity_type: source
-                        .map(|entity| entity.get_entity().entity_type.resource_name),
-                    victim: Some(Arc::clone(dyn_self)),
-                });
-                credit(AdvancementTrigger::KillMobNearSculkCatalyst);
-            }
+            // Worlds tick concurrently. Apply remote rewards on the player's own tick.
+            let credit = |trigger| {
+                if Arc::ptr_eq(&killer_player.world(), &self.entity.world.load()) {
+                    killer_player.credit_kill(&pending, trigger);
+                } else {
+                    pending.push(trigger);
+                }
+            };
+            let resource_name = self.entity.entity_type.resource_name;
+            let distance = killer_player.position() - self.entity.pos.load();
+            let lookup = |entity: Option<&dyn EntityBase>| {
+                entity.and_then(|entity| {
+                    entity
+                        .get_entity()
+                        .world
+                        .load()
+                        .get_entity_by_id(entity.get_entity().entity_id)
+                })
+            };
+            credit(AdvancementTrigger::PlayerKilledEntity {
+                entity_type_resource: format!("minecraft:{resource_name}"),
+                horizontal_distance: distance.horizontal_length(),
+                absolute_distance: distance.length(),
+                damage_type,
+                direct_entity_type: source
+                    .map(|entity| entity.get_entity().entity_type.resource_name),
+                victim: Some(Arc::clone(dyn_self)),
+                direct_entity: lookup(source),
+                cause_entity: lookup(cause),
+            });
         }
     }
 
@@ -3731,11 +3754,7 @@ impl LivingEntity {
                     i32::from(protection_item.item.id),
                     1,
                 );
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::UsedTotem {
-                        item_id: protection_item.item.registry_key.to_string(),
-                    },
-                );
+                player.trigger_stack_event("minecraft:used_totem", &protection_item);
                 self.cause_use_vibration(
                     &protection_item,
                     pumpkin_data::game_event::GameEvent::ItemInteractFinish,
@@ -4150,6 +4169,13 @@ impl LivingEntity {
             *last = None;
         }
         last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
+    }
+
+    /// Entity id of the direct entity in `get_last_damage_source`.
+    #[must_use]
+    pub fn get_last_damage_direct_entity(&self) -> Option<i32> {
+        self.get_last_damage_source()
+            .map(|_| self.last_damage_direct_entity.load(Relaxed))
     }
 
     #[must_use]
@@ -4755,24 +4781,16 @@ impl LivingEntity {
             }
         }
 
-        // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
-        if damage_type == DamageType::FREEZE
-            && self
-                .entity
-                .entity_type
-                .has_tag(&tag::EntityType::MINECRAFT_FREEZE_HURTS_EXTRA_TYPES)
-        {
-            amount *= 5.0;
-        }
+        // Vanilla keeps this value after item blocking and freezing for advancement context.
+        let original_damage = amount;
 
         // Check for item blocking (`LivingEntity.applyItemBlocking`) before armor/magic/cooldown
-        let pre_block_amount = amount;
         let dispatch_damage = |taken, blocked| {
             let event = crate::entity::player::advancement::predicate::DamageEventContext {
                 kind: damage_type,
                 direct: source,
                 cause,
-                dealt: pre_block_amount,
+                dealt: original_damage,
                 taken,
                 blocked,
             };
@@ -4788,10 +4806,16 @@ impl LivingEntity {
         let was_blocked = damage_blocked.is_some();
         if let Some(damage_blocked) = damage_blocked {
             amount = (amount - damage_blocked).max(0.0);
-            if amount <= 0.0 {
-                dispatch_damage(amount, true);
-                return false;
-            }
+        }
+
+        // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
+        if damage_type == DamageType::FREEZE
+            && self
+                .entity
+                .entity_type
+                .has_tag(&tag::EntityType::MINECRAFT_FREEZE_HURTS_EXTRA_TYPES)
+        {
+            amount *= 5.0;
         }
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_DAMAGES_HELMET)
@@ -4837,6 +4861,10 @@ impl LivingEntity {
                 .map_or(0, |attacker| attacker.get_entity().entity_id),
             Relaxed,
         );
+        self.last_damage_direct_entity.store(
+            source.map_or(0, |source| source.get_entity().entity_id),
+            Relaxed,
+        );
         self.last_damage_stamp.store(world.get_world_age(), Relaxed);
 
         let Some(server) = world.server.upgrade() else {
@@ -4876,7 +4904,7 @@ impl LivingEntity {
             );
         }
 
-        if took_full_damage {
+        if took_full_damage && !was_blocked {
             world.broadcast_damage_event(
                 &self.entity,
                 i32::from(damage_type.id),
@@ -4897,8 +4925,7 @@ impl LivingEntity {
             self.play_secondary_hurt_sound(caller, damage_type);
         }
 
-        // Full blocks returned early, so `!blocked || damage > 0` always holds here
-        if took_full_damage {
+        if took_full_damage && (!was_blocked || amount > 0.0) {
             if !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_IMPACT) {
                 self.entity.mark_hurt();
             }
@@ -4930,9 +4957,10 @@ impl LivingEntity {
             self.on_death(damage_type, source, cause);
         }
 
+        let success = !was_blocked || amount > 0.0;
         dispatch_damage(amount, was_blocked);
 
-        true
+        success
     }
 
     /// Vanilla `LivingEntity.actuallyHurt`: armor, enchantments and effects, then absorption and
@@ -5259,7 +5287,7 @@ impl EntityBase for LivingEntity {
                     if let Some(hand) = hand {
                         let current = player.inventory().get_stack_in_hand(hand);
                         if !current.is_empty() && current.item == item.item {
-                            player.trigger_using_stack(&current);
+                            player.trigger_stack_event("minecraft:using_item", &current);
                         }
                     }
                 }
@@ -5299,16 +5327,14 @@ impl EntityBase for LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
-                // Consume item
+                if let Some(player) = caller.get_player()
+                    && item.get_data_component::<ConsumableImpl>().is_some()
+                {
+                    player.trigger_stack_event("minecraft:consume_item", item);
+                }
                 self.consume_food_and_effects(caller, item);
 
                 if let Some(player) = caller.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
-                            item_id: format!("minecraft:{}", item.item.registry_key),
-                        },
-                    );
-
                     // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
                     let finish_using = |stack: ItemStack| {
                         Self::apply_use_remainder(
@@ -6171,6 +6197,73 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn pvp_death_dispatches_both_advancements_with_the_right_subject()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::data::datapack::definition_codec::DefinitionCodecContext;
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{advancement_definition::AdvancementDefinitions, dimension::Dimension};
+        use pumpkin_util::identifier::Identifier;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (attacker, _attacker_transport) =
+            test_support::java_sound_recipient(&server, &world, "Attacker")?;
+        let (victim, _victim_transport) =
+            test_support::java_sound_recipient(&server, &world, "Victim")?;
+        let (falling, _falling_transport) =
+            test_support::java_sound_recipient(&server, &world, "Falling")?;
+        let context = DefinitionCodecContext::new()?;
+        let inflicted = Arc::new(context.decode_advancement(
+            Identifier::parse("example:inflicted")?,
+            r#"{"criteria":{"kill":{"trigger":"player_killed_entity","conditions":{
+                "entity":{"type":"entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:player"}}
+            }}}}"#,
+        )?);
+        let suffered = Arc::new(context.decode_advancement(
+            Identifier::parse("example:suffered")?,
+            r#"{"criteria":{"death":{"trigger":"entity_killed_player","conditions":{
+                "entity":{"type":"entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:player"}},
+                "killing_blow":{"is_direct":true}
+            }}}}"#,
+        )?);
+        let definitions: Arc<crate::data::datapack::resource_snapshot::ResourceSnapshot> = Arc::new(
+            AdvancementDefinitions::new(
+                [inflicted.clone(), suffered.clone()]
+                    .into_iter()
+                    .map(|definition| (definition.id.clone(), definition))
+                    .collect(),
+            )
+            .into(),
+        );
+        for player in [&attacker, &victim, &falling] {
+            let mut state = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.set_player(player);
+            state.rebind(definitions.clone());
+        }
+
+        falling.living_entity.on_death(DamageType::FALL, None, None);
+        assert!(!falling.has_advancement(suffered.as_ref()));
+        victim
+            .living_entity
+            .set_last_hurt_by_player(Some(attacker.gameprofile.id));
+        victim.living_entity.on_death(
+            DamageType::PLAYER_ATTACK,
+            Some(attacker.as_ref()),
+            Some(attacker.as_ref()),
+        );
+        assert!(attacker.has_advancement(inflicted.as_ref()));
+        assert!(victim.has_advancement(suffered.as_ref()));
+        assert!(!attacker.has_advancement(suffered.as_ref()));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn remote_blowback_reward_runs_on_the_players_tick()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -6199,6 +6292,7 @@ mod tests {
         };
         let breeze = spawn(&EntityType::BREEZE);
         let charge = spawn(&EntityType::BREEZE_WIND_CHARGE);
+        assert!(remote.add_entity_silent(charge.clone()));
         breeze
             .get_living_entity()
             .ok_or("missing Breeze")?

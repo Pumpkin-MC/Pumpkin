@@ -643,11 +643,6 @@ impl BlockBehaviour for SignBlock {
                     text,
                     sign_entity.allow_op_features(),
                 );
-                if pumpkin_item.as_any().is::<GlowingInkSacItem>() {
-                    args.player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::GlowedSign,
-                    );
-                }
                 if !args.player.has_infinite_materials() {
                     args.item_stack.decrement(1);
                 }

@@ -563,14 +563,25 @@ impl ProtoChunk {
         let x = self.start_block_x();
         let z = self.start_block_z();
         let mut pieces_by_key: FxHashMap<StructureKeys, FxHashSet<BlockBox>> = FxHashMap::default();
-        for (key, collector) in self.structure_starts.iter().map(|(key, instance)| {
-            let collector = match instance {
-                StructureInstance::Start(start) => &start.collector,
-                StructureInstance::Reference(collector) => collector,
-            };
-            (key, collector)
-        }).chain(self.structure_references.iter().map(|(key, collector)| (key, collector))) {
-            let guard = collector.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, collector) in self
+            .structure_starts
+            .iter()
+            .map(|(key, instance)| {
+                let collector = match instance {
+                    StructureInstance::Start(start) => &start.collector,
+                    StructureInstance::Reference(collector) => collector,
+                };
+                (key, collector)
+            })
+            .chain(
+                self.structure_references
+                    .iter()
+                    .map(|(key, collector)| (key, collector)),
+            )
+        {
+            let guard = collector
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for piece in &guard.pieces {
                 let bounds = piece.bounding_box();
                 if bounds.intersects_raw_xz(x, z, x + 15, z + 15) {
@@ -580,13 +591,30 @@ impl ProtoChunk {
         }
         let mut data = NbtCompound::new();
         for (key, pieces) in pieces_by_key {
-            let mut pieces: Vec<_> = pieces.into_iter()
-                .map(|bounds| [bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z])
+            let mut pieces: Vec<_> = pieces
+                .into_iter()
+                .map(|bounds| {
+                    [
+                        bounds.min.x,
+                        bounds.min.y,
+                        bounds.min.z,
+                        bounds.max.x,
+                        bounds.max.y,
+                        bounds.max.z,
+                    ]
+                })
                 .collect();
             pieces.sort_unstable();
-            data.put_list(key.to_name(), pieces.into_iter().map(|bounds| NbtTag::IntArray(bounds.to_vec())).collect());
+            data.put_list(
+                key.to_name(),
+                pieces
+                    .into_iter()
+                    .map(|bounds| NbtTag::IntArray(bounds.to_vec()))
+                    .collect(),
+            );
         }
-        self.preserved_tags.put_compound("PumpkinStructurePieces", data);
+        self.preserved_tags
+            .put_compound("PumpkinStructurePieces", data);
     }
 
     #[must_use]

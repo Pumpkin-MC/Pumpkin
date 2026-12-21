@@ -93,11 +93,19 @@ fn optional_tag_dependencies_and_empty_tags_use_their_own_generation()
     let first = prepare(world.path(), &enabled)?;
     let id = Identifier::parse("example:test")?;
     let first_conditions = first.definitions[&id].criteria["item"].conditions();
-    let CriterionConditions::InventoryChanged(first_predicate) = first_conditions.as_ref() else {
+    let CriterionConditions::InventoryStackEvent {
+        items: first_items, ..
+    } = first_conditions.as_ref()
+    else {
         return Err("Wrong condition type".into());
     };
-    let inventory = [("minecraft:diamond", 1, &[][..])];
-    assert!(first_predicate.matches(&inventory, 0, 35, 1));
+    let diamond = pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND);
+    assert!(
+        first_items
+            .first()
+            .ok_or("missing item predicate")?
+            .matches(&diamond)
+    );
     let drops = crate::world::loot::generate_dynamic_loot(&first.loot_tables["example:all"], 0);
     assert_eq!(
         drops.iter().map(|stack| stack.item).collect::<Vec<_>>(),
@@ -119,11 +127,25 @@ fn optional_tag_dependencies_and_empty_tags_use_their_own_generation()
     pack(world.path(), "tags.zip", META, &replacement)?;
     let second = prepare(world.path(), &enabled)?;
     let second_conditions = second.definitions[&id].criteria["item"].conditions();
-    let CriterionConditions::InventoryChanged(second_predicate) = second_conditions.as_ref() else {
+    let CriterionConditions::InventoryStackEvent {
+        items: second_items,
+        ..
+    } = second_conditions.as_ref()
+    else {
         return Err("Wrong condition type".into());
     };
-    assert!(!second_predicate.matches(&inventory, 0, 35, 1));
-    assert!(first_predicate.matches(&inventory, 0, 35, 1));
+    assert!(
+        !second_items
+            .first()
+            .ok_or("missing item predicate")?
+            .matches(&diamond)
+    );
+    assert!(
+        first_items
+            .first()
+            .ok_or("missing item predicate")?
+            .matches(&diamond)
+    );
     assert_eq!(second.recipes.len(), 1);
     assert!(
         crate::world::loot::generate_dynamic_loot(&second.loot_tables["example:all"], 0).is_empty()
@@ -623,8 +645,30 @@ fn reload_publishes_complete_snapshots_and_rebinds_existing_player_state()
         !player
             .active_listeners
             .values()
-            .flatten()
+            .flat_map(|listeners| listeners.iter())
             .any(|listener| listener.advancement.id == id)
     );
+    Ok(())
+}
+
+#[test]
+fn builtin_advancements_have_no_unsupported_conditions() -> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = prepare(std::path::Path::new("."), &["vanilla".to_owned()])?;
+    let unsupported: Vec<_> = snapshot
+        .definitions
+        .values()
+        .flat_map(|definition| {
+            definition.criteria.iter().filter_map(|(name, criterion)| {
+                (!criterion.conditions().is_supported()).then(|| {
+                    format!(
+                        "{} criteria.{name}: {}",
+                        definition.id,
+                        criterion.conditions().unsupported_paths().join(", ")
+                    )
+                })
+            })
+        })
+        .collect();
+    assert!(unsupported.is_empty(), "{unsupported:#?}");
     Ok(())
 }

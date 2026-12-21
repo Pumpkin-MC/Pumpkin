@@ -272,6 +272,10 @@ impl Generator {
                 DynamicLootEntryKind::Dynamic(name) => quote! { LootEntryKind::Dynamic(#name) },
                 DynamicLootEntryKind::Empty => quote! { LootEntryKind::Empty },
                 DynamicLootEntryKind::Tag { name, expand } => quote! { LootEntryKind::Tag { name: #name, expand: #expand } },
+                DynamicLootEntryKind::Items { names, expand } => {
+                    let names = names.iter().map(std::borrow::Cow::as_ref);
+                    quote! { LootEntryKind::Items { names: &[#(std::borrow::Cow::Borrowed(#names)),*], expand: #expand } }
+                }
                 DynamicLootEntryKind::Table(key) => quote! { LootEntryKind::Table(#key) },
                 DynamicLootEntryKind::InlineTable(table) => { let table = self.table(table); quote! { LootEntryKind::InlineTable(&#table) } }
                 DynamicLootEntryKind::Group(children) => {let children = self.entries(children); quote! {LootEntryKind::Group(#children)}}

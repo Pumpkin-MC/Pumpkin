@@ -937,11 +937,15 @@ pub fn pick_up_item_as_equipment<M: Mob + ?Sized>(mob: &M, item: &crate::entity:
     let planned = limit_for_slot(&slot, &mut stack).item_count;
     let living = &mob.get_mob_entity().living_entity;
     // Taken from the live stack, a stale copy would equip items another pickup already took.
-    let Some(to_equip) = living.pick_up_from(item, planned, |ground| limit_for_slot(&slot, ground))
-    else {
-        return;
-    };
-    equip_in_slot(mob, &slot, to_equip);
+    living.pick_up_from(
+        item,
+        planned,
+        |ground| limit_for_slot(&slot, ground),
+        |to_equip, original| {
+            equip_in_slot(mob, &slot, to_equip);
+            living.on_item_pickup(item, original);
+        },
+    );
 }
 
 #[must_use]

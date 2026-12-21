@@ -730,7 +730,6 @@ mod vanilla_codec_tests {
         reason = "Decodes and checks the full vanilla advancement set"
     )]
     fn official_advancements_decode_with_registry_context() -> Result<(), String> {
-        use pumpkin_data::damage::DamageType;
         let world = tempfile::tempdir().map_err(|error| error.to_string())?;
         let definitions = super::prepare(world.path(), &["vanilla".to_owned()])?;
         for (id, definition) in &definitions.definitions {
@@ -822,28 +821,27 @@ mod vanilla_codec_tests {
         }
         let id = pumpkin_util::identifier::Identifier::vanilla_static("adventure/blowback");
         let conditions = definitions.definitions[&id].criteria["blowback"].conditions();
-        let pumpkin_data::advancement_condition::CriterionConditions::PlayerKilledEntity(predicate) =
-            conditions.as_ref()
+        let pumpkin_data::advancement_condition::CriterionConditions::KilledByEntity {
+            entity,
+            killing_blow,
+        } = conditions.as_ref()
         else {
             return Err(format!(
                 "Blowback conditions were not compiled: {conditions:?}"
             ));
         };
-        assert!(predicate.matches(
-            "breeze",
-            1.0,
-            1.0,
-            DamageType::WIND_CHARGE,
-            Some("breeze_wind_charge")
+        assert!(entity.is_some());
+        let blow = killing_blow.as_ref().ok_or("missing killing blow")?;
+        assert_eq!(blow.tags.len(), 1);
+        assert!(blow.tags[0].1);
+        assert!(blow.tags[0].0.contains(&"minecraft:wind_charge".to_owned()));
+        assert!(matches!(
+            &blow.direct_entity,
+            Some(pumpkin_data::advancement_condition::ContextEntity(parts))
+                if parts.iter().any(|part| matches!(part,
+                pumpkin_data::advancement_condition::EntityPart::Types(types)
+                    if types.patterns == ["minecraft:breeze_wind_charge"]))
         ));
-        assert!(!predicate.matches(
-            "breeze",
-            1.0,
-            1.0,
-            DamageType::PLAYER_ATTACK,
-            Some("breeze_wind_charge")
-        ));
-        assert!(!predicate.matches("breeze", 1.0, 1.0, DamageType::WIND_CHARGE, Some("player")));
         Ok(())
     }
 }

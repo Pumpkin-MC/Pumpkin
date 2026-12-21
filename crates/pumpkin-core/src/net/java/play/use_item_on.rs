@@ -1,7 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
-use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
 impl JavaClient {
@@ -145,11 +144,24 @@ impl JavaClient {
             );
             if result.consumes_action() {
                 // a block event may have moved the player; advancement reads the result
-                if used_item && Arc::ptr_eq(&player.world(), &world) {
-                    player.trigger_block_location(
-                        "minecraft:item_used_on_block",
+                if Arc::ptr_eq(&player.world(), &world) {
+                    if used_item {
+                        player.trigger_block_location(
+                            "minecraft:item_used_on_block",
+                            position,
+                            &before,
+                        );
+                    } else {
+                        player.trigger_block_use(
+                            "minecraft:default_block_use",
+                            position,
+                            None,
+                        );
+                    }
+                    player.trigger_block_use(
+                        "minecraft:any_block_use",
                         position,
-                        &before,
+                        Some(&before),
                     );
                 }
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
@@ -206,10 +218,10 @@ impl JavaClient {
         }
 
         // placement events may also have moved the player
-        if Arc::ptr_eq(&player.world(), &world)
-            && (item_result.consumes_action() || should_try_decrement)
-        {
+        let consumed = item_result.consumes_action() || should_try_decrement;
+        if Arc::ptr_eq(&player.world(), &world) && consumed {
             player.trigger_block_location("minecraft:item_used_on_block", position, &before);
+            player.trigger_block_use("minecraft:any_block_use", position, Some(&before));
         }
 
         if matches!(item_result, BlockActionResult::SuccessServer) {

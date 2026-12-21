@@ -316,15 +316,23 @@ impl InventoryChangedPredicate {
             }
         }
 
-        for item_pred in &self.items {
-            let matched = inventory
-                .iter()
-                .any(|(key, count, enchants)| item_pred.matches(key, *count, enchants));
-            if !matched {
-                return false;
+        if self.items.len() <= 1 {
+            return self.items.iter().all(|item_pred| {
+                inventory
+                    .iter()
+                    .any(|(key, count, enchants)| item_pred.matches(key, *count, enchants))
+            });
+        }
+        let mut remaining = self.items.clone();
+        for (key, count, enchants) in inventory {
+            if *count != 0 {
+                remaining.retain(|item_pred| !item_pred.matches(key, *count, enchants));
+                if remaining.is_empty() {
+                    break;
+                }
             }
         }
-        true
+        remaining.is_empty()
     }
 
     #[must_use]
@@ -1044,6 +1052,15 @@ impl MobEffectsPredicate {
             .all(|expected| active_effects.iter().any(|actual| expected.matches(actual)))
     }
 
+    /// Matches one collection element the way vanilla's `MobEffectsPredicate::test` does.
+    #[must_use]
+    pub fn matches_effect(&self, effect: &crate::potion::Effect) -> bool {
+        self.effects
+            .iter()
+            .find(|expected| matches_id(&expected.effect, effect.effect_type.minecraft_name))
+            .is_some_and(|expected| expected.matches(effect))
+    }
+
     #[must_use]
     pub fn from_value(val: &Value) -> Self {
         let Some(map) = val.as_object() else {
@@ -1463,6 +1480,8 @@ pub enum CriterionConditions {
     ConsumeItem(ItemPredicate),
     PlacedBlock(PlacedBlockPredicate),
     BlockLocation(ContextPredicate),
+    BlockUse(Option<ContextPredicate>),
+    BlockContact(ContextBlock),
     EnterBlock(TagOrIdMatcher),
     SlideDownBlock(TagOrIdMatcher),
     FishingRodHooked(ItemPredicate),
@@ -1477,9 +1496,22 @@ pub enum CriterionConditions {
         looking_at: Option<TagOrIdMatcher>,
     },
     UsedTotem(ItemPredicate),
-    UsingStack(Option<context::StackPredicate>),
+    StackEvent(Option<context::StackPredicate>),
+    EnchantedStack {
+        item: Option<context::StackPredicate>,
+        levels: Option<IntBounds>,
+    },
+    BrewedPotionContents(Option<context::PotionPredicate>),
+    InventoryStackEvent {
+        items: Vec<context::StackPredicate>,
+        slots: Option<InventorySlotsPredicate>,
+    },
     EntityHurtPlayer(DamagePredicate),
     EntityKilledPlayer,
+    KilledByEntity {
+        entity: Option<ContextPredicate>,
+        killing_blow: Option<Box<DamageSourceContextPredicate>>,
+    },
     PlayerHurtEntity(DamagePredicate),
     DamageEvent {
         damage: Option<Box<DamageContextPredicate>>,
@@ -1492,6 +1524,7 @@ pub enum CriterionConditions {
         child: Option<ContextPredicate>,
     },
     UsedEnderEye,
+    EnderEyeDistance(Option<FloatBounds>),
     ItemUsedOnBlock(ItemUsedOnBlockPredicate),
     TargetHit(TargetHitPredicate),
     TargetImpact {
@@ -1515,6 +1548,7 @@ pub enum CriterionConditions {
     },
     DestroyedBeeNest {
         blocks: Option<TagOrIdMatcher>,
+        properties: Vec<(String, String)>,
         item: Option<context::StackPredicate>,
         occupants: Option<IntBounds>,
     },
@@ -1572,6 +1606,7 @@ pub enum CriterionConditions {
     },
     KillMobNearSculkCatalyst,
     HeroOfTheVillage,
+    VoluntaryExile,
     PlayerInteractedWithEntity {
         entity: Option<EntityPredicate>,
         item: Option<ItemPredicate>,
@@ -1727,34 +1762,23 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                 match_none: false,
                 patterns: vec![b.to_string()],
             }),
-            AC::PlayerKilledEntity(e) => Self::PlayerKilledEntity(KilledEntityPredicate {
-                entity: Some(context_entity_from_condition(&e)),
-                direct_entity: None,
-                damage_tags: Vec::new(),
-            }),
+            AC::PlayerKilledEntity(e) => Self::KilledByEntity {
+                entity: Some(ContextPredicate::Entity {
+                    target: "this".to_owned(),
+                    predicate: Some(context_entity_from_condition(&e)),
+                }),
+                killing_blow: None,
+            },
             AC::PlayerKilledEntityWithDamage {
                 entity,
                 killing_blow,
-            } => Self::PlayerKilledEntity(KilledEntityPredicate {
-                entity: Some(context_entity_from_condition(&entity)),
-                direct_entity: killing_blow.direct_entity.map(|pattern| TagOrIdMatcher {
-                    match_none: false,
-                    patterns: vec![pattern.to_owned()],
+            } => Self::KilledByEntity {
+                entity: Some(ContextPredicate::Entity {
+                    target: "this".to_owned(),
+                    predicate: Some(context_entity_from_condition(&entity)),
                 }),
-                damage_tags: killing_blow
-                    .tags
-                    .iter()
-                    .map(|&(tag, expected)| {
-                        (
-                            TagOrIdMatcher {
-                                patterns: vec![tag.to_owned()],
-                                match_none: false,
-                            },
-                            expected,
-                        )
-                    })
-                    .collect(),
-            }),
+                killing_blow: Some(Box::new(damage_source_from_condition(&killing_blow))),
+            },
             AC::BredAnimals(b) => Self::BredAnimals(BredAnimalsPredicate {
                 parent: b.parent.as_ref().map(from_entity_condition),
                 partner: b.partner.as_ref().map(from_entity_condition),
@@ -2178,6 +2202,8 @@ fn context_entity_from_condition(e: &crate::advancement_data::EntityCondition) -
         biomes: None,
         structures: None,
         smokey: None,
+        light: None,
+        can_see_sky: None,
         block: Some(ContextBlock {
             blocks: Some(TagOrIdMatcher {
                 match_none: false,
@@ -2207,6 +2233,26 @@ fn context_entity_from_condition(e: &crate::advancement_data::EntityCondition) -
         }]));
     }
     ContextEntity(parts)
+}
+
+fn damage_source_from_condition(
+    condition: &crate::advancement_data::DamageSourceCondition,
+) -> DamageSourceContextPredicate {
+    DamageSourceContextPredicate {
+        tags: condition
+            .tags
+            .iter()
+            .map(|(pattern, expected)| (vec![(*pattern).to_string()], *expected))
+            .collect(),
+        direct_entity: condition.direct_entity.map(|pattern| {
+            ContextEntity(vec![EntityPart::Types(TagOrIdMatcher {
+                match_none: false,
+                patterns: vec![pattern.to_string()],
+            })])
+        }),
+        source_entity: None,
+        is_direct: None,
+    }
 }
 
 fn float_bounds(min: Option<f64>, max: Option<f64>) -> Option<FloatBounds> {
@@ -2596,6 +2642,7 @@ impl CriterionConditions {
             }
             "minecraft:kill_mob_near_sculk_catalyst" => Self::KillMobNearSculkCatalyst,
             "minecraft:hero_of_the_village" => Self::HeroOfTheVillage,
+            "minecraft:voluntary_exile" => Self::VoluntaryExile,
             "minecraft:player_interacted_with_entity" => Self::PlayerInteractedWithEntity {
                 entity: val.get("entity").map(parse_entity_pred),
                 item: val.get("item").map(parse_item_pred),
@@ -2804,22 +2851,48 @@ mod tests {
     }
 
     #[test]
+    fn multiple_inventory_predicates_can_match_the_same_stack() {
+        let predicate = InventoryChangedPredicate::from_value(&json!({
+            "items": [
+                {"items": "minecraft:diamond"},
+                {"items": "minecraft:diamond", "count": {"min": 2}}
+            ]
+        }));
+        let inventory = [("minecraft:diamond", 2, &[][..])];
+        assert!(predicate.matches(&inventory, 0, 35, 1));
+
+        let predicate = InventoryChangedPredicate::from_value(&json!({
+            "items": [
+                {"items": "minecraft:diamond"},
+                {"items": "minecraft:emerald"}
+            ]
+        }));
+        assert!(!predicate.matches(&inventory, 0, 35, 1));
+    }
+
+    #[test]
     fn blowback_requires_the_breeze_wind_charge_and_projectile_damage() -> Result<(), &'static str>
     {
         let definition = crate::advancement::Advancement::ADVENTURE_BLOWBACK;
         let conditions = CriterionConditions::from(definition.criteria_definitions[0].conditions);
-        let CriterionConditions::PlayerKilledEntity(predicate) = conditions else {
+        let CriterionConditions::KilledByEntity {
+            entity,
+            killing_blow,
+        } = conditions
+        else {
             return Err("Blowback must use the player killed entity trigger");
         };
-
-        let matches = |damage, direct| predicate.matches("breeze", 1.0, 1.0, damage, direct);
-        assert!(!matches(DamageType::PLAYER_ATTACK, Some("player")));
-        assert!(!matches(DamageType::WIND_CHARGE, Some("wind_charge")));
-        assert!(!matches(
-            DamageType::PLAYER_ATTACK,
-            Some("breeze_wind_charge")
+        assert!(entity.is_some());
+        let blow = killing_blow.ok_or("Blowback must constrain the killing blow")?;
+        assert_eq!(
+            blow.tags,
+            vec![(vec!["#minecraft:is_projectile".to_owned()], true)]
+        );
+        assert!(matches!(
+            &blow.direct_entity,
+            Some(ContextEntity(parts)) if matches!(parts.as_slice(), [EntityPart::Types(types)]
+                if types.patterns == ["minecraft:breeze_wind_charge"])
         ));
-        assert!(matches(DamageType::WIND_CHARGE, Some("breeze_wind_charge")));
         Ok(())
     }
 

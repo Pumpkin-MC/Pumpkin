@@ -39,6 +39,7 @@ pub struct ItemEntity {
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
     thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
+    pickup_target: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -117,6 +118,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
+            pickup_target: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -139,6 +141,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
+            pickup_target: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -153,6 +156,7 @@ impl ItemEntity {
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
+            pickup_target: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -165,6 +169,10 @@ impl ItemEntity {
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
         self.thrower.store(Some(uuid));
+    }
+
+    pub(crate) fn set_pickup_target(&self, uuid: uuid::Uuid) {
+        self.pickup_target.store(Some(uuid));
     }
 
     pub fn get_thrower(&self) -> Option<uuid::Uuid> {
@@ -276,7 +284,10 @@ impl ItemEntity {
             let Some(item) = other.get_item_entity() else {
                 continue;
             };
-            if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
+            if item.entity.entity_id == self.entity.entity_id
+                || self.pickup_target.load() != item.pickup_target.load()
+                || !item.is_mergeable()
+            {
                 continue;
             }
 
@@ -808,7 +819,12 @@ impl EntityBase for ItemEntity {
 
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
-        if self.pickup_delay.load(Ordering::Relaxed) != 0 {
+        if self.pickup_delay.load(Ordering::Relaxed) != 0
+            || self
+                .pickup_target
+                .load()
+                .is_some_and(|target| target != player.gameprofile.id)
+        {
             return;
         }
 
@@ -855,8 +871,6 @@ impl EntityBase for ItemEntity {
         };
 
         if inserted || player.is_creative() {
-            player.inventory_changed.store(true, Ordering::Relaxed);
-
             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when
             // only part fit, so the rest is counted again on the next touch. Here only the removed part counts.
             // A creative stack that fit nowhere is voided, so `count_after` is already 0.
@@ -868,16 +882,25 @@ impl EntityBase for ItemEntity {
                     i32::from(original.item.id),
                     i32::from(amount_picked_up),
                 );
-                if inserted && let Some(thrower) = self.get_owner_entity() {
-                    if !is_empty {
-                        original.set_count(count_after);
-                    }
-                    player.trigger_entity_item_event(
-                        "minecraft:thrown_item_picked_up_by_player",
-                        thrower.as_ref(),
+            }
+
+            if let Some(thrower) = self.get_owner_entity() {
+                // Vanilla restores the initial count for a fully collected stack.
+                if !is_empty {
+                    original.set_count(count_after);
+                }
+                if let Some(owner) = thrower.get_player() {
+                    owner.trigger_entity_item_event(
+                        "minecraft:thrown_item_picked_up_by_entity",
+                        player.as_ref(),
                         &original,
                     );
                 }
+                player.trigger_entity_item_event(
+                    "minecraft:thrown_item_picked_up_by_player",
+                    thrower.as_ref(),
+                    &original,
+                );
             }
 
             player
@@ -939,10 +962,14 @@ impl EntityBase for ItemEntity {
         if let Some(thrower) = self.thrower.load() {
             nbt.put_uuid("Thrower", thrower);
         }
+        if let Some(target) = self.pickup_target.load() {
+            nbt.put_uuid("Owner", target);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrower.store(nbt.get_uuid("Thrower"));
+        self.pickup_target.store(nbt.get_uuid("Owner"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")
             && let Some(stack) = ItemStack::read_item_stack(item_compound)

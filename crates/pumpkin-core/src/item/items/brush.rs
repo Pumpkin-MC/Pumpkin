@@ -205,9 +205,7 @@ impl ItemBehaviour for BrushItem {
                 world.spawn_entity(item_entity);
             }
 
-            if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-                let _ = item.damage_item(1);
-            }
+            let _ = player.damage_item_stack(item, 1);
         }
 
         player.living_entity.set_active_hand(

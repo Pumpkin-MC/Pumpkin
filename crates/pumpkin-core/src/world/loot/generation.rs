@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use super::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
@@ -48,7 +48,7 @@ enum Kind<'a> {
     Dynamic(&'a str),
     Empty,
     Tag(&'a str, bool),
-    Items(&'a [String], bool),
+    Items(&'a [Cow<'static, str>], bool),
     Alternatives(Entries<'a>),
     Group(Entries<'a>),
     Sequence(Entries<'a>),
@@ -58,12 +58,12 @@ enum Kind<'a> {
 
 impl Kind<'_> {
     fn items(&self) -> impl Iterator<Item = &str> {
-        let (tag, items): (&[&str], &[String]) = match self {
+        let (tag, items): (&[&str], &[Cow<'static, str>]) = match self {
             Self::Tag(name, _) => (Item::get_tag_values(name).unwrap_or_default(), &[]),
             Self::Items(items, _) => (&[], items),
             _ => (&[], &[]),
         };
-        tag.iter().copied().chain(items.iter().map(String::as_str))
+        tag.iter().copied().chain(items.iter().map(Cow::as_ref))
     }
 }
 
@@ -135,6 +135,7 @@ impl<'a> Entry<'a> {
                 LootEntryKind::Dynamic(name) => Kind::Dynamic(name),
                 LootEntryKind::Empty => Kind::Empty,
                 LootEntryKind::Tag { name, expand } => Kind::Tag(name, *expand),
+                LootEntryKind::Items { names, expand } => Kind::Items(names, *expand),
                 LootEntryKind::Alternatives(entries) => {
                     Kind::Alternatives(Entries::Static(entries))
                 }

@@ -1020,6 +1020,12 @@ impl BlockRegistry {
                 entity,
             });
         }
+        if !state.is_air()
+            && let Some(player) = entity.get_player()
+            && Arc::ptr_eq(&player.world(), world)
+        {
+            player.trigger_block_contact("minecraft:enter_block", state.id);
+        }
     }
 
     pub fn on_entity_step(

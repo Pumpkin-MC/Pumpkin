@@ -34,7 +34,7 @@ use rand::RngExt;
 
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::{
-    Entity, EntityBase, GearDamage,
+    Entity, EntityBase, EntityInteraction, GearDamage,
     ageable::AgeableMob,
     ai::behavior::{
         fleeing::{self, Flee},
@@ -252,18 +252,12 @@ impl WolfEntity {
         let Some(max_damage) = armor.get_max_damage() else {
             return false;
         };
-        let repair_material = stack.clone();
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         armor.repair_item((max_damage as f32 * ARMOR_REPAIR_UNIT) as i32);
         let repaired = armor.clone();
         drop(equipment);
         self.play_entity_sound(Sound::ItemWolfArmorRepair, 1.0, 1.0);
         living.send_equipment_changes(&[(EquipmentSlot::BODY, repaired)]);
-        player.trigger_entity_item_event(
-            "minecraft:player_interacted_with_entity",
-            self,
-            &repair_material,
-        );
         true
     }
 
@@ -706,18 +700,43 @@ impl Mob for WolfEntity {
         &self,
         player: &Arc<Player>,
         stack: &mut ItemStack,
-        _hand: pumpkin_util::Hand,
+        hand: pumpkin_util::Hand,
     ) -> Option<bool> {
+        self.mob_hand_interaction(player, stack, hand)
+            .map(|result| result != EntityInteraction::Failed)
+    }
+
+    fn mob_hand_interaction(
+        &self,
+        player: &Arc<Player>,
+        stack: &mut ItemStack,
+        _hand: pumpkin_util::Hand,
+    ) -> Option<EntityInteraction> {
         // The generic fallback counts consumed damageable items as broken.
-        Some(self.mob_interact(player, stack) || self.ageable_interact(player, stack))
+        let result = self.interact_with_owner_or_item(player, stack);
+        Some(if result == EntityInteraction::Failed {
+            self.ageable_interact(player, stack).into()
+        } else {
+            result
+        })
     }
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
+        self.interact_with_owner_or_item(player, item_stack) != EntityInteraction::Failed
+    }
+}
+
+impl WolfEntity {
+    fn interact_with_owner_or_item(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+    ) -> EntityInteraction {
         let item = item_stack.get_item();
         if self.is_tame() {
             if self.is_food(item_stack) && self.mob_entity.living_entity.can_heal_naturally() {
                 self.feed(player, item_stack, 2.0, 2.0);
-                return true;
+                return EntityInteraction::WithItem;
             }
 
             if self.is_owned_by(&player.gameprofile.id) {
@@ -725,7 +744,7 @@ impl Mob for WolfEntity {
                 if entity_from_egg(item.id).is_some()
                     && entity_type_from_spawn_egg_stack(item_stack) == Some(&EntityType::WOLF)
                 {
-                    return false;
+                    return EntityInteraction::Failed;
                 }
                 if item.has_tag(&tag::Item::MINECRAFT_WOLF_COLLAR_DYES) {
                     if let Some(dye) = item_stack
@@ -741,23 +760,25 @@ impl Mob for WolfEntity {
                         );
                         self.set_collar_color(dye.color.id());
                         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-                        return true;
+                        return EntityInteraction::WithItem;
                     }
                 } else if self.interact_with_armor(player, item_stack) {
-                    return true;
+                    return EntityInteraction::WithItem;
                 }
 
-                if !self.animal_interact(player, item_stack)
-                    && !self.ageable_interact(player, item_stack)
-                    && self.order_to_sit(!self.is_ordered_to_sit())
+                if self.animal_interact(player, item_stack)
+                    || self.ageable_interact(player, item_stack)
                 {
+                    return EntityInteraction::WithItem;
+                }
+                if self.order_to_sit(!self.is_ordered_to_sit()) {
                     self.mob_entity
                         .living_entity
                         .jumping
                         .store(false, Ordering::Relaxed);
                     self.stop_and_forget_target();
                 }
-                return true;
+                return EntityInteraction::WithoutItem;
             }
         } else if item == &Item::BONE && !self.is_angry() {
             item_stack.decrement_unless_creative(player.gamemode.load(), 1);
@@ -769,10 +790,10 @@ impl Mob for WolfEntity {
             } else {
                 self.spawn_taming_particles(false);
             }
-            return true;
+            return EntityInteraction::WithItem;
         }
 
-        self.animal_interact(player, item_stack)
+        self.animal_interact(player, item_stack).into()
     }
 }
 

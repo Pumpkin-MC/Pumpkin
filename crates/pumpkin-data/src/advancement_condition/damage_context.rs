@@ -1,6 +1,6 @@
 use super::{
     ContextEntity, FloatBounds, Value,
-    context::{double_bounds, optional},
+    context::{double_bounds, optional, validate_keys},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,7 +14,10 @@ pub struct DamageContextPredicate {
 
 impl DamageContextPredicate {
     pub(super) fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
+        validate_keys(
+            value,
+            &["dealt", "taken", "source_entity", "blocked", "type"],
+        )?;
         Some(Self {
             dealt: optional(value, "dealt", double_bounds)?,
             taken: optional(value, "taken", double_bounds)?,
@@ -27,7 +30,7 @@ impl DamageContextPredicate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DamageSourceContextPredicate {
-    pub tags: Vec<(Vec<u8>, bool)>,
+    pub tags: Vec<(Vec<String>, bool)>,
     pub direct_entity: Option<ContextEntity>,
     pub source_entity: Option<ContextEntity>,
     pub is_direct: Option<bool>,
@@ -35,7 +38,10 @@ pub struct DamageSourceContextPredicate {
 
 impl DamageSourceContextPredicate {
     pub(super) fn compile(value: &Value) -> Option<Self> {
-        value.as_object()?;
+        validate_keys(
+            value,
+            &["tags", "direct_entity", "source_entity", "is_direct"],
+        )?;
         Some(Self {
             tags: optional(value, "tags", |value| {
                 value
@@ -44,20 +50,16 @@ impl DamageSourceContextPredicate {
                     .map(|tag| {
                         let expected = tag.get("expected")?.as_bool()?;
                         let value = tag.get("id")?;
-                        let parse = |value: &Value| {
-                            let name = value.as_str()?;
-                            crate::damage::DamageType::from_name(
-                                name.strip_prefix("minecraft:").unwrap_or(name),
-                            )
-                            .map(|kind| kind.id)
+                        let patterns = match value {
+                            Value::Array(values) => values
+                                .iter()
+                                .map(|value| value.as_str().map(ToString::to_string))
+                                .collect::<Option<Vec<_>>>()?,
+                            Value::String(pattern) => vec![pattern.clone()],
+                            _ => return None,
                         };
-                        let set = match value {
-                            Value::Array(values) => {
-                                values.iter().map(parse).collect::<Option<_>>()?
-                            }
-                            _ => vec![parse(value)?],
-                        };
-                        Some((set, expected))
+                        patterns.iter().all(|pattern| valid_damage_type_pattern(pattern))
+                            .then_some((patterns, expected))
                     })
                     .collect()
             })?
@@ -66,5 +68,22 @@ impl DamageSourceContextPredicate {
             source_entity: optional(value, "source_entity", ContextEntity::compile)?,
             is_direct: optional(value, "is_direct", Value::as_bool)?,
         })
+    }
+}
+
+fn valid_damage_type_pattern(pattern: &str) -> bool {
+    if let Some(tag) = pattern.strip_prefix('#') {
+        crate::tag::get_tag_values(crate::tag::RegistryKey::DamageType, tag).is_some()
+            || (!tag.contains(':')
+                && crate::tag::get_tag_values(
+                    crate::tag::RegistryKey::DamageType,
+                    &format!("minecraft:{tag}"),
+                )
+                .is_some())
+    } else {
+        crate::damage::DamageType::from_name(
+            pattern.strip_prefix("minecraft:").unwrap_or(pattern),
+        )
+        .is_some()
     }
 }

@@ -21,6 +21,14 @@ impl JavaClient {
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
+        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+        if !pumpkin_protocol::java::client::play::display_recipe_keys(&dynamic_recipes)
+            .nth(target_id)
+            .flatten()
+            .is_some_and(|key| player.knows_recipe(key))
+        {
+            return;
+        }
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),
@@ -44,7 +52,6 @@ impl JavaClient {
             })
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
-        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
         let (window_type, grid_width, crafting_inv) = {
             let screen_handler_arc = player

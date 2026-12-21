@@ -378,7 +378,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         for (enchant, level) in enchantments {
             item_stack.add_enchantment(enchant, level as u16);
         }
-        self.inventory.set_stack(0, item_stack);
+        self.inventory.set_stack(0, item_stack.clone());
 
         // Update seed
         player.set_enchantment_seed(rand::random());
@@ -397,7 +397,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             1,
         );
 
-        player.on_enchanted_item(i32::from(lapis_cost));
+        player.on_enchanted_item(&item_stack, i32::from(lapis_cost));
 
         true
     }

@@ -682,12 +682,6 @@ impl CrossbowItem {
                     is_creative,
                 );
 
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
-                        item_id: held.item.registry_key.to_string(),
-                    },
-                );
-
                 let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
 
                 held.patch
@@ -699,6 +693,8 @@ impl CrossbowItem {
                     EquipmentSlot::MAIN_HAND
                 };
                 player.damage_item_in_slot(&slot, durability_use);
+                let fired = player.inventory().get_stack_in_hand(hand);
+                player.trigger_stack_event("minecraft:shot_crossbow", &fired);
                 player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
             }
         }

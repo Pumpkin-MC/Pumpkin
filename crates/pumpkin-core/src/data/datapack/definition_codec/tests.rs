@@ -86,32 +86,29 @@ fn unsupported_nested_constraints_and_invalid_fields_remain_explicit() -> Result
 }
 
 #[test]
-fn empty_direct_entity_predicate_requires_an_entity() -> Result<(), String> {
-    use pumpkin_data::{advancement_condition::CriterionConditions, damage::DamageType};
+fn empty_direct_entity_predicate_survives_compilation() -> Result<(), String> {
+    use pumpkin_data::advancement_condition::CriterionConditions;
     let context = DefinitionCodecContext::new()?;
-    let definition = context.decode_advancement(Identifier::vanilla_static("test"),
-        r#"{"criteria":{"a":{"trigger":"player_killed_entity","conditions":{"killing_blow":{"direct_entity":{}}}}}}"#)?;
-    let CriterionConditions::PlayerKilledEntity(predicate) =
-        definition.criteria["a"].conditions().as_ref()
-    else {
-        return Err("Wrong condition type".to_owned());
-    };
-    assert!(!predicate.matches("breeze", 0.0, 0.0, DamageType::PLAYER_ATTACK, None));
-    assert!(predicate.matches(
-        "breeze",
-        0.0,
-        0.0,
-        DamageType::PLAYER_ATTACK,
-        Some("player")
-    ));
-    let absent = context.decode_advancement(Identifier::vanilla_static("test"),
-        r#"{"criteria":{"a":{"trigger":"player_killed_entity","conditions":{"killing_blow":{"direct_entity":null}}}}}"#)?;
-    let CriterionConditions::PlayerKilledEntity(predicate) =
-        absent.criteria["a"].conditions().as_ref()
-    else {
-        return Err("Wrong condition type".to_owned());
-    };
-    assert!(predicate.matches("breeze", 0.0, 0.0, DamageType::PLAYER_ATTACK, None));
+    let cases = [
+        (serde_json::json!({}), true),
+        (serde_json::Value::Null, false),
+    ];
+    for (direct_entity, expected) in cases {
+        let json = serde_json::json!({"criteria": {"a": {
+            "trigger": "player_killed_entity",
+            "conditions": {"killing_blow": {"direct_entity": direct_entity}}
+        }}});
+        let definition =
+            context.decode_advancement(Identifier::vanilla_static("test"), &json.to_string())?;
+        let CriterionConditions::KilledByEntity {
+            killing_blow: Some(predicate),
+            ..
+        } = definition.criteria["a"].conditions().as_ref()
+        else {
+            return Err("Wrong condition type".to_owned());
+        };
+        assert_eq!(predicate.direct_entity.is_some(), expected);
+    }
     Ok(())
 }
 

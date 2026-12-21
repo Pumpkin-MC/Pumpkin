@@ -8,11 +8,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
-use pumpkin_data::recipes::{CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING};
 use pumpkin_data::translation;
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CRecipeBookAdd, CRecipeBookRemove};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -24,18 +20,14 @@ const PERMISSION: &str = "minecraft:command.recipe";
 static ERROR_RECIPE_NOT_FOUND: CommandErrorType<1> =
     CommandErrorType::new(translation::java::RECIPE_NOTFOUND, "Unknown recipe: %s");
 
-fn get_recipe_id(recipe: &DynamicRecipe) -> String {
-    recipe.recipe_id().map_or_else(
-        || match recipe {
-            DynamicRecipe::Crafting(
-                pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
-                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. },
-            ) => result.item_id.clone(),
-            _ => String::new(),
-        },
-        str::to_string,
-    )
-}
+static ERROR_GIVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_RECIPE_GIVE_FAILED,
+    "No recipes were unlocked",
+);
+static ERROR_TAKE_FAILED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_RECIPE_TAKE_FAILED,
+    "No recipes were revoked",
+);
 
 struct RecipeSuggestionProvider;
 
@@ -45,181 +37,90 @@ impl SuggestionProvider for RecipeSuggestionProvider {
         context: &CommandContext,
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
-        if let Some(server) = &context.source.server {
-            let recipes = server.recipe_manager.get_dynamic_recipes_internal();
+        if let Some(server) = &context.source.server
+            && let Some(recipes) = server
+                .advancement_manager
+                .definitions
+                .load()
+                .registry_entries
+                .get("minecraft:recipe")
+        {
             for recipe in recipes {
-                let id = get_recipe_id(&recipe);
-                builder = builder.suggest(id);
+                builder = builder.suggest(recipe.to_string());
             }
         }
         builder.build()
     }
 }
 
-struct RecipeGiveExecutor {
+struct RecipeExecutor {
     all: bool,
+    give: bool,
 }
 
-impl CommandExecutor for RecipeGiveExecutor {
+impl CommandExecutor for RecipeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = EntityArgumentType::get_players(context, "targets")?;
-        let recipe_str = if self.all {
-            "*".to_string()
-        } else {
-            context.get_argument::<Identifier>("recipe")?.to_string()
-        };
-
         let server = context.source.server.as_ref().ok_or_else(|| {
-            ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str.clone()))
+            ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text("*"))
         })?;
-
-        let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-
-        let is_all = recipe_str == "*";
-        let matching_recipes = if is_all {
-            all_recipes
-        } else {
-            all_recipes
-                .iter()
-                .filter(|r| {
-                    let id = get_recipe_id(r);
-                    id == recipe_str || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
-                })
+        let snapshot = server.advancement_manager.definitions.load_full();
+        let recipes: Vec<_> = if self.all {
+            snapshot
+                .registry_entries
+                .get("minecraft:recipe")
+                .into_iter()
+                .flatten()
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect()
+        } else {
+            let recipe = context.get_argument::<Identifier>("recipe")?;
+            if !snapshot.contains_registry_entry("minecraft:recipe", recipe) {
+                return Err(ERROR_RECIPE_NOT_FOUND
+                    .create_without_context(TextComponent::text(recipe.to_string())));
+            }
+            vec![recipe.clone()]
         };
 
-        if !is_all && matching_recipes.is_empty() {
-            return Err(ERROR_RECIPE_NOT_FOUND
-                .create_without_context(TextComponent::text(recipe_str.clone())));
-        }
-
-        let recipe_count = matching_recipes.len();
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
-        for player in &targets {
-            player.try_send_client_packet(&packet);
-        }
-
-        let recipe_count_str = recipe_count.to_string();
-        if targets.len() == 1 {
-            let msg = TextComponent::translate_cross(
-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
-                [
-                    TextComponent::text(recipe_count_str),
-                    targets[0].get_display_name(),
-                ],
-            );
-            context.source.send_feedback(msg, true);
-        } else {
-            let msg = TextComponent::translate_cross(
-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
-                [
-                    TextComponent::text(recipe_count_str),
-                    TextComponent::text(targets.len().to_string()),
-                ],
-            );
-            context.source.send_feedback(msg, true);
-        }
-
-        Ok((targets.len() * recipe_count) as i32)
-    }
-}
-
-struct RecipeTakeExecutor {
-    all: bool,
-}
-
-impl CommandExecutor for RecipeTakeExecutor {
-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_players(context, "targets")?;
-        let recipe_str = if self.all {
-            "*".to_string()
-        } else {
-            context.get_argument::<Identifier>("recipe")?.to_string()
-        };
-
-        let server = context.source.server.as_ref().ok_or_else(|| {
-            ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str.clone()))
-        })?;
-
-        let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-
-        let crafting_display_count = RECIPES_CRAFTING
+        let count = targets
             .iter()
-            .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
+            .map(|player| {
+                if self.give {
+                    player.award_recipes(recipes.iter().cloned())
+                } else {
+                    player.revoke_recipes(recipes.iter().cloned())
+                }
             })
-            .count();
-
-        let dynamic_recipe_offset = crafting_display_count + RECIPES_COOKING.len();
-
-        let displayable_recipes: Vec<_> = all_recipes
-            .iter()
-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
-            .collect();
-
-        let is_all = recipe_str == "*";
-
-        let recipe_ids_to_remove: Vec<VarInt> = if is_all {
-            (0..(dynamic_recipe_offset + displayable_recipes.len()))
-                .map(|id| VarInt(id as i32))
-                .collect()
+            .sum::<usize>();
+        if count == 0 {
+            return Err(if self.give {
+                ERROR_GIVE_FAILED.create_without_context()
+            } else {
+                ERROR_TAKE_FAILED.create_without_context()
+            });
+        }
+        let count_text = TextComponent::text(count.to_string());
+        let message = if let [player] = targets.as_slice() {
+            let key = if self.give {
+                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE
+            } else {
+                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE
+            };
+            TextComponent::translate_cross(key, key, [count_text, player.get_display_name()])
         } else {
-            displayable_recipes
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, r)| {
-                    let id = get_recipe_id(r);
-                    let is_match = id == recipe_str
-                        || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str;
-
-                    is_match.then_some(VarInt((dynamic_recipe_offset + idx) as i32))
-                })
-                .collect()
+            let key = if self.give {
+                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE
+            } else {
+                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE
+            };
+            TextComponent::translate_cross(
+                key,
+                key,
+                [count_text, TextComponent::text(targets.len().to_string())],
+            )
         };
-
-        if recipe_ids_to_remove.is_empty() {
-            return Err(ERROR_RECIPE_NOT_FOUND
-                .create_without_context(TextComponent::text(recipe_str.clone())));
-        }
-
-        let taken_count = recipe_ids_to_remove.len();
-
-        let packet = CRecipeBookRemove::new(&recipe_ids_to_remove);
-        for player in &targets {
-            player.try_send_client_packet(&packet);
-        }
-
-        let taken_count_str = taken_count.to_string();
-        if targets.len() == 1 {
-            let msg = TextComponent::translate_cross(
-                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
-                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
-                [
-                    TextComponent::text(taken_count_str),
-                    targets[0].get_display_name(),
-                ],
-            );
-            context.source.send_feedback(msg, true);
-        } else {
-            let msg = TextComponent::translate_cross(
-                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
-                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
-                [
-                    TextComponent::text(taken_count_str),
-                    TextComponent::text(targets.len().to_string()),
-                ],
-            );
-            context.source.send_feedback(msg, true);
-        }
-
-        Ok((targets.len() * taken_count) as i32)
+        context.source.send_feedback(message, true);
+        Ok(i32::try_from(count).unwrap_or(i32::MAX))
     }
 }
 
@@ -235,7 +136,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         .then(
             literal("give").then(
                 argument("targets", EntityArgumentType::Players)
-                    .then(literal("*").executes(RecipeGiveExecutor { all: true }))
+                    .then(literal("*").executes(RecipeExecutor {
+                        all: true,
+                        give: true,
+                    }))
                     .then(
                         argument(
                             "recipe",
@@ -244,14 +148,20 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                             )),
                         )
                         .suggests(RecipeSuggestionProvider)
-                        .executes(RecipeGiveExecutor { all: false }),
+                        .executes(RecipeExecutor {
+                            all: false,
+                            give: true,
+                        }),
                     ),
             ),
         )
         .then(
             literal("take").then(
                 argument("targets", EntityArgumentType::Players)
-                    .then(literal("*").executes(RecipeTakeExecutor { all: true }))
+                    .then(literal("*").executes(RecipeExecutor {
+                        all: true,
+                        give: false,
+                    }))
                     .then(
                         argument(
                             "recipe",
@@ -260,7 +170,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                             )),
                         )
                         .suggests(RecipeSuggestionProvider)
-                        .executes(RecipeTakeExecutor { all: false }),
+                        .executes(RecipeExecutor {
+                            all: false,
+                            give: false,
+                        }),
                     ),
             ),
         );

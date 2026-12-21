@@ -83,8 +83,6 @@ fn handle_growing_plant(
         SoundCategory::Blocks,
         &location.to_f64(),
     );
-    if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-        let _ = item.damage_item(1);
-    }
+    let _ = player.damage_item_stack(item, 1);
     true
 }

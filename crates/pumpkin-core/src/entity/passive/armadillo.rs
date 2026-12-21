@@ -498,13 +498,7 @@ impl Mob for ArmadilloEntity {
         if item_stack.item == &Item::BRUSH
             && self.brush_off_scute(Some(player.as_ref()), item_stack)
         {
-            let tool = item_stack.clone();
             player.damage_held_stack(item_stack, BRUSH_DURABILITY_COST, hand);
-            player.trigger_entity_item_event(
-                "minecraft:player_interacted_with_entity",
-                self,
-                &tool,
-            );
             return Some(true);
         }
         self.is_scared().then_some(false)

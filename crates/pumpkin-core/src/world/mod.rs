@@ -2278,7 +2278,7 @@ impl World {
             (particle.to_id() as i32).into(),
             &[],
         );
-        self.broadcast_packet_all(&packet);
+        self.broadcast_particle_in_range(&packet);
     }
 
     /// Plays a Bedrock level sound for players close enough to hear it.
@@ -5347,7 +5347,8 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+            let known = player.known_recipes();
+            let add_packet = CRecipeBookAdd::for_keys(true, &dynamic_recipes, &known);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
             }

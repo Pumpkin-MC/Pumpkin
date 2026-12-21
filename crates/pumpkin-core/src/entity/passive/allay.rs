@@ -508,9 +508,13 @@ impl Mob for AllayEntity {
                 stored.get_max_stack_size() - stored.item_count
             })
         };
-        self.mob_entity
-            .living_entity
-            .pick_up_from(item, count, |ground| self.add_item(ground));
+        let living = &self.mob_entity.living_entity;
+        living.pick_up_from(
+            item,
+            count,
+            |ground| self.add_item(ground),
+            |_, original| living.on_item_pickup(item, original),
+        );
     }
 
     fn post_tick(&self) {

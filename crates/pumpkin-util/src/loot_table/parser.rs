@@ -187,7 +187,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     EntryKind::Items {
                         names: names
                             .iter()
-                            .map(|name| name.as_str().map(str::to_owned))
+                            .map(|name| name.as_str().map(|name| name.to_owned().into()))
                             .collect::<Option<_>>()?,
                         expand,
                     }

@@ -1494,7 +1494,7 @@ impl MobEntity {
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
         can_be_leashed: bool,
-    ) -> Option<bool> {
+    ) -> Option<super::EntityInteraction> {
         let entity = &self.living_entity.entity;
 
         let holder = entity.get_leash_holder();
@@ -1503,7 +1503,7 @@ impl MobEntity {
             .is_some_and(|holder| holder.get_entity().entity_id == player.entity_id())
         {
             if !entity.unleash() {
-                return Some(false);
+                return Some(super::EntityInteraction::Failed);
             }
             if player.gamemode.load() != pumpkin_util::GameMode::Creative {
                 entity.spawn_at_location(ItemStack::new(1, &Item::LEAD));
@@ -1514,7 +1514,7 @@ impl MobEntity {
                 SoundCategory::Neutral,
                 &entity.pos.load(),
             );
-            return Some(true);
+            return Some(super::EntityInteraction::WithoutItem);
         }
 
         if item_stack.get_item() == &Item::LEAD
@@ -1529,15 +1529,14 @@ impl MobEntity {
             {
                 let new_holder: Arc<dyn EntityBase> = player.clone();
                 if !entity.fire_leash_event(&new_holder) {
-                    return Some(false);
+                    return Some(super::EntityInteraction::Failed);
                 }
                 if entity.has_leash_data() && !entity.drop_leash() {
-                    return Some(false);
+                    return Some(super::EntityInteraction::Failed);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
-                    return Some(false);
+                    return Some(super::EntityInteraction::Failed);
                 }
-                let lead = item_stack.clone();
                 if player.gamemode.load() != pumpkin_util::GameMode::Creative {
                     item_stack.decrement(1);
                 }
@@ -1546,12 +1545,7 @@ impl MobEntity {
                     SoundCategory::Neutral,
                     &entity.pos.load(),
                 );
-                player.trigger_entity_item_event(
-                    "minecraft:player_interacted_with_entity",
-                    subject.as_ref(),
-                    &lead,
-                );
-                return Some(true);
+                return Some(super::EntityInteraction::WithItem);
             }
         }
 
@@ -2399,15 +2393,16 @@ pub trait Mob: EntityBase + Send + Sync {
             entity.pos.load(),
             &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
-        let dropped = !stack.is_empty() && !stack.is_broken();
-        if dropped && let Some(subject) = world.get_entity_by_id(entity.entity_id) {
+        let offset = super::average_passenger_attachment(self);
+        if entity.spawn_at_location_with_lifetime(stack.clone(), offset, false)
+            && let Some(subject) = world.get_entity_by_id(entity.entity_id)
+        {
             player.trigger_entity_item_event(
                 "minecraft:player_sheared_equipment",
                 subject.as_ref(),
                 &stack,
             );
         }
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
         if let Some(shearing_sound) = &shearing_sound
             && !entity.is_silent()
         {
@@ -2889,7 +2884,7 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Emits the death vibration before loot, then broadcasts the death status.
     fn emits_entity_die_game_event(&self) -> bool {
-        false
+        true
     }
 
     /// Lets a mob replace the default knockback; true when it applied its own.
@@ -3365,6 +3360,16 @@ pub trait Mob: EntityBase + Send + Sync {
         _hand: pumpkin_util::Hand,
     ) -> Option<bool> {
         None
+    }
+
+    fn mob_hand_interaction(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+    ) -> Option<super::EntityInteraction> {
+        self.mob_interact_with_hand(player, item_stack, hand)
+            .map(super::EntityInteraction::from)
     }
 
     /// Fires `EntityTameEvent` for a successful taming roll. `false`: a plugin refused.
@@ -3949,9 +3954,19 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         item_stack: &mut ItemStack,
         hand: pumpkin_util::Hand,
     ) -> Option<bool> {
+        self.interact_with_hand_result(player, item_stack, hand)
+            .map(|result| result != super::EntityInteraction::Failed)
+    }
+
+    fn interact_with_hand_result(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+    ) -> Option<super::EntityInteraction> {
         let entity = self.get_entity();
         if !self.get_mob_entity().living_entity.is_alive() {
-            return Some(false);
+            return Some(super::EntityInteraction::Failed);
         }
         if item_stack.item == &Item::NAME_TAG
             && entity.entity_type.saveable
@@ -3967,16 +3982,16 @@ impl<T: Mob + Send + 'static> EntityBase for T {
                 .get_pumpkin_item(item_stack.item.id)?
                 .use_on_entity(item_stack, player, target);
             emit_entity_interact(entity, player);
-            return Some(true);
+            return Some(super::EntityInteraction::WithItem);
         }
         if self
             .get_mob_entity()
             .transfer_player_leashes(player, self.can_be_leashed())
         {
-            return Some(true);
+            return Some(super::EntityInteraction::WithoutItem);
         }
         if let Some(handled) = super::interact_with_shears(self, player, item_stack, hand) {
-            return Some(handled);
+            return Some(handled.into());
         }
         if let Some(handled) =
             self.get_mob_entity()
@@ -3984,8 +3999,8 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         {
             return Some(handled);
         }
-        let interacted = self.mob_interact_with_hand(player, item_stack, hand)?;
-        if interacted {
+        let interacted = self.mob_hand_interaction(player, item_stack, hand)?;
+        if interacted != super::EntityInteraction::Failed {
             emit_entity_interact(entity, player);
         }
         Some(interacted)

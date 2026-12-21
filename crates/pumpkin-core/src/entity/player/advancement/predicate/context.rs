@@ -7,7 +7,7 @@ use pumpkin_data::{
     damage::DamageType,
     data_component_impl::EquipmentSlot,
     item_stack::ItemStack,
-    tag::RegistryKey,
+    tag::{RegistryKey, Taggable},
 };
 use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
@@ -54,7 +54,7 @@ impl DamageEventContext<'_> {
                 .is_none_or(|predicate| self.matches_source(predicate, &world, origin))
     }
 
-    fn matches_source(
+    pub(crate) fn matches_source(
         &self,
         predicate: &DamageSourceContextPredicate,
         world: &World,
@@ -68,7 +68,20 @@ impl DamageEventContext<'_> {
         predicate
             .tags
             .iter()
-            .all(|(ids, expected)| ids.contains(&self.kind.id) == *expected)
+            .all(|(types, expected)| {
+                let matches = types.iter().any(|pattern| {
+                    pattern.strip_prefix('#').map_or_else(
+                        || {
+                            DamageType::from_name(
+                                pattern.strip_prefix("minecraft:").unwrap_or(pattern),
+                            )
+                            .is_some_and(|kind| kind.id == self.kind.id)
+                        },
+                        |tag| self.kind.is_tagged_with(tag).unwrap_or(false),
+                    )
+                });
+                matches == *expected
+            })
             && matches(&predicate.direct_entity, self.direct)
             && matches(&predicate.source_entity, self.cause)
             && predicate.is_direct.is_none_or(|expected| {
@@ -125,7 +138,7 @@ pub(crate) fn matches_block_location(
     player: &Player,
     position: BlockPos,
     state: BlockStateId,
-    tool: &ItemStack,
+    tool: Option<&ItemStack>,
 ) -> bool {
     matches_context(
         predicate,
@@ -134,7 +147,7 @@ pub(crate) fn matches_block_location(
             world: &player.world(),
             origin: position.to_centered_f64(),
             state: Some(state),
-            tool: Some(tool),
+            tool,
         },
     )
 }
@@ -160,9 +173,10 @@ fn matches_context(predicate: &ContextPredicate, context: &Context<'_>) -> bool 
         ContextPredicate::AnyOf(terms) => terms.iter().any(|term| matches_context(term, context)),
         ContextPredicate::Inverted(term) => !matches_context(term, context),
         ContextPredicate::Entity { target, predicate } => {
-            predicate.as_ref().is_none_or(|predicate| {
-                target == "this" && matches_entity(predicate, subject, world, origin)
-            })
+            target == "this"
+                && predicate
+                    .as_ref()
+                    .is_none_or(|predicate| matches_entity(predicate, subject, world, origin))
         }
         ContextPredicate::Location { offset, predicate } => {
             predicate.as_ref().is_none_or(|predicate| {
@@ -443,6 +457,14 @@ pub(crate) fn matches_location(
     }) {
         return false;
     }
+    if predicate.light.as_ref().is_some_and(|light| {
+        !world.is_loaded(&block_pos)
+            || !light.matches(i64::from(world.get_max_local_raw_brightness(&block_pos)))
+    }) || predicate.can_see_sky.is_some_and(|expected| {
+        !world.is_loaded(&block_pos) || expected != world.can_see_sky(&block_pos)
+    }) {
+        return false;
+    }
     predicate.block.as_ref().is_none_or(|predicate| {
         world
             .get_block_state_if_loaded(&block_pos)
@@ -450,13 +472,21 @@ pub(crate) fn matches_location(
     })
 }
 
-fn matches_block(predicate: &ContextBlock, state: BlockStateId) -> bool {
+pub(crate) fn matches_block(predicate: &ContextBlock, state: BlockStateId) -> bool {
     let block = state.to_block();
     predicate
         .blocks
         .as_ref()
         .is_none_or(|blocks| blocks.matches(RegistryKey::Block, block.name))
-        && predicate.properties.iter().all(|(name, value)| {
+        && matches_block_properties(block, state, &predicate.properties)
+}
+
+pub(crate) fn matches_block_properties(
+    block: &pumpkin_data::Block,
+    state: BlockStateId,
+    properties: &[(String, String)],
+) -> bool {
+    properties.iter().all(|(name, value)| {
             block.parse_property(name, value).is_ok_and(|expected| {
                 block
                     .get_property(state, expected.key())
@@ -507,11 +537,6 @@ mod tests {
                 r#"{"type":"all_of","terms":[{"type":"random_chance","chance":0},{"type":"inverted","term":{"type":"random_chance","chance":1}}]}"#,
                 false,
             ),
-            (r#"{"type":"entity_properties","entity":"attacker"}"#, true),
-            (
-                r#"{"type":"entity_properties","entity":"attacker","predicate":{}}"#,
-                false,
-            ),
             (
                 r#"{"type":"entity_properties","entity":"this","predicate":{}}"#,
                 true,
@@ -532,6 +557,21 @@ mod tests {
             assert!(condition.is_supported(), "{condition:?}");
             assert_eq!(condition.matches_player(&player), expected, "{condition:?}");
         }
+        let unsupported = definition(
+            &context,
+            &serde_json::json!({
+                "type": "inverted",
+                "term": {"type": "entity_properties", "entity": "attacker"}
+            }),
+        )?;
+        assert!(!unsupported.criteria["a"].conditions().is_supported());
+        assert!(
+            !ContextPredicate::Entity {
+                target: "foo".to_owned(),
+                predicate: None,
+            }
+            .matches_player(&player)
+        );
         let definition = std::sync::Arc::new(definition(
             &context,
             &serde_json::json!({"type":"random_chance","chance":1}),
@@ -721,7 +761,7 @@ mod tests {
         let tool = ItemStack::new(1, &Item::CHISELED_BOOKSHELF);
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         let neighbor = BlockPos::new(8, 64, 9);
-        let matches = || matches_block_location(predicate, &player, position, shelf, &tool);
+        let matches = || matches_block_location(predicate, &player, position, shelf, Some(&tool));
         assert!(!matches());
         for (facing, expected) in [("south", false), ("north", true)] {
             let comparator = &Block::COMPARATOR;
@@ -823,11 +863,17 @@ mod tests {
                 .next()
                 .ok_or("missing criterion")?
                 .conditions();
-            let CriterionConditions::PlayerKilledEntity(predicate) = conditions.as_ref() else {
+            let CriterionConditions::KilledByEntity {
+                entity: Some(ContextPredicate::Entity {
+                    predicate: Some(entity),
+                    ..
+                }),
+                ..
+            } = conditions.as_ref()
+            else {
                 return Err(format!("unexpected conditions {conditions:?}").into());
             };
-            predicate
-                .entity()
+            Some(entity)
                 .cloned()
                 .ok_or_else(|| "missing entity predicate".into())
         };
@@ -911,6 +957,72 @@ mod tests {
             &player,
             pillager.as_ref()
         ));
+
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn damage_source_predicates_check_direct_source_tags_and_directness()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{advancement_condition::TagOrIdMatcher, entity::EntityType};
+        use uuid::Uuid;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Damage")?;
+        let origin = player.position();
+        let arrow = crate::entity::r#type::from_type(
+            &EntityType::ARROW,
+            origin,
+            &world,
+            Uuid::new_v4(),
+        );
+        let entity = |kind: &'static str| {
+            ContextEntity(vec![EntityPart::Types(TagOrIdMatcher {
+                patterns: vec![kind.to_owned()],
+                match_none: false,
+            })])
+        };
+        let mut predicate = DamageSourceContextPredicate {
+            tags: vec![(vec!["minecraft:arrow".to_owned()], true)],
+            direct_entity: Some(entity("minecraft:arrow")),
+            source_entity: Some(entity("minecraft:player")),
+            is_direct: Some(false),
+        };
+        let event = DamageEventContext {
+            kind: DamageType::ARROW,
+            direct: Some(arrow.as_ref()),
+            cause: Some(player.as_ref()),
+            dealt: 0.0,
+            taken: 0.0,
+            blocked: false,
+        };
+        assert!(event.matches_source(&predicate, &world, origin));
+
+        predicate.is_direct = Some(true);
+        assert!(!event.matches_source(&predicate, &world, origin));
+        predicate.is_direct = Some(false);
+        predicate.tags[0].1 = false;
+        assert!(!event.matches_source(&predicate, &world, origin));
+        predicate.tags[0].1 = true;
+        predicate.direct_entity = Some(entity("minecraft:skeleton"));
+        assert!(!event.matches_source(&predicate, &world, origin));
+        predicate.direct_entity = Some(entity("minecraft:arrow"));
+        predicate.source_entity = Some(entity("minecraft:skeleton"));
+        assert!(!event.matches_source(&predicate, &world, origin));
+
+        let event = DamageEventContext {
+            direct: None,
+            ..event
+        };
+        predicate.source_entity = None;
+        predicate.direct_entity = Some(ContextEntity(Vec::new()));
+        assert!(!event.matches_source(&predicate, &world, origin));
+        predicate.direct_entity = None;
+        assert!(event.matches_source(&predicate, &world, origin));
 
         server.stop();
         server.shutdown().await;

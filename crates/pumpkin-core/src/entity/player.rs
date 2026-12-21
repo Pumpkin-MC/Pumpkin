@@ -1,6 +1,7 @@
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
+mod recipe_book;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -8,7 +9,8 @@ pub mod statistics;
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
 use core::f32;
-use std::collections::{HashMap, VecDeque};
+use self::advancement::trigger::InventoryAdvancementEvent;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
@@ -395,7 +397,10 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, EntityInteraction, GearDamage, MoverType, NBTStorage, NBTStorageInit,
+    RemovalReason,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -822,7 +827,7 @@ pub struct Player {
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
-    pub inventory_changed: Arc<AtomicBool>,
+    advancement_inventory_changes: Arc<Mutex<Vec<InventoryAdvancementEvent>>>,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -839,6 +844,7 @@ pub struct Player {
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
+    known_recipes: Mutex<BTreeSet<String>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting_simulated: AtomicBool,
     pub enchantment_seed: AtomicI32,
@@ -991,18 +997,27 @@ impl Player {
         world: &Arc<World>,
         gamemode: GameMode,
     ) -> Self {
-        let inventory_changed = Arc::new(AtomicBool::new(true));
+        let advancement_inventory_changes = Arc::new(std::sync::Mutex::new(Vec::new()));
 
-        struct ScreenListener(Arc<AtomicBool>);
+        struct ScreenListener(Arc<Mutex<Vec<InventoryAdvancementEvent>>>);
 
         impl ScreenHandlerListener for ScreenListener {
             fn on_slot_update(
                 &self,
-                _screen_handler: &ScreenHandlerBehaviour,
-                _slot: u8,
-                _stack: ItemStack,
+                screen_handler: &ScreenHandlerBehaviour,
+                slot: u8,
+                stack: ItemStack,
             ) {
-                self.0.store(true, Ordering::Relaxed);
+                if screen_handler
+                    .slots
+                    .get(usize::from(slot))
+                    .is_some_and(|slot| slot.get_inventory().as_any().is::<PlayerInventory>())
+                {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(InventoryAdvancementEvent::SlotChanged(stack));
+                }
             }
         }
 
@@ -1075,6 +1090,7 @@ impl Player {
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
+            known_recipes: Mutex::new(BTreeSet::new()),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1178,8 +1194,10 @@ impl Player {
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
-            screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
-            inventory_changed,
+            screen_handler_listener: Arc::new(ScreenListener(
+                advancement_inventory_changes.clone(),
+            )),
+            advancement_inventory_changes,
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -1656,6 +1674,7 @@ impl Player {
         let player = self.clone();
         let storage = server.clone();
         let save = server.runtime.spawn_blocking(move || {
+            player.check_inventory_advancements();
             while let Some(trigger) = pending.pop() {
                 let adv = player
                     .advancements
@@ -2027,10 +2046,6 @@ impl Player {
                 &self.living_entity.entity.pos.load(),
             );
             return;
-        }
-
-        if is_mace_smash && damage >= 100.0 {
-            self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::DealtOverkillDamage);
         }
 
         let is_mace_smash_living = is_mace_smash && victim.get_living_entity().is_some();
@@ -4054,9 +4069,7 @@ impl Player {
             self.entered_lava_pos.store(None);
         }
 
-        if let Ok(mut adv) = self.advancements.try_lock() {
-            adv.flush_dirty(self, true);
-        }
+        PlayerAdvancement::flush_dirty(self, true);
 
         // experience handling
         self.tick_experience();
@@ -6741,9 +6754,6 @@ impl Player {
 
     pub fn handle_killed(&self, death_msg: &TextComponent) {
         self.release_shoulders();
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
-        );
         crate::entity::mob::neutral::tell_neutral_mobs_player_died(self, &self.world());
         let block_pos = self.position().to_block_pos();
         // Vanilla `ServerPlayer` records the containing (floored) block
@@ -7079,7 +7089,63 @@ impl Player {
         ));
     }
 
+    pub(crate) fn interact_on(
+        self: &Arc<Self>,
+        server: &Server,
+        target: &Arc<dyn EntityBase>,
+        hand: Hand,
+    ) {
+        let mut stack = self.inventory.get_stack_in_hand(hand);
+        let group = stack
+            .get_use_cooldown()
+            .and_then(|cooldown| cooldown.cooldown_group.as_deref())
+            .unwrap_or(stack.item.registry_key);
+        if self.is_on_cooldown(group) {
+            return;
+        }
+
+        let before = stack.clone();
+        let handled = target.interact_with_hand_result(self, &mut stack, hand);
+        let result = handled.unwrap_or_else(|| target.interact(self, &mut stack).into());
+        let result = if result == EntityInteraction::Failed && !stack.is_empty() {
+            server
+                .item_registry
+                .use_on_entity(&mut stack, self, target.clone())
+                .into()
+        } else {
+            result
+        };
+
+        if handled.is_none() && !stack.are_equal(&before) {
+            let item_id = i32::from(before.item.id);
+            self.increment_stat(StatisticCategory::Used, item_id, 1);
+            if before.is_damageable() && stack.is_empty() {
+                self.increment_stat(StatisticCategory::Broken, item_id, 1);
+                self.world().send_entity_status(
+                    self.get_entity(),
+                    super::equipment_break_status(&super::hand_equipment_slot(hand)),
+                    ActorEventID::None,
+                );
+            }
+        }
+        self.inventory.set_stack_in_hand(hand, stack);
+        let awarded_stack = match result {
+            EntityInteraction::Failed => return,
+            EntityInteraction::WithItem => &before,
+            EntityInteraction::WithoutItem => &ItemStack::EMPTY,
+        };
+        self.trigger_entity_item_event(
+            "minecraft:player_interacted_with_entity",
+            target.as_ref(),
+            awarded_stack,
+        );
+    }
+
     pub fn drop_item(&self, item_stack: ItemStack) {
+        self.drop_item_with_ownership(item_stack, true);
+    }
+
+    fn drop_item_with_ownership(&self, item_stack: ItemStack, retain_ownership: bool) {
         self.increment_stat(
             statistics::StatisticCategory::Dropped,
             item_stack.item.id as i32,
@@ -7089,9 +7155,26 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+        self.spawn_dropped_item(item_stack, None, retain_ownership);
+    }
+
+    fn drop_advancement_reward(&self, stack: ItemStack) {
+        self.spawn_dropped_item(stack, Some(self.gameprofile.id), false);
+    }
+
+    fn spawn_dropped_item(
+        &self,
+        item_stack: ItemStack,
+        recipient: Option<Uuid>,
+        retain_ownership: bool,
+    ) {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
-        let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
+        let world = self.world();
+        let entity = Entity::new(world.clone(), item_pos, &EntityType::ITEM);
+        if recipient.is_some() && !world.fire_item_spawn_event(&entity, &item_stack) {
+            return;
+        }
 
         let pitch = f64::from(self.living_entity.entity.pitch.load()).to_radians();
         let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
@@ -7110,10 +7193,19 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(
-            entity, item_stack, velocity, 40,
-        ));
-        self.world().spawn_entity(item_entity);
+        let item_entity = ItemEntity::new_with_velocity(
+            entity,
+            item_stack,
+            velocity,
+            if recipient.is_some() { 0 } else { 40 },
+        );
+        if let Some(recipient) = recipient {
+            item_entity.set_pickup_target(recipient);
+        }
+        if retain_ownership {
+            item_entity.set_thrower(self.get_entity().entity_uuid);
+        }
+        world.spawn_entity(Arc::new(item_entity));
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
@@ -8461,6 +8553,8 @@ impl Player {
         } else {
             screen_handler.send_content_updates();
         }
+        drop(screen_handler);
+        self.check_inventory_advancements();
     }
 
     /// Handles when the player clicks a button in a container (e.g. Enchantment Table)
@@ -8493,6 +8587,8 @@ impl Player {
                 Some((lectern.controller(), book))
             } else {
                 screen_handler.on_button_click(self, packet.button_id.0);
+                drop(screen_handler);
+                self.check_inventory_advancements();
                 return;
             }
         };
@@ -8686,13 +8782,13 @@ impl Player {
         &self,
         advancement: &impl pumpkin_data::advancement_definition::AdvancementReference,
     ) -> bool {
-        self.advancements.try_lock().is_ok_and(|advancements| {
-            advancements
-                .progress
-                .map
-                .get(advancement.identifier())
-                .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
-        })
+        self.advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(advancement.identifier())
+            .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
     }
 
     pub fn has_item_in_inventory(&self, item: &pumpkin_data::item::Item) -> bool {
@@ -8724,29 +8820,50 @@ impl Player {
         advancement: &'static pumpkin_data::advancement::Advancement,
         criterion: &str,
     ) {
-        let Some((player, result)) =
-            self.advancements
-                .try_lock()
-                .ok()
-                .and_then(|mut advancements| {
-                    let player = advancements.player.upgrade()?;
-                    let result = advancements.award(advancement, criterion);
-                    Some((player, result))
-                })
-        else {
-            return;
+        let (player, result) = {
+            let mut advancements = self
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(player) = advancements.player.upgrade() else {
+                return;
+            };
+            let result = advancements.award(advancement, criterion);
+            (player, result)
         };
 
-        PlayerAdvancement::finish_award(&player, advancement, result);
+        PlayerAdvancement::finish_award(&player, advancement, &result);
+    }
+
+    fn queue_inventory_advancement(&self, event: InventoryAdvancementEvent) {
+        self.advancement_inventory_changes.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event);
     }
 
     pub fn check_inventory_advancements(&self) {
-        if self.inventory_changed.swap(false, Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            p.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-            );
+        let changed = std::mem::take(
+            &mut *self
+                .advancement_inventory_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for change in changed {
+            match change {
+                InventoryAdvancementEvent::SlotChanged(stack) => {
+                    self.trigger_inventory_changed(std::slice::from_ref(&stack));
+                }
+                InventoryAdvancementEvent::Enchanted(stack, levels) => {
+                    self.trigger_enchanted_item(Some(&stack), levels);
+                }
+                InventoryAdvancementEvent::Crafted(recipe_id, ingredients) => {
+                    self.trigger_recipe_craft("minecraft:recipe_crafted", &recipe_id, &ingredients);
+                    if let Ok(recipe) = Identifier::parse(&recipe_id) {
+                        self.award_recipes(std::iter::once(recipe));
+                    }
+                }
+                InventoryAdvancementEvent::Brewed(potion) => self.trigger_brewed_potion(&potion),
+            }
         }
     }
 }
@@ -9220,6 +9337,7 @@ impl EntityBase for Player {
     #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
+        self.write_recipe_book(nbt);
         if let Some(position) = self.entered_nether_pos.load() {
             nbt.put_list(
                 "entered_nether_pos",
@@ -9369,6 +9487,7 @@ impl EntityBase for Player {
 
     #[expect(clippy::too_many_lines)]
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.read_recipe_book(nbt);
         self.read_shoulders(nbt);
         self.entered_nether_pos
             .store(match nbt.get_list("entered_nether_pos") {
@@ -9984,8 +10103,8 @@ impl InventoryPlayer for Player {
         self
     }
 
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
+    fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
+        self.drop_item_with_ownership(item, retain_ownership);
     }
 
     fn has_infinite_materials(&self) -> bool {
@@ -10560,29 +10679,8 @@ impl InventoryPlayer for Player {
         }
     }
 
-    fn on_enchanted_item(&self, levels: i32) {
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::EnchantedItem {
-                levels,
-            },
-        );
-    }
-
-    fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
-        let key = item.item.registry_key.to_string();
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
-                recipe_id: format!("minecraft:{key}"),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-        );
+    fn on_enchanted_item(&self, item: &ItemStack, levels: i32) {
+        self.queue_inventory_advancement(InventoryAdvancementEvent::Enchanted(item.clone(), levels));
     }
 
     fn on_matched_recipe_crafted(
@@ -10591,21 +10689,15 @@ impl InventoryPlayer for Player {
         ingredients: &[pumpkin_data::item_stack::ItemStack],
         _result: &pumpkin_data::item_stack::ItemStack,
     ) {
-        self.trigger_recipe_craft("minecraft:recipe_crafted", recipe_id, ingredients);
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
-                recipe_id: recipe_id.to_owned(),
-            },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-        );
+        self.queue_inventory_advancement(InventoryAdvancementEvent::Crafted(recipe_id.to_owned(), ingredients.to_vec()));
     }
 
-    fn on_brewed_potion(&self) {
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::BrewedPotion,
-        );
+    fn on_brewed_potion(&self, item: &ItemStack) {
+        if let Some(potion) =
+            item.get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+        {
+            self.queue_inventory_advancement(InventoryAdvancementEvent::Brewed(potion.clone()));
+        }
     }
 
     fn game_time(&self) -> i64 {
