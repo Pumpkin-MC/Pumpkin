@@ -175,11 +175,6 @@ impl CommandExecutor for ListExecutor {
                         format!("- {name} (v{version})")
                     },
                 );
-                let line = if i == entries.len() - 1 {
-                    line
-                } else {
-                    format!("{line}\n")
-                };
 
                 let mut plugin_component = TextComponent::text(line)
                     .color_named(status_color(&entry.status))
@@ -197,6 +192,10 @@ impl CommandExecutor for ListExecutor {
                         ))
                         .color_named(NamedColor::Gray),
                     );
+                }
+                // After the permissions, so they stay on the plugin's line
+                if i < entries.len() - 1 {
+                    plugin_component = plugin_component.add_child(TextComponent::text("\n"));
                 }
 
                 message = message.add_child(plugin_component);
@@ -378,39 +377,18 @@ impl CommandExecutor for ReloadExecutor {
             // Checked and unloaded as one load: a replacement that came in since is not unloaded
             let running = server_clone.plugin_manager.active_plugin(&plugin_name);
             let was_loaded = running.is_some();
-            if let Some((id, can_unload)) = running {
-                if !can_unload {
-                    source_clone.send_feedback(
-                        TextComponent::text(format!(
-                            "Plugin {plugin_name} cannot be unloaded at runtime, restart the server"
-                        ))
-                        .color_named(NamedColor::Red),
-                        false,
-                    );
-                    return;
-                }
-                if let Err(e) = server_clone.plugin_manager.unload_loaded(&id).await {
-                    let in_use = e.is_library_in_use();
-                    let (message, color) = if matches!(e, ManagerError::PluginNotFound(_)) {
-                        let message = "was loaded again in the meantime, not reloaded";
-                        (format!("Plugin {plugin_name} {message}"), NamedColor::Red)
-                    } else if in_use {
-                        (
-                            format!("Plugin {plugin_name} unloaded. {e}"),
-                            NamedColor::Yellow,
-                        )
-                    } else {
-                        let message = format!("Failed to unload plugin {plugin_name}: {e}");
-                        (message, NamedColor::Red)
-                    };
-                    source_clone
-                        .send_feedback(TextComponent::text(message).color_named(color), false);
-                    // Unloaded all the same, only its library is kept
-                    if !in_use {
+            // Its unload takes the plugins loaded through it along, they come back after it
+            let children = match running {
+                Some((id, can_unload)) => {
+                    let unloaded =
+                        unload_for_reload(&server_clone, &source_clone, &id, can_unload).await;
+                    let Some(children) = unloaded else {
                         return;
-                    }
+                    };
+                    children
                 }
-            }
+                None => Vec::new(),
+            };
 
             let loaded = server_clone
                 .plugin_manager
@@ -418,7 +396,15 @@ impl CommandExecutor for ReloadExecutor {
                 .await;
             let result = match loaded {
                 // Without metadata the entry is listed by its file name, not the declared one
-                Ok(loaded) if loaded.name == plugin_name || entry.metadata.is_none() => Ok(()),
+                Ok(loaded) if loaded.name == plugin_name || entry.metadata.is_none() => {
+                    if !children.is_empty() {
+                        server_clone
+                            .plugin_manager
+                            .restore_children(&server_clone, children)
+                            .await;
+                    }
+                    Ok(())
+                }
                 // The file may declare another name now, the requested one is then not back
                 Ok(loaded) => Err(unload_mismatch(
                     &server_clone,
@@ -445,6 +431,52 @@ impl CommandExecutor for ReloadExecutor {
 
         Ok(1)
     }
+}
+
+/// Unloads the running plugin `id` for a reload. Returns the plugins loaded through it, which
+/// its unload took along, or `None` when the reload stops here; the source was told why.
+async fn unload_for_reload(
+    server: &Server,
+    source: &CommandSource,
+    id: &PluginId,
+    can_unload: bool,
+) -> Option<Vec<(String, PathBuf)>> {
+    let plugin_name = &id.name;
+    // A plugin loaded through it, however deep, that can't unload would stay inactive until
+    // restart
+    if !can_unload || server.plugin_manager.is_resident(plugin_name).await {
+        source.send_feedback(
+            TextComponent::text(format!(
+                "Plugin {plugin_name} or a plugin loaded through it cannot be unloaded at \
+                 runtime, restart the server"
+            ))
+            .color_named(NamedColor::Red),
+            false,
+        );
+        return None;
+    }
+    let children = server.plugin_manager.loaded_through(plugin_name).await;
+    if let Err(e) = server.plugin_manager.unload_loaded(id).await {
+        let in_use = e.is_library_in_use();
+        let (message, color) = if matches!(e, ManagerError::PluginNotFound(_)) {
+            let message = "was loaded again in the meantime, not reloaded";
+            (format!("Plugin {plugin_name} {message}"), NamedColor::Red)
+        } else if in_use {
+            (
+                format!("Plugin {plugin_name} unloaded. {e}"),
+                NamedColor::Yellow,
+            )
+        } else {
+            let message = format!("Failed to unload plugin {plugin_name}: {e}");
+            (message, NamedColor::Red)
+        };
+        source.send_feedback(TextComponent::text(message).color_named(color), false);
+        // Unloaded all the same, only its library is kept
+        if !in_use {
+            return None;
+        }
+    }
+    Some(children)
 }
 
 /// Unloads a plugin loaded under another name than asked for, returns the error to report.

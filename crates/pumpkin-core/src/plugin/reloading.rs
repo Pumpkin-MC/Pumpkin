@@ -231,44 +231,59 @@ impl PluginManager {
                 if !matches!(task.await, Ok(Ok(()))) {
                     return;
                 }
-                // Owners come first, but a child may depend on one found after it. Those go
-                // again for as long as a pass still loads something
-                let mut pending = children;
-                loop {
-                    let mut loaded = false;
-                    let mut blocked = Vec::new();
-                    for (child, child_path) in pending {
-                        if self.is_plugin_loaded(&child) {
-                            continue;
-                        }
-                        match self.try_load_plugin(server, &child_path).await {
-                            Ok(_) => loaded = true,
-                            Err(e @ ManagerError::DependencyError(_)) => {
-                                blocked.push((child, child_path, e));
-                            }
-                            Err(e) => error!(
-                                "Failed to reload plugin {child} after its loader's owner: {e}"
-                            ),
-                        }
-                    }
-                    if !loaded || blocked.is_empty() {
-                        for (child, _, e) in blocked {
-                            error!("Failed to reload plugin {child} after its loader's owner: {e}");
-                        }
-                        break;
-                    }
-                    pending = blocked
-                        .into_iter()
-                        .map(|(child, child_path, _)| (child, child_path))
-                        .collect();
-                }
+                self.restore_children(server, children).await;
             }
             Ok(_) => {}
         }
     }
 
+    /// Loads `children` from `loaded_through` again once their owner is back.
+    pub async fn restore_children(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        children: Vec<(String, PathBuf)>,
+    ) {
+        // Owners come first, but a child may depend on one found after it. Those go
+        // again for as long as a pass still loads something
+        let mut pending = children;
+        loop {
+            let mut loaded = false;
+            let mut blocked = Vec::new();
+            for (child, child_path) in pending {
+                if self.is_plugin_loaded(&child) {
+                    continue;
+                }
+                match self.try_load_plugin(server, &child_path).await {
+                    Ok(_) => loaded = true,
+                    Err(e @ ManagerError::DependencyError(_)) => {
+                        blocked.push((child, child_path, e));
+                    }
+                    Err(e) => {
+                        error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                    }
+                }
+            }
+            if !loaded || blocked.is_empty() {
+                for (child, _, e) in blocked {
+                    error!("Failed to reload plugin {child} after its loader's owner: {e}");
+                }
+                break;
+            }
+            pending = blocked
+                .into_iter()
+                .map(|(child, child_path, _)| (child, child_path))
+                .collect();
+        }
+    }
+
+    /// Whether `name` has to stay loaded: its loader can't unload it, or a plugin loaded through
+    /// its loaders, however deep, can't be unloaded. See `resident_among`.
+    pub async fn is_resident(&self, name: &str) -> bool {
+        self.resident_plugins().await.contains(name)
+    }
+
     /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
-    pub(super) async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
+    pub async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
         let loaders = self.owned_loaders().await;
         let plugins = self
             .plugins

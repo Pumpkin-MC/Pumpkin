@@ -454,6 +454,46 @@ async fn owner_of_a_resident_plugin_stays_in_reload_all() {
     assert_eq!(resident, HashSet::from(["p".to_string(), "c".to_string()]));
 }
 
+/// `/plugin reload` refuses an owner whose grandchild can't unload, not only its own loader.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_of_a_resident_grandchild_is_resident() {
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let q_loader = Arc::new(TestLoader::default());
+    let c_loader = Arc::new(TestLoader {
+        resident: true,
+        ..TestLoader::default()
+    });
+    let c = c_loader.add("c", ok(), ok());
+    let q = q_loader.add(
+        "q",
+        registers_one_of(Arc::new(SyncMutex::new(vec![c_loader]))),
+        ok(),
+    );
+    let p = loader.add(
+        "p",
+        registers_one_of(Arc::new(SyncMutex::new(vec![q_loader]))),
+        ok(),
+    );
+    let other = loader.add("o", ok(), ok());
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let manager = &server.plugin_manager;
+    for path in [&p, &q, &c, &other] {
+        assert!(manager.try_load_plugin(&server, path).await.is_ok());
+    }
+
+    assert!(manager.is_resident("p").await);
+    assert!(manager.is_resident("q").await);
+    assert!(!manager.is_resident("o").await);
+    let children: Vec<String> = manager
+        .loaded_through("p")
+        .await
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(children, ["q", "c"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn owner_turned_resident_after_the_snapshot_is_kept() {
     let world = tempfile::tempdir().unwrap();
