@@ -752,6 +752,35 @@ enum DeferredRespawnPlan {
     Full { generation: u64, alive: bool },
 }
 
+struct RespawnAttemptUnwindGuard<'a> {
+    player: &'a Player,
+    expected_generation: u64,
+    armed: bool,
+}
+
+impl RespawnAttemptUnwindGuard<'_> {
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RespawnAttemptUnwindGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .player
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.incomplete = true;
+        if state.death_generation == self.expected_generation {
+            state.awaiting_center_chunk = None;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PreparedTeleport {
     teleport_id: i32,
@@ -7815,10 +7844,17 @@ impl Player {
         expected_generation: u64,
     ) -> Option<crate::world::FinishRespawn> {
         let lock = self.respawn_lock.lock().await;
+        let mut unwind_guard = RespawnAttemptUnwindGuard {
+            player: self.as_ref(),
+            expected_generation,
+            armed: true,
+        };
         if self.respawn_death_generation() != expected_generation {
+            unwind_guard.disarm();
             return None;
         }
         let outcome = self.respawn_attempt_locked(expected_generation).await;
+        unwind_guard.disarm();
         let mut state = self
             .respawn_state
             .lock()

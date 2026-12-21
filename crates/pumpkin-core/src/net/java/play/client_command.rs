@@ -121,10 +121,6 @@ impl JavaClient {
                             break completed;
                         }
                         if unwound {
-                            state.incomplete = true;
-                            if state.death_generation == attempt_generation {
-                                state.awaiting_center_chunk = None;
-                            }
                             let pending_same_death =
                                 state.pending && state.pending_death == state.death_generation;
                             let session_open =
