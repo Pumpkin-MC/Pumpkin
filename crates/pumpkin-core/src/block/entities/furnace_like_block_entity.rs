@@ -462,6 +462,10 @@ macro_rules! impl_block_entity_for_cooking {
                 self.is_dirty() || self.cooking_timers_changed(saved)
             }
 
+            fn is_ticking(&self) -> bool {
+                true
+            }
+
             #[expect(clippy::too_many_lines)]
             fn tick(
                 &self,

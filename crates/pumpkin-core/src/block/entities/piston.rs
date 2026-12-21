@@ -431,6 +431,10 @@ impl BlockEntity for PistonBlockEntity {
         self.position
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.last_ticked
             .store(world.get_world_age(), Ordering::Relaxed);

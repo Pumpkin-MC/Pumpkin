@@ -376,6 +376,10 @@ impl BlockEntity for MobSpawnerBlockEntity {
         self.position
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_spawner(world, self.position, &self.delay, &self.params(), || {
             world.add_synced_block_event(self.position, &Block::SPAWNER, 1, 0);

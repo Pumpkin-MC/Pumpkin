@@ -121,6 +121,10 @@ impl BlockEntity for JukeboxBlockEntity {
         }
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.world.get_or_init(|| Arc::downgrade(world));
         let state = world.get_block_state_id(&self.position);

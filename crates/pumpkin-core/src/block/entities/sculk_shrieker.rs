@@ -93,6 +93,10 @@ impl BlockEntity for SculkShriekerBlockEntity {
     fn clear_dirty(&self) {
         self.dirty.store(false, Ordering::Relaxed);
     }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,

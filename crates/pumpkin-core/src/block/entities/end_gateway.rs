@@ -95,6 +95,10 @@ impl BlockEntity for EndGatewayBlockEntity {
         Some(nbt)
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let cooling_down = self.is_cooling_down();
         if let Ok(mut age) = self.age.lock() {

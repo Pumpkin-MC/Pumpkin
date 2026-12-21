@@ -73,6 +73,9 @@ pub trait BlockEntity: Any + Send + Sync {
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized;
+    fn is_ticking(&self) -> bool {
+        false
+    }
     fn tick(&self, _world: &Arc<World>) {}
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None

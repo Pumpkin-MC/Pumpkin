@@ -103,6 +103,10 @@ impl BlockEntity for HopperBlockEntity {
         hopper
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.ticked_game_time
             .store(world.get_world_age(), Ordering::Relaxed);

@@ -399,6 +399,8 @@ pub struct World {
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+    /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
+    ticking_block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
@@ -621,6 +623,7 @@ impl World {
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             block_entities: DashMap::new(),
+            ticking_block_entities: DashMap::new(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             wet_vein_retries: crossbeam::queue::SegQueue::new(),
@@ -1430,6 +1433,9 @@ impl World {
                         .is_some_and(|current| Arc::ptr_eq(current, &entity))
                     {
                         live.remove(&pos);
+                        if entity.is_ticking() {
+                            self.untrack_ticking_block_entity(chunk_pos, &pos);
+                        }
                     }
                 }
             }
@@ -2800,25 +2806,25 @@ impl World {
         }
         self.entity_tracker.update_all(self);
 
-        let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        if self.block_entities.len() < active_chunks.len() {
-            for chunk_block_entities in &self.block_entities {
+        let mut ticking_block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
+        if self.ticking_block_entities.len() < active_chunks.len() {
+            for chunk_block_entities in &self.ticking_block_entities {
                 if active_chunks.contains(chunk_block_entities.key()) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
+                    ticking_block_entities.extend(chunk_block_entities.values().cloned());
                 }
             }
         } else {
             for chunk_pos in active_chunks.iter() {
-                if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
+                if let Some(chunk_block_entities) = self.ticking_block_entities.get(chunk_pos) {
+                    ticking_block_entities.extend(chunk_block_entities.values().cloned());
                 }
             }
         }
-        let block_entity_count = block_entities.len();
+        let block_entity_count = ticking_block_entities.len();
 
         let t_be = std::time::Instant::now();
         if self.moving_blocks.is_empty() {
-            block_entities.par_chunks(16).for_each(|batch| {
+            ticking_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
                     if be.game_event_listener().is_none() {
                         be.tick(self);
@@ -2826,7 +2832,7 @@ impl World {
                 }
             });
         } else {
-            let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
+            let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = ticking_block_entities
                 .iter()
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
@@ -2839,14 +2845,13 @@ impl World {
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
         }
-        for be in &block_entities {
+        for be in &ticking_block_entities {
             if be.game_event_listener().is_some() {
                 be.tick(self);
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_comparator_updates(&block_entities);
-        self.flush_dirty_block_entities(&block_entities);
+        self.flush_block_entities(&active_chunks);
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -7360,6 +7365,11 @@ impl World {
                             let saved = pending.remove(position);
                             let removed =
                                 live.as_mut().and_then(|entities| entities.remove(position));
+                            if let Some(ref entity) = removed
+                                && entity.is_ticking()
+                            {
+                                self.untrack_ticking_block_entity(chunk_coordinate, position);
+                            }
                             drop(live);
                             if removed.is_some() {
                                 self.block_entities
@@ -8865,33 +8875,50 @@ impl World {
         }
     }
 
-    /// Sends output-signal updates for block entities changed this tick, in list order.
-    fn flush_comparator_updates(self: &Arc<Self>, block_entities: &[Arc<dyn BlockEntity>]) {
-        for be in block_entities {
+    /// Sends output-signal updates and persists dirty block entities changed this tick.
+    fn flush_block_entities(self: &Arc<Self>, active_chunks: &FxHashSet<Vector2<i32>>) {
+        let mut comparator_dirty: Vec<Arc<dyn BlockEntity>> = Vec::new();
+        let mut dirty_by_chunk: FxHashMap<Vector2<i32>, Vec<Arc<dyn BlockEntity>>> =
+            FxHashMap::default();
+        let mut collect =
+            |chunk_pos: Vector2<i32>,
+             chunk_block_entities: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>| {
+                for be in chunk_block_entities.values() {
+                    if be.is_comparator_dirty() {
+                        comparator_dirty.push(be.clone());
+                    }
+                    if be.is_dirty() {
+                        dirty_by_chunk
+                            .entry(chunk_pos)
+                            .or_default()
+                            .push(be.clone());
+                    }
+                }
+            };
+        if self.block_entities.len() < active_chunks.len() {
+            for chunk_block_entities in &self.block_entities {
+                let chunk_pos = *chunk_block_entities.key();
+                if active_chunks.contains(&chunk_pos) {
+                    collect(chunk_pos, chunk_block_entities.value());
+                }
+            }
+        } else {
+            for &chunk_pos in active_chunks {
+                if let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) {
+                    collect(chunk_pos, chunk_block_entities.value());
+                }
+            }
+        }
+        for be in comparator_dirty {
             // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
             if !be.is_comparator_dirty() {
                 continue;
             }
             be.clear_comparator_dirty();
             let pos = be.get_position();
-            // The list is a snapshot, so the chunk may be gone by now.
+            // The chunk may have unloaded since the entity was collected.
             if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
                 self.update_neighbour_for_output_signal(&pos, state_id.to_block());
-            }
-        }
-    }
-
-    /// Mirrors vanilla `BlockEntity.setChanged` -> `LevelChunk.markUnsaved`, keeping
-    /// `pending_block_entities` and `chunk.dirty` current for modified block entities.
-    fn flush_dirty_block_entities(&self, block_entities: &[Arc<dyn BlockEntity>]) {
-        let mut dirty_by_chunk: FxHashMap<Vector2<i32>, Vec<&Arc<dyn BlockEntity>>> =
-            FxHashMap::default();
-        for be in block_entities {
-            if be.is_dirty() {
-                dirty_by_chunk
-                    .entry(be.get_position().chunk_position())
-                    .or_default()
-                    .push(be);
             }
         }
         for (chunk_pos, dirty_entities) in dirty_by_chunk {
@@ -9258,6 +9285,7 @@ impl World {
                 .insert(*block_pos, custom_data.clone());
         }
         live.insert(*block_pos, entity.clone());
+        self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
         // MovingBlocks::tick holds the order lock while it reads block_entities.
         drop(live);
         if MovingBlocks::is_moving_block(entity.as_ref()) {
@@ -9365,6 +9393,33 @@ impl World {
         Some(full_nbt)
     }
 
+    fn track_ticking_block_entity(
+        &self,
+        chunk_pos: Vector2<i32>,
+        block_pos: BlockPos,
+        block_entity: &Arc<dyn BlockEntity>,
+    ) {
+        if block_entity.is_ticking() {
+            self.ticking_block_entities
+                .entry(chunk_pos)
+                .or_default()
+                .insert(block_pos, block_entity.clone());
+        } else {
+            self.untrack_ticking_block_entity(chunk_pos, &block_pos);
+        }
+    }
+
+    fn untrack_ticking_block_entity(&self, chunk_pos: Vector2<i32>, block_pos: &BlockPos) {
+        let removed = self
+            .ticking_block_entities
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut live| live.remove(block_pos).is_some());
+        if removed {
+            self.ticking_block_entities
+                .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+        }
+    }
+
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
@@ -9399,10 +9454,10 @@ impl World {
 
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
-        self.block_entities
-            .entry(chunk_pos)
-            .or_default()
-            .insert(block_pos, block_entity);
+        let mut live = self.block_entities.entry(chunk_pos).or_default();
+        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        live.insert(block_pos, block_entity);
+        drop(live);
         if moving {
             self.moving_blocks.track(block_pos);
         }
@@ -9455,7 +9510,15 @@ impl World {
             let removed = self
                 .block_entities
                 .get_mut(&chunk_pos)
-                .is_some_and(|mut live| live.remove(block_pos).is_some());
+                .is_some_and(|mut live| {
+                    let removed = live.remove(block_pos);
+                    if let Some(ref entity) = removed
+                        && entity.is_ticking()
+                    {
+                        self.untrack_ticking_block_entity(chunk_pos, block_pos);
+                    }
+                    removed.is_some()
+                });
             if removed {
                 self.block_entities
                     .remove_if(&chunk_pos, |_, entities| entities.is_empty());
@@ -13508,6 +13571,7 @@ mod tests {
         // Detach the save hook so shutdown cannot mask a failed autosave.
         world.level.chunk_save_hook.store(Arc::new(None));
         world.block_entities.clear();
+        world.ticking_block_entities.clear();
         server.shutdown().await;
 
         let reopened = crate::entity::ai::test_support::server(&folder).await?;

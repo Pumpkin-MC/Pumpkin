@@ -192,6 +192,10 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
         );
         Some(nbt)
     }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
