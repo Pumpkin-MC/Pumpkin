@@ -552,7 +552,23 @@ impl BeehiveBlockEntity {
         }
         if status == BeeReleaseStatus::HoneyDelivered {
             bee.drop_off_nectar();
-            if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) && props.honey_level < MAX_HONEY_LEVEL
+        }
+        let entity = bee.get_entity();
+        let exit_distance = if front_blocked {
+            0.0
+        } else {
+            0.55 + f64::from(entity.width() / 2.0)
+        };
+        let pos = self.position.to_centered_f64().add_raw(
+            f64::from(facing.x) * exit_distance,
+            -f64::from(entity.height() / 2.0),
+            f64::from(facing.z) * exit_distance,
+        );
+        entity.set_pos(pos);
+        if !world.spawn_entity_with(bee.clone(), || {
+            if status == BeeReleaseStatus::HoneyDelivered
+                && block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+                && props.honey_level < MAX_HONEY_LEVEL
             {
                 let bonus = world
                     .random
@@ -569,28 +585,16 @@ impl BeehiveBlockEntity {
                     |current| Block::from_state_id(current) == block,
                 );
             }
-        }
-        let entity = bee.get_entity();
-        let exit_distance = if front_blocked {
-            0.0
-        } else {
-            0.55 + f64::from(entity.width() / 2.0)
-        };
-        let pos = self.position.to_centered_f64().add_raw(
-            f64::from(facing.x) * exit_distance,
-            -f64::from(entity.height() / 2.0),
-            f64::from(facing.z) * exit_distance,
-        );
-        entity.set_pos(pos);
-        let center = self.position.to_centered_f64();
-        world.play_sound(Sound::BlockBeehiveExit, SoundCategory::Blocks, &center);
-        let current_state = world.get_block_state(&self.position);
-        world.emit_game_event_with_context(
-            GameEvent::BlockChange.name(),
-            center,
-            &GameEventContext::new(Some(bee.as_ref()), Some(current_state)),
-        );
-        if !world.spawn_entity(bee.clone()) {
+            let center = self.position.to_centered_f64();
+            world.play_sound(Sound::BlockBeehiveExit, SoundCategory::Blocks, &center);
+            let current_state = world.get_block_state(&self.position);
+            world.emit_game_event_with_context(
+                GameEvent::BlockChange.name(),
+                center,
+                &GameEventContext::new(Some(bee.as_ref()), Some(current_state)),
+            );
+            true
+        }) {
             return false;
         }
         if let Some(spawned) = spawned {
@@ -608,7 +612,8 @@ impl BeehiveBlockEntity {
             .get_compound("entity_data")
             .or_else(|| occupant.get_compound("EntityData"))?
             .clone();
-        let entity_type = data.get_string("id").and_then(EntityType::from_name)?;
+        // Creative inventory updates used to lose the bee's type on decode.
+        let entity_type = EntityType::from_name(data.get_string("id").unwrap_or("minecraft:bee"))?;
         if !entity_type.has_tag(&tag::EntityType::MINECRAFT_BEEHIVE_INHABITORS) {
             return None;
         }
@@ -647,6 +652,114 @@ impl BeehiveBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_bee_spawn_keeps_nectar_without_adding_honey()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+        };
+        use crate::server::Server;
+        use pumpkin_data::dimension::Dimension;
+
+        struct Cancel(AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for Cancel {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                event.cancelled = self.0.load(Relaxed);
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world.level.loaded_chunks.insert(
+            pos.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_time_of_day(6000);
+        let state = Block::BEE_NEST.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
+        world.add_block_entity(hive.clone());
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        bee.set_has_nectar(true);
+        world.spawn_entity(bee.clone());
+        hive.add_occupant(&world, &bee);
+        let cancel = Arc::new(Cancel(AtomicBool::new(true)));
+        server
+            .plugin_manager
+            .register_blocking(cancel.clone(), EventPriority::Normal, None);
+        for _ in 0..MIN_OCCUPATION_TICKS_NECTAR + 3 {
+            hive.tick(&world);
+        }
+        assert_eq!(hive.occupant_count(), 1);
+        assert_eq!(world.get_block_state_id(&pos), state);
+        cancel.0.store(false, Relaxed);
+        hive.tick(&world);
+        assert!(hive.is_empty());
+        assert!(
+            BeeNestLikeProperties::from_state_id(world.get_block_state_id(&pos)).honey_level > 0
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wither_break_releases_bees_without_an_explosion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::boss::wither::WitherEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world.level.loaded_chunks.insert(
+            pos.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let state = Block::BEEHIVE.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
+        world.add_block_entity(hive.clone());
+        let bee = BeeEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::BEE,
+        ));
+        world.spawn_entity(bee.clone());
+        hive.add_occupant(&world, &bee);
+        assert_eq!(hive.occupant_count(), 1);
+        let wither = WitherEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::WITHER,
+        ));
+        assert!(
+            world
+                .break_block_if_state(&pos, state, BlockFlags::NOTIFY_ALL, Some(wither.as_ref()))
+                .is_some()
+        );
+        assert!(hive.is_empty());
+        assert!(
+            world
+                .entities
+                .load()
+                .iter()
+                .any(|e| e.get_entity().entity_type == &EntityType::BEE)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn nectar_occupant_waits_for_an_open_exit() -> Result<(), Box<dyn std::error::Error>> {

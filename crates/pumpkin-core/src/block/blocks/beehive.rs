@@ -6,7 +6,7 @@ use crate::block::entities::BlockEntity;
 use crate::block::entities::beehive::BeehiveBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, BlockMetadata, ExplodeArgs, ExplosionRemoval, GetComparatorOutputArgs,
+    BlockBehaviour, BlockMetadata, ExplodeArgs, GetComparatorOutputArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs, UseWithItemArgs,
 };
 use crate::entity::EntityBase;
@@ -219,7 +219,7 @@ impl BeehiveBlock {
         true
     }
 
-    fn is_bee_releasing_explosion_source(source: &dyn EntityBase) -> bool {
+    pub(crate) fn releases_bees_on_drop(source: &dyn EntityBase) -> bool {
         let entity_type = source.get_entity().entity_type;
         entity_type == &EntityType::TNT
             || entity_type == &EntityType::CREEPER
@@ -303,17 +303,6 @@ impl BlockBehaviour for BeehiveBlock {
         }
 
         BlockActionResult::Success
-    }
-
-    fn remove_on_explosion(&self, args: &ExplodeArgs<'_>, state: BlockStateId) -> ExplosionRemoval {
-        if let Some(source) = args.explosion.source()
-            && Self::is_bee_releasing_explosion_source(source)
-            && let Some(entity) = args.world.get_block_entity(args.position)
-            && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
-        {
-            hive.empty_all_living_from_hive(args.world, state, None);
-        }
-        ExplosionRemoval::Default
     }
 
     fn explode(&self, args: ExplodeArgs<'_>) {
