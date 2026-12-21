@@ -16,7 +16,7 @@ pub struct ItemStackResponseSlotInfo {
     /// Custom display name assigned to the item.
     pub custom_name: String,
     /// Filtered custom display name.
-    pub filtered_custom_name: String,
+    pub filtered_custom_name: Option<String>,
     /// Durability correction delta.
     pub durability_correction: VarInt,
 }

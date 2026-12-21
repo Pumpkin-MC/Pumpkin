@@ -26,7 +26,7 @@ mod tests {
             amount: 1,
             item_stack_net_id: VarInt(1),
             custom_name: String::new(),
-            filtered_custom_name: String::new(),
+            filtered_custom_name: None,
             durability_correction: VarInt(32768),
         };
         assert!(slot.write(&mut Vec::new()).is_err());

@@ -3,27 +3,27 @@
 use std::io::{Error, Read, Write};
 
 use crate::{
-    codec::var_long::VarLong,
+    VarInt,
     serial::{PacketRead, PacketWrite},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DimensionType(pub i64);
+pub struct DimensionType(pub i32);
 
-impl From<i64> for DimensionType {
-    fn from(value: i64) -> Self {
+impl From<i32> for DimensionType {
+    fn from(value: i32) -> Self {
         Self(value)
     }
 }
 
 impl PacketWrite for DimensionType {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarLong(self.0).write(writer)
+        VarInt(self.0).write(writer)
     }
 }
 
 impl PacketRead for DimensionType {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(Self(VarLong::read(reader)?.0))
+        Ok(Self(VarInt::read(reader)?.0))
     }
 }

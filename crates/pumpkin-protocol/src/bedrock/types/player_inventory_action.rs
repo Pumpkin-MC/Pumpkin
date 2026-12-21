@@ -19,7 +19,7 @@ impl PacketRead for PlayerInventoryAction {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
         let legacy_request_id = VarInt::read(buf)?;
         let mut legacy_slots = Vec::new();
-        if bool::read(buf)? && legacy_request_id.0 < -1 && (legacy_request_id.0 & 1) == 0 {
+        if bool::read(buf)? {
             let slots_len = VarUInt::read(buf)?.0 as usize;
             if slots_len > 1024 {
                 return Err(Error::new(

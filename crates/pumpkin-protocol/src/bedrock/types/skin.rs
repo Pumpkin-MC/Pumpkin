@@ -178,7 +178,7 @@ impl PacketWrite for Skin {
         self.persona_cape_on_classic.write(writer)?;
         self.is_primary_user.write(writer)?;
         self.override_appearance.write(writer)?;
-        self.is_trusted.to_string().write(writer)?;
+        if self.is_trusted { "True" } else { "False" }.write(writer)?;
         self.profile_hash.write(writer)
     }
 }

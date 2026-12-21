@@ -621,7 +621,7 @@ impl BedrockClient {
                         amount: update.count,
                         item_stack_net_id: update.stack_id,
                         custom_name: String::new(),
-                        filtered_custom_name: String::new(),
+                        filtered_custom_name: None,
                         durability_correction: VarInt(0),
                     };
 
