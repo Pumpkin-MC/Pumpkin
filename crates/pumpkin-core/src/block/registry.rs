@@ -186,7 +186,6 @@ use pumpkin_data::block_properties::SnowLikeProperties;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::fluid::Fluid;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
@@ -251,7 +250,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(BedBlock);
     manager.register(StrawBedBlock);
     manager.register(SaplingBlock);
-    manager.register(MangrovePropaguleBlock);
+    manager.register_override(MangrovePropaguleBlock);
     manager.register(CactusBlock);
     manager.register(ChorusFlowerBlock);
     manager.register(ChorusPlantBlock);
@@ -263,7 +262,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(MossCarpetBlock);
     manager.register(PaleMossCarpetBlock);
     manager.register(ChestBlock);
-    manager.register(TrappedChestBlock);
+    manager.register_override(TrappedChestBlock);
     manager.register(CopperChestBlock);
     manager.register(EnderChestBlock);
     manager.register(CraftingTableBlock);
@@ -330,13 +329,13 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(BrushableBlock);
     manager.register(BushBlock);
     manager.register(FlowerBlock);
-    manager.register(EyeblossomBlock);
+    manager.register_override(EyeblossomBlock);
     manager.register(PotatoBlock);
     manager.register(BeetrootBlock);
     manager.register(TorchFlowerBlock);
     manager.register(PitcherCropBlock);
     manager.register(CaveVinesBlock);
-    manager.register(AzaleaBlock);
+    manager.register_override(AzaleaBlock);
     manager.register(HangingRootsBlock);
     manager.register(PaleHangingMossBlock);
     manager.register(CarrotBlock);
@@ -367,13 +366,12 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(CopperGolemStatueBlock);
     manager.register(WeatheringCopperBlock);
     manager.register(WeatheringCopperChainBlock);
-    manager.register(WeatheringCopperDoorBlock);
+    manager.register_override(WeatheringCopperDoorBlock);
     manager.register(WeatheringCopperGrateBlock);
-    manager.register(WeatheringCopperSlabBlock);
-    manager.register(WeatheringCopperStairBlock);
-    manager.register(WeatheringCopperTrapDoorBlock);
+    manager.register_override(WeatheringCopperSlabBlock);
+    manager.register_override(WeatheringCopperStairBlock);
+    manager.register_override(WeatheringCopperTrapDoorBlock);
     manager.register(CommandBlock);
-    manager.register(TestBlock);
     manager.register(JigsawBlock);
     manager.register(ComposterBlock);
     manager.register(CauldronBlock);
@@ -403,7 +401,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(MangroveRootsBlock);
     manager.register(LayeredSnowBlock);
     manager.register(CobwebBlock);
-    manager.register(WitherRoseBlock);
+    manager.register_override(WitherRoseBlock);
     manager.register(FungusBlock);
     manager.register(NetherSproutsBlock);
     manager.register(SporeBlossomBlock);
@@ -959,6 +957,22 @@ impl BlockRegistry {
     }
     #[allow(clippy::expect_used)]
     pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+        self.register_inner(block, false);
+    }
+
+    /// Registers a block behaviour that intentionally replaces a broader registration
+    /// (for example a specific flower or weathering copper variant registered after a tag family).
+    #[allow(clippy::expect_used)]
+    pub fn register_override<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+        self.register_inner(block, true);
+    }
+
+    #[allow(clippy::expect_used)]
+    fn register_inner<T: BlockBehaviour + BlockMetadata + 'static>(
+        &mut self,
+        block: T,
+        allow_override: bool,
+    ) {
         let ids = T::ids();
         let idx = u16::try_from(self.behaviours.len())
             .ok()
@@ -966,7 +980,14 @@ impl BlockRegistry {
             .expect("Too many block behaviours for the index table");
         self.behaviours.push(Arc::new(block));
         for i in ids {
-            self.block_indices[i.as_u16() as usize] = idx;
+            let slot = &mut self.block_indices[i.as_u16() as usize];
+            debug_assert!(
+                allow_override || *slot == NO_BEHAVIOUR,
+                "Duplicate block behaviour registration for block `{}` (type `{}`); use `register_override` if intentional",
+                i.to_block().name,
+                std::any::type_name::<T>(),
+            );
+            *slot = idx;
         }
     }
 
@@ -1158,22 +1179,6 @@ impl BlockRegistry {
                 item_stack,
                 equipment_slot,
             });
-        }
-        BlockActionResult::Pass
-    }
-
-    pub fn use_with_item_fluid(
-        &self,
-        fluid: &'static Fluid,
-        player: &Arc<Player>,
-        position: BlockPos,
-        item: &Item,
-        server: &Server,
-        world: &Arc<World>,
-    ) -> BlockActionResult {
-        let pumpkin_fluid = self.get_pumpkin_fluid(fluid.id);
-        if let Some(pumpkin_fluid) = pumpkin_fluid {
-            return pumpkin_fluid.use_with_item(fluid, player, position, item, server, world);
         }
         BlockActionResult::Pass
     }
@@ -1436,35 +1441,6 @@ impl BlockRegistry {
                 moved,
                 flags,
             });
-        }
-    }
-
-    /// Updates state of all neighbors of the block
-    pub fn post_process_state(
-        &self,
-        world: &Arc<World>,
-        position: &BlockPos,
-        block: &Block,
-        flags: BlockFlags,
-    ) {
-        let state_id = world.get_block_state_id(position);
-        for direction in BlockDirection::all() {
-            let neighbor_pos = position.offset(direction.to_offset());
-            let neighbor_state_id = world.get_block_state_id(&neighbor_pos);
-            let pumpkin_block = self.get_pumpkin_block(block.id);
-            if let Some(pumpkin_block) = pumpkin_block {
-                let new_state =
-                    pumpkin_block.get_state_for_neighbor_update(GetStateForNeighborUpdateArgs {
-                        world,
-                        block,
-                        state_id,
-                        position,
-                        direction: direction.opposite(),
-                        neighbor_position: &neighbor_pos,
-                        neighbor_state_id,
-                    });
-                world.set_block_state(&neighbor_pos, new_state, flags);
-            }
         }
     }
 
@@ -1778,5 +1754,10 @@ mod replacement_tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn default_registry_has_no_unintended_duplicate_registrations() {
+        let _registry = super::default_registry();
     }
 }

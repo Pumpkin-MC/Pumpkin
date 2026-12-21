@@ -538,11 +538,6 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
 }
 
 #[must_use]
-pub fn has_block_block_entity(block: &Block) -> bool {
-    BLOCK_ENTITY_TYPES.contains(&block.name)
-}
-
-#[must_use]
 pub fn create_block_entity_for_state(
     state_id: BlockStateId,
     position: BlockPos,
