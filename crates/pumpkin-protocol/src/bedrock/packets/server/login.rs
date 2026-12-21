@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use pumpkin_macros::packet;
 use serde::Deserialize;
 use std::io::{Error, ErrorKind, Read};

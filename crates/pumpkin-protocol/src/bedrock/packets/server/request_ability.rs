@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use crate::{bedrock::types::AbilityValueType, codec::var_int::VarInt, serial::PacketRead};
 use pumpkin_macros::packet;
 

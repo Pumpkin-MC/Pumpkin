@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use pumpkin_macros::packet;
 
 use crate::{bedrock::types::AudioContentRegistrationEntry, serial::PacketRead};

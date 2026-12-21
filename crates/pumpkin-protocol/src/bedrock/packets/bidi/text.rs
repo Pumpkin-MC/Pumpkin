@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use crate::{
     bedrock::types::{AuthorAndMessageType, MessageAndParamsType, MessageOnlyType, TextPacketBody},
     serial::{PacketRead, PacketReadSlice, PacketWrite},

@@ -107,7 +107,7 @@ pub enum ItemStackRequestAction {
     } = 17,
     CraftResultsDeprecated {
         action_type: u8,
-        #[serial(max_items = MAX_COLLECTION_LENGTH)]
+        #[serial(min_items = 1, max_items = MAX_COLLECTION_LENGTH)]
         result_items: Vec<StackRequestItem>,
         times_crafted: u8,
     } = 18,

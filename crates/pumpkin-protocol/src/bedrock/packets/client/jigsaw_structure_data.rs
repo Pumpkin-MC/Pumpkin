@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use std::io::{Error, Write};
 
 use pumpkin_data::bedrock_jigsaw::JIGSAW_STRUCTURE_DATA;

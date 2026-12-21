@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use crate::{bedrock::types::ItemStackRequest, serial::PacketRead};
 use pumpkin_macros::packet;
 
@@ -85,7 +87,12 @@ mod tests {
     fn craft_results_deprecated_action_variant_18_decodes() {
         let mut encoded = Vec::new();
         VarUInt(18).write(&mut encoded).unwrap();
+        20u8.write(&mut encoded).unwrap();
+        VarUInt(1).write(&mut encoded).unwrap();
+        VarUInt(0).write(&mut encoded).unwrap();
         0u8.write(&mut encoded).unwrap();
+        1u16.write(&mut encoded).unwrap();
+        VarUInt(0).write(&mut encoded).unwrap();
         VarUInt(0).write(&mut encoded).unwrap();
         1u8.write(&mut encoded).unwrap();
 
@@ -96,10 +103,13 @@ mod tests {
                 times_crafted,
                 ..
             } => {
-                assert!(result_items.is_empty());
+                assert_eq!(result_items.len(), 1);
                 assert_eq!(times_crafted, 1);
             }
             _ => panic!("Expected CraftResultsDeprecated"),
         }
+
+        let no_results = [18, 20, 0, 1];
+        assert!(ItemStackRequestAction::read(&mut no_results.as_slice()).is_err());
     }
 }

@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use std::io::{Error, ErrorKind, Read};
 
 use crate::{codec::var_uint::VarUInt, serial::PacketRead};

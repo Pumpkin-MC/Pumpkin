@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use crate::{bedrock::types::BedrockRecipe, codec::var_uint::VarUInt, serial::PacketWrite};
 use pumpkin_macros::packet;
 use std::io::{Error, Write};

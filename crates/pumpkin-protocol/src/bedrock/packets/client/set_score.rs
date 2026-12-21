@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use std::io::{Error, Write};
 
 use crate::{bedrock::types::ActorUniqueID, codec::var_uint::VarUInt, serial::PacketWrite};

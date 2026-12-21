@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 

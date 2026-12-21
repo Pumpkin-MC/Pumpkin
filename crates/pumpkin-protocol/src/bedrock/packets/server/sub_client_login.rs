@@ -1,3 +1,5 @@
+// Last verified for v2259
+
 use std::io::{Error, Read};
 
 use pumpkin_macros::packet;
