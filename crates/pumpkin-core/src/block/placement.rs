@@ -60,7 +60,7 @@ fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
         || entity_type == &EntityType::FALLING_BLOCK
         || entity_type == &EntityType::TNT
         || entity_type.has_tag(&tag::EntityType::C_MINECARTS)
-        || entity_type.has_tag(&tag::EntityType::C_BOATS)
+        || entity_type.boat.is_some()
 }
 
 fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
