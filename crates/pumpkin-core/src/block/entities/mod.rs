@@ -113,10 +113,7 @@ pub trait BlockEntity: Any + Send + Sync {
             .split(':')
             .next_back()
             .unwrap_or("");
-        pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-            .iter()
-            .position(|block_entity_name| *block_entity_name == name)
-            .unwrap_or(0) as u32
+        block_entity_type_ids().get(name).copied().unwrap_or(0)
     }
 
     /// Obtain NBT data for sending to the client in `ChunkData`
@@ -196,6 +193,14 @@ pub trait BlockEntity: Any + Send + Sync {
         false
     }
 
+    /// Returns whether this block entity differs from its saved NBT snapshot.
+    ///
+    /// Entities with ticking timers that avoid setting the dirty flag every tick
+    /// override this to compare their live timer state at save boundaries.
+    fn has_unsaved_changes(&self, _saved: &NbtCompound) -> bool {
+        self.is_dirty()
+    }
+
     fn clear_dirty(&self) {
         // Default implementation does nothing
         // Override in implementations that have a dirty flag
@@ -217,34 +222,16 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 }
 
-pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound) -> bool {
-    if entity.is_dirty() {
-        return true;
-    }
-
-    // Compare timers only at save boundaries to keep timer-only ticks off the dirty flush path.
-    let entity = entity.as_any();
-    entity
-        .downcast_ref::<furnace::FurnaceBlockEntity>()
-        .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
-        || entity
-            .downcast_ref::<blasting_furnace::BlastingFurnaceBlockEntity>()
-            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
-        || entity
-            .downcast_ref::<smoker::SmokerBlockEntity>()
-            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
-        || entity
-            .downcast_ref::<jukebox::JukeboxBlockEntity>()
-            .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
-        || entity
-            .downcast_ref::<hopper::HopperBlockEntity>()
-            .is_some_and(|hopper| hopper.cooldown_changed(saved))
-        || entity
-            .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
-            .is_some_and(|spawner| spawner.delay_changed(saved))
-        || entity
-            .downcast_ref::<piston::PistonBlockEntity>()
-            .is_some_and(|moving| moving.progress_changed(saved))
+fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {
+    static IDS: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, u32>> =
+        std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        BLOCK_ENTITY_TYPES
+            .iter()
+            .enumerate()
+            .map(|(index, &name)| (name, index as u32))
+            .collect()
+    })
 }
 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
@@ -542,7 +529,7 @@ pub fn create_block_entity_for_state(
     state_id: BlockStateId,
     position: BlockPos,
 ) -> Option<Arc<dyn BlockEntity>> {
-    use pumpkin_data::block_properties::StructureblockMode;
+    use pumpkin_data::block_properties::{CrafterLikeProperties, StructureblockMode};
 
     let block = Block::from_state_id(state_id);
     if !block.has_block_entity() {
@@ -556,6 +543,19 @@ pub fn create_block_entity_for_state(
             Some(Arc::new(
                 structure_block::StructureBlockBlockEntity::new_with_mode(position, mode),
             ))
+        }
+        "test_block" => {
+            let mode = test_block::TestBlockMode::from_block_state(state_id)
+                .unwrap_or(test_block::TestBlockMode::Start);
+            Some(Arc::new(test_block::TestBlockBlockEntity::new_with_mode(
+                position, mode,
+            )))
+        }
+        "crafter" => {
+            let props = CrafterLikeProperties::from_state_id(state_id);
+            let crafter = crafter::CrafterBlockEntity::new(position);
+            crafter.set_triggered(props.triggered);
+            Some(Arc::new(crafter))
         }
         "command_block" => Some(Arc::new(command_block::CommandBlockEntity::new(
             position,

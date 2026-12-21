@@ -436,6 +436,10 @@ impl BlockEntity for MobSpawnerBlockEntity {
         )
     }
 
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.delay_changed(saved)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

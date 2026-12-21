@@ -185,6 +185,10 @@ impl BlockEntity for JukeboxBlockEntity {
         let _ = self.world.set(world);
     }
 
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.playback_position_changed(saved)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

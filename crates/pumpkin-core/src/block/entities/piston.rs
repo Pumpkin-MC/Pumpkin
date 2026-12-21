@@ -498,6 +498,10 @@ impl BlockEntity for PistonBlockEntity {
         None
     }
 
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.progress_changed(saved)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

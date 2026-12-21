@@ -201,6 +201,10 @@ impl BlockEntity for HopperBlockEntity {
     fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
         self.metadata.get_custom_name()
     }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.cooldown_changed(saved)
+    }
 }
 
 impl HopperBlockEntity {
