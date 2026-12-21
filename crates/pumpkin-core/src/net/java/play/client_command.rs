@@ -87,6 +87,13 @@ impl JavaClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if let Some(outcome) = outcome {
                             if matches!(outcome, FinishRespawn::Superseded) {
+                                if state.pending && state.pending_death == state.death_generation {
+                                    let pending_death = state.pending_death;
+                                    state.pending = false;
+                                    attempt_generation = pending_death;
+                                    drop(state);
+                                    continue;
+                                }
                                 refresh_updates = false;
                                 state.in_progress = false;
                                 state.pending = false;

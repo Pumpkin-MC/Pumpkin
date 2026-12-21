@@ -6374,6 +6374,36 @@ impl Player {
         })
     }
 
+    /// Tracked variant of [`Self::enqueue_teleport_packet`] for the respawn finisher.
+    fn enqueue_teleport_packet_tracked(&self, packet: &CPlayerPosition) -> Enqueued {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return Enqueued::Dropped;
+        };
+        let Ok(data) = client.serialize_packet(packet) else {
+            return Enqueued::Dropped;
+        };
+        let teleport_id = packet.teleport_id.0;
+        if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
+            return Enqueued::Dropped;
+        }
+        let player = client.player.load_full();
+        client.try_enqueue_packet_data_tracked_if(data, move || {
+            player.as_ref().as_ref().is_none_or(|player| {
+                player.teleport_id_count.load(Ordering::Relaxed) == teleport_id
+            })
+        })
+    }
+
+    fn send_teleport_packet_tracked(&self, packet: &CPlayerPosition) -> Enqueued {
+        let outcome = self.enqueue_teleport_packet_tracked(packet);
+        if !matches!(outcome, Enqueued::Dropped)
+            && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
+        {
+            self.resend_pending_teleport();
+        }
+        outcome
+    }
+
     /// Sends the pending teleport again with a new id, after every position packet
     /// already queued.
     fn resend_pending_teleport(&self) {
@@ -6610,6 +6640,61 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 TeleportDispatch::Sent
             }
+        }
+    }
+
+    async fn dispatch_teleport_tracked(&self, prepared: PreparedTeleport) -> TeleportDispatch {
+        if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+            return TeleportDispatch::Stale;
+        }
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                if client.is_closed() {
+                    return TeleportDispatch::Failed;
+                }
+                client.reset_flying_ticks();
+                let packet = CPlayerPosition::new(
+                    prepared.teleport_id.into(),
+                    prepared.position,
+                    Vector3::new(0.0, 0.0, 0.0),
+                    prepared.yaw.unwrap_or(0.0),
+                    prepared.pitch.unwrap_or(0.0),
+                    [
+                        prepared.yaw.is_none().then_some(PositionFlag::YRot),
+                        prepared.pitch.is_none().then_some(PositionFlag::XRot),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                );
+                match self.send_teleport_packet_tracked(&packet) {
+                    Enqueued::Dropped => {
+                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
+                            TeleportDispatch::Failed
+                        } else {
+                            TeleportDispatch::Stale
+                        }
+                    }
+                    Enqueued::Queued => {
+                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
+                            TeleportDispatch::Sent
+                        } else {
+                            TeleportDispatch::Stale
+                        }
+                    }
+                    Enqueued::Tracked(written) => {
+                        let written = written.await.unwrap_or(false);
+                        if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+                            TeleportDispatch::Stale
+                        } else if written {
+                            TeleportDispatch::Sent
+                        } else {
+                            TeleportDispatch::Failed
+                        }
+                    }
+                }
+            }
+            _ => self.dispatch_teleport(prepared),
         }
     }
 
@@ -7987,7 +8072,7 @@ impl Player {
         }
     }
 
-    pub(crate) fn commit_respawn_teleport(
+    pub(crate) async fn commit_respawn_teleport(
         &self,
         world_uuid: uuid::Uuid,
         checkpoint_id: u64,
@@ -8004,7 +8089,7 @@ impl Player {
         }
         let dispatch = self.commit_teleport_locked(position, yaw, pitch);
         drop(guard);
-        match self.dispatch_teleport(dispatch) {
+        match self.dispatch_teleport_tracked(dispatch).await {
             TeleportDispatch::Sent => RespawnTeleport::Sent,
             TeleportDispatch::Stale => RespawnTeleport::Superseded,
             TeleportDispatch::Failed => RespawnTeleport::Failed,

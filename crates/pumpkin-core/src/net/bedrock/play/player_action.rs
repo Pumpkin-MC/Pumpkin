@@ -230,9 +230,10 @@ impl BedrockClient {
                     || player.living_entity.health.load() <= 0.0
                     || player.respawn_incomplete() =>
             {
+                let generation = player.respawn_death_generation();
                 let player_c = player.clone();
                 player.spawn_task(async move {
-                    player_c.respawn_attempt().await;
+                    let _ = player_c.respawn_attempt_for_generation(generation).await;
                 });
             }
             // TODO

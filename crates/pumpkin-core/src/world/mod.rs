@@ -5665,7 +5665,10 @@ impl World {
                 }
             }
         }
-        match player.commit_respawn_teleport(self.uuid, checkpoint.id, position, yaw, pitch) {
+        match player
+            .commit_respawn_teleport(self.uuid, checkpoint.id, position, yaw, pitch)
+            .await
+        {
             crate::entity::player::RespawnTeleport::Sent => {
                 self.refresh_java_player_for_bedrock(player).await;
                 FinishRespawn::Complete

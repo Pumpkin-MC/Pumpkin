@@ -994,6 +994,43 @@ impl JavaClient {
         self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
     }
 
+    /// Tracks a packet that the writer can still cancel, dropping it if `still_current`
+    /// no longer holds after the packet handlers ran.
+    pub fn try_enqueue_packet_data_tracked_if(
+        &self,
+        packet_data: Bytes,
+        still_current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Enqueued {
+        let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
+            return Enqueued::Dropped;
+        };
+        let transform = transform.map(|transform| -> Transform {
+            Box::new(move |data| {
+                Box::pin(async move {
+                    let mut result = transform(data).await;
+                    if !still_current() {
+                        result.packet = None;
+                    }
+                    result
+                })
+            })
+        });
+        let (packet, outcome) = if transform.is_none() {
+            (OutgoingPacket::normal(data), Enqueued::Queued)
+        } else {
+            let (tx, rx) = oneshot::channel();
+            (
+                OutgoingPacket::high_priority(data, tx).with_transform(transform),
+                Enqueued::Tracked(rx),
+            )
+        };
+        if self.queue_outgoing(packet, len) {
+            outcome
+        } else {
+            Enqueued::Dropped
+        }
+    }
+
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
