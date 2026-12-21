@@ -645,7 +645,7 @@ impl BedrockClient {
                 responses: vec![ItemStackResponseInfo {
                     result,
                     client_request_id: packet.legacy_request_id,
-                    containers: container_infos,
+                    containers: (!container_infos.is_empty()).then_some(container_infos),
                 }],
             });
         }

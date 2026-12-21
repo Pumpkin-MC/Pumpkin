@@ -16,7 +16,53 @@ pub struct CItemStackResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bedrock::types::ItemStackResponseSlotInfo, codec::var_int::VarInt};
+    use crate::{
+        bedrock::{
+            network_item::{ContainerName, FullContainerName},
+            types::{ItemStackResponseContainerInfo, ItemStackResponseSlotInfo},
+        },
+        codec::var_int::VarInt,
+    };
+
+    #[test]
+    fn responses_encode_endstone_layout() {
+        let packet = CItemStackResponse {
+            responses: vec![
+                ItemStackResponseInfo {
+                    result: 0,
+                    client_request_id: VarInt(-1),
+                    containers: Some(vec![ItemStackResponseContainerInfo {
+                        full_container_name: FullContainerName {
+                            container_name: ContainerName::HotBar,
+                            dynamic_id: None,
+                        },
+                        slots: vec![ItemStackResponseSlotInfo {
+                            requested_slot: 3,
+                            slot: 4,
+                            amount: 5,
+                            item_stack_net_id: VarInt(6),
+                            custom_name: "a".to_string(),
+                            filtered_custom_name: None,
+                            durability_correction: VarInt(-2),
+                        }],
+                    }]),
+                },
+                ItemStackResponseInfo {
+                    result: 1,
+                    client_request_id: VarInt(-3),
+                    containers: None,
+                },
+            ],
+        };
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+        assert_eq!(
+            encoded,
+            [
+                2, 0, 1, 1, 1, 28, 0, 1, 3, 4, 5, 1, 12, 1, b'a', 0, 3, 1, 5, 0
+            ]
+        );
+    }
 
     #[test]
     fn rejects_out_of_range_durability_correction() {

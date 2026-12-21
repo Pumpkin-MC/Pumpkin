@@ -921,7 +921,7 @@ impl BedrockClient {
                 responses.push(ItemStackResponseInfo {
                     result,
                     client_request_id: request.request_id,
-                    containers: container_infos,
+                    containers: (!container_infos.is_empty()).then_some(container_infos),
                 });
             }
 
@@ -932,7 +932,7 @@ impl BedrockClient {
             let mut inventory_updated = false;
             for response in &responses {
                 if response.result == 0 {
-                    for info in &response.containers {
+                    for info in response.containers.iter().flatten() {
                         if info.full_container_name.container_name == ContainerName::Inventory
                             || info.full_container_name.container_name
                                 == ContainerName::CombinedHotBarAndInventory

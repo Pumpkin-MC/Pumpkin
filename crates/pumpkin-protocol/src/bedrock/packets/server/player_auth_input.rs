@@ -1,23 +1,16 @@
-use std::io::{Error, ErrorKind, Read};
-
 use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
 use crate::{
-    bedrock::types::{
-        ItemStackRequest, PlayerBlockAction, PlayerInventoryAction,
-        legacy_set_item_slot::collection_length,
-    },
+    bedrock::types::{ItemStackRequest, PlayerBlockAction, PlayerInventoryAction},
     codec::{
         bitset::Bitset, var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
     },
     serial::PacketRead,
 };
 
-const MAX_BLOCK_ACTIONS: u32 = 100;
-
 /// Sent by the client every tick to transmit player movement, view orientation, and input state under server authoritative movement.
-#[derive(Debug)]
+#[derive(Debug, PacketRead)]
 #[packet(144)]
 pub struct SPlayerAuthInput {
     /// Pitch rotation angle in degrees.
@@ -46,12 +39,13 @@ pub struct SPlayerAuthInput {
     pub tick: VarULong,
     /// Positional delta since the previous input tick.
     pub delta: Vector3<f32>,
-    /// Optional block destruction or interaction actions executed during this tick.
-    pub block_actions: Option<Vec<PlayerBlockAction>>,
     /// Optional item use action performed during this tick.
     pub item_interaction: Option<PlayerInventoryAction>,
     /// Optional item stack request embedded into the movement tick.
     pub item_stack_request: Option<ItemStackRequest>,
+    /// Optional block destruction or interaction actions executed during this tick.
+    #[serial(max_items = 100)]
+    pub block_actions: Option<Vec<PlayerBlockAction>>,
     /// Predicted vehicle rotation if riding an entity.
     pub vehicle_rotation: Option<Vector2<f32>>,
     /// Unique entity ID of the ridden vehicle.
@@ -64,112 +58,10 @@ pub struct SPlayerAuthInput {
     pub raw_move: Vector2<f32>,
 }
 
-impl PacketRead for SPlayerAuthInput {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let pitch = f32::read(reader)?;
-        let yaw = f32::read(reader)?;
-        let position = Vector3::<f32>::read(reader)?;
-        let move_vec = Vector2::<f32>::read(reader)?;
-        let head_yaw = f32::read(reader)?;
-        let mut input_data = Bitset::<66>::default();
-        let count = VarUInt::read(reader)?.0;
-        if count > 66 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("too many player input flags: {count}"),
-            ));
-        }
-        for _ in 0..count {
-            let flag = VarInt::read(reader)?.0;
-            if !(0..66).contains(&flag) {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("invalid player input flag {flag}"),
-                ));
-            }
-            if input_data.get(flag as usize) {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("duplicate player input flag {flag}"),
-                ));
-            }
-            input_data.set(flag as usize, true);
-        }
-        let input_mode = VarUInt::read(reader)?;
-        let play_mode = VarUInt::read(reader)?;
-        let interaction_model = VarInt::read(reader)?;
-        let interact_pitch = f32::read(reader)?;
-        let interact_yaw = f32::read(reader)?;
-        let tick = VarULong::read(reader)?;
-        let delta = Vector3::<f32>::read(reader)?;
-
-        // 1. Perform Item Interaction
-        let item_interaction = if bool::read(reader)? {
-            Some(PlayerInventoryAction::read(reader)?)
-        } else {
-            None
-        };
-
-        // 2. Item Stack Request
-        let item_stack_request = if bool::read(reader)? {
-            Some(ItemStackRequest::read(reader)?)
-        } else {
-            None
-        };
-
-        // 3. Block Actions
-        let block_actions = if bool::read(reader)? {
-            let count = collection_length(reader, "player block actions", MAX_BLOCK_ACTIONS)?;
-            let mut actions = Vec::with_capacity(count.min(64));
-            for _ in 0..count {
-                actions.push(PlayerBlockAction::read(reader)?);
-            }
-            Some(actions)
-        } else {
-            None
-        };
-
-        // 4. Vehicle Info (Matches Go logic)
-        let vehicle_rotation = bool::read(reader)?
-            .then(|| Vector2::<f32>::read(reader))
-            .transpose()?;
-        let vehicle_unique_id = bool::read(reader)?
-            .then(|| VarLong::read(reader))
-            .transpose()?;
-
-        // 5. Trailing Data
-        let analog_move = Vector2::<f32>::read(reader)?;
-        let camera_orientation = Vector3::<f32>::read(reader)?;
-        let raw_move = Vector2::<f32>::read(reader)?;
-
-        Ok(Self {
-            pitch,
-            yaw,
-            position,
-            move_vec,
-            head_yaw,
-            input_data,
-            input_mode,
-            play_mode,
-            interaction_model,
-            interact_pitch,
-            interact_yaw,
-            tick,
-            delta,
-            block_actions,
-            item_interaction,
-            item_stack_request,
-            vehicle_rotation,
-            vehicle_unique_id,
-            analog_move,
-            camera_orientation,
-            raw_move,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::*;
     use crate::serial::PacketWrite;
 
@@ -209,6 +101,75 @@ mod tests {
         assert!(packet.input_data.get(48usize));
         assert!(packet.input_data.get(65usize));
         assert_eq!(packet.interaction_model, VarInt(-1));
+    }
+
+    fn auth_input_with_block_actions(count: u32) -> Vec<u8> {
+        let mut bytes = auth_input_prefix();
+        bytes.extend_from_slice(&[0, 1, 2, 3]);
+        for value in [1.0f32, 2.0] {
+            value.write(&mut bytes).unwrap();
+        }
+        bytes.extend_from_slice(&[0xac, 0x02]);
+        for value in [3.0f32, 4.0, 5.0] {
+            value.write(&mut bytes).unwrap();
+        }
+        bytes.extend_from_slice(&[0, 0, 1]);
+        VarUInt(count).write(&mut bytes).unwrap();
+        for _ in 0..count {
+            bytes.extend_from_slice(&[0, 2, 4, 5, 2]);
+        }
+        bytes.push(1);
+        for value in [6.0f32, 7.0] {
+            value.write(&mut bytes).unwrap();
+        }
+        bytes.extend_from_slice(&[1, 9]);
+        for value in 8u8..15 {
+            f32::from(value).write(&mut bytes).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn auth_input_reads_fields_in_endstone_order() {
+        let bytes = auth_input_with_block_actions(100);
+        let mut reader = bytes.as_slice();
+        let packet = SPlayerAuthInput::read(&mut reader).unwrap();
+        assert!(reader.is_empty());
+        assert_eq!(packet.input_mode, VarUInt(1));
+        assert_eq!(packet.play_mode, VarUInt(2));
+        assert_eq!(packet.interaction_model, VarInt(-2));
+        assert_eq!([packet.interact_pitch, packet.interact_yaw], [1.0, 2.0]);
+        assert_eq!(packet.tick, VarULong(300));
+        assert_eq!(packet.delta, Vector3::new(3.0, 4.0, 5.0));
+        assert!(packet.item_interaction.is_none());
+        assert!(packet.item_stack_request.is_none());
+        let actions = packet.block_actions.unwrap();
+        assert_eq!(actions.len(), 100);
+        assert_eq!(actions[99].block_pos.0, Vector3::new(1, 2, -3));
+        assert_eq!(actions[99].face, VarInt(1));
+        assert_eq!(packet.vehicle_rotation, Some(Vector2::new(6.0, 7.0)));
+        assert_eq!(packet.vehicle_unique_id, Some(VarLong(-5)));
+        assert_eq!(packet.analog_move, Vector2::new(8.0, 9.0));
+        assert_eq!(packet.camera_orientation, Vector3::new(10.0, 11.0, 12.0));
+        assert_eq!(packet.raw_move, Vector2::new(13.0, 14.0));
+    }
+
+    #[test]
+    fn auth_input_rejects_more_than_100_block_actions() {
+        let bytes = auth_input_with_block_actions(101);
+        let error = SPlayerAuthInput::read(&mut bytes.as_slice()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn auth_input_rejects_out_of_range_flags() {
+        for flag in [-1, 66] {
+            let mut bytes = auth_input_prefix();
+            VarUInt(1).write(&mut bytes).unwrap();
+            VarInt(flag).write(&mut bytes).unwrap();
+            let error = SPlayerAuthInput::read(&mut bytes.as_slice()).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+        }
     }
 
     #[test]
