@@ -2363,11 +2363,8 @@ mod tests {
             .entries
             .into_iter()
             .map(|entry| match entry {
-                player_list::Entry::Add { uuid, .. } | player_list::Entry::Remove { uuid, .. } => {
-                    player_list::Entry::Remove {
-                        action: player_list::Type::Remove,
-                        uuid,
-                    }
+                player_list::Entry::Add { uuid, .. } | player_list::Entry::Remove { uuid } => {
+                    player_list::Entry::Remove { uuid }
                 }
             })
             .collect();
