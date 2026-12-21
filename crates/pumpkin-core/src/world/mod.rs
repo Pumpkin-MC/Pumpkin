@@ -2809,20 +2809,8 @@ impl World {
         }
         self.entity_tracker.update_all(self);
 
-        let mut ticking_block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        if self.ticking_block_entities.len() < active_chunks.len() {
-            for chunk_block_entities in &self.ticking_block_entities {
-                if active_chunks.contains(chunk_block_entities.key()) {
-                    ticking_block_entities.extend(chunk_block_entities.values().cloned());
-                }
-            }
-        } else {
-            for chunk_pos in active_chunks.iter() {
-                if let Some(chunk_block_entities) = self.ticking_block_entities.get(chunk_pos) {
-                    ticking_block_entities.extend(chunk_block_entities.values().cloned());
-                }
-            }
-        }
+        let ticking_block_entities =
+            Self::active_block_entities(&self.ticking_block_entities, &active_chunks);
         let block_entity_count = ticking_block_entities.len();
 
         let t_be = std::time::Instant::now();
@@ -2854,7 +2842,10 @@ impl World {
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_block_entities(&active_chunks);
+        self.flush_block_entities(Self::active_block_entities(
+            &self.block_entities,
+            &active_chunks,
+        ));
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -8886,41 +8877,31 @@ impl World {
         }
     }
 
-    /// Sends output-signal updates and persists dirty block entities changed this tick.
-    fn flush_block_entities(self: &Arc<Self>, active_chunks: &FxHashSet<Vector2<i32>>) {
-        let mut comparator_dirty: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        let mut dirty_by_chunk: FxHashMap<Vector2<i32>, Vec<Arc<dyn BlockEntity>>> =
-            FxHashMap::default();
-        let mut collect =
-            |chunk_pos: Vector2<i32>,
-             chunk_block_entities: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>| {
-                for be in chunk_block_entities.values() {
-                    if be.is_comparator_dirty() {
-                        comparator_dirty.push(be.clone());
-                    }
-                    if be.is_dirty() {
-                        dirty_by_chunk
-                            .entry(chunk_pos)
-                            .or_default()
-                            .push(be.clone());
-                    }
-                }
-            };
-        if self.block_entities.len() < active_chunks.len() {
-            for chunk_block_entities in &self.block_entities {
-                let chunk_pos = *chunk_block_entities.key();
-                if active_chunks.contains(&chunk_pos) {
-                    collect(chunk_pos, chunk_block_entities.value());
+    fn active_block_entities(
+        entities: &DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+    ) -> Vec<Arc<dyn BlockEntity>> {
+        let mut snapshot = Vec::new();
+        if entities.len() < active_chunks.len() {
+            for chunk in entities {
+                if active_chunks.contains(chunk.key()) {
+                    snapshot.extend(chunk.values().cloned());
                 }
             }
         } else {
-            for &chunk_pos in active_chunks {
-                if let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) {
-                    collect(chunk_pos, chunk_block_entities.value());
+            for pos in active_chunks {
+                if let Some(chunk) = entities.get(pos) {
+                    snapshot.extend(chunk.values().cloned());
                 }
             }
         }
-        for be in comparator_dirty {
+        snapshot
+    }
+
+    /// Sends output-signal updates and persists dirty block entities changed this tick.
+    fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
+        // A comparator callback can dirty another entity during this pass.
+        for be in &entities {
             // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
             if !be.is_comparator_dirty() {
                 continue;
@@ -8932,9 +8913,13 @@ impl World {
                 self.update_neighbour_for_output_signal(&pos, state_id.to_block());
             }
         }
-        for (chunk_pos, dirty_entities) in dirty_by_chunk {
+        entities.retain(|be| be.is_dirty());
+        for group in entities
+            .chunk_by(|a, b| a.get_position().chunk_position() == b.get_position().chunk_position())
+        {
+            let chunk_pos = group[0].get_position().chunk_position();
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                self.write_block_entities_to_chunk(chunk, &dirty_entities);
+                self.write_block_entities_to_chunk(chunk, group);
             });
         }
     }
@@ -11572,6 +11557,85 @@ mod tests {
         creaking.set_transient(BlockPos::new(30, 64, 0));
         assert!(joined()?);
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn comparator_callback_updates_and_saves_a_second_chest_in_the_same_flush()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+        use crate::plugin::api::events::{EventPriority, block::block_physics::BlockPhysicsEvent};
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        struct FillChest {
+            trigger: BlockPos,
+            target: Arc<ChestBlockEntity>,
+        }
+
+        impl EventRwHandler<BlockPhysicsEvent> for FillChest {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.block_pos == self.trigger {
+                    self.target.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+                    event.cancelled = true;
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let chunk_pos = Vector2::new(0, 0);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+        let [first, second] =
+            [3, 10].map(|x| Arc::new(ChestBlockEntity::new(BlockPos::new(x, 64, 3))));
+        let trigger = first.position.add(1, 0, 0);
+        let flags = BlockFlags::UPDATE_KNOWN_SHAPE | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+        for chest in [&first, &second] {
+            world.set_block_state(&chest.position, Block::CHEST.default_state.id, flags);
+            world.add_block_entity(chest.clone());
+        }
+        world.set_block_state(&trigger, Block::COMPARATOR.default_state.id, flags);
+        server.plugin_manager.register_blocking(
+            Arc::new(FillChest {
+                trigger,
+                target: second.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+        first.mark_dirty();
+        world.flush_block_entities(vec![first, second.clone()]);
+
+        assert_eq!(second.get_stack(0).item_count, 5);
+        let saved = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .get(&second.position)
+            .cloned()
+            .ok_or("missing saved chest")?;
+        let restored = ChestBlockEntity::from_nbt(&saved, second.position);
+        assert_eq!(
+            (
+                second.is_comparator_dirty(),
+                restored.get_stack(0).item_count
+            ),
+            (false, 5)
+        );
+        server.shutdown().await;
         Ok(())
     }
 
