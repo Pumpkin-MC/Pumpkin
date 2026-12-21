@@ -151,9 +151,9 @@ pub fn update_position(player: &Arc<Player>) {
         for pos in &loading_chunks {
             sender.enqueue_chunk(*pos);
         }
-    }
-    for pos in &unloading_chunks {
-        player.forget_center_chunk_delivery(*pos);
+        for pos in &unloading_chunks {
+            player.forget_center_chunk_delivery(*pos);
+        }
     }
     player.watched_section.store(new_cylindrical);
 

@@ -462,17 +462,56 @@ impl JavaClient {
 
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
+        let player = self.player.load_full();
+        let Some(player) = player.as_ref() else {
+            return ChunkSendOutcome::default();
+        };
+        let world_uuid = player.world().uuid;
+        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+        self.send_chunks_checked(chunks, player, world_uuid, epoch)
+            .await
+    }
+
+    /// Sends chunks only while the player still belongs to `world_uuid` at `epoch`.
+    pub(crate) async fn send_chunks_for(
+        &self,
+        chunks: &[SyncChunk],
+        world_uuid: uuid::Uuid,
+        epoch: u32,
+    ) -> ChunkSendOutcome {
+        let player = self.player.load_full();
+        let Some(player) = player.as_ref() else {
+            return ChunkSendOutcome::default();
+        };
+        self.send_chunks_checked(chunks, player, world_uuid, epoch)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn send_chunks_checked(
+        &self,
+        chunks: &[SyncChunk],
+        player: &Arc<Player>,
+        world_uuid: uuid::Uuid,
+        epoch: u32,
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
+        if player.world().uuid != world_uuid
+            || player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+        {
+            outcome.failed.extend(
+                chunks
+                    .iter()
+                    .map(|chunk| (Vector2::new(chunk.x, chunk.z), DeliveryFailure::Deferred)),
+            );
+            return outcome;
+        }
         // A handler calling back into this client cannot wait for its own writer. Checked
         // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
         // chunks count as deferred.
         if self.writer_in_transform.load(Ordering::Acquire) {
             return outcome;
         }
-        let player = self.player.load_full();
-        let Some(player) = player.as_ref() else {
-            return outcome;
-        };
         let world = player.world();
         let Some(server) = world.server.upgrade() else {
             return outcome;
@@ -534,7 +573,10 @@ impl JavaClient {
         }
 
         let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
-        if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
+        if let Err(failure) = self
+            .begin_chunk_send(uses_chunk_batches, player, world_uuid, epoch)
+            .await
+        {
             outcome
                 .failed
                 .extend(serialized.into_iter().map(|(pos, data)| {
@@ -556,36 +598,86 @@ impl JavaClient {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            match self.send_tracked_chunk_packet(chunk_data).await {
+            match self
+                .send_tracked_chunk_packet(chunk_data, player, world_uuid, epoch)
+                .await
+            {
                 Ok(()) => outcome.sent.push(pos),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
         }
 
         // Every counted chunk has reached the writer's completion.
-        if uses_chunk_batches {
-            self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
+        if uses_chunk_batches
+            && let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
+        {
+            let _ = self
+                .send_tracked_chunk_packet(end, player, world_uuid, epoch)
                 .await;
         }
         outcome
     }
 
-    async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
+    async fn begin_chunk_send(
+        &self,
+        uses_chunk_batches: bool,
+        player: &Arc<Player>,
+        world_uuid: uuid::Uuid,
+        epoch: u32,
+    ) -> Result<(), DeliveryFailure> {
         if !uses_chunk_batches {
             return Ok(());
         }
         let start = self
             .serialize_packet(&CChunkBatchStart)
             .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start).await
+        self.send_tracked_chunk_packet(start, player, world_uuid, epoch)
+            .await
     }
 
-    async fn send_tracked_chunk_packet(&self, data: Bytes) -> Result<(), DeliveryFailure> {
+    async fn send_tracked_chunk_packet(
+        &self,
+        data: Bytes,
+        player: &Arc<Player>,
+        world_uuid: uuid::Uuid,
+        epoch: u32,
+    ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
-        if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false)
-            .await
+        let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(data, true) else {
+            return Err(if self.is_closed() {
+                DeliveryFailure::Deferred
+            } else {
+                DeliveryFailure::Cancelled
+            });
+        };
+        let (completion_tx, completion_rx) = oneshot::channel();
         {
+            let _sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.world().uuid != world_uuid
+                || player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+            {
+                decrement_pending_bytes(&self.pending_bytes, packet_len);
+                return Err(DeliveryFailure::Deferred);
+            }
+            if !self.queue_outgoing(
+                OutgoingPacket::high_priority(packet, completion_tx).with_transform(transform),
+                packet_len,
+            ) {
+                return Err(if self.is_closed() {
+                    DeliveryFailure::Deferred
+                } else {
+                    DeliveryFailure::Cancelled
+                });
+            }
+        }
+        let written = wait_for_write(false, completion_rx).await;
+        if written.is_err() && !self.close_token.is_cancelled() {
+            self.close();
+        }
+        if written.unwrap_or(false) {
             Ok(())
         } else if self.is_closed() {
             Err(DeliveryFailure::Deferred)

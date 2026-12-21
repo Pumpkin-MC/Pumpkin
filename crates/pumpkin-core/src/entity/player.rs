@@ -1626,8 +1626,27 @@ impl Player {
         let delivered = sender.mark_delivered(deliveries);
         ready.extend(delivered.iter().copied());
         drop(sender);
+        let cancelled: Vec<_> = dropped
+            .iter()
+            .filter(|(_, _, failure)| *failure == DeliveryFailure::Cancelled)
+            .map(|(pos, _, _)| *pos)
+            .collect();
+        if !cancelled.is_empty() {
+            player.notify_center_chunk_cancelled(&cancelled, epoch);
+        }
         player.pair_entities_in_chunks(world, &ready);
-        player.notify_center_chunk_delivered(&delivered, epoch);
+        let sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let delivered: Vec<_> = delivered
+            .into_iter()
+            .filter(|pos| sender.is_chunk_ready(pos))
+            .collect();
+        if !delivered.is_empty() {
+            player.notify_center_chunk_delivered(&delivered, epoch);
+        }
+        drop(sender);
         Some(player)
     }
 
@@ -1853,6 +1872,8 @@ impl Player {
         {
             entity.removed.store(true, Ordering::Release);
         }
+
+        self.release_retained_respawn_chunks();
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
@@ -4095,6 +4116,9 @@ impl Player {
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
+                            if !cancelled.is_empty() {
+                                self.notify_center_chunk_cancelled(&cancelled, current_epoch);
+                            }
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
@@ -4102,7 +4126,19 @@ impl Player {
                     if !commit.sent.is_empty()
                         && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
                     {
-                        player.notify_center_chunk_delivered(&commit.sent, current_epoch);
+                        let sender = player
+                            .chunk_sender
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let delivered: Vec<_> = commit
+                            .sent
+                            .iter()
+                            .copied()
+                            .filter(|pos| sender.is_chunk_ready(pos))
+                            .collect();
+                        if !delivered.is_empty() {
+                            player.notify_center_chunk_delivered(&delivered, current_epoch);
+                        }
                     }
                     if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
@@ -7357,7 +7393,7 @@ impl Player {
         retained.push((level_arc, pos, level));
     }
 
-    fn release_retained_respawn_chunks(&self) {
+    pub(crate) fn release_retained_respawn_chunks(&self) {
         let retained = std::mem::take(
             &mut *self
                 .retained_respawn_chunks
@@ -7553,6 +7589,27 @@ impl Player {
         {
             state.awaiting_center_chunk = None;
         }
+    }
+
+    /// A deliberately cancelled center chunk ends this respawn attempt; a repeat request can retry.
+    pub(crate) fn notify_center_chunk_cancelled(&self, cancelled: &[Vector2<i32>], epoch: u32) {
+        if epoch != self.chunk_send_epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(wait) = state.awaiting_center_chunk else {
+            return;
+        };
+        if wait.epoch != epoch || !cancelled.contains(&wait.chunk) {
+            return;
+        }
+        state.awaiting_center_chunk = None;
+        state.incomplete = true;
+        drop(state);
+        self.release_retained_respawn_chunks();
     }
 
     fn capture_pending_plugin_respawn(&self) -> PendingPluginRespawn {

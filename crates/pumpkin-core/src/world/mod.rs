@@ -455,6 +455,7 @@ pub enum CenterChunkSend {
 pub(crate) enum FinishRespawn {
     Complete,
     Incomplete,
+    Cancelled,
     Superseded,
 }
 
@@ -5580,16 +5581,24 @@ impl World {
                 .finish_respawn_after_center_chunk_locked(player, checkpoint)
                 .await;
         }
-        match self.send_center_chunk(player).await {
+        let outcome = self
+            .send_center_chunk_for(player, checkpoint.destination_chunk)
+            .await;
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
+        }
+        match outcome {
             CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
-            CenterChunkSend::Deferred | CenterChunkSend::Cancelled | CenterChunkSend::Failed => {
-                if player.world().uuid != self.uuid
-                    || !player.owns_respawn_checkpoint(checkpoint.id)
-                {
-                    return FinishRespawn::Superseded;
-                }
+            CenterChunkSend::Cancelled => {
+                player.clear_center_chunk_wait(checkpoint.id);
+                player.release_retained_respawn_chunks();
+                return FinishRespawn::Cancelled;
+            }
+            CenterChunkSend::Failed => {
+                player.clear_center_chunk_wait(checkpoint.id);
                 return FinishRespawn::Incomplete;
             }
+            CenterChunkSend::Deferred => return FinishRespawn::Incomplete,
         }
         self.finish_respawn_after_center_chunk_locked(player, checkpoint)
             .await
@@ -5635,18 +5644,24 @@ impl World {
                 return FinishRespawn::Superseded;
             };
             if !already_delivered {
-                match self.send_center_chunk_for(player, target_chunk).await {
+                let outcome = self.send_center_chunk_for(player, target_chunk).await;
+                if player.world().uuid != self.uuid
+                    || !player.owns_respawn_checkpoint(checkpoint.id)
+                {
+                    return FinishRespawn::Superseded;
+                }
+                match outcome {
                     CenterChunkSend::Sent => player.clear_center_chunk_wait(checkpoint.id),
-                    CenterChunkSend::Deferred
-                    | CenterChunkSend::Cancelled
-                    | CenterChunkSend::Failed => {
-                        if player.world().uuid != self.uuid
-                            || !player.owns_respawn_checkpoint(checkpoint.id)
-                        {
-                            return FinishRespawn::Superseded;
-                        }
+                    CenterChunkSend::Cancelled => {
+                        player.clear_center_chunk_wait(checkpoint.id);
+                        player.release_retained_respawn_chunks();
+                        return FinishRespawn::Cancelled;
+                    }
+                    CenterChunkSend::Failed => {
+                        player.clear_center_chunk_wait(checkpoint.id);
                         return FinishRespawn::Incomplete;
                     }
+                    CenterChunkSend::Deferred => return FinishRespawn::Incomplete,
                 }
             }
         }
@@ -6068,7 +6083,7 @@ impl World {
                     player.clear_respawn_recovery();
                     true
                 }
-                FinishRespawn::Incomplete => false,
+                FinishRespawn::Incomplete | FinishRespawn::Cancelled => false,
             };
         }
     }
@@ -6828,8 +6843,12 @@ impl World {
             );
             return CenterChunkSend::Failed;
         };
-        let outcome = java_client.send_chunks(&[chunk]).await;
-        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+        let outcome = java_client
+            .send_chunks_for(&[chunk], self.uuid, epoch)
+            .await;
+        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+            || player.world().uuid != self.uuid
+        {
             return CenterChunkSend::Deferred;
         }
         if outcome.sent.contains(&center_chunk) {
@@ -6839,7 +6858,9 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A world change resets the sender under this lock, after bumping the epoch,
             // so the chunk of the old world is not recorded in the new world's sender
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+                && player.world().uuid == self.uuid
+            {
                 sender.mark_sent_out_of_band(center_chunk);
             }
             return CenterChunkSend::Sent;
@@ -6857,7 +6878,9 @@ impl World {
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+                && player.world().uuid == self.uuid
+            {
                 sender.enqueue_chunk(center_chunk);
             }
         }
