@@ -79,6 +79,18 @@ impl WorkerPools {
         }
     }
 
+    fn reserve_install(self: &Arc<Self>) -> RunningJobGuard {
+        self.queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running[0] += 1;
+        RunningJobGuard {
+            pools: self.clone(),
+            class: 0,
+            single_threaded: false,
+        }
+    }
+
     fn next_job(&self, queues: &mut WorkQueues) -> Option<(CpuWorkClass, Job)> {
         let simulation_ready =
             !queues.jobs[0].is_empty() && queues.running[0] < self.simulation.current_num_threads();
@@ -231,6 +243,9 @@ impl CpuExecutor {
     }
 
     /// Queues a job whose caller has already checked its memory limits and region access.
+    ///
+    /// A background job holds its slot until it returns. Use nested Rayon work
+    /// for dependent steps instead of waiting for another job on the same queue.
     pub fn spawn(&self, job: impl FnOnce() + Send + 'static) {
         self.enqueue(job, false);
     }
@@ -302,8 +317,8 @@ impl CpuExecutor {
 
     /// Runs a job on the simulation pool and blocks the caller until it returns.
     ///
-    /// A background worker must not wait here if the simulation can in turn
-    /// depend on that worker's result.
+    /// A background worker keeps its slot during this call. The simulation
+    /// must not wait for another job on that worker's queue.
     ///
     /// # Panics
     ///
@@ -311,23 +326,13 @@ impl CpuExecutor {
     pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
         assert_eq!(self.class, CpuWorkClass::Simulation);
         let pools = &self.pools;
-        let track_job = pools.simulation.current_thread_index().is_none();
-        pools.simulation.install(move || {
-            // Reentry already occupies a simulation slot on this worker.
-            let _finished = track_job.then(|| {
-                pools
-                    .queues
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .running[0] += 1;
-                RunningJobGuard {
-                    pools: pools.clone(),
-                    class: 0,
-                    single_threaded: false,
-                }
-            });
-            job()
-        })
+        if pools.simulation.current_thread_index().is_some() {
+            return job();
+        }
+        // An install can wait behind worker-local maintenance. Reserve its share
+        // before Rayon queues it, just as we do for queued simulation jobs.
+        let _finished = pools.reserve_install();
+        pools.simulation.install(job)
     }
 
     #[must_use]
@@ -538,6 +543,51 @@ mod tests {
         };
         assert!(executor.run(|| panic!("failed calculation")).await.is_err());
         assert_eq!(executor.run(|| 42).await.unwrap(), 42);
+    }
+
+    #[test]
+    fn a_queued_install_reserves_background_capacity_before_its_worker_starts() {
+        let pools = CpuExecutor::build(4).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let (started, ready) = mpsc::channel();
+        simulation.spawn_broadcast(move || {
+            let (resume, wait) = mpsc::channel::<()>();
+            started.send(resume).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        });
+        let timeout = Duration::from_secs(5);
+        let workers: Vec<_> = (0..simulation.current_num_threads())
+            .map(|_| ready.recv_timeout(timeout).unwrap())
+            .collect();
+        let pending = std::thread::spawn(move || simulation.install(|| ()));
+        let deadline = std::time::Instant::now() + timeout;
+        while pools.queues.lock().unwrap().running[0] == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "install did not reserve its slot"
+            );
+            std::thread::yield_now();
+        }
+        let compute = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let holds: Vec<_> = (0..3)
+            .map(|_| {
+                let (release, wait) = mpsc::channel::<()>();
+                compute.spawn(move || {
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                });
+                release
+            })
+            .collect();
+        assert_eq!(pools.queues.lock().unwrap().jobs[1].len(), 1);
+        drop(workers);
+        pending.join().unwrap();
+        drop(holds);
     }
 
     #[test]
