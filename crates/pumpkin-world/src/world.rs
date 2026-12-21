@@ -116,4 +116,8 @@ impl<T: BlockAccessor + ?Sized> BlockAccessor for std::sync::Arc<T> {
     fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
         (**self).get_block_and_state(position)
     }
+
+    fn clip(&self, context: &crate::clip::ClipContext) -> crate::clip::BlockHitResult {
+        (**self).clip(context)
+    }
 }

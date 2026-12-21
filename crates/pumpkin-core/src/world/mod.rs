@@ -7682,13 +7682,6 @@ impl World {
                 broken_block_state,
                 cause,
             );
-        crate::block::blocks::beehive::BeehiveBlock::player_will_destroy(
-            self,
-            position,
-            broken_block,
-            broken_block_state,
-            cause,
-        );
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
@@ -7787,8 +7780,21 @@ impl World {
             None
         };
 
+        let creative_beehive_drop = (drops && cause.is_some_and(|player| player.is_creative()))
+            .then(|| {
+                crate::block::blocks::beehive::BeehiveBlock::creative_drop_stack(
+                    self,
+                    position,
+                    broken_block,
+                    broken_block_state.id,
+                )
+            })
+            .flatten();
         let pending = (removed.is_none() && committed.is_none()).then_some(broken_block_state.id);
-        if drops && !self.drop_break_loot(position, broken_block, &params, rolled, pending) {
+        if drops
+            && creative_beehive_drop.is_none()
+            && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
+        {
             return None;
         }
 
@@ -7802,6 +7808,9 @@ impl World {
             });
         let (broken_state_id, new_state_id) =
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        if let Some(stack) = creative_beehive_drop {
+            self.spawn_item_at(position.to_f64(), stack);
+        }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
             InfestedBlock::spawn_after_break(self, position, spawn_tool);
@@ -7914,9 +7923,16 @@ impl World {
     ) -> Option<u32> {
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && self
+            && (self
                 .get_block_entity(position)
                 .is_some_and(|entity| entity.drops_for_creative_player())
+                || crate::block::blocks::beehive::BeehiveBlock::creative_drop_stack(
+                    self,
+                    position,
+                    broken_block,
+                    state,
+                )
+                .is_some())
         {
             flags.remove(BlockFlags::SKIP_DROPS);
         }

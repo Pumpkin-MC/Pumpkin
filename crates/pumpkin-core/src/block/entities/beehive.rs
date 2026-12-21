@@ -198,7 +198,9 @@ impl BlockEntity for BeehiveBlockEntity {
     }
 
     fn collect_loot_components(&self, stack: &mut ItemStack, tool: Option<&ItemStack>) {
-        if tool.is_some_and(|t| t.get_enchantment_level(&Enchantment::SILK_TOUCH) > 0) {
+        if tool
+            .is_some_and(|t| !t.is_empty() && t.get_enchantment_level(&Enchantment::SILK_TOUCH) > 0)
+        {
             self.collect_item_components(stack);
         }
     }
@@ -279,13 +281,6 @@ impl BeehiveBlockEntity {
             .any(|pos| world.get_block(&pos) == &Block::FIRE)
     }
 
-    pub fn set_changed(&self, world: &Arc<World>) {
-        if self.is_fire_nearby(world) {
-            self.empty_all_living_from_hive(world, world.get_block_state_id(&self.position), None);
-        }
-        self.dirty.store(true, Relaxed);
-    }
-
     pub fn add_occupant(&self, world: &World, bee: &BeeEntity) {
         if self.is_full() || bee.get_entity().removed.load(Relaxed) {
             return;
@@ -330,17 +325,22 @@ impl BeehiveBlockEntity {
         stored.push(NbtTag::Compound(occupant));
         drop(stored);
         if let Some(pos) = bee.saved_flower_pos() {
-            let overwrite = world
-                .random
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next_bool();
-            let mut flower = self
+            let has_flower = self
                 .flower_pos
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if flower.is_none() || overwrite {
-                *flower = Some(pos);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if !has_flower
+                || world
+                    .random
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .next_bool()
+            {
+                *self
+                    .flower_pos
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pos);
             }
         }
         world.play_sound(
@@ -394,37 +394,29 @@ impl BeehiveBlockEntity {
         state: BlockStateId,
         status: BeeReleaseStatus,
     ) -> Vec<Arc<BeeEntity>> {
-        let occupants = {
-            let mut bees = self
-                .bees
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if bees.is_empty() {
-                return Vec::new();
-            }
-            std::mem::take(&mut *bees)
-        };
+        let candidates = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
         let flower = *self
             .flower_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut spawned = Vec::new();
-        let mut remaining = Vec::new();
-        for entry in occupants {
+        for entry in candidates {
+            let Some(claimed_idx) = self.claim_occupant(&entry) else {
+                continue;
+            };
             let released = entry.extract_compound().is_some_and(|occupant| {
                 self.release_occupant(world, state, occupant, Some(&mut spawned), status, flower)
             });
             if !released {
-                remaining.push(entry);
+                self.restore_claimed_occupant(claimed_idx, entry);
             }
-        }
-        if !remaining.is_empty() {
-            let mut bees = self
-                .bees
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            remaining.append(&mut *bees);
-            *bees = remaining;
         }
         if !spawned.is_empty() {
             self.dirty.store(true, Relaxed);
@@ -433,7 +425,7 @@ impl BeehiveBlockEntity {
     }
 
     fn tick_occupants(&self, world: &Arc<World>, state: BlockStateId) {
-        let occupants = {
+        let ready = {
             let mut bees = self
                 .bees
                 .lock()
@@ -441,57 +433,84 @@ impl BeehiveBlockEntity {
             if bees.is_empty() {
                 return;
             }
-            std::mem::take(&mut *bees)
+            let mut ready = Vec::new();
+            for entry in bees.iter_mut() {
+                if let NbtTag::Compound(occupant) = entry {
+                    let old_ticks = occupant
+                        .get_int("ticks_in_hive")
+                        .or_else(|| occupant.get_int("TicksInHive"))
+                        .unwrap_or_default();
+                    let minimum = occupant
+                        .get_int("min_ticks_in_hive")
+                        .or_else(|| occupant.get_int("MinOccupationTicks"))
+                        .unwrap_or(MIN_OCCUPATION_TICKS_NECTARLESS);
+                    occupant.put_int("ticks_in_hive", old_ticks.saturating_add(1));
+                    if old_ticks > minimum {
+                        ready.push(entry.clone());
+                    }
+                }
+            }
+            ready
         };
+        if ready.is_empty() || world.bees_stay_in_hive(&self.position) {
+            return;
+        }
+        let props = BeeNestLikeProperties::from_state_id(state);
+        let entrance = self.position.offset(props.facing.to_offset());
+        if !world.get_block_state(&entrance).collision_shapes.is_empty() {
+            return;
+        }
         let flower = *self
             .flower_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut changed = false;
-        let mut remaining = Vec::with_capacity(occupants.len());
-        for mut entry in occupants {
-            let mut released = false;
-            if let NbtTag::Compound(ref mut occupant) = entry {
-                let old_ticks = occupant
-                    .get_int("ticks_in_hive")
-                    .or_else(|| occupant.get_int("TicksInHive"))
-                    .unwrap_or_default();
-                let minimum = occupant
-                    .get_int("min_ticks_in_hive")
-                    .or_else(|| occupant.get_int("MinOccupationTicks"))
-                    .unwrap_or(MIN_OCCUPATION_TICKS_NECTARLESS);
-                occupant.put_int("ticks_in_hive", old_ticks.saturating_add(1));
-                if old_ticks > minimum {
-                    let has_nectar = occupant
-                        .get_compound("entity_data")
-                        .or_else(|| occupant.get_compound("EntityData"))
-                        .and_then(|d| d.get_bool("HasNectar"))
-                        .unwrap_or(false);
-                    let status = if has_nectar {
-                        BeeReleaseStatus::HoneyDelivered
-                    } else {
-                        BeeReleaseStatus::BeeReleased
-                    };
-                    if self.release_occupant(world, state, occupant, None, status, flower) {
-                        released = true;
-                        changed = true;
-                    }
-                }
+        for entry in ready {
+            let Some(claimed_idx) = self.claim_occupant(&entry) else {
+                continue;
+            };
+            let released = entry.extract_compound().is_some_and(|occupant| {
+                let has_nectar = occupant
+                    .get_compound("entity_data")
+                    .or_else(|| occupant.get_compound("EntityData"))
+                    .and_then(|d| d.get_bool("HasNectar"))
+                    .unwrap_or(false);
+                let status = if has_nectar {
+                    BeeReleaseStatus::HoneyDelivered
+                } else {
+                    BeeReleaseStatus::BeeReleased
+                };
+                self.release_occupant(world, state, occupant, None, status, flower)
+            });
+            if released {
+                changed = true;
+            } else {
+                self.restore_claimed_occupant(claimed_idx, entry);
             }
-            if !released {
-                remaining.push(entry);
-            }
-        }
-        if !remaining.is_empty() {
-            let mut bees = self
-                .bees
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            remaining.append(&mut *bees);
-            *bees = remaining;
         }
         if changed {
-            self.set_changed(world);
+            self.dirty.store(true, Relaxed);
+        }
+    }
+
+    fn claim_occupant(&self, target: &NbtTag) -> Option<usize> {
+        let mut bees = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = bees.iter().position(|entry| entry == target)?;
+        bees.remove(idx);
+        Some(idx)
+    }
+
+    fn restore_claimed_occupant(&self, preferred_idx: usize, entry: NbtTag) {
+        let mut bees = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if bees.len() < MAX_OCCUPANTS {
+            let idx = preferred_idx.min(bees.len());
+            bees.insert(idx, entry);
         }
     }
 

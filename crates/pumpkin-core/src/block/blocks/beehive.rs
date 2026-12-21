@@ -11,7 +11,6 @@ use crate::block::{
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::bee::BeeEntity;
-use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent;
 use crate::world::World;
@@ -52,39 +51,28 @@ impl BeehiveBlock {
         });
     }
 
-    pub fn player_will_destroy(
-        world: &Arc<World>,
+    pub fn creative_drop_stack(
+        world: &World,
         position: &BlockPos,
         broken_block: &Block,
-        state: &'static BlockState,
-        cause: Option<&Arc<Player>>,
-    ) {
-        if !broken_block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
-            return;
+        state_id: BlockStateId,
+    ) -> Option<ItemStack> {
+        if !broken_block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+            || !world.level_info.load().game_rules.block_drops
+        {
+            return None;
         }
-        let Some(player) = cause else {
-            return;
-        };
-        if !player.is_creative() || !world.level_info.load().game_rules.block_drops {
-            return;
-        }
-        let Some(entity) = world.get_block_entity(position) else {
-            return;
-        };
-        let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>() else {
-            return;
-        };
-        let honey_level = BeeNestLikeProperties::from_state_id(state.id).honey_level;
+        let entity = world.get_block_entity(position)?;
+        let hive = entity.as_any().downcast_ref::<BeehiveBlockEntity>()?;
+        let honey_level = BeeNestLikeProperties::from_state_id(state_id).honey_level;
         if hive.is_empty() && honey_level == 0 {
-            return;
+            return None;
         }
-        let Some(item) = Item::from_id(broken_block.item_id) else {
-            return;
-        };
+        let item = Item::from_id(broken_block.item_id)?;
         let mut stack = ItemStack::new(1, item);
         hive.collect_item_components(&mut stack);
         Self::set_honey_level_component(&mut stack, honey_level);
-        world.spawn_item_at(position.to_f64(), stack);
+        Some(stack)
     }
 
     pub(crate) fn anger_nearby_bees(world: &World, pos: &BlockPos) {
