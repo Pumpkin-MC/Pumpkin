@@ -30,6 +30,7 @@ struct SerialAttrs {
     min_length: Option<syn::Expr>,
     max_item_length: Option<syn::Expr>,
     is_other: bool,
+    write_with: Option<syn::Path>,
 }
 
 /// Derives the `Payload` trait for an event struct, enabling it to be used in the plugin system.
@@ -470,6 +471,18 @@ fn validate_serial(
             "`#[serial(varint)]` is only supported on enums and `i32`, `u32`, `i64` or `u64` fields",
         ));
     }
+    if serial.write_with.is_some()
+        && (opts.is_enum
+            || opts.is_string_like
+            || serial.is_varint
+            || serial.is_big_endian
+            || serial.max_item_length.is_some())
+    {
+        return Err(syn::Error::new(
+            target_span,
+            "`write_with` cannot be used on enums or string-like fields, or with `varint`, `big_endian` or `max_item_length`",
+        ));
+    }
     if serial.no_prefix && serial.u32_prefix {
         return Err(syn::Error::new(
             target_span,
@@ -700,6 +713,12 @@ impl FieldCodec {
         mode: CodecMode,
     ) -> syn::Result<Self> {
         let serial = check_serial_attributes(&field.attrs)?;
+        if serial.write_with.is_some() && mode != CodecMode::Write {
+            return Err(syn::Error::new(
+                field.span(),
+                "`write_with` fields can only be derived for `PacketWrite`",
+            ));
+        }
         let label = field
             .ident
             .as_ref()
@@ -843,9 +862,20 @@ impl FieldCodec {
             };
             let body = self.serial.max_item_length.as_ref().map_or_else(
                 || {
-                    quote! {
-                        <_ as crate::serial::PacketCollectionWrite>::write_collection(#access, writer)?;
-                    }
+                    self.serial.write_with.as_ref().map_or_else(
+                        || {
+                            quote! {
+                                <_ as crate::serial::PacketCollectionWrite>::write_collection(#access, writer)?;
+                            }
+                        },
+                        |write_with| {
+                            quote! {
+                                for __item in #access {
+                                    #write_with(__item, writer)?;
+                                }
+                            }
+                        },
+                    )
                 },
                 |max_item| {
                     let item_check = emit_bounded_write_check(
@@ -870,6 +900,8 @@ impl FieldCodec {
                     #body
                 }
             }
+        } else if let Some(write_with) = &self.serial.write_with {
+            quote! { #write_with(#access, writer)?; }
         } else if let Some(codec) = &self.varint {
             quote! { PacketWrite::write(&#codec(*#access), writer)?; }
         } else if self.serial.is_big_endian {
@@ -1436,6 +1468,7 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
         min_length: None,
         max_item_length: None,
         is_other: false,
+        write_with: None,
     };
 
     for attr in attrs {
@@ -1452,6 +1485,9 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     Ok(())
                 } else if meta.path.is_ident("other") {
                     out.is_other = true;
+                    Ok(())
+                } else if meta.path.is_ident("write_with") {
+                    out.write_with = Some(meta.value()?.parse()?);
                     Ok(())
                 } else if meta.path.is_ident("varint") {
                     out.is_varint = true;
@@ -1478,7 +1514,7 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     Ok(())
                 } else {
                     Err(meta.error(
-                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, or `other`",
+                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, `write_with = ...`, or `other`",
                     ))
                 }
             })?;

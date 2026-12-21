@@ -223,7 +223,7 @@ mod tests {
                 block: "crafting_table".to_string(),
                 priority: VarInt(1),
                 assume_symmetry: true,
-                unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
                 recipe_network_id: VarUInt(dynamic_net_id),
             }),
             BedrockRecipe::Shapeless(BedrockShapelessRecipe {
@@ -233,10 +233,41 @@ mod tests {
                 uuid: Uuid::from_u128(2),
                 block: "crafting_table".to_string(),
                 priority: VarInt(1),
-                unlock_requirement: RecipeUnlockRequirement { context: 1 },
+                unlock_requirement: Some(RecipeUnlockRequirement::ALWAYS_UNLOCKED),
                 recipe_network_id: VarUInt(dynamic_net_id + 1),
             }),
         ]
+    }
+
+    #[test]
+    fn incremental_recipes_encode_endstone_layout() {
+        let packet = CCraftingData {
+            recipes: sample_dynamic_recipes(5),
+            clean_recipes: false,
+        };
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+
+        let result = |count| [&[0x86, 0x05, count, 0, 0, 0, 10][..], &[0; 10]].concat();
+        let uuid = |lsb| [&[0; 8][..], &[lsb, 0, 0, 0, 0, 0, 0, 0]].concat();
+        let expected = [
+            b"\x01\x13pumpkin:test_shaped\x02\x02".as_slice(),
+            b"\x01\x01\x08item_tag\x10minecraft:planks\xfe\xff\x03\x02",
+            b"\x01",
+            &result(2),
+            &uuid(1),
+            b"\x0ecrafting_table\x02\x01\x01\x02\x00\x05",
+            b"\x01\x16pumpkin:test_shapeless",
+            b"\x01\x01\x04name\x0fminecraft:stick\x00\x02",
+            b"\x01",
+            &result(1),
+            &uuid(2),
+            b"\x0ecrafting_table\x02\x01\x02\x00\x06",
+            &[0; 9],
+            &[0],
+        ]
+        .concat();
+        assert_eq!(encoded, expected);
     }
 
     fn assert_tail_sections(cursor: &mut Cursor<&[u8]>, expected_next_net_id: u32) {

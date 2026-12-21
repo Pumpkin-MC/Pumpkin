@@ -8,7 +8,7 @@ pub enum BedrockRecipe {
     Shaped(BedrockShapedRecipe),
 }
 
-pub(super) fn write_bedrock_uuid<W: Write>(uuid: Uuid, writer: &mut W) -> Result<(), Error> {
+pub(super) fn write_bedrock_uuid<W: Write>(uuid: &Uuid, writer: &mut W) -> Result<(), Error> {
     let (msb, lsb) = uuid.as_u64_pair();
     writer.write_all(&msb.to_le_bytes())?;
     writer.write_all(&lsb.to_le_bytes())

@@ -1,16 +1,25 @@
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
-use std::io::{Error, Write};
+use crate::{bedrock::types::ItemDescriptorCount, serial::PacketWrite};
 
-#[derive(Clone, Debug)]
-pub struct RecipeUnlockRequirement {
-    pub context: i32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
+#[repr(i32)]
+#[serial(varint)]
+pub enum UnlockingContext {
+    None,
+    AlwaysUnlocked,
+    PlayerInWater,
+    PlayerHasManyItems,
 }
 
-impl PacketWrite for RecipeUnlockRequirement {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarInt(self.context).write(writer)?;
-        // Context NONE carries an optional ingredient list; Pumpkin currently
-        // sends ALWAYS for its generated recipes.
-        false.write(writer)
-    }
+#[derive(Clone, Debug, PacketWrite)]
+pub struct RecipeUnlockRequirement {
+    pub context: UnlockingContext,
+    #[serial(max_items = 128)]
+    pub ingredients: Option<Vec<ItemDescriptorCount>>,
+}
+
+impl RecipeUnlockRequirement {
+    pub const ALWAYS_UNLOCKED: Self = Self {
+        context: UnlockingContext::AlwaysUnlocked,
+        ingredients: None,
+    };
 }

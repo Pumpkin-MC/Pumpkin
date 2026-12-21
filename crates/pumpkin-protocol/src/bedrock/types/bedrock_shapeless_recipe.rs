@@ -6,52 +6,19 @@ use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketWrite,
 };
-use std::io::{Error, Write};
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PacketWrite)]
 pub struct BedrockShapelessRecipe {
     pub recipe_id: String,
+    #[serial(max_items = 128)]
     pub input: Vec<ItemDescriptorCount>,
+    #[serial(write_with = NetworkItemDescriptor::write_item_instance)]
     pub output: Vec<NetworkItemDescriptor>,
+    #[serial(write_with = write_bedrock_uuid)]
     pub uuid: Uuid,
     pub block: String,
     pub priority: VarInt,
-    pub unlock_requirement: RecipeUnlockRequirement,
+    pub unlock_requirement: Option<RecipeUnlockRequirement>,
     pub recipe_network_id: VarUInt,
-}
-
-impl PacketWrite for BedrockShapelessRecipe {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.recipe_id.write(writer)?;
-
-        // input slice with VarUInt length prefix
-        VarUInt(self.input.len() as u32).write(writer)?;
-        for item in &self.input {
-            item.write(writer)?;
-        }
-
-        // output slice with VarUInt length prefix
-        VarUInt(self.output.len() as u32).write(writer)?;
-        for item in &self.output {
-            item.write_item_instance(writer)?;
-        }
-
-        // uuid
-        write_bedrock_uuid(self.uuid, writer)?;
-
-        // block
-        self.block.write(writer)?;
-
-        // priority
-        self.priority.write(writer)?;
-
-        true.write(writer)?;
-        self.unlock_requirement.write(writer)?;
-
-        // recipe_network_id
-        self.recipe_network_id.write(writer)?;
-
-        Ok(())
-    }
 }
