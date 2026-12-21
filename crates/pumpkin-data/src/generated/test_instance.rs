@@ -696,6 +696,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
+        "pumpkin:shears_max_vine_age_and_fire_item_events" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shears_max_vine_age_and_fire_item_events.json"
+        )),
         "pumpkin:shrieker_preserves_placed_state" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_preserves_placed_state.json"
         )),
@@ -1173,6 +1176,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
+        "pumpkin:shears_max_vine_age_and_fire_item_events",
         "pumpkin:shrieker_preserves_placed_state",
         "pumpkin:shrieker_vibration_and_duration",
         "pumpkin:shulker_box_open_blocked",
