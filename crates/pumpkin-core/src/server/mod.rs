@@ -1018,7 +1018,7 @@ impl Server {
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
         let smithing_properties = recipe::encode_smithing_property_sets(&dynamic_recipes).ok();
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 if java_client.version.load()
                     == pumpkin_util::version::JavaMinecraftVersion::V_26_4_1

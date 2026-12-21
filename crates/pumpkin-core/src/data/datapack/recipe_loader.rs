@@ -8,6 +8,7 @@ use pumpkin_data::{
     tag::{RegistryKey, get_tag_ids},
     trim_pattern::TrimPattern,
 };
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
@@ -411,6 +412,7 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
             return None;
         }
     }
+    let mut result_nbt = json_to_nbt_tag(value);
     if let Some(components) = value.get("components") {
         for (key, value) in components.as_object()? {
             let component = DataComponent::try_from_name(key.trim_start_matches('!'))?;
@@ -432,11 +434,37 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
                 }
                 DataComponent::MaxDamage if value.as_u64()? == 0 => return None,
                 DataComponent::Damage if value.as_i64()? < 0 => return None,
+                DataComponent::CustomModelData => {
+                    if let Some(floats) = value.get("floats") {
+                        let floats = floats
+                            .as_array()?
+                            .iter()
+                            .map(|value| {
+                                let float = value.as_f64()? as f32;
+                                float.is_finite().then_some(NbtTag::Float(float))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        let NbtTag::Compound(result) = &mut result_nbt else {
+                            return None;
+                        };
+                        let Some(NbtTag::Compound(components)) =
+                            result.child_tags.get_mut("components")
+                        else {
+                            return None;
+                        };
+                        let Some(NbtTag::Compound(component)) =
+                            components.child_tags.get_mut(key.as_str())
+                        else {
+                            return None;
+                        };
+                        component.put("floats", NbtTag::List(floats));
+                    }
+                }
                 _ => {}
             }
         }
     }
-    let result = ItemStack::read_item_stack_template(&json_to_nbt_tag(value))?;
+    let result = ItemStack::read_item_stack_template(&result_nbt)?;
     if let Some(trim) = result.get_data_component::<TrimImpl>() {
         trim.pattern_enum()?;
         trim.material_enum()?;
@@ -494,6 +522,21 @@ mod tests {
             });
             assert!(parse_recipe("test", "bad_size", &recipe.to_string()).is_none());
         }
+    }
+
+    #[test]
+    fn smithing_preserves_custom_model_data_floats() {
+        use pumpkin_data::data_component_impl::CustomModelDataImpl;
+
+        let result = serde_json::json!({
+            "id": "oak_planks",
+            "components": {"minecraft:custom_model_data": {"floats": [1.5, 2]}}
+        });
+        let stack = parse_smithing_result(&result).expect("valid smithing output");
+        let model = stack
+            .get_data_component::<CustomModelDataImpl>()
+            .expect("custom model data");
+        assert_eq!(model.floats, [1.5, 2.0]);
     }
 
     #[test]
