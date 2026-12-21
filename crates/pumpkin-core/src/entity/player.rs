@@ -7998,6 +7998,42 @@ impl Player {
         drop(task);
     }
 
+    pub(crate) fn complete_respawn_teleport_recovery(self: &Arc<Self>, position: Vector3<f64>) {
+        if !self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .incomplete
+        {
+            return;
+        }
+        let Some(checkpoint) = self.respawn_checkpoint() else {
+            return;
+        };
+        if !Arc::ptr_eq(&checkpoint.world, &self.world()) {
+            return;
+        }
+        let Some((target, _, _)) = checkpoint.teleport_target else {
+            return;
+        };
+        if target != position {
+            return;
+        }
+        self.clear_respawn_recovery();
+        crate::entity::attributes::send_attribute_updates_for_living(
+            &self.living_entity,
+            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
+        );
+        self.send_respawn_client_updates();
+        let world = self.world();
+        let player = self.clone();
+        if let Some(task) = self.spawn_task(async move {
+            world.refresh_java_player_for_bedrock(&player).await;
+        }) {
+            drop(task);
+        }
+    }
+
     pub fn send_respawn_client_updates(&self) {
         {
             let screen_handler = self

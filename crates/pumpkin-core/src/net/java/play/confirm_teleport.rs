@@ -26,7 +26,7 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
-        let result = {
+        let confirmed = {
             let mut pending = player
                 .awaiting_teleport
                 .lock()
@@ -51,24 +51,25 @@ impl JavaClient {
                         entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
                     }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
-                    true
+                    Some(position)
                 }
-                _ => false,
+                _ => None,
             }
         };
-        if !result {
+        let Some(position) = confirmed else {
             self.try_kick(&TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
                 [],
             ));
             return;
-        }
+        };
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes
         // while the client stands in chunks it does not have.
         if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
             chunker::update_position(&player);
+            player.complete_respawn_teleport_recovery(position);
         }
     }
 }
