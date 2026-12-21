@@ -814,8 +814,12 @@ impl ToFromWasmEvent for EntityBreakDoorEvent {
 impl ToFromWasmEvent for EntityChangeBlockEvent {
     type Wit = EntityChangeBlockEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity_id,
             block_pos: to_wasm_block_position(self.block_pos),
             new_block: self.new_block.clone(),
@@ -829,8 +833,9 @@ impl ToFromWasmEvent for EntityChangeBlockEvent {
         self.new_block = data.new_block;
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             entity_id: data.entity_id,
             block_pos: from_wasm_block_position(data.block_pos),
             new_block: data.new_block,
