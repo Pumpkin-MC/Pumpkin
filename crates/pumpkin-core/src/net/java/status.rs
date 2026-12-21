@@ -4,7 +4,7 @@ use pumpkin_protocol::{
     java::server::status::SStatusPingRequest,
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
     net::java::pending::PendingConnection, plugin::server::list_ping::ServerListPingEvent,
@@ -55,6 +55,14 @@ impl PendingConnection {
         if let Some(players) = &mut status_response.players {
             players.max = event.max_players;
             players.online = event.num_players;
+            if server
+                .management_hub
+                .settings
+                .hide_online_players
+                .load(Ordering::Relaxed)
+            {
+                players.sample.clear();
+            }
         } else {
             status_response.players = Some(Players {
                 max: event.max_players,
