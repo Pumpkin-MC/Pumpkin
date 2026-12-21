@@ -1,5 +1,5 @@
 use crate::{
-    bedrock::types::TextPacketType,
+    bedrock::types::{TextPacketType, legacy_set_item_slot::collection_length},
     codec::var_uint::VarUInt,
     serial::{
         PacketCollectionRead, PacketCollectionReadSlice, PacketRead, PacketReadSlice, PacketWrite,
@@ -9,31 +9,27 @@ use pumpkin_macros::packet;
 use std::borrow::Cow;
 use std::io::{Error, ErrorKind, Read, Write};
 
-const MAX_MESSAGE_LENGTH: usize = 65536;
-const MAX_PLAYER_NAME_LENGTH: usize = 256;
-const MAX_XUID_LENGTH: usize = 64;
-const MAX_PLATFORM_ID_LENGTH: usize = 256;
-const MAX_PARAMETERS: usize = 4;
+const MAX_MESSAGE_LENGTH: u32 = 65536;
+const MAX_PLAYER_NAME_LENGTH: u32 = 256;
+const MAX_XUID_LENGTH: u32 = 64;
+const MAX_PLATFORM_ID_LENGTH: u32 = 256;
+const MAX_PARAMETERS: u32 = 4;
 
-fn checked_len(len: u32, max: usize, field: &str) -> Result<usize, Error> {
-    let len = len as usize;
-    if len > max {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("{field} length {len} exceeds maximum {max}"),
-        ));
-    }
-    Ok(len)
-}
-
-fn read_str_slice<'a>(buf: &mut &'a [u8], max: usize, field: &str) -> Result<&'a str, Error> {
-    let len = checked_len(VarUInt::read_slice(buf)?.0, max, field)?;
+fn read_str_slice<'a>(buf: &mut &'a [u8], max: u32, field: &str) -> Result<&'a str, Error> {
+    let len = collection_length(buf, field, max)?;
     <&'a str>::read_collection_slice(buf, len)
 }
 
-fn read_string<R: Read>(reader: &mut R, max: usize, field: &str) -> Result<String, Error> {
-    let len = checked_len(VarUInt::read(reader)?.0, max, field)?;
+fn read_string<R: Read>(reader: &mut R, max: u32, field: &str) -> Result<String, Error> {
+    let len = collection_length(reader, field, max)?;
     String::read_collection(reader, len)
+}
+
+fn check_message(message: &str) -> Result<(), Error> {
+    if message.is_empty() {
+        return Err(Error::new(ErrorKind::InvalidData, "text message is empty"));
+    }
+    Ok(())
 }
 
 /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
@@ -183,13 +179,15 @@ impl<'a> PacketReadSlice<'a> for BText<'a> {
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
                 message = read_str_slice(buf, MAX_MESSAGE_LENGTH, "message")?;
-                let count = checked_len(VarUInt::read_slice(buf)?.0, MAX_PARAMETERS, "parameters")?;
+                let count = collection_length(buf, "parameters", MAX_PARAMETERS)?;
                 for _ in 0..count {
                     parameters.push(Cow::Borrowed(<&'a str>::read_slice(buf)?));
                 }
                 queue = bool::read_slice(buf)?;
             }
         }
+
+        check_message(message)?;
 
         let xuid = read_str_slice(buf, MAX_XUID_LENGTH, "xuid")?;
         let platform_chat_id = read_str_slice(buf, MAX_PLATFORM_ID_LENGTH, "platform id")?;
@@ -239,13 +237,15 @@ impl PacketRead for BText<'static> {
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
                 message = read_string(reader, MAX_MESSAGE_LENGTH, "message")?;
-                let count = checked_len(VarUInt::read(reader)?.0, MAX_PARAMETERS, "parameters")?;
+                let count = collection_length(reader, "parameters", MAX_PARAMETERS)?;
                 for _ in 0..count {
                     parameters.push(Cow::Owned(String::read(reader)?));
                 }
                 queue = bool::read(reader)?;
             }
         }
+
+        check_message(&message)?;
 
         let xuid = read_string(reader, MAX_XUID_LENGTH, "xuid")?;
         let platform_chat_id = read_string(reader, MAX_PLATFORM_ID_LENGTH, "platform id")?;

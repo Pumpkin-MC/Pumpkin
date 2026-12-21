@@ -3,10 +3,10 @@ use crate::{
         ItemStackRequestAction,
         legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
     },
-    serial::PacketRead,
+    serial::{PacketCollectionRead, PacketRead},
 };
 
-use std::io::{Error, Read};
+use std::io::{Error, ErrorKind, Read};
 
 use crate::VarInt;
 
@@ -24,11 +24,18 @@ pub struct ItemStackRequest {
 }
 
 const MAX_ACTIONS: u32 = 100;
+const MAX_FILTER_STRING_LENGTH: u32 = 1000;
 
 impl PacketRead for ItemStackRequest {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
         let request_id = VarInt::read(buf)?;
         let actions_len = collection_length(buf, "item stack request actions", MAX_ACTIONS)?;
+        if actions_len == 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "item stack request has no actions",
+            ));
+        }
         let mut actions = Vec::with_capacity(actions_len);
         for _ in 0..actions_len {
             actions.push(ItemStackRequestAction::read(buf)?);
@@ -37,7 +44,8 @@ impl PacketRead for ItemStackRequest {
             collection_length(buf, "item stack request filters", MAX_COLLECTION_LENGTH)?;
         let mut filter_strings = Vec::with_capacity(filter_strings_len);
         for _ in 0..filter_strings_len {
-            filter_strings.push(String::read(buf)?);
+            let len = collection_length(buf, "filter string", MAX_FILTER_STRING_LENGTH)?;
+            filter_strings.push(String::read_collection(buf, len)?);
         }
         let filter_cause = i32::read(buf)?;
         Ok(Self {
