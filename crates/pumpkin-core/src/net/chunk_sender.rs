@@ -9,7 +9,7 @@ use tracing::{error, warn};
 
 use crate::net::java::chunk_data::CChunkData;
 use crate::net::java::chunk_data::anti_xray::{
-    AntiXray, AntiXraySettings, ChunkEdges, EdgeResult, LoadedChunks, MissingFaces,
+    AntiXray, ChunkEdges, EdgeResult, LoadedChunks, MissingFaces,
 };
 use pumpkin_data::BlockStateId;
 use pumpkin_protocol::java::client::play::{CBlockUpdate, CMultiBlockUpdate, CUnloadChunk};
@@ -268,6 +268,7 @@ pub enum DeliveryFailure {
 #[derive(Default)]
 pub struct ChunkSendOutcome {
     pub sent: Vec<Vector2<i32>>,
+    pub(crate) view: Option<Weak<AntiXray>>,
     pub(crate) missing_faces: Vec<(Vector2<i32>, ChunkEdges)>,
     pub failed: Vec<(Vector2<i32>, DeliveryFailure)>,
 }
@@ -826,8 +827,7 @@ impl ChunkSender {
         }
     }
 
-    pub(crate) fn sync_anti_xray(&mut self, settings: &AntiXraySettings) {
-        let rules = settings.rules.as_ref();
+    pub(crate) fn sync_anti_xray(&mut self, rules: Option<&Arc<AntiXray>>) {
         if self.anti_xray.as_ref().map(Weak::as_ptr) == rules.map(Arc::as_ptr) {
             return;
         }
@@ -1227,6 +1227,7 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::java::chunk_data::anti_xray::AntiXraySettings;
     use pumpkin_config::world::AntiXrayConfig;
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
@@ -1309,7 +1310,7 @@ mod tests {
             .unwrap();
         assert_eq!(packet.missing.faces, MissingFaces::EAST);
         let mut sender = ChunkSender::new();
-        sender.sync_anti_xray(&settings);
+        sender.sync_anti_xray(settings.rules.as_ref());
         sender.mark_sent_out_of_band(pos);
         sender.track_missing_faces(pos, packet.missing.clone(), &batch.loaded_chunks);
         sender.neighbor_loaded(pos.add_raw(-1, 0), &batch.loaded_chunks);
@@ -1390,7 +1391,7 @@ mod tests {
         .pop()
         .unwrap();
         let mut sender = ChunkSender::new();
-        sender.sync_anti_xray(&settings);
+        sender.sync_anti_xray(settings.rules.as_ref());
         let token = sender.begin_delivery(pos);
         let east = ChunkData::empty_sync(0, -1);
         east.section.block_sections.write().unwrap()[zero - 1..=zero]
@@ -1527,7 +1528,7 @@ mod tests {
         };
         let mut sender = ChunkSender::new();
         let initial = settings(false, AntiXrayConfig::HIDE);
-        sender.sync_anti_xray(&initial);
+        sender.sync_anti_xray(initial.rules.as_ref());
         let held = Vector2::new(0, 0);
         let writing = Vector2::new(1, 0);
         let parked = Vector2::new(-1, 0);
@@ -1537,22 +1538,22 @@ mod tests {
         sender.enqueue_chunk(parked);
         sender.cancel_pending(&batch_for(parked, 0), 0, &[parked]);
 
-        sender.sync_anti_xray(&settings(false, AntiXrayConfig::OBFUSCATE));
+        sender.sync_anti_xray(settings(false, AntiXrayConfig::OBFUSCATE).rules.as_ref());
         assert!(sender.pending_chunks.is_empty());
 
         let enabled = settings(true, AntiXrayConfig::OBFUSCATE);
-        sender.sync_anti_xray(&enabled);
+        sender.sync_anti_xray(enabled.rules.as_ref());
         sender.mark_delivered(&[(writing, old_token)]);
         assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
         assert!(sender.is_chunk_ready(&held));
         sender.mark_sent_out_of_band(held);
-        sender.sync_anti_xray(&enabled);
+        sender.sync_anti_xray(enabled.rules.as_ref());
         assert_eq!(sender.pending_chunks, FxHashSet::from_iter([writing]));
 
-        sender.sync_anti_xray(&settings(true, AntiXrayConfig::HIDE));
+        sender.sync_anti_xray(settings(true, AntiXrayConfig::HIDE).rules.as_ref());
         assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
         sender.mark_sent_out_of_band(held);
-        sender.sync_anti_xray(&initial);
+        sender.sync_anti_xray(initial.rules.as_ref());
         assert_eq!(sender.pending_chunks, FxHashSet::from_iter([held, writing]));
         sender.batch_tick += CANCELLED_RETRY_TICKS;
         sender.release_parked();

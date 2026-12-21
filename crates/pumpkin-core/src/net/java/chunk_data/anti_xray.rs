@@ -273,6 +273,19 @@ impl AntiXraySettings {
     pub(crate) fn same_rules(&self, other: &Self) -> bool {
         self.rules.as_ref().map(Arc::as_ptr) == other.rules.as_ref().map(Arc::as_ptr)
     }
+
+    /// Bypass and disabled protection both use the world's unmodified packets.
+    pub(crate) fn view_for(&self, client: &JavaClient, server: &Server) -> Option<&Arc<AntiXray>> {
+        self.rules.as_ref().filter(|rules| {
+            !rules.use_permission
+                || !client
+                    .player
+                    .load()
+                    .as_ref()
+                    .as_ref()
+                    .is_some_and(|player| player.has_permission(server, BYPASS_PERMISSION))
+        })
+    }
 }
 
 pub struct AntiXray {
@@ -355,16 +368,6 @@ impl AntiXray {
             states,
             engine,
         })
-    }
-
-    pub(crate) fn should_modify(&self, client: &JavaClient, server: &Server) -> bool {
-        !self.use_permission
-            || !client
-                .player
-                .load_full()
-                .as_ref()
-                .as_ref()
-                .is_some_and(|player| player.has_permission(server, BYPASS_PERMISSION))
     }
 
     pub(crate) fn is_solid(&self, id: BlockStateId) -> bool {

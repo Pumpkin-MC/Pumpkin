@@ -1065,10 +1065,6 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => false,
         };
         let initially_loaded = !supports_player_loaded;
-        let mut chunk_sender = crate::net::ChunkSender::new();
-        if client.java().is_some() {
-            chunk_sender.sync_anti_xray(&world.anti_xray.load());
-        }
 
         Self {
             living_entity,
@@ -1161,7 +1157,7 @@ impl Player {
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
-            chunk_sender: Mutex::new(chunk_sender),
+            chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
@@ -1825,9 +1821,6 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sender.reset();
-        if self.client.java().is_some() {
-            sender.sync_anti_xray(&new_world.anti_xray.load());
-        }
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -3929,10 +3922,15 @@ impl Player {
         let world = self.world();
         let player_chunk = self.get_entity().chunk_pos.load();
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-        let version = match self.client.as_ref() {
-            ClientPlatform::Java(java_client) => java_client.version.load(),
-            ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
-            ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
+        // Permission plugins may call back into the sender. Resolve the view outside
+        // the lock, even for stationary players with no chunks pending.
+        let (version, view) = match self.client.as_ref() {
+            ClientPlatform::Java(client) => (
+                client.version.load(),
+                world.anti_xray.load().view_for(client, server).cloned(),
+            ),
+            ClientPlatform::Bedrock(_) => (JavaMinecraftVersion::V_1_20_2, None),
+            ClientPlatform::SimulatedPlayer(_) => (JavaMinecraftVersion::Unknown, None),
         };
 
         let view_distance = self.watched_section.load().view_distance;
@@ -3948,7 +3946,7 @@ impl Player {
                     {
                         return None;
                     }
-                    sender.sync_anti_xray(&world.anti_xray.load());
+                    sender.sync_anti_xray(view.as_ref());
                     sender.flush_edge_updates(&world.level.loaded_chunks, client);
                 }
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
@@ -3965,16 +3963,16 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let settings = world.anti_xray.load_full();
-                    let anti_xray = settings
-                        .rules
-                        .as_deref()
-                        .filter(|rules| rules.should_modify(client, server));
                     let encoded = crate::net::ChunkSender::encode_batch_for(
                         &batch,
                         &world.encoded_chunk_cache,
-                        anti_xray,
+                        view.as_deref(),
                     );
+                    // ChunkSend handlers or concurrent permission changes can invalidate
+                    // this batch. Leave its chunks pending for the next tick.
+                    let settings = world.anti_xray.load();
+                    let same_view = settings.view_for(client, server).map(Arc::as_ptr)
+                        == view.as_ref().map(Arc::as_ptr);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
@@ -3986,11 +3984,9 @@ impl Player {
                                 return crate::net::JavaCommit::default();
                             }
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            if !settings.same_rules(&world.anti_xray.load()) {
+                            if !same_view || !settings.same_rules(&world.anti_xray.load()) {
                                 return crate::net::JavaCommit::default();
                             }
-                            // A ChunkSend handler may have changed the settings before encoding.
-                            sender.sync_anti_xray(&settings);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
@@ -6008,6 +6004,17 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
+                // Removing the player precedes the asynchronous chunk unload and epoch
+                // change. Keep a concurrent login from registering them back here.
+                let login = if let Some(client) = self.client.java()
+                    && !current_world.entity_tracker.has_entity_with_id(self.entity_id())
+                {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    client.login_transfer.store(Some(rx));
+                    Some(tx)
+                } else {
+                    None
+                };
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
@@ -6129,6 +6136,9 @@ impl Player {
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
                 player.send_teleport(position, event_yaw, event_pitch);
+                if let Some(login) = login {
+                    let _ = login.send(());
+                }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
@@ -9026,6 +9036,12 @@ impl Player {
             .permission_manager
             .has_permission(&self.gameprofile.id, node, level);
 
+        if !server
+            .plugin_manager
+            .has_handlers::<PlayerPermissionCheckEvent>()
+        {
+            return result;
+        }
         let mut event = PlayerPermissionCheckEvent::new(self.clone(), node.to_string(), result);
         let server_arc = self.world().server.upgrade();
         if let Some(server_arc) = server_arc {

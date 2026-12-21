@@ -5017,6 +5017,7 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) {
+        let login_epoch = player.chunk_send_epoch.load(Relaxed);
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -5154,19 +5155,51 @@ impl World {
             (position, info.spawn_yaw, info.spawn_pitch)
         };
 
-        // Load chunks around the real spawn position before teleporting the client there.
-        player.living_entity.entity.set_pos(position);
-        player.living_entity.entity.set_rotation(yaw, pitch);
-        player.living_entity.entity.last_pos.store(position);
-        if !self
-            .send_center_chunk_after(player, || chunker::update_position(player))
-            .await
-        {
-            return;
+        if player.chunk_send_epoch.load(Relaxed) == login_epoch {
+            player.living_entity.entity.set_pos(position);
+            player.living_entity.entity.set_rotation(yaw, pitch);
+            player.living_entity.entity.last_pos.store(position);
+            if !self
+                .send_center_chunk_after(player, || chunker::update_position(player))
+                .await
+                && player.chunk_send_epoch.load(Relaxed) == login_epoch
+            {
+                return;
+            }
         }
-
-        debug!("Sending player teleport to {}", player.gameprofile.name);
-        player.request_teleport(position, yaw, pitch);
+        while let Some(transfer) = client.login_transfer.take() {
+            tokio::select! {
+                _ = transfer => {}
+                () = client.await_close_interrupt() => return,
+            }
+        }
+        if player.chunk_send_epoch.load(Relaxed) == login_epoch {
+            debug!("Sending player teleport to {}", player.gameprofile.name);
+            player.request_teleport(position, yaw, pitch);
+        } else {
+            // A teleport supersedes the spawn position, but not the login.
+            let current = player.world();
+            if player.client.closed()
+                || current
+                    .get_player_by_uuid(player.gameprofile.id)
+                    .is_none_or(|online| !Arc::ptr_eq(&online, player))
+            {
+                return;
+            }
+            if current
+                .entity_tracker
+                .has_entity_with_id(player.entity_id())
+            {
+                // The transfer already registered the entity and sent the new world's info.
+                return current
+                    .finish_java_login(player, server, client, true)
+                    .await;
+            }
+            if !std::ptr::eq(current.as_ref(), self) {
+                return;
+            }
+            chunker::update_position(player);
+        }
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -5287,6 +5320,16 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .init_client(client);
 
+        self.finish_java_login(player, server, client, false).await;
+    }
+
+    async fn finish_java_login(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        client: &JavaClient,
+        transferred: bool,
+    ) {
         // Sends initial time
         player.send_time(self);
 
@@ -5357,7 +5400,9 @@ impl World {
         }
 
         player.has_played_before.store(true, Ordering::Relaxed);
-        player.on_screen_handler_opened(&player.player_screen_handler);
+        if !transferred {
+            player.on_screen_handler_opened(&player.player_screen_handler);
+        }
 
         player.send_active_effects();
         player.breath_manager.send_air_supply(player);
@@ -6683,7 +6728,6 @@ impl World {
             );
             return false;
         };
-        let settings = self.anti_xray.load_full();
         let outcome = java_client.send_chunks(std::slice::from_ref(&chunk)).await;
         let mut sender = sender();
         if stale(&sender) {
@@ -6694,9 +6738,12 @@ impl World {
             return true;
         }
         let current = self.anti_xray.load();
-        sender.sync_anti_xray(&current);
+        // Remember the view that reached the writer. The next tick picks up
+        // permission changes made while the center packet was in flight.
+        let view = current.rules.as_ref().filter(|_| outcome.view.is_some());
+        sender.sync_anti_xray(view);
         sender.finish_center(center_chunk, &chunk);
-        if settings.same_rules(&current)
+        if outcome.view.as_ref().map(Weak::as_ptr) == view.map(Arc::as_ptr)
             && self
                 .level
                 .read_chunk_sync(&center_chunk, |loaded| Arc::ptr_eq(&chunk, loaded))
@@ -11045,6 +11092,86 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_login_finishes_when_a_plugin_teleports_during_the_center_send()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::{EventPriority, world::chunk_send::ChunkSend},
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        const DESTINATION: Vector3<f64> = Vector3::new(32.5, 72.0, 8.5);
+        struct TeleportOnChunk(Uuid, Arc<super::World>);
+        impl EventRwHandler<ChunkSend> for TeleportOnChunk {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut ChunkSend,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.world.dimension == Dimension::OVERWORLD
+                        && let Some(player) = event.world.get_player_by_uuid(self.0)
+                    {
+                        if Arc::ptr_eq(&event.world, &self.1) {
+                            player.request_teleport(DESTINATION, 0.0, 0.0);
+                        } else {
+                            player
+                                .teleport_world(self.1.clone(), DESTINATION, None, None)
+                                .await;
+                        }
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_test_chunk(&world);
+        let nether = server.try_create_world_with_seed(
+            "login_nether".into(),
+            Dimension::THE_NETHER,
+            None,
+        )?;
+        let center = Vector2::new(2, 0);
+        nether
+            .level
+            .loaded_chunks
+            .insert(center, pumpkin_world::chunk::ChunkData::empty_sync(2, 0));
+        for target in [&world, &nether] {
+            let (player, mut peer) =
+                test_support::java_sound_recipient(&server, &world, "Joining")?;
+            player.has_played_before.store(true, Relaxed);
+            player.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+            server.plugin_manager.register_blocking(
+                Arc::new(TeleportOnChunk(player.gameprofile.id, target.clone())),
+                EventPriority::Normal,
+                None,
+            );
+
+            let mut sink = tokio::io::sink();
+            tokio::select! {
+                () = world.spawn_java_player(&server.basic_config, &player, &server) => {}
+                _ = tokio::io::copy(&mut peer, &mut sink) => return Err("Login connection closed".into()),
+            }
+            assert_eq!(player.position(), DESTINATION);
+            assert_eq!(player.watched_section.load().center, center);
+            assert!(Arc::ptr_eq(&player.world(), target));
+            assert!(target.entity_tracker.has_entity_with_id(player.entity_id()));
+            assert_eq!(
+                world.entity_tracker.has_entity_with_id(player.entity_id()),
+                Arc::ptr_eq(target, &world)
+            );
+            assert!(server.has_scoreboard_recipient(&player));
+            target.remove_player(&player, true).await;
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_login_skips_a_departed_player_from_its_snapshot()

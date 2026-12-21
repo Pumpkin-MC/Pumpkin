@@ -19,6 +19,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::chunk::ChunkData;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 use tracing::error;
 
 const DESCRIPTION: &str = "Changes biomes of an area.";
@@ -168,10 +169,7 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         {
             continue;
         }
-        let view = settings
-            .rules
-            .as_deref()
-            .filter(|rules| rules.should_modify(client, server));
+        let view = settings.view_for(client, server);
         let payload = if view.is_some() {
             &mut masked
         } else {
@@ -179,13 +177,15 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         };
         if let Some((data, missing)) = payload.get_or_insert_with(|| {
             packet
-                .encode(&world.level.loaded_chunks, view)
+                .encode(&world.level.loaded_chunks, view.map(Arc::as_ref))
                 .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
                 .ok()
-        }) && std::ptr::eq(player.world().as_ref(), world)
+        }) && settings.view_for(client, server).is_some() == view.is_some()
+            && std::ptr::eq(player.world().as_ref(), world)
             && settings.same_rules(&world.anti_xray.load())
             && client.try_enqueue_packet_data(data.clone())
-            && !missing.faces.is_empty()
+            && (!missing.faces.is_empty()
+                || (settings.rules.is_some() && settings.config.use_permission))
         {
             let mut sender = player
                 .chunk_sender
@@ -195,7 +195,11 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
                 && sender.is_chunk_sent(&pos)
                 && settings.same_rules(&world.anti_xray.load())
             {
-                sender.track_missing_faces(pos, missing.clone(), &world.level.loaded_chunks);
+                // A temporary bypass between ticks must not leave a raw copy behind.
+                sender.sync_anti_xray(view);
+                if !missing.faces.is_empty() {
+                    sender.track_missing_faces(pos, missing.clone(), &world.level.loaded_chunks);
+                }
             }
         }
     }

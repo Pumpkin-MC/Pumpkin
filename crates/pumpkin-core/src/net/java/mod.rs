@@ -180,6 +180,8 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    /// Only populated if a dimension transfer starts before login registers the player.
+    pub(crate) login_transfer: AtomicCell<Option<oneshot::Receiver<()>>>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -265,6 +267,7 @@ impl JavaClient {
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
             player: ArcSwap::from_pointee(None),
+            login_transfer: AtomicCell::new(None),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
@@ -477,10 +480,8 @@ impl JavaClient {
             return outcome;
         }
         let settings = world.anti_xray.load_full();
-        let anti_xray = settings
-            .rules
-            .as_ref()
-            .filter(|rules| rules.should_modify(self, &server));
+        let anti_xray = settings.view_for(self, &server);
+        outcome.view = anti_xray.map(Arc::downgrade);
         // Reserve before queueing work so even a single worker can coalesce concurrent logins.
         let jobs: Vec<_> = valid_chunks
             .into_iter()
@@ -543,7 +544,7 @@ impl JavaClient {
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
-            if stale() {
+            if settings.view_for(self, &server).is_some() != outcome.view.is_some() || stale() {
                 break;
             }
             let Some((chunk_data, missing)) = chunk_data else {
@@ -1827,6 +1828,74 @@ mod tests {
             .await;
             handler.resume.notify_one();
             ready?;
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_refreshes_held_chunks_only_when_bypass_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION};
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::Block;
+        use pumpkin_world::chunk::palette::BlockPalette;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                use_permission: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let (player, peer) = java_sound_recipient(&server, &world, "Bypass")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let pos = player.get_entity().chunk_pos.load();
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        chunk
+            .section
+            .set_block_absolute_y(8, 4, 5, Block::DIAMOND_ORE.default_state.id);
+        let biomes = chunk_data::section_biomes(&chunk, &world.level);
+        let mut raw = Vec::new();
+        CChunkData::new(&chunk, &biomes, world.dimension.has_skylight)
+            .write_packet_data(&mut raw, &CURRENT_MC_VERSION)?;
+        world.level.loaded_chunks.insert(pos, chunk);
+        assert!(world.send_center_chunk(&player).await);
+
+        for (marker, bypass, expected) in [(1, false, 1), (2, true, 1), (3, true, 0), (4, false, 1)]
+        {
+            server.permission_manager.set_permission(
+                player.gameprofile.id,
+                BYPASS_PERMISSION,
+                bypass,
+            );
+            player.tick(&server);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            let chunks = packets
+                .into_iter()
+                .filter(|p| p.id == CChunkData::to_id(CURRENT_MC_VERSION));
+            let mut received = 0;
+            for chunk in chunks {
+                assert_eq!(chunk.payload.as_ref() == raw.as_slice(), bypass);
+                received += 1;
+            }
+            assert_eq!(received, expected);
+            player
+                .chunk_sender
+                .lock()
+                .unwrap()
+                .on_batch_acknowledged(1.0);
         }
         server.shutdown().await;
         Ok(())
