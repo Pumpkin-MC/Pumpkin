@@ -3299,13 +3299,13 @@ impl DataComponentCodec<Self> for BeesImpl {
         for bee in &self.bees {
             let comp = bee.extract_compound();
             let nbt = comp.and_then(|c| c.get_compound("entity_data"));
-            // Older Pumpkin versions discarded the wire type on creative inventory updates.
-            let entity_type = match nbt.and_then(|tag| tag.get_string("id")) {
-                Some(id) => EntityType::from_name(id),
-                None => Some(&EntityType::BEE),
-            };
+            // Legacy or unknown occupant IDs must not prevent an inventory resync.
+            let entity_type = nbt
+                .and_then(|tag| tag.get_string("id"))
+                .and_then(EntityType::from_name)
+                .unwrap_or(&EntityType::BEE);
             let entity_data = EntityDataImpl {
-                entity_type,
+                entity_type: Some(entity_type),
                 nbt: nbt.cloned(),
             };
             let ticks = comp.and_then(|c| c.get_int("ticks_in_hive")).unwrap_or(0);
@@ -3791,11 +3791,17 @@ mod tests {
         assert_eq!(encoded, bytes);
 
         let mut legacy = bees.bees[0].extract_compound().unwrap().clone();
-        legacy.put_compound("entity_data", pumpkin_nbt::compound::NbtCompound::new());
-        bees.bees[0] = NbtTag::Compound(legacy);
-        encoded.clear();
-        bees.serialize(&mut encoded).unwrap();
-        assert_eq!(encoded, bytes);
+        for id in [None, Some("removed:unknown")] {
+            let mut data = pumpkin_nbt::compound::NbtCompound::new();
+            if let Some(id) = id {
+                data.put_string("id", id.to_string());
+            }
+            legacy.put_compound("entity_data", data);
+            bees.bees[0] = NbtTag::Compound(legacy.clone());
+            encoded.clear();
+            bees.serialize(&mut encoded).unwrap();
+            assert_eq!(encoded, bytes);
+        }
     }
 
     #[test]

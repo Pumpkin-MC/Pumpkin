@@ -736,7 +736,8 @@ impl Advancement {
                     durability_max: None,
                     enchantments: &[EnchantmentCondition {
                         enchantment: "minecraft:silk_touch",
-                        min_level: 1i64,
+                        min_level: Some(1i32),
+                        max_level: None,
                     }],
                 }),
                 num_bees_inside: Some(3i32),

@@ -24,7 +24,7 @@ use pumpkin_util::random::RandomImpl;
 use pumpkin_world::world::BlockFlags;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
 };
 
 pub const MAX_OCCUPANTS: usize = 3;
@@ -71,6 +71,7 @@ pub struct BeehiveBlockEntity {
     pub position: BlockPos,
     pub bees: Mutex<Vec<NbtTag>>,
     pub flower_pos: Mutex<Option<BlockPos>>,
+    releasing: AtomicUsize,
     dirty: AtomicBool,
 }
 
@@ -110,6 +111,7 @@ impl BlockEntity for BeehiveBlockEntity {
             position,
             bees: Mutex::new(bees),
             flower_pos: Mutex::new(flower_pos),
+            releasing: AtomicUsize::new(0),
             dirty: AtomicBool::new(false),
         }
     }
@@ -257,6 +259,7 @@ impl BeehiveBlockEntity {
             position,
             bees: Mutex::new(Vec::new()),
             flower_pos: Mutex::new(None),
+            releasing: AtomicUsize::new(0),
             dirty: AtomicBool::new(false),
         }
     }
@@ -266,6 +269,7 @@ impl BeehiveBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+            + self.releasing.load(Relaxed)
     }
 
     pub fn is_full(&self) -> bool {
@@ -319,7 +323,7 @@ impl BeehiveBlockEntity {
             .bees
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stored.len() >= MAX_OCCUPANTS {
+        if stored.len() + self.releasing.load(Relaxed) >= MAX_OCCUPANTS {
             return;
         }
         stored.push(NbtTag::Compound(occupant));
@@ -407,14 +411,18 @@ impl BeehiveBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut spawned = Vec::new();
+        let mut expected = state;
         for entry in candidates {
             let Some(claimed_idx) = self.claim_occupant(&entry) else {
                 continue;
             };
-            let released = entry.extract_compound().is_some_and(|occupant| {
-                self.release_occupant(world, state, occupant, Some(&mut spawned), status, flower)
+            let released = entry.extract_compound().and_then(|occupant| {
+                self.release_occupant(world, state, occupant, &mut expected, status, flower)
             });
-            if !released {
+            if let Some(bee) = released {
+                spawned.push(bee);
+                self.releasing.fetch_sub(1, Relaxed);
+            } else {
                 self.restore_claimed_occupant(claimed_idx, entry);
             }
         }
@@ -465,6 +473,9 @@ impl BeehiveBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut changed = false;
+        // Vanilla computes every delivery from the tick-start state. Only our own
+        // successful writes can change the expected state between spawn callbacks.
+        let mut expected = state;
         for entry in ready {
             let Some(claimed_idx) = self.claim_occupant(&entry) else {
                 continue;
@@ -480,9 +491,11 @@ impl BeehiveBlockEntity {
                 } else {
                     BeeReleaseStatus::BeeReleased
                 };
-                self.release_occupant(world, state, occupant, None, status, flower)
+                self.release_occupant(world, state, occupant, &mut expected, status, flower)
+                    .is_some()
             });
             if released {
+                self.releasing.fetch_sub(1, Relaxed);
                 changed = true;
             } else {
                 self.restore_claimed_occupant(claimed_idx, entry);
@@ -499,6 +512,8 @@ impl BeehiveBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let idx = bees.iter().position(|entry| entry == target)?;
+        // Reserve the slot across spawn callbacks without holding the hive lock.
+        self.releasing.fetch_add(1, Relaxed);
         bees.remove(idx);
         Some(idx)
     }
@@ -508,10 +523,9 @@ impl BeehiveBlockEntity {
             .bees
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if bees.len() < MAX_OCCUPANTS {
-            let idx = preferred_idx.min(bees.len());
-            bees.insert(idx, entry);
-        }
+        let idx = preferred_idx.min(bees.len());
+        bees.insert(idx, entry);
+        self.releasing.fetch_sub(1, Relaxed);
     }
 
     fn release_occupant(
@@ -519,12 +533,12 @@ impl BeehiveBlockEntity {
         world: &Arc<World>,
         state: BlockStateId,
         occupant: &NbtCompound,
-        spawned: Option<&mut Vec<Arc<BeeEntity>>>,
+        expected: &mut BlockStateId,
         status: BeeReleaseStatus,
         flower: Option<BlockPos>,
-    ) -> bool {
+    ) -> Option<Arc<BeeEntity>> {
         if world.bees_stay_in_hive(&self.position) && status != BeeReleaseStatus::Emergency {
-            return false;
+            return None;
         }
         let block = Block::from_state_id(state);
         let mut props = BeeNestLikeProperties::from_state_id(state);
@@ -532,11 +546,9 @@ impl BeehiveBlockEntity {
         let entrance = self.position.offset(facing);
         let front_blocked = !world.get_block_state(&entrance).collision_shapes.is_empty();
         if front_blocked && status != BeeReleaseStatus::Emergency {
-            return false;
+            return None;
         }
-        let Some(bee) = self.restore_occupant(world, occupant) else {
-            return false;
-        };
+        let bee = self.restore_occupant(world, occupant)?;
         if let Some(flower) = flower
             && bee.saved_flower_pos().is_none()
         {
@@ -578,12 +590,23 @@ impl BeehiveBlockEntity {
                     == 0;
                 let increase = if bonus { 2 } else { 1 };
                 props.honey_level = (props.honey_level + increase).min(MAX_HONEY_LEVEL);
-                world.set_block_state_if(
-                    &self.position,
-                    props.to_state_id(block),
-                    BlockFlags::NOTIFY_ALL,
-                    |current| Block::from_state_id(current) == block,
-                );
+                let next = props.to_state_id(block);
+                if world
+                    .set_block_state_if(&self.position, next, BlockFlags::NOTIFY_ALL, |current| {
+                        current == *expected
+                            && world
+                                .get_live_block_entity(&self.position)
+                                .is_some_and(|entity| {
+                                    entity
+                                        .as_any()
+                                        .downcast_ref::<Self>()
+                                        .is_some_and(|hive| std::ptr::eq(hive, self))
+                                })
+                    })
+                    .is_some()
+                {
+                    *expected = next;
+                }
             }
             let center = self.position.to_centered_f64();
             world.play_sound(Sound::BlockBeehiveExit, SoundCategory::Blocks, &center);
@@ -595,12 +618,34 @@ impl BeehiveBlockEntity {
             );
             true
         }) {
-            return false;
+            return None;
         }
-        if let Some(spawned) = spawned {
-            spawned.push(bee);
-        }
-        true
+        Some(bee)
+    }
+
+    pub(crate) fn has_living_occupants(&self) -> bool {
+        let bees = self
+            .bees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.releasing.load(Relaxed) != 0
+            || bees.iter().any(|entry| {
+                entry
+                    .extract_compound()
+                    .and_then(Self::inhabitant_data)
+                    .is_some()
+            })
+    }
+
+    fn inhabitant_data(occupant: &NbtCompound) -> Option<&NbtCompound> {
+        let data = occupant
+            .get_compound("entity_data")
+            .or_else(|| occupant.get_compound("EntityData"))?;
+        // Creative inventory updates used to lose the bee's type on decode.
+        let entity_type = EntityType::from_name(data.get_string("id").unwrap_or("minecraft:bee"))?;
+        entity_type
+            .has_tag(&tag::EntityType::MINECRAFT_BEEHIVE_INHABITORS)
+            .then_some(data)
     }
 
     fn restore_occupant(
@@ -608,15 +653,7 @@ impl BeehiveBlockEntity {
         world: &Arc<World>,
         occupant: &NbtCompound,
     ) -> Option<Arc<BeeEntity>> {
-        let mut data = occupant
-            .get_compound("entity_data")
-            .or_else(|| occupant.get_compound("EntityData"))?
-            .clone();
-        // Creative inventory updates used to lose the bee's type on decode.
-        let entity_type = EntityType::from_name(data.get_string("id").unwrap_or("minecraft:bee"))?;
-        if !entity_type.has_tag(&tag::EntityType::MINECRAFT_BEEHIVE_INHABITORS) {
-            return None;
-        }
+        let mut data = Self::inhabitant_data(occupant)?.clone();
         data.child_tags
             .retain(|key, _| !IGNORED_BEE_TAGS.contains(&key.as_ref()));
         let ticks = occupant
@@ -652,6 +689,25 @@ impl BeehiveBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_release_restores_over_capacity_nbt_in_order() {
+        let mut saved = NbtCompound::new();
+        let entries: Vec<_> = (0..4)
+            .map(|ticks| {
+                let mut entry = NbtCompound::new();
+                entry.put_int("ticks_in_hive", ticks);
+                NbtTag::Compound(entry)
+            })
+            .collect();
+        saved.put_list("bees", entries.clone());
+        let hive = BeehiveBlockEntity::from_nbt(&saved, BlockPos::new(0, 0, 0));
+        let index = hive.claim_occupant(&entries[1]).unwrap();
+        hive.restore_claimed_occupant(index, entries[1].clone());
+        let mut restored = NbtCompound::new();
+        hive.write_nbt(&mut restored);
+        assert_eq!(restored.get_list("bees"), Some(entries.as_slice()));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_bee_spawn_keeps_nectar_without_adding_honey()
@@ -705,6 +761,18 @@ mod tests {
         }
         assert_eq!(hive.occupant_count(), 1);
         assert_eq!(world.get_block_state_id(&pos), state);
+        let wither = crate::entity::boss::wither::WitherEntity::new(Entity::new(
+            world.clone(),
+            pos.to_centered_f64(),
+            &EntityType::WITHER,
+        ));
+        assert!(
+            world
+                .break_block_if_state(&pos, state, BlockFlags::NOTIFY_ALL, Some(wither.as_ref()))
+                .is_none()
+        );
+        assert_eq!(world.get_block_state_id(&pos), state);
+        assert_eq!(hive.occupant_count(), 1);
         cancel.0.store(false, Relaxed);
         hive.tick(&world);
         assert!(hive.is_empty());
@@ -739,6 +807,12 @@ mod tests {
         world.spawn_entity(bee.clone());
         hive.add_occupant(&world, &bee);
         assert_eq!(hive.occupant_count(), 1);
+        // An invalid occupant is ignored and must not make the hive indestructible.
+        let mut data = NbtCompound::new();
+        data.put_string("id", "minecraft:pig".to_string());
+        let mut entry = NbtCompound::new();
+        entry.put_compound("entity_data", data);
+        hive.bees.lock().unwrap().push(NbtTag::Compound(entry));
         let wither = WitherEntity::new(Entity::new(
             world.clone(),
             pos.to_centered_f64(),
@@ -749,7 +823,7 @@ mod tests {
                 .break_block_if_state(&pos, state, BlockFlags::NOTIFY_ALL, Some(wither.as_ref()))
                 .is_some()
         );
-        assert!(hive.is_empty());
+        assert_eq!(world.get_block_state_id(&pos), BlockStateId::AIR);
         assert!(
             world
                 .entities
@@ -802,7 +876,8 @@ mod tests {
         assert_eq!(occupant.get_int("min_ticks_in_hive"), Some(2400));
         occupant.put_int("ticks_in_hive", 2401);
         saved.put_list("bees", vec![NbtTag::Compound(occupant)]);
-        let hive = BeehiveBlockEntity::from_nbt(&saved, pos);
+        let hive = Arc::new(BeehiveBlockEntity::from_nbt(&saved, pos));
+        world.add_block_entity(hive.clone());
         hive.tick(&world);
         assert!(!hive.is_empty());
         assert_eq!(world.get_block_state_id(&pos), state);

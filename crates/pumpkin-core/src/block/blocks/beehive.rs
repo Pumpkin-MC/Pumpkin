@@ -219,7 +219,30 @@ impl BeehiveBlock {
         true
     }
 
-    pub(crate) fn releases_bees_on_drop(source: &dyn EntityBase) -> bool {
+    // Vanilla evacuates the hive in getDrops. Pumpkin must do this before committing
+    // removal so a cancelled spawn leaves the remaining occupants in a live hive.
+    pub(crate) fn evacuate_for_drop(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        state: BlockStateId,
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
+        if source.is_some_and(Self::releases_bees_on_drop)
+            && Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+            && let Some(entity) = world.get_block_entity(pos)
+            && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
+        {
+            hive.empty_all_living_from_hive(world, state, None);
+            return !hive.has_living_occupants()
+                && world.get_block_state_id(pos) == state
+                && world
+                    .get_live_block_entity(pos)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &entity));
+        }
+        true
+    }
+
+    fn releases_bees_on_drop(source: &dyn EntityBase) -> bool {
         let entity_type = source.get_entity().entity_type;
         entity_type == &EntityType::TNT
             || entity_type == &EntityType::CREEPER

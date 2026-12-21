@@ -1,3 +1,4 @@
+use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
@@ -7729,7 +7730,7 @@ impl World {
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let broken_block_state = self.player_will_destroy(
+        let state = self.player_will_destroy(
             position,
             broken_block,
             broken_block_state,
@@ -7742,19 +7743,11 @@ impl World {
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
-        let params = loot::LootContextParameters {
-            world: Some(self),
-            tool: tool.clone().filter(|item| !item.is_empty()),
-            block_state: Some(broken_block_state),
-            position: Some(if breaker.is_some() {
-                position.to_centered_f64()
-            } else {
-                position.to_f64()
-            }),
-            this_entity: breaker,
-            killed_by_player: Some(cause.is_some()),
-            ..Default::default()
-        };
+        let params =
+            self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some());
+        if drops && !BeehiveBlock::evacuate_for_drop(self, position, state_id, breaker) {
+            return None;
+        }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
         let rolled = (infested && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
@@ -7768,7 +7761,7 @@ impl World {
                 }
             })?)
         } else if infested {
-            Some(self.remove_infested_block(position, broken_block_state.id, flags)?)
+            Some(self.remove_infested_block(position, state.id, flags)?)
         } else {
             None
         };
@@ -7780,17 +7773,12 @@ impl World {
             None
         };
 
-        let creative_beehive_drop = (drops && cause.is_some_and(|player| player.is_creative()))
-            .then(|| {
-                crate::block::blocks::beehive::BeehiveBlock::creative_drop_stack(
-                    self,
-                    position,
-                    broken_block,
-                    broken_block_state.id,
-                )
-            })
-            .flatten();
-        let pending = (removed.is_none() && committed.is_none()).then_some(broken_block_state.id);
+        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
+            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
+        } else {
+            None
+        };
+        let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
         if drops
             && creative_beehive_drop.is_none()
             && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
@@ -7809,7 +7797,7 @@ impl World {
         let (broken_state_id, new_state_id) =
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
         if let Some(stack) = creative_beehive_drop {
-            self.spawn_item_at(position.to_f64(), stack);
+            self.drop_creative_hive(position, broken_block, stack, params.tool.as_ref());
         }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
@@ -7820,17 +7808,43 @@ impl World {
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
-        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
-        if broken_state_id != new_state_id {
-            let actual_broken_block = Block::from_state_id(broken_state_id);
-            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
-                self,
-                actual_broken_block,
-                cause,
-            );
-        }
-
+        self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
+    }
+
+    fn drop_creative_hive(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block: &Block,
+        stack: ItemStack,
+        tool: Option<&ItemStack>,
+    ) {
+        for item in crate::block::finish_loot(self, block, position, tool, vec![stack]) {
+            self.spawn_item_at(position.to_f64(), item);
+        }
+    }
+
+    fn break_loot_params<'a>(
+        &'a self,
+        position: &BlockPos,
+        broken_block_state: &'static BlockState,
+        tool: Option<ItemStack>,
+        breaker: Option<&'a dyn EntityBase>,
+        player_break: bool,
+    ) -> loot::LootContextParameters<'a> {
+        loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.filter(|item| !item.is_empty()),
+            block_state: Some(broken_block_state),
+            position: Some(if breaker.is_some() {
+                position.to_centered_f64()
+            } else {
+                position.to_f64()
+            }),
+            this_entity: breaker,
+            killed_by_player: Some(player_break),
+            ..Default::default()
+        }
     }
 
     /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
@@ -7926,13 +7940,7 @@ impl World {
             && (self
                 .get_block_entity(position)
                 .is_some_and(|entity| entity.drops_for_creative_player())
-                || crate::block::blocks::beehive::BeehiveBlock::creative_drop_stack(
-                    self,
-                    position,
-                    broken_block,
-                    state,
-                )
-                .is_some())
+                || BeehiveBlock::creative_drop_stack(self, position, broken_block, state).is_some())
         {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
@@ -7977,8 +7985,8 @@ impl World {
         }
     }
 
-    fn broadcast_destroy_block_particles(
-        &self,
+    fn notify_block_broken(
+        self: &Arc<Self>,
         position: &BlockPos,
         broken_state_id: BlockStateId,
         new_state_id: BlockStateId,
@@ -8004,6 +8012,13 @@ impl World {
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
             self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
+        }
+        if broken_state_id != new_state_id {
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                broken_block,
+                cause,
+            );
         }
     }
 

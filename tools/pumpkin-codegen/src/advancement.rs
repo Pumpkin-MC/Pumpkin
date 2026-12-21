@@ -922,14 +922,14 @@ fn generate_item_condition_tokens(val: &serde_json::Value) -> TokenStream {
     {
         for ench in enchs {
             if let Some(enchantment) = ench.get("enchantments").and_then(|v| v.as_str()) {
-                let min_level = ench
-                    .get("levels")
-                    .and_then(|l| l.as_i64().or_else(|| l.get("min").and_then(|v| v.as_i64())))
-                    .unwrap_or(1);
+                let (min, max) = parse_int_bounds(ench.get("levels"));
+                let min_level = opt_i32_tokens(min);
+                let max_level = opt_i32_tokens(max);
                 enchantments.push(quote! {
                     EnchantmentCondition {
                         enchantment: #enchantment,
                         min_level: #min_level,
+                        max_level: #max_level,
                     }
                 });
             }

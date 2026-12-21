@@ -1,3 +1,4 @@
+use crate::block::blocks::beehive::BeehiveBlock;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -1066,6 +1067,11 @@ impl<'a> Explosion<'a> {
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+                    if drop_items
+                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source)
+                    {
+                        continue;
+                    }
                     let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),

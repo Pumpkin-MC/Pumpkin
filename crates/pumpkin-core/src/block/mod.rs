@@ -555,19 +555,6 @@ pub(crate) fn roll_loot(
     block: &Block,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    // BeehiveBlock.getDrops also runs when a Wither breaks blocks without exploding.
-    if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
-        && params
-            .this_entity
-            .is_some_and(blocks::beehive::BeehiveBlock::releases_bees_on_drop)
-        && let (Some(pos), Some(state)) = (params.position, params.block_state)
-        && let Some(entity) = world.get_block_entity(&BlockPos::floored_v(pos))
-        && let Some(hive) = entity
-            .as_any()
-            .downcast_ref::<entities::beehive::BeehiveBlockEntity>()
-    {
-        hive.empty_all_living_from_hive(world, state.id, None);
-    }
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
         return Vec::new();
     };

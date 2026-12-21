@@ -175,7 +175,7 @@ impl TagOrIdMatcher {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnchantmentPredicate {
     pub enchantment: String,
-    pub min_level: i64,
+    pub levels: Option<IntBounds>,
 }
 
 /// Strongly-typed condition for item matching.
@@ -203,7 +203,10 @@ impl ItemPredicate {
         for target_ench in &self.enchantments {
             let matched = enchantments.iter().any(|(name, level)| {
                 matches_tag_or_id(RegistryKey::Enchantment, &target_ench.enchantment, name)
-                    && i64::from(*level) >= target_ench.min_level
+                    && target_ench
+                        .levels
+                        .as_ref()
+                        .is_none_or(|bounds| bounds.matches(i64::from(*level)))
             });
             if !matched {
                 return false;
@@ -237,14 +240,9 @@ impl ItemPredicate {
         {
             for ench_cond in enchants {
                 if let Some(target_ench) = ench_cond.get("enchantments").and_then(Value::as_str) {
-                    let min_level = ench_cond
-                        .get("levels")
-                        .and_then(|l| l.get("min"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(1);
                     enchantments.push(EnchantmentPredicate {
                         enchantment: target_ench.to_string(),
-                        min_level,
+                        levels: ench_cond.get("levels").and_then(IntBounds::from_value),
                     });
                 }
             }
@@ -1873,38 +1871,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
         use pumpkin_data::advancement_data::AdvancementCondition as AC;
         match cond {
             AC::InventoryChanged(ic) => {
-                let items =
-                    ic.items
-                        .iter()
-                        .map(|item| ItemPredicate {
-                            items: if item.items.is_empty() && item.tag.is_none() {
-                                None
-                            } else {
-                                let mut patterns = Vec::new();
-                                if let Some(t) = item.tag {
-                                    patterns.push(format!("#{t}"));
-                                }
-                                for i in item.items {
-                                    patterns.push((*i).to_string());
-                                }
-                                Some(TagOrIdMatcher { patterns })
-                            },
-                            count: (item.count_min.is_some() || item.count_max.is_some())
-                                .then_some(IntBounds {
-                                    min: item.count_min,
-                                    max: item.count_max,
-                                }),
-                            durability: None,
-                            enchantments: item
-                                .enchantments
-                                .iter()
-                                .map(|e| EnchantmentPredicate {
-                                    enchantment: e.enchantment.to_string(),
-                                    min_level: e.min_level,
-                                })
-                                .collect(),
-                        })
-                        .collect();
+                let items = ic.items.iter().map(from_item_condition).collect();
                 let slots = ic.slots.map(|s| InventorySlotsPredicate {
                     empty: (s.empty_min.is_some() || s.empty_max.is_some()).then_some(IntBounds {
                         min: s.empty_min,
@@ -2416,7 +2383,10 @@ fn from_item_condition(i: &pumpkin_data::advancement_data::ItemCondition) -> Ite
             .iter()
             .map(|e| EnchantmentPredicate {
                 enchantment: e.enchantment.to_string(),
-                min_level: e.min_level,
+                levels: Some(IntBounds {
+                    min: e.min_level.map(i64::from),
+                    max: e.max_level.map(i64::from),
+                }),
             })
             .collect(),
     }
@@ -2907,6 +2877,23 @@ pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn enchantment_levels_match_exact_values_and_bounded_ranges() {
+        for (levels, first) in [(json!(3), 3), (json!({"min": 1, "max": 3}), 1)] {
+            let predicate = ItemPredicate::from_value(&json!({
+                "predicates": { "minecraft:enchantments": [{
+                    "enchantments": "minecraft:fortune", "levels": levels
+                }]}
+            }));
+            let matches =
+                |level| predicate.matches("diamond_pickaxe", 1, &[("minecraft:fortune", level)]);
+            assert!(!matches(first - 1));
+            assert!(matches(first));
+            assert!(matches(3));
+            assert!(!matches(4));
+        }
+    }
 
     #[test]
     fn blowback_requires_the_breeze_wind_charge_and_projectile_damage() -> Result<(), &'static str>
