@@ -42,6 +42,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:blast_furnace_smelts_raw_iron" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/blast_furnace_smelts_raw_iron.json"
         )),
+        "pumpkin:block_entity_replacement" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/block_entity_replacement.json"
+        )),
         "pumpkin:block_tuning_and_invert" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/block_tuning_and_invert.json"
         )),
@@ -955,6 +958,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:barrel_and_trapped_chest_store_items",
         "pumpkin:birch_and_jungle_doors_redstone",
         "pumpkin:blast_furnace_smelts_raw_iron",
+        "pumpkin:block_entity_replacement",
         "pumpkin:block_tuning_and_invert",
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath",
         "pumpkin:bubble_column_forms_under_existing_water",

@@ -172,6 +172,10 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_scheduled_tick(&self, _args: OnScheduledTickArgs<'_>) {}
 
+    fn should_changed_state_keep_block_entity(&self, _old_block: &Block) -> bool {
+        false
+    }
+
     fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
 
     /// Sides where redstone connects to

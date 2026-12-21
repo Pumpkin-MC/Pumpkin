@@ -480,6 +480,10 @@ impl CopperGolemStatueBlock {
 }
 
 impl BlockBehaviour for CopperGolemStatueBlock {
+    fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
+        old_block.has_tag(&tag::Block::MINECRAFT_COPPER_GOLEM_STATUES)
+    }
+
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = CopperGolemStatueLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_horizontal_facing().opposite();

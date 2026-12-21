@@ -7472,7 +7472,10 @@ impl World {
         if is_new_block
             && !detach_before_callbacks(old_block)
             && old_block.has_block_entity()
-            && old_block.block_entity_type != new_block.block_entity_type
+            && !self
+                .block_registry
+                .get_pumpkin_block(new_block.id)
+                .is_some_and(|block| block.should_changed_state_keep_block_entity(old_block))
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {

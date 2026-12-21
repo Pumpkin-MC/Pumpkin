@@ -663,6 +663,10 @@ impl
 impl crate::block::blocks::weathering_copper::WeatheringCopper for CopperChestBlock {}
 
 impl BlockBehaviour for CopperChestBlock {
+    fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
+        old_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+    }
+
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         Self::least_oxidized_of_connected(args.world, args.position, on_place_chest_impl(&args))
     }

@@ -6,6 +6,7 @@ use pumpkin_data::{
     },
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
+use pumpkin_nbt::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 fn hopper_state(facing: FacingHopper, enabled: bool) -> BlockStateId {
@@ -333,6 +334,46 @@ pub(super) async fn test_barrel_and_trapped_chest_inventories(
         .await?;
     test.assert_container_contains_count(&trapped, "minecraft:emerald", 6)
         .await?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_block_entity_replacement(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    let pos = BlockPos::new(1, 1, 1);
+    test.set_block_default(&pos, &Block::RED_SHULKER_BOX)
+        .await?;
+    test.set_container_item(&pos, 0, "minecraft:diamond", 5)
+        .await?;
+    test.set_block_default(&pos, &Block::BLUE_SHULKER_BOX)
+        .await?;
+    test.assert_container_empty(&pos).await?;
+
+    test.set_block_default(&pos, &Block::COPPER_CHEST).await?;
+    test.set_container_item(&pos, 0, "minecraft:diamond", 5)
+        .await?;
+    test.set_block_default(&pos, &Block::EXPOSED_COPPER_CHEST)
+        .await?;
+    test.assert_container_contains_count(&pos, "minecraft:diamond", 5)
+        .await?;
+
+    let mut statue = NbtCompound::new();
+    statue.put_string("id", "minecraft:copper_golem_statue".to_string());
+    statue.put_string("custom_name", "Copper".to_string());
+    test.set_block_with_nbt(&pos, Block::COPPER_GOLEM_STATUE.default_state.id, &statue)
+        .await?;
+    test.set_block_default(&pos, &Block::WAXED_COPPER_GOLEM_STATUE)
+        .await?;
+    if test
+        .block_entity_nbt(&pos)
+        .await?
+        .as_ref()
+        .and_then(|nbt| nbt.get_compound("components"))
+        .and_then(|components| components.get("minecraft:custom_name"))
+        .is_none()
+    {
+        return Err(test.fail_at(&pos, "Waxing removed the statue name"));
+    }
     test.succeed();
     Ok(())
 }
