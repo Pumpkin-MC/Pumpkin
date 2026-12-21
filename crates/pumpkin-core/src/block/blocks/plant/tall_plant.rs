@@ -6,7 +6,8 @@ use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{DoubleBlockHalf, TallSeagrassLikeProperties};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_world::world::BlockFlags;
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::{
     BlockBehaviour, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
@@ -31,16 +32,19 @@ impl BlockMetadata for TallPlantBlock {
     }
 }
 
+impl TallPlantBlock {
+    fn has_lower_half(accessor: &dyn BlockAccessor, pos: &BlockPos, block: &Block) -> bool {
+        let (below, state) = accessor.get_block_and_state(&pos.down());
+        below == block
+            && TallSeagrassLikeProperties::from_state_id(state.id).half == DoubleBlockHalf::Lower
+    }
+}
+
 impl BlockBehaviour for TallPlantBlock {
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         let props = TallSeagrassLikeProperties::from_state_id(args.state.id);
         if props.half == DoubleBlockHalf::Upper {
-            let (below_block, below_state) = args
-                .block_accessor
-                .get_block_and_state(&args.position.down());
-            return below_block == args.block
-                && TallSeagrassLikeProperties::from_state_id(below_state.id).half
-                    == DoubleBlockHalf::Lower;
+            return Self::has_lower_half(args.block_accessor, args.position, args.block);
         }
 
         if args.player.is_some() {
@@ -63,23 +67,31 @@ impl BlockBehaviour for TallPlantBlock {
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        let tall_plant_props = TallSeagrassLikeProperties::from_state_id(args.state_id);
-        let (support_block_pos, other_block_pos) = match tall_plant_props.half {
-            DoubleBlockHalf::Upper => (args.position.down_height(2), args.position.down()),
-            DoubleBlockHalf::Lower => (args.position.down(), args.position.up()),
+        let half = TallSeagrassLikeProperties::from_state_id(args.state_id).half;
+        let other_direction = match half {
+            DoubleBlockHalf::Lower => BlockDirection::Up,
+            DoubleBlockHalf::Upper => BlockDirection::Down,
         };
-        if !<Self as PlantBlockBase>::can_place_at(self, args.world, &support_block_pos.up()) {
+        if args.direction == other_direction
+            && (Block::from_state_id(args.neighbor_state_id) != args.block
+                || TallSeagrassLikeProperties::from_state_id(args.neighbor_state_id).half == half)
+        {
             return Block::AIR.default_state.id;
         }
 
-        let (other_block, other_state_id) = args.world.get_block_and_state_id(&other_block_pos);
-        if other_block == args.block {
-            let other_props = TallSeagrassLikeProperties::from_state_id(other_state_id);
-            if other_props.half != tall_plant_props.half {
-                return args.state_id;
-            }
+        if half == DoubleBlockHalf::Upper {
+            return if Self::has_lower_half(args.world, args.position, args.block) {
+                args.state_id
+            } else {
+                Block::AIR.default_state.id
+            };
         }
-        Block::AIR.default_state.id
+        PlantBlockBase::get_state_for_neighbor_update(
+            self,
+            args.world,
+            args.position,
+            args.state_id,
+        )
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
