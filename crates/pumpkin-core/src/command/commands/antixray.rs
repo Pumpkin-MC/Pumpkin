@@ -229,7 +229,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     for name in ["mode", "engine_mode"] {
         let modes = IntegerArgumentType::new(
             i32::from(AntiXrayConfig::HIDE),
-            i32::from(AntiXrayConfig::OBFUSCATE),
+            i32::from(AntiXrayConfig::OBFUSCATE_LAYER),
         );
         root = root.then(literal(name).then(argument("mode", modes).executes(Action::Mode)));
     }
@@ -267,13 +267,22 @@ mod tests {
         register(&mut dispatcher, &PermissionRegistry::default());
         let mut source = CommandSource::dummy();
         assert!(source.has_permission(PERMISSION));
-        let input = "antixray mode 2";
+        let input = "antixray mode 3";
         let parsed = dispatcher.parse_input(input, &source);
         assert!(parsed.context.build(input).command.is_none());
 
         source.output = CommandSender::Console;
+        for input in [
+            "antixray mode 2",
+            "antixray mode 3",
+            "antixray engine_mode 3",
+        ] {
+            let parsed = dispatcher.parse_input(input, &source);
+            assert_eq!(parsed.reader.remaining_length(), 0);
+            assert!(parsed.context.build(input).command.is_some());
+        }
+        let input = "antixray mode 4";
         let parsed = dispatcher.parse_input(input, &source);
-        assert_eq!(parsed.reader.remaining_length(), 0);
-        assert!(parsed.context.build(input).command.is_some());
+        assert!(parsed.context.build(input).command.is_none());
     }
 }

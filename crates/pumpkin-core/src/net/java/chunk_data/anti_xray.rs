@@ -84,6 +84,7 @@ static BASE_STATES: LazyLock<Box<[State]>> = LazyLock::new(|| {
 enum Engine {
     Hide(Option<BlockStateId>),
     Obfuscate(Box<[BlockStateId]>),
+    ObfuscateLayer(Box<[BlockStateId]>),
 }
 
 /// A single published view keeps the runtime settings and their packet cache together.
@@ -161,7 +162,10 @@ impl AntiXray {
             }
         };
         let hidden = configured_blocks(&config.hidden_blocks);
-        let engine = if config.engine_mode == AntiXrayConfig::OBFUSCATE {
+        let engine = if matches!(
+            config.engine_mode,
+            AntiXrayConfig::OBFUSCATE | AntiXrayConfig::OBFUSCATE_LAYER
+        ) {
             for block in configured_blocks(&config.replacement_blocks) {
                 add_target(block);
             }
@@ -174,7 +178,12 @@ impl AntiXray {
             if choices.is_empty() {
                 choices.push(Block::DIAMOND_ORE.default_state.id);
             }
-            Engine::Obfuscate(choices.into_boxed_slice())
+            let choices = choices.into_boxed_slice();
+            if config.engine_mode == AntiXrayConfig::OBFUSCATE_LAYER {
+                Engine::ObfuscateLayer(choices)
+            } else {
+                Engine::Obfuscate(choices)
+            }
         } else {
             for block in hidden {
                 add_target(block);
@@ -241,8 +250,8 @@ impl AntiXray {
         self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
-    pub(crate) const fn is_hide_mode(&self) -> bool {
-        matches!(self.engine, Engine::Hide(_))
+    pub(crate) const fn covers_missing_faces(&self) -> bool {
+        matches!(self.engine, Engine::Hide(_) | Engine::ObfuscateLayer(_))
     }
 
     fn section_count(&self, chunk: &ChunkData) -> usize {
@@ -324,6 +333,20 @@ struct SectionMask {
 }
 
 impl SectionMask {
+    fn project(
+        &self,
+        palette: &BlockPalette,
+        mut cover: impl FnMut(usize) -> BlockStateId,
+    ) -> NetworkSerialization<u16> {
+        BlockPalette::network_from_fn(|x, y, z| {
+            if self.hidden[y][z] & (1 << x) != 0 {
+                cover(y)
+            } else {
+                palette.get(x, y, z)
+            }
+        })
+    }
+
     const fn face_mut(&mut self, direction: MissingFaces) -> &mut [u16; SIDE] {
         match direction {
             MissingFaces::WEST => &mut self.west,
@@ -423,7 +446,7 @@ impl<'a> ChunkMask<'a> {
             let Some(neighbor) = loaded.get(&pos).map(|entry| entry.value().clone()) else {
                 // An unpublished neighbor is not air. Never disclose a buried ore
                 // in the first packet, even for the center sent ahead of a teleport.
-                if rules.is_hide_mode() {
+                if rules.covers_missing_faces() {
                     missing.insert(direction);
                     for section in &mut sections {
                         section.face_mut(direction).fill(u16::MAX);
@@ -451,7 +474,9 @@ impl<'a> ChunkMask<'a> {
             }
         }
         let random_state = match &rules.engine {
-            Engine::Obfuscate(choices) if choices.len() > 1 => rand::random::<NonZeroU32>().get(),
+            Engine::Obfuscate(choices) | Engine::ObfuscateLayer(choices) if choices.len() > 1 => {
+                rand::random::<NonZeroU32>().get()
+            }
             _ => 0,
         };
         Ok(Self {
@@ -482,9 +507,22 @@ impl<'a> ChunkMask<'a> {
                 });
                 std::slice::from_ref(&cover)
             }
-            Engine::Obfuscate(choices) => choices,
+            Engine::Obfuscate(choices) | Engine::ObfuscateLayer(choices) => choices,
         };
         let fixed = (choices.len() == 1).then_some(choices[0]);
+        // Paper advances once per horizontal layer, including layers without
+        // targets. An all-air section has no palette data to obfuscate.
+        let layers = if fixed.is_none() && matches!(rules.engine, Engine::ObfuscateLayer(_)) {
+            if matches!(palette, BlockPalette::Homogeneous(id) if *id == Block::AIR.default_state.id)
+            {
+                return None;
+            }
+            Some(std::array::from_fn::<_, SIDE, _>(|_| {
+                random_cover(&mut self.random_state, choices)
+            }))
+        } else {
+            None
+        };
         if !palette.contains_matching(|id| Some(id) != fixed && rules.is_target(id)) {
             return None;
         }
@@ -492,13 +530,14 @@ impl<'a> ChunkMask<'a> {
         if !mask.find_hidden(rules, palettes, index) {
             return None;
         }
-        Some(BlockPalette::network_from_fn(|x, y, z| {
-            if mask.hidden[y][z] & (1 << x) != 0 {
-                fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices))
-            } else {
-                palette.get(x, y, z)
-            }
-        }))
+        Some(layers.map_or_else(
+            || {
+                mask.project(palette, |_| {
+                    fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices))
+                })
+            },
+            |layers| mask.project(palette, |y| layers[y]),
+        ))
     }
 
     pub(super) fn missing_faces(&self) -> MissingFaces {
@@ -560,12 +599,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn anti_xray_obfuscates_each_enclosed_target_with_weighted_non_entity_blocks() {
-        let rules = AntiXray::new(
+    fn obfuscation_rules(engine_mode: u8) -> AntiXray {
+        AntiXray::new(
             &AntiXrayConfig {
                 enabled: true,
-                engine_mode: AntiXrayConfig::OBFUSCATE,
+                engine_mode,
                 hidden_blocks: ["diamond_ore", "diamond_ore", "gold_ore", "chest", "air"]
                     .map(String::from)
                     .into(),
@@ -574,7 +612,12 @@ mod tests {
             },
             &Dimension::OVERWORLD,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn anti_xray_obfuscates_each_enclosed_target_with_weighted_non_entity_blocks() {
+        let rules = obfuscation_rules(AntiXrayConfig::OBFUSCATE);
         let center = ChunkData::empty(0, 0);
         let mut mask = ChunkMask::new(&rules, &center, &LoadedChunks::default()).unwrap();
         mask.random_state = 0x1234_5678;
@@ -600,6 +643,40 @@ mod tests {
         assert_eq!(projected.get(8, 12, 5), air);
         assert_eq!(projected.get(8, 12, 6), stone);
         assert!(!rules.is_target(air));
+    }
+
+    #[test]
+    fn anti_xray_picks_one_decoy_per_layer_across_section_boundaries() {
+        let rules = obfuscation_rules(AntiXrayConfig::OBFUSCATE_LAYER);
+        let center = ChunkData::empty(0, 0);
+        let mut mask = ChunkMask::new(&rules, &center, &LoadedChunks::default()).unwrap();
+        mask.random_state = 0x1234_5679;
+        let stone = Block::STONE.default_state.id;
+        let diamond = Block::DIAMOND_ORE.default_state.id;
+        let gold = Block::GOLD_ORE.default_state.id;
+        let air = Block::AIR.default_state.id;
+        let mut source = [
+            BlockPalette::Homogeneous(stone),
+            BlockPalette::Homogeneous(stone),
+        ];
+        source[0].set(2, 1, 4, gold);
+        source[0].set(4, 2, 4, air);
+        source[0].set(8, 2, 8, diamond);
+        let lower = unpack(mask.project(&source, 0).unwrap());
+        let upper = unpack(mask.project(&source, 1).unwrap());
+
+        // Paper consumes the first draw even though the bottom layer is exposed.
+        assert_eq!(lower.get(2, 0, 4), stone);
+        assert_eq!(lower.get(2, 1, 4), diamond);
+        assert_eq!(lower.get(LAST, 1, LAST), diamond);
+        assert_eq!(lower.get(5, 2, 4), stone);
+        assert_eq!(lower.get(8, 2, 8), air);
+        assert_eq!(lower.get(1, 2, 1), air);
+        assert_eq!(lower.get(1, 3, 1), gold);
+        assert_eq!(lower.get(1, LAST, 1), diamond);
+        assert_eq!(upper.get(1, 0, 1), air);
+        assert_eq!(upper.get(1, 1, 1), diamond);
+        assert_eq!(source[0].get(8, 2, 8), diamond);
     }
 
     #[test]

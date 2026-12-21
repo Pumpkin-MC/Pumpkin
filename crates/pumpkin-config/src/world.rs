@@ -44,7 +44,7 @@ pub struct AntiXrayConfig {
     /// Whether to hide enclosed blocks.
     #[toml(default)]
     pub enabled: bool,
-    /// Engine 1 hides blocks behind natural stone. Engine 2 chooses a random decoy per block.
+    /// Mode 1 uses natural stone. Modes 2 and 3 choose a random decoy per block or per horizontal layer.
     #[toml(default = Self::HIDE)]
     pub engine_mode: u8,
     /// Exclusive upper Y limit, rounded down to a multiple of 16.
@@ -59,11 +59,11 @@ pub struct AntiXrayConfig {
     /// Whether to check the player's Anti-Xray bypass permission.
     #[toml(default)]
     pub use_permission: bool,
-    /// Blocks to hide. In mode 2 their default states also serve as decoys.
+    /// Blocks to hide. In modes 2 and 3 their default states also serve as decoys.
     /// Repeated names increase the weight. Block entities cannot be decoys.
     #[toml(default = Self::default().hidden_blocks)]
     pub hidden_blocks: Vec<String>,
-    /// Additional blocks to replace in mode 2, including block entities.
+    /// Additional blocks to replace in modes 2 and 3, including block entities.
     #[toml(default = Self::default().replacement_blocks)]
     pub replacement_blocks: Vec<String>,
     /// Per-dimension settings, e.g. `[world.anti_xray.overrides."minecraft:the_nether"]`.
@@ -152,6 +152,8 @@ impl AntiXrayConfig {
     pub const HIDE: u8 = 1;
     /// Choose a random decoy for each enclosed target.
     pub const OBFUSCATE: u8 = 2;
+    /// Choose one random decoy per horizontal layer of a chunk.
+    pub const OBFUSCATE_LAYER: u8 = 3;
 
     /// Resolves settings for a namespaced dimension ID when loading a world.
     #[must_use]
@@ -159,7 +161,7 @@ impl AntiXrayConfig {
         let inherited = AntiXrayOverride::default();
         let settings = self.overrides.get(dimension).unwrap_or(&inherited);
         let engine_mode = match settings.engine_mode.unwrap_or(self.engine_mode) {
-            mode @ (Self::HIDE | Self::OBFUSCATE) => mode,
+            mode @ (Self::HIDE | Self::OBFUSCATE | Self::OBFUSCATE_LAYER) => mode,
             mode => {
                 warn!("Invalid Anti-Xray engine mode {mode} for {dimension}, using mode 1");
                 Self::HIDE
@@ -268,6 +270,8 @@ mod tests {
             engine_mode = 2
             hidden_blocks = ["diamond_ore"]
             replacement_blocks = ["stone"]
+            [world.anti_xray.overrides."minecraft:overworld"]
+            engine_mode = 3
             [world.anti_xray.overrides."minecraft:the_nether"]
             max_block_height = 128
             hidden_blocks = []
@@ -288,6 +292,7 @@ mod tests {
         assert!(nether.hidden_blocks.is_empty());
         assert_eq!(nether.replacement_blocks, ["netherrack"]);
         let overworld = anti_xray.for_dimension("minecraft:overworld");
+        assert_eq!(overworld.engine_mode, AntiXrayConfig::OBFUSCATE_LAYER);
         assert_eq!(overworld.hidden_blocks, ["diamond_ore"]);
         assert_eq!(overworld.replacement_blocks, ["stone"]);
         let end = anti_xray.for_dimension("minecraft:the_end");
