@@ -12,6 +12,7 @@ pub struct CommandOriginData<'a> {
     /// UUID uniquely identifying the sender instance.
     pub uuid: Uuid,
     /// Request identifier string for correlating command outputs.
+    #[serial(max_length = 39)]
     pub request_id: Cow<'a, str>,
     /// Entity unique ID of the player executing the command, if applicable.
     pub player_id: i64,

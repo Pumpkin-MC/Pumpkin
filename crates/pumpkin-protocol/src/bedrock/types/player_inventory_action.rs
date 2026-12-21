@@ -1,9 +1,11 @@
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, Read};
 
 use crate::{
     VarInt,
-    bedrock::types::{InventoryAction, LegacySetItemSlot, PlayerUseItemTransactionData},
-    codec::var_uint::VarUInt,
+    bedrock::types::{
+        InventoryAction, LegacySetItemSlot, MAX_INVENTORY_ACTIONS, PlayerUseItemTransactionData,
+        legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
+    },
     serial::PacketRead,
 };
 
@@ -20,26 +22,15 @@ impl PacketRead for PlayerInventoryAction {
         let legacy_request_id = VarInt::read(buf)?;
         let mut legacy_slots = Vec::new();
         if bool::read(buf)? {
-            let slots_len = VarUInt::read(buf)?.0 as usize;
-            if slots_len > 1024 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "slots_len exceeds limit",
-                ));
-            }
+            let slots_len =
+                collection_length(buf, "legacy item slot groups", MAX_COLLECTION_LENGTH)?;
             legacy_slots.reserve(slots_len.min(64));
             for _ in 0..slots_len {
                 legacy_slots.push(LegacySetItemSlot::read(buf)?);
             }
         }
         let mut actions = Vec::new();
-        let actions_len = VarUInt::read(buf)?.0 as usize;
-        if actions_len > 1024 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "actions_len exceeds limit",
-            ));
-        }
+        let actions_len = collection_length(buf, "inventory actions", MAX_INVENTORY_ACTIONS)?;
         actions.reserve(actions_len.min(64));
         for _ in 0..actions_len {
             actions.push(InventoryAction::read(buf)?);

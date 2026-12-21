@@ -4,6 +4,8 @@ use crate::{
     bedrock::network_item::NetworkItemDescriptor, codec::var_uint::VarUInt, serial::PacketRead,
 };
 
+pub const MAX_INVENTORY_ACTIONS: u32 = 100;
+
 #[derive(Debug)]
 pub struct InventoryAction {
     pub source_type: u32,

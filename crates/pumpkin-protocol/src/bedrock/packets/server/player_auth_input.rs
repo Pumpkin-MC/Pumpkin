@@ -4,12 +4,17 @@ use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
 use crate::{
-    bedrock::types::{ItemStackRequest, PlayerBlockAction, PlayerInventoryAction},
+    bedrock::types::{
+        ItemStackRequest, PlayerBlockAction, PlayerInventoryAction,
+        legacy_set_item_slot::collection_length,
+    },
     codec::{
         bitset::Bitset, var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
     },
     serial::PacketRead,
 };
+
+const MAX_BLOCK_ACTIONS: u32 = 100;
 
 /// Sent by the client every tick to transmit player movement, view orientation, and input state under server authoritative movement.
 #[derive(Debug)]
@@ -114,13 +119,7 @@ impl PacketRead for SPlayerAuthInput {
 
         // 3. Block Actions
         let block_actions = if bool::read(reader)? {
-            let count = VarUInt::read(reader)?.0 as usize;
-            if count > 1024 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "block_actions count exceeds limit",
-                ));
-            }
+            let count = collection_length(reader, "player block actions", MAX_BLOCK_ACTIONS)?;
             let mut actions = Vec::with_capacity(count.min(64));
             for _ in 0..count {
                 actions.push(PlayerBlockAction::read(reader)?);

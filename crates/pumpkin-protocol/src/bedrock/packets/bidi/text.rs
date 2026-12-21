@@ -1,11 +1,40 @@
 use crate::{
     bedrock::types::TextPacketType,
     codec::var_uint::VarUInt,
-    serial::{PacketRead, PacketReadSlice, PacketWrite},
+    serial::{
+        PacketCollectionRead, PacketCollectionReadSlice, PacketRead, PacketReadSlice, PacketWrite,
+    },
 };
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use std::io::{Error, Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
+
+const MAX_MESSAGE_LENGTH: usize = 65536;
+const MAX_PLAYER_NAME_LENGTH: usize = 256;
+const MAX_XUID_LENGTH: usize = 64;
+const MAX_PLATFORM_ID_LENGTH: usize = 256;
+const MAX_PARAMETERS: usize = 4;
+
+fn checked_len(len: u32, max: usize, field: &str) -> Result<usize, Error> {
+    let len = len as usize;
+    if len > max {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("{field} length {len} exceeds maximum {max}"),
+        ));
+    }
+    Ok(len)
+}
+
+fn read_str_slice<'a>(buf: &mut &'a [u8], max: usize, field: &str) -> Result<&'a str, Error> {
+    let len = checked_len(VarUInt::read_slice(buf)?.0, max, field)?;
+    <&'a str>::read_collection_slice(buf, len)
+}
+
+fn read_string<R: Read>(reader: &mut R, max: usize, field: &str) -> Result<String, Error> {
+    let len = checked_len(VarUInt::read(reader)?.0, max, field)?;
+    String::read_collection(reader, len)
+}
 
 /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
 #[derive(Debug)]
@@ -141,8 +170,8 @@ impl<'a> PacketReadSlice<'a> for BText<'a> {
 
         match r#type {
             TextPacketType::Chat | TextPacketType::Whisper | TextPacketType::Announcement => {
-                source_name = <&'a str>::read_slice(buf)?;
-                message = <&'a str>::read_slice(buf)?;
+                source_name = read_str_slice(buf, MAX_PLAYER_NAME_LENGTH, "player name")?;
+                message = read_str_slice(buf, MAX_MESSAGE_LENGTH, "message")?;
             }
             TextPacketType::Raw
             | TextPacketType::Tip
@@ -150,11 +179,11 @@ impl<'a> PacketReadSlice<'a> for BText<'a> {
             | TextPacketType::JsonWhisper
             | TextPacketType::Json
             | TextPacketType::JsonAnnouncement => {
-                message = <&'a str>::read_slice(buf)?;
+                message = read_str_slice(buf, MAX_MESSAGE_LENGTH, "message")?;
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
-                message = <&'a str>::read_slice(buf)?;
-                let count = VarUInt::read_slice(buf)?.0 as usize;
+                message = read_str_slice(buf, MAX_MESSAGE_LENGTH, "message")?;
+                let count = checked_len(VarUInt::read_slice(buf)?.0, MAX_PARAMETERS, "parameters")?;
                 for _ in 0..count {
                     parameters.push(Cow::Borrowed(<&'a str>::read_slice(buf)?));
                 }
@@ -162,11 +191,11 @@ impl<'a> PacketReadSlice<'a> for BText<'a> {
             }
         }
 
-        let xuid = <&'a str>::read_slice(buf)?;
-        let platform_chat_id = <&'a str>::read_slice(buf)?;
+        let xuid = read_str_slice(buf, MAX_XUID_LENGTH, "xuid")?;
+        let platform_chat_id = read_str_slice(buf, MAX_PLATFORM_ID_LENGTH, "platform id")?;
 
         let filtered_message = bool::read_slice(buf)?
-            .then(|| <&'a str>::read_slice(buf).map(Cow::Borrowed))
+            .then(|| read_str_slice(buf, MAX_MESSAGE_LENGTH, "filtered message").map(Cow::Borrowed))
             .transpose()?;
 
         Ok(Self {
@@ -197,8 +226,8 @@ impl PacketRead for BText<'static> {
 
         match r#type {
             TextPacketType::Chat | TextPacketType::Whisper | TextPacketType::Announcement => {
-                source_name = String::read(reader)?;
-                message = String::read(reader)?;
+                source_name = read_string(reader, MAX_PLAYER_NAME_LENGTH, "player name")?;
+                message = read_string(reader, MAX_MESSAGE_LENGTH, "message")?;
             }
             TextPacketType::Raw
             | TextPacketType::Tip
@@ -206,11 +235,11 @@ impl PacketRead for BText<'static> {
             | TextPacketType::JsonWhisper
             | TextPacketType::Json
             | TextPacketType::JsonAnnouncement => {
-                message = String::read(reader)?;
+                message = read_string(reader, MAX_MESSAGE_LENGTH, "message")?;
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
-                message = String::read(reader)?;
-                let count = VarUInt::read(reader)?.0 as usize;
+                message = read_string(reader, MAX_MESSAGE_LENGTH, "message")?;
+                let count = checked_len(VarUInt::read(reader)?.0, MAX_PARAMETERS, "parameters")?;
                 for _ in 0..count {
                     parameters.push(Cow::Owned(String::read(reader)?));
                 }
@@ -218,11 +247,11 @@ impl PacketRead for BText<'static> {
             }
         }
 
-        let xuid = String::read(reader)?;
-        let platform_chat_id = String::read(reader)?;
+        let xuid = read_string(reader, MAX_XUID_LENGTH, "xuid")?;
+        let platform_chat_id = read_string(reader, MAX_PLATFORM_ID_LENGTH, "platform id")?;
 
         let filtered_message = bool::read(reader)?
-            .then(|| String::read(reader).map(Cow::Owned))
+            .then(|| read_string(reader, MAX_MESSAGE_LENGTH, "filtered message").map(Cow::Owned))
             .transpose()?;
 
         Ok(Self {

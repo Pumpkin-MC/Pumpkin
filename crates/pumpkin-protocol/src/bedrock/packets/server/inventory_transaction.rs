@@ -4,9 +4,10 @@ use pumpkin_macros::packet;
 
 use crate::{
     bedrock::types::{
-        InventoryAction, LegacySetItemSlot, MismatchTransactionData, NormalTransactionData,
-        ReleaseItemTransactionData, TransactionData, UseItemOnEntityTransactionData,
-        UseItemTransactionData, legacy_set_item_slot::collection_length,
+        InventoryAction, LegacySetItemSlot, MAX_INVENTORY_ACTIONS, MismatchTransactionData,
+        NormalTransactionData, ReleaseItemTransactionData, TransactionData,
+        UseItemOnEntityTransactionData, UseItemTransactionData,
+        legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
     },
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketRead,
@@ -42,7 +43,7 @@ impl PacketRead for SInventoryTransaction {
         let has_legacy_slots = bool::read(buf)?;
         let mut legacy_set_item_slots = Vec::new();
         if has_legacy_slots {
-            let len = collection_length(buf, "legacy item slot groups")?;
+            let len = collection_length(buf, "legacy item slot groups", MAX_COLLECTION_LENGTH)?;
             legacy_set_item_slots.reserve(len);
             for _ in 0..len {
                 legacy_set_item_slots.push(LegacySetItemSlot::read(buf)?);
@@ -51,7 +52,7 @@ impl PacketRead for SInventoryTransaction {
 
         let transaction_type = VarUInt::read(buf)?;
 
-        let actions_len = collection_length(buf, "inventory actions")?;
+        let actions_len = collection_length(buf, "inventory actions", MAX_INVENTORY_ACTIONS)?;
         let mut actions = Vec::with_capacity(actions_len);
         for _ in 0..actions_len {
             actions.push(InventoryAction::read(buf)?);

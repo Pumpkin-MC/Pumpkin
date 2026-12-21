@@ -2,7 +2,10 @@ use std::io::{Error, ErrorKind, Read};
 
 use crate::{
     VarInt,
-    bedrock::types::{ItemStackRequestSlotInfo, StackRequestItem},
+    bedrock::types::{
+        ItemStackRequestSlotInfo, StackRequestItem,
+        legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
+    },
     codec::var_uint::VarUInt,
     serial::PacketRead,
 };
@@ -85,19 +88,6 @@ pub enum ItemStackRequestAction {
     },
 }
 
-const MAX_COLLECTION_LENGTH: u32 = 1024;
-
-fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error> {
-    let len = VarUInt::read(reader)?.0;
-    if len > MAX_COLLECTION_LENGTH {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("{name} length {len} exceeds {MAX_COLLECTION_LENGTH}"),
-        ));
-    }
-    Ok(len as usize)
-}
-
 impl PacketRead for ItemStackRequestAction {
     #[allow(clippy::too_many_lines)]
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
@@ -151,7 +141,8 @@ impl PacketRead for ItemStackRequestAction {
             11 => {
                 let recipe_id = VarUInt::read(buf)?;
                 let repetitions = u8::read(buf)?;
-                let count = collection_length(buf, "auto-craft ingredients")?;
+                let count =
+                    collection_length(buf, "auto-craft ingredients", MAX_COLLECTION_LENGTH)?;
                 for _ in 0..count {
                     skip_autocraft_ingredient(buf)?;
                 }
@@ -183,7 +174,8 @@ impl PacketRead for ItemStackRequestAction {
             }),
             17 => Ok(Self::CraftNonImplemented),
             18 => {
-                let result_items_len = collection_length(buf, "craft result items")?;
+                let result_items_len =
+                    collection_length(buf, "craft result items", MAX_COLLECTION_LENGTH)?;
                 let mut result_items = Vec::with_capacity(result_items_len);
                 for _ in 0..result_items_len {
                     result_items.push(StackRequestItem::read(buf)?);

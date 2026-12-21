@@ -1,6 +1,12 @@
-use crate::{bedrock::types::ItemStackRequestAction, codec::var_uint::VarUInt, serial::PacketRead};
+use crate::{
+    bedrock::types::{
+        ItemStackRequestAction,
+        legacy_set_item_slot::{MAX_COLLECTION_LENGTH, collection_length},
+    },
+    serial::PacketRead,
+};
 
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, Read};
 
 use crate::VarInt;
 
@@ -17,28 +23,18 @@ pub struct ItemStackRequest {
     pub filter_cause: i32,
 }
 
-const MAX_COLLECTION_LENGTH: u32 = 1024;
-
-fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error> {
-    let len = VarUInt::read(reader)?.0;
-    if len > MAX_COLLECTION_LENGTH {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("{name} length {len} exceeds {MAX_COLLECTION_LENGTH}"),
-        ));
-    }
-    Ok(len as usize)
-}
+const MAX_ACTIONS: u32 = 100;
 
 impl PacketRead for ItemStackRequest {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
         let request_id = VarInt::read(buf)?;
-        let actions_len = collection_length(buf, "item stack request actions")?;
+        let actions_len = collection_length(buf, "item stack request actions", MAX_ACTIONS)?;
         let mut actions = Vec::with_capacity(actions_len);
         for _ in 0..actions_len {
             actions.push(ItemStackRequestAction::read(buf)?);
         }
-        let filter_strings_len = collection_length(buf, "item stack request filters")?;
+        let filter_strings_len =
+            collection_length(buf, "item stack request filters", MAX_COLLECTION_LENGTH)?;
         let mut filter_strings = Vec::with_capacity(filter_strings_len);
         for _ in 0..filter_strings_len {
             filter_strings.push(String::read(buf)?);

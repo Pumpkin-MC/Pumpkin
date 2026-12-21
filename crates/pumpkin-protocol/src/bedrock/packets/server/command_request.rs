@@ -13,6 +13,7 @@ use crate::{
 #[packet(77)]
 pub struct SCommandRequest<'a> {
     /// Raw command line string (with leading slash).
+    #[serial(max_length = 1000)]
     pub command: Cow<'a, str>,
     /// Origin context information identifying the command sender.
     pub origin: CommandOriginData<'a>,

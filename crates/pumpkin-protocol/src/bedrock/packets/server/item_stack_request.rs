@@ -1,20 +1,12 @@
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, Read};
 
-use crate::{bedrock::types::ItemStackRequest, codec::var_uint::VarUInt, serial::PacketRead};
+use crate::{
+    bedrock::types::{ItemStackRequest, legacy_set_item_slot::collection_length},
+    serial::PacketRead,
+};
 use pumpkin_macros::packet;
 
-const MAX_COLLECTION_LENGTH: u32 = 1024;
-
-fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error> {
-    let len = VarUInt::read(reader)?.0;
-    if len > MAX_COLLECTION_LENGTH {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("{name} length {len} exceeds {MAX_COLLECTION_LENGTH}"),
-        ));
-    }
-    Ok(len as usize)
-}
+const MAX_REQUESTS: u32 = 100;
 
 /// A batch of item stack requests sent by the client to manipulate inventory slots.
 #[derive(Debug)]
@@ -26,7 +18,7 @@ pub struct SItemStackRequest {
 
 impl PacketRead for SItemStackRequest {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let requests_len = collection_length(buf, "item stack requests")?;
+        let requests_len = collection_length(buf, "item stack requests", MAX_REQUESTS)?;
         let mut requests = Vec::with_capacity(requests_len);
         for _ in 0..requests_len {
             requests.push(ItemStackRequest::read(buf)?);
@@ -43,7 +35,7 @@ mod tests {
             network_item::{ContainerName, FullContainerName},
             types::{ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem},
         },
-        codec::var_int::VarInt,
+        codec::{var_int::VarInt, var_uint::VarUInt},
         serial::PacketWrite,
     };
 

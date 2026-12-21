@@ -15,6 +15,7 @@ pub struct BEmoteList {
     /// Runtime entity ID of the player sending their emote inventory.
     pub runtime_id: VarULong,
     /// List of emote piece UUIDs unlocked by the player.
+    #[serial(max_items = 6)]
     pub emote_piece_ids: Vec<Uuid>,
 }
 
