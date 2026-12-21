@@ -4924,6 +4924,7 @@ impl World {
 
     /// Fires the join event after a player has entered this world.
     pub async fn announce_player_join(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        player.set_join_started(true);
         let msg_comp = TextComponent::translate_cross(
             translation::java::MULTIPLAYER_PLAYER_JOINED,
             translation::bedrock::MULTIPLAYER_PLAYER_JOINED,
@@ -5042,7 +5043,6 @@ impl World {
             return false;
         }
         client.login_sent.store(true, Ordering::Relaxed);
-        player.set_join_started(true);
 
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
