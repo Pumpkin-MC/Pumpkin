@@ -187,7 +187,7 @@ impl EndGatewayBlockEntity {
         if let Ok(mut cd) = self.teleport_cooldown.lock() {
             *cd = Self::COOLDOWN_TIME;
         }
-        world.add_synced_block_event(pos, Self::EVENT_COOLDOWN, 0);
+        world.add_synced_block_event(pos, &Block::END_GATEWAY, Self::EVENT_COOLDOWN, 0);
     }
 
     pub fn beam_animation_tick(&self) {

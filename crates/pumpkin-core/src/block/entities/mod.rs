@@ -124,6 +124,12 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
+    /// entity without `getUpdatePacket`.
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        self.chunk_data_nbt()
+    }
+
     /// Obtain block actor NBT for fields Bedrock does not include in its block state.
     fn bedrock_block_actor_data(&self, _state_id: BlockStateId) -> Option<NbtCompound> {
         None
