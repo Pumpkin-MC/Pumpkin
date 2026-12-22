@@ -46,12 +46,15 @@ impl EndGatewayFeature {
                             entity_nbt.put_int("y", target.y);
                             entity_nbt.put_int("z", target.z);
                             entity_nbt.put_long("Age", 0);
-                            entity_nbt.put_bool("ExactTeleport", self.exact);
-                            let mut exit_nbt = NbtCompound::new();
-                            exit_nbt.put_int("X", exit.0.x);
-                            exit_nbt.put_int("Y", exit.0.y);
-                            exit_nbt.put_int("Z", exit.0.z);
-                            entity_nbt.put_compound("ExitPortal", exit_nbt);
+                            if self.exact {
+                                entity_nbt.put_bool("ExactTeleport", true);
+                            }
+                            entity_nbt.put(
+                                "exit_portal",
+                                pumpkin_nbt::tag::NbtTag::IntArray(vec![
+                                    exit.0.x, exit.0.y, exit.0.z,
+                                ]),
+                            );
                             chunk.add_block_entity(&target, entity_nbt);
                         }
                     } else if same_y {

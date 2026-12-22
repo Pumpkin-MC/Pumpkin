@@ -108,6 +108,7 @@ mod view_tests {
 
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::java::client::play::{
         CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
@@ -193,7 +194,7 @@ mod view_tests {
                 .join("world")
                 .to_string_lossy()
                 .into_owned(),
-            allow_nether: false,
+            allow_nether: *dimension == Dimension::THE_NETHER,
             allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
@@ -361,17 +362,112 @@ mod view_tests {
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        // The transfer checks the destination chunk before sending the respawn packet.
+        // Keep the spawn search inside the preloaded test chunk.
+        overworld.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
         let spawn = overworld.get_spawn_location().0.chunk_position();
         overworld
             .level
             .loaded_chunks
             .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
         for _ in 0..2 {
-            player
-                .get_entity()
-                .try_use_portal(player.as_ref(), overworld.clone(), PORTAL);
+            player.get_entity().try_use_portal(
+                player.as_ref(),
+                overworld.clone(),
+                PORTAL,
+                if portal == &Block::END_PORTAL {
+                    crate::world::portal::PortalType::End
+                } else {
+                    crate::world::portal::PortalType::Nether
+                },
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn end_portal_return_uses_a_safe_bed_exit_and_faces_the_bed() -> TestResult<()> {
+        let (_dir, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let world = server.find_respawn_dimension();
+        let bed = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(bed.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &bed.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &bed.add(1, -1, 0),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(&bed, Block::RED_BED.default_state.id, BlockFlags::empty());
+        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        let exit = crate::world::portal::PortalType::end_destination(&end, world, player.as_ref())
+            .await
+            .ok_or("missing return destination")?;
+        assert_eq!(exit.position, Vector3::new(9.5, 64.0, 8.5));
+        assert_eq!(exit.yaw, Some(90.0));
+        assert!(!exit.missing_respawn_block);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn end_portal_return_preserves_anchor_charge_until_death() -> TestResult<()> {
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties as Anchor;
+        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::THE_NETHER).await?;
+        let anchor = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(anchor.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &anchor.add(0, -1, -1),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &anchor,
+            Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
+            BlockFlags::empty(),
+        );
+        player.set_respawn_point(world.dimension.clone(), anchor, 45.0, 0.0, false);
+        for consume in [false, true] {
+            let exit = player
+                .calculate_respawn_point(consume)
+                .await
+                .ok_or("missing anchor exit")?;
+            assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
+            assert_eq!(exit.yaw, 0.0);
+            let state = Anchor::from_state_id(world.get_block_state_id(&anchor));
+            assert_eq!(state.charges, u8::from(!consume));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn end_gateway_vehicle_uses_first_player_passenger_cooldown() -> TestResult<()> {
+        use pumpkin_data::entity::EntityType;
+        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let vehicle = crate::entity::r#type::from_type(
+            &EntityType::MINECART,
+            PORTAL.to_f64(),
+            &world,
+            Uuid::new_v4(),
+        );
+        let entity = vehicle.get_entity();
+        entity.add_passenger_silently(vehicle.clone(), player.clone());
+        assert!(player.get_entity().has_vehicle());
+        entity.portal_cooldown.store(1, Ordering::Relaxed);
+        assert!(entity.try_use_portal(
+            vehicle.as_ref(),
+            world.clone(),
+            PORTAL,
+            crate::world::portal::PortalType::EndGateway
+        ));
+        assert_eq!(entity.portal_cooldown.load(Ordering::Relaxed), 10);
+        Ok(())
     }
 
     fn perform_respawn(player: &Arc<Player>) -> TestResult<()> {
@@ -418,6 +514,10 @@ mod view_tests {
         };
 
         // Stepping into the portal fires the event and rolls the credits, once.
+        player
+            .get_entity()
+            .velocity
+            .store(Vector3::new(0.5, -1.0, 0.0));
         enter_exit_portal(&server, &player);
         assert_eq!(portal_events.load(Ordering::Relaxed), 1);
         assert!(player.won_game.load(Ordering::Relaxed));
@@ -440,6 +540,7 @@ mod view_tests {
         let mut packets =
             packets_through(&mut decoder, CRespawn::to_id(CURRENT_MC_VERSION)).await?;
         assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert_eq!(player.get_entity().velocity.load(), Vector3::default());
         assert!(end.players_in_credits.load().is_empty());
         assert!(!player.won_game.load(Ordering::Relaxed));
         packets.extend(received_packets(&player, &mut decoder).await?);
