@@ -121,7 +121,7 @@ impl SummonPattern {
     pub(super) fn spawn(
         &self,
         world: &Arc<World>,
-        entity: Arc<dyn EntityBase>,
+        entity: &Arc<dyn EntityBase>,
         range: f64,
         cell_matches: impl Fn(u8, BlockStateId) -> bool,
     ) -> Option<Vec<(BlockPos, BlockStateId)>> {
@@ -256,7 +256,7 @@ fn spawn_golem_in_world(
         f64::from(spawn_pos.0.z) + 0.5,
     ));
     let entity_type = entity.entity_type;
-    pattern.spawn(world, golem.clone(), 5.0, |cell, state| {
+    pattern.spawn(world, golem, 5.0, |cell, state| {
         cell_matches(cell, state, entity_type)
     })
 }

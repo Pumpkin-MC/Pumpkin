@@ -113,8 +113,9 @@ fn give_filled_bucket_stack(
     filled: ItemStack,
     limit_creative_stack_size: bool,
 ) {
-    create_filled_result(stack, player, filled.clone(), limit_creative_stack_size);
-    player.trigger_stack_event("minecraft:filled_bucket", &filled);
+    let trigger_stack = filled.clone();
+    create_filled_result(stack, player, filled, limit_creative_stack_size);
+    player.trigger_stack_event("minecraft:filled_bucket", &trigger_stack);
 }
 
 pub(crate) fn create_filled_result(

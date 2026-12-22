@@ -1284,11 +1284,10 @@ impl DatapackManager {
         name: &str,
     ) -> Result<usize, FunctionRunError> {
         let snapshot = self.advancement_definitions.load_full();
-        self.execute_function_in_snapshot(server, source, name, &snapshot)
+        Self::execute_function_in_snapshot(server, source, name, &snapshot)
     }
 
     pub(crate) fn execute_function_in_snapshot(
-        &self,
         server: &Arc<Server>,
         source: &CommandSource,
         name: &str,
@@ -1298,7 +1297,7 @@ impl DatapackManager {
             return Err(FunctionRunError::ChainLimitExceeded);
         };
 
-        self.visit_function_lines_in_snapshot(name, snapshot, |line| {
+        Self::visit_function_lines_in_snapshot(name, snapshot, |line| {
             server
                 .command_dispatcher
                 .load()
@@ -1313,11 +1312,10 @@ impl DatapackManager {
         visit: impl FnMut(&str),
     ) -> Result<usize, FunctionRunError> {
         let snapshot = self.advancement_definitions.load_full();
-        self.visit_function_lines_in_snapshot(name, &snapshot, visit)
+        Self::visit_function_lines_in_snapshot(name, &snapshot, visit)
     }
 
     fn visit_function_lines_in_snapshot(
-        &self,
         name: &str,
         snapshot: &resource_snapshot::ResourceSnapshot,
         mut visit: impl FnMut(&str),

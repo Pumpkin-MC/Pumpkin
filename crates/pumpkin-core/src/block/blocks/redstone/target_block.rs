@@ -19,10 +19,9 @@ fn get_redstone_strength(hit_pos: &Vector3<f64>, face: Option<BlockDirection>) -
     let distance = match face {
         Some(BlockDirection::West | BlockDirection::East) => dist_y.max(dist_z),
         Some(BlockDirection::Down | BlockDirection::Up) => dist_x.max(dist_z),
-        Some(BlockDirection::North | BlockDirection::South) => dist_x.max(dist_y),
         None if dist_x >= dist_y && dist_x >= dist_z => dist_y.max(dist_z),
         None if dist_y >= dist_z => dist_x.max(dist_z),
-        None => dist_x.max(dist_y),
+        Some(BlockDirection::North | BlockDirection::South) | None => dist_x.max(dist_y),
     };
 
     let norm = ((0.5 - distance) / 0.5).clamp(0.0, 1.0);
@@ -45,12 +44,12 @@ impl BlockBehaviour for TargetBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let signal = get_redstone_strength(args.hit_pos, None);
-        Self::apply_hit(args, signal);
+        Self::apply_hit(&args, signal);
     }
 
     fn on_projectile_hit_face(&self, args: OnProjectileHitArgs<'_>, face: BlockDirection) {
         let signal = get_redstone_strength(args.hit_pos, Some(face));
-        Self::apply_hit(args, signal);
+        Self::apply_hit(&args, signal);
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
@@ -86,7 +85,7 @@ impl BlockBehaviour for TargetBlock {
 }
 
 impl TargetBlock {
-    fn apply_hit(args: OnProjectileHitArgs<'_>, power: u8) {
+    fn apply_hit(args: &OnProjectileHitArgs<'_>, power: u8) {
         if !args
             .world
             .is_block_tick_scheduled(args.position, args.block)

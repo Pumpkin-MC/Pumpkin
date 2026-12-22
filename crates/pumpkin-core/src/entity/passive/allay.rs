@@ -513,7 +513,7 @@ impl Mob for AllayEntity {
             item,
             count,
             |ground| self.add_item(ground),
-            |_, original| living.on_item_pickup(item, original),
+            |(), original| living.on_item_pickup(item, original),
         );
     }
 

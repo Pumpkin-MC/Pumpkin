@@ -2,6 +2,10 @@
 use super::*;
 
 impl JavaClient {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep interaction validation and dispatch in order"
+    )]
     pub fn handle_interact(
         &self,
         player: &Arc<Player>,

@@ -6,7 +6,6 @@ use pumpkin_protocol::java::client::play::CMoveVehicle;
 const MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ: f64 = 100.0;
 
 impl JavaClient {
-    #[expect(clippy::too_many_lines)]
     pub fn handle_move_vehicle(
         &self,
         player: &Arc<Player>,

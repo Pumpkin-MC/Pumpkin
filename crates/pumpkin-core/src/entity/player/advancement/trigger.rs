@@ -658,13 +658,14 @@ impl Player {
     pub(crate) fn trigger_kill_mob_near_sculk_catalyst(&self, victim: &dyn EntityBase) {
         let world = self.world();
         let living = victim.get_living_entity();
-        let last_damage = living.and_then(|living| living.get_last_damage_source());
+        let last_damage =
+            living.and_then(crate::entity::living::LivingEntity::get_last_damage_source);
         let direct = living
-            .and_then(|living| living.get_last_damage_direct_entity())
+            .and_then(crate::entity::living::LivingEntity::get_last_damage_direct_entity)
             .and_then(|entity_id| world.get_entity_by_id(entity_id));
         let cause = last_damage.and_then(|(_, entity_id)| world.get_entity_by_id(entity_id));
-        let source = last_damage.map_or_else(
-            || predicate::DamageEventContext {
+        let source = last_damage.map_or(
+            predicate::DamageEventContext {
                 kind: DamageType::PLAYER_ATTACK,
                 direct: Some(self),
                 cause: Some(self),
@@ -1250,7 +1251,7 @@ impl Player {
             }
 
             AdvancementTrigger::EnchantedItem { levels } => {
-                self.trigger_enchanted_item(None, levels)
+                self.trigger_enchanted_item(None, levels);
             }
 
             AdvancementTrigger::ItemDurabilityChanged {
@@ -1580,7 +1581,7 @@ async fn block_contact_and_ender_eye_use_their_gameplay_context()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), definition.clone())].into()).into(),
         ));
-    }
+    };
 
     let position = BlockPos::new(0, 64, 0);
     player
@@ -1604,7 +1605,7 @@ async fn block_contact_and_ender_eye_use_their_gameplay_context()
             &server,
         );
     };
-    collide(&repeater.default_state);
+    collide(repeater.default_state);
     player.trigger_ender_eye(BlockPos::new(3, 10, 3));
     assert!(
         !player
@@ -1905,7 +1906,7 @@ async fn animal_criteria_use_child_parents_and_live_variant_components()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.set_player(&player);
         state.rebind(snapshot);
-    }
+    };
     let got = |advancement, criterion| {
         player
             .advancements
@@ -1988,7 +1989,7 @@ async fn effects_changed_checks_the_active_effect_and_its_source()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), Arc::new(definition))].into()).into(),
         ));
-    }
+    };
     let got = || {
         player
             .advancements
@@ -2115,7 +2116,7 @@ async fn boarding_with_a_goat_uses_the_committed_passenger_list()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.set_player(&player);
         state.rebind(definitions.clone());
-    }
+    };
 
     for player_boards_first in [false, true] {
         let position = Vector3::new(0.5, 65.0, 0.5);
@@ -2166,7 +2167,7 @@ async fn fishing_and_target_criteria_use_event_context() -> Result<(), Box<dyn s
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.set_player(&player);
         state.rebind(server.advancement_manager.definitions.load_full());
-    }
+    };
     let got = |advancement, criterion| {
         player
             .advancements
@@ -2248,7 +2249,7 @@ async fn bee_nest_matches_exact_occupant_count_and_enchanted_tool()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.set_player(&player);
         state.rebind(server.advancement_manager.definitions.load_full());
-    }
+    };
     let id = Identifier::vanilla_static("husbandry/silk_touch_nest");
     let done = || {
         player
@@ -2258,7 +2259,7 @@ async fn bee_nest_matches_exact_occupant_count_and_enchanted_tool()
             .progress
             .map
             .get(&id)
-            .is_some_and(|progress| progress.is_done())
+            .is_some_and(super::AdvancementProgress::is_done)
     };
 
     let mut tool = ItemStack::new(1, &Item::DIAMOND_AXE);
@@ -2298,7 +2299,7 @@ async fn recipe_criteria_require_the_selected_recipe_and_distinct_input_slots()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.set_player(&player);
         state.rebind(server.advancement_manager.definitions.load_full());
-    }
+    };
     let id = Identifier::vanilla_static("adventure/craft_decorated_pot_using_only_sherds");
     let done = || {
         player
@@ -2308,7 +2309,7 @@ async fn recipe_criteria_require_the_selected_recipe_and_distinct_input_slots()
             .progress
             .map
             .get(&id)
-            .is_some_and(|progress| progress.is_done())
+            .is_some_and(super::AdvancementProgress::is_done)
     };
 
     let sherd = ItemStack::new(4, &Item::ANGLER_POTTERY_SHERD);
@@ -2368,7 +2369,7 @@ async fn bee_nest_destroyed_state_matches_the_destroyed_block_state()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
         ));
-    }
+    };
     let done = || {
         player
             .advancements
@@ -2377,7 +2378,7 @@ async fn bee_nest_destroyed_state_matches_the_destroyed_block_state()
             .progress
             .map
             .get(&id)
-            .is_some_and(|progress| progress.is_done())
+            .is_some_and(super::AdvancementProgress::is_done)
     };
     let tool = ItemStack::new(1, &Item::DIAMOND_AXE);
     player.trigger_destroyed_bee_nest(Block::BEE_NEST.default_state.id, &tool, 3);
@@ -2436,7 +2437,7 @@ async fn multiple_inventory_item_predicates_can_match_one_stack()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
         ));
-    }
+    };
     let done = || {
         player
             .advancements
@@ -2445,7 +2446,7 @@ async fn multiple_inventory_item_predicates_can_match_one_stack()
             .progress
             .map
             .get(&id)
-            .is_some_and(|progress| progress.is_done())
+            .is_some_and(super::AdvancementProgress::is_done)
     };
 
     let apple = ItemStack::new(1, &Item::APPLE);
@@ -2491,9 +2492,9 @@ async fn inventory_slot_counts_cover_the_vanilla_player_container()
         state.rebind(Arc::new(
             AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
         ));
-    }
+    };
 
-    player.trigger_inventory_changed(&[ItemStack::EMPTY.clone()]);
+    player.trigger_inventory_changed(std::slice::from_ref(ItemStack::EMPTY));
     assert!(
         player
             .advancements
@@ -2502,7 +2503,7 @@ async fn inventory_slot_counts_cover_the_vanilla_player_container()
             .progress
             .map
             .get(&id)
-            .is_some_and(|progress| progress.is_done())
+            .is_some_and(super::AdvancementProgress::is_done)
     );
 
     server.stop();

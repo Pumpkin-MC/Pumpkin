@@ -36,19 +36,25 @@ pub(super) fn grant(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_i64();
-        let loot = if let Some(key) = table.as_str() {
-            let key = Identifier::parse(key).map_or_else(|_| key.to_owned(), |id| id.to_string());
-            if let Some(table) = resources.loot_tables.get(&key) {
-                Some(generate_dynamic_loot_with_context(table, seed, &params))
-            } else {
-                get_loot_table(&key).map(|table| generate_loot_from_handle(&table, seed, &params))
-            }
-        } else {
-            parse_loot_table_with_predicates(&table.to_string(), &|name| {
-                resources.json("minecraft:predicate", name).cloned()
-            })
-            .map(|table| generate_dynamic_loot_with_context(&table, seed, &params))
-        };
+        let loot = table.as_str().map_or_else(
+            || {
+                parse_loot_table_with_predicates(&table.to_string(), &|name| {
+                    resources.json("minecraft:predicate", name).cloned()
+                })
+                .map(|table| generate_dynamic_loot_with_context(&table, seed, &params))
+            },
+            |key| {
+                let key =
+                    Identifier::parse(key).map_or_else(|_| key.to_owned(), |id| id.to_string());
+                resources.loot_tables.get(&key).map_or_else(
+                    || {
+                        get_loot_table(&key)
+                            .map(|table| generate_loot_from_handle(&table, seed, &params))
+                    },
+                    |table| Some(generate_dynamic_loot_with_context(table, seed, &params)),
+                )
+            },
+        );
         let Some(loot) = loot else {
             tracing::warn!("Couldn't resolve loot reward for {}", advancement.id);
             return;
@@ -79,7 +85,7 @@ pub(super) fn grant(
     match &rewards.loot {
         LootRewards::Entries(tables) => tables.iter().for_each(&mut grant_table),
         LootRewards::Inline(table) => {
-            grant_table(&Value::Object(table.clone().into_iter().collect()))
+            grant_table(&Value::Object(table.clone().into_iter().collect()));
         }
         LootRewards::Reference(key) => grant_table(&Value::String(key.clone())),
     }
@@ -97,7 +103,7 @@ pub(super) fn grant(
             .get_command_source(&server)
             .with_output(CommandSender::Dummy)
             .with_silent();
-        let _ = server.datapack_manager.execute_function_in_snapshot(
+        let _ = crate::data::datapack::DatapackManager::execute_function_in_snapshot(
             &server,
             &source,
             &function.to_string(),
@@ -108,6 +114,10 @@ pub(super) fn grant(
 
 #[cfg(test)]
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise reward delivery and repeated triggers in one scenario"
+)]
 async fn inventory_and_consumption_complete_advancement_and_reward_once()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::data::datapack::definition_codec::DefinitionCodecContext;

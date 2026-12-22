@@ -25,6 +25,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::to_string_pretty;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -521,7 +522,6 @@ impl PlayerAdvancement {
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
-        use std::io::Write;
         std::fs::create_dir_all(parent).map_err(AdvancementDataError::Io)?;
         let temporary_path = self.path.with_extension(format!("{}.tmp", Uuid::new_v4()));
         let mut file =
@@ -997,8 +997,10 @@ mod tests {
             r#"{"criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"},"c":{"trigger":"impossible"}}}"#,
         )?;
         let definitions = Arc::new(
-            AdvancementDefinitions::new([(id.clone(), Arc::new(definition))].into_iter().collect())
-                .into(),
+            AdvancementDefinitions::new(
+                std::iter::once((id.clone(), Arc::new(definition))).collect(),
+            )
+            .into(),
         );
         let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
         player.rebind(definitions);
@@ -1087,7 +1089,8 @@ mod tests {
             r#"{"criteria":{"kept":{"trigger":"impossible"},"removed":{"trigger":"impossible"}}}"#,
         )?);
         player.rebind(Arc::new(
-            AdvancementDefinitions::new([(id.clone(), first.clone())].into_iter().collect()).into(),
+            AdvancementDefinitions::new(std::iter::once((id.clone(), first.clone())).collect())
+                .into(),
         ));
         assert!(player.award_definition(&first, "kept").awarded);
         let timestamp = player.progress.map[&id].criteria["kept"].0;
@@ -1096,7 +1099,7 @@ mod tests {
             r#"{"criteria":{"kept":{"trigger":"impossible"},"added":{"trigger":"impossible"}}}"#,
         )?);
         player.rebind(Arc::new(
-            AdvancementDefinitions::new([(id.clone(), replacement.clone())].into_iter().collect())
+            AdvancementDefinitions::new(std::iter::once((id.clone(), replacement)).collect())
                 .into(),
         ));
         assert!(!player.path.exists());
@@ -1224,8 +1227,10 @@ mod tests {
         assert!(progress.is_criterion_incomplete("has_sherd"));
         assert!(player.award(advancement, "has_sherd").completed());
         player.rebind(Arc::new(
-            pumpkin_data::advancement_definition::AdvancementDefinitions::new(Default::default())
-                .into(),
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::collections::BTreeMap::default(),
+            )
+            .into(),
         ));
         assert!(player.progress.is_empty());
         player.rebind(manager.definitions.load_full());
@@ -1274,7 +1279,7 @@ mod tests {
         )?);
         player.rebind(Arc::new(
             pumpkin_data::advancement_definition::AdvancementDefinitions::new(
-                [(id, definition.clone())].into_iter().collect(),
+                std::iter::once((id, definition.clone())).collect(),
             )
             .into(),
         ));

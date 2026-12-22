@@ -7645,7 +7645,7 @@ impl Player {
         let awarded_stack = match result {
             EntityInteraction::Failed => return,
             EntityInteraction::WithItem => &before,
-            EntityInteraction::WithoutItem => &ItemStack::EMPTY,
+            EntityInteraction::WithoutItem => ItemStack::EMPTY,
         };
         self.trigger_entity_item_event(
             "minecraft:player_interacted_with_entity",

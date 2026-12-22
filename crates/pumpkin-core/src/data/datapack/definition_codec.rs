@@ -244,7 +244,7 @@ impl DefinitionCodecContext {
         })
     }
 
-    fn item_template(&self, value: &mut Value) -> DecodeResult {
+    fn item_template(value: &mut Value) -> DecodeResult {
         use pumpkin_data::advancement_definition::ItemStackTemplate;
         if !value.is_string() {
             record(value)?;
@@ -305,7 +305,7 @@ impl DefinitionCodecContext {
             "entity_effect" | "tinted_leaves" | "flash" => {
                 field(value, "color", true, |value| color(value, 4, false))
             }
-            "item" => field(value, "item", true, |value| self.item_template(value)),
+            "item" => field(value, "item", true, Self::item_template),
             "sculk_charge" => field(value, "roll", true, |value| float(value).map(|_| ())),
             "shriek" => field(value, "delay", true, |value| integer(value).map(|_| ())),
             "current_down" => field(value, "radius", true, |value| {
@@ -386,7 +386,7 @@ impl DefinitionCodecContext {
         field(value, "spawns_by_category", true, |value| {
             for (category, entries) in record(value)? {
                 choice(
-                    &mut Value::String(category.clone()),
+                    &Value::String(category.clone()),
                     &[
                         "monster",
                         "creature",
@@ -469,6 +469,10 @@ impl DefinitionCodecContext {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep codec variants together for source review"
+    )]
     fn number_provider(&self, value: &mut Value, integral: bool) -> DecodeResult {
         let registry = if integral {
             "minecraft:context_int_provider"
@@ -1372,7 +1376,7 @@ fn int_provider(value: &mut Value) -> DecodeResult {
     }
 }
 
-fn choice(value: &mut Value, choices: &[&str]) -> DecodeResult {
+fn choice(value: &Value, choices: &[&str]) -> DecodeResult {
     let value = value.as_str().ok_or("Expected a string")?;
     if choices.contains(&value) {
         Ok(())
@@ -1589,6 +1593,10 @@ fn nbt(value: &mut Value) -> DecodeResult {
 }
 
 impl DefinitionCodecContext {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep codec variants together for source review"
+    )]
     pub fn criterion(&self, trigger: &Identifier, value: &mut Value) -> DecodeResult {
         record(value)?;
         let mut known = BTreeSet::new();
@@ -1991,18 +1999,22 @@ impl DefinitionCodecContext {
         Ok(())
     }
 
-    fn transmute_result(&self, value: &mut Value) -> DecodeResult {
+    fn transmute_result(value: &mut Value) -> DecodeResult {
         if value.is_string() {
-            return self.item_template(value);
+            return Self::item_template(value);
         }
         record(value)?;
         let mut template = value.clone();
         record(&mut template)?
             .entry("id")
             .or_insert_with(|| Value::String("minecraft:stone".to_owned()));
-        self.item_template(&mut template)
+        Self::item_template(&mut template)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep codec variants together for source review"
+    )]
     fn recipe(&self, value: &mut Value) -> DecodeResult {
         record(value)?;
         let kind = identifier(value.get_mut("type").ok_or("Missing field type")?)?;
@@ -2132,10 +2144,10 @@ impl DefinitionCodecContext {
                         field(value, "potion_contents", false, |value| self.potions(value))
                     })?;
                 }
-                return field(value, "output", true, |value| self.item_template(value));
+                return field(value, "output", true, Self::item_template);
             }
             "crafting_decorated_pot" => &["back", "left", "right", "front"],
-            "crafting_dye" => &["target", "dye"],
+            "crafting_dye" | "crafting_special_firework_star_fade" => &["target", "dye"],
             "crafting_imbue" => &["source", "material"],
             "crafting_transmute" => {
                 field(value, "material_count", false, |value| {
@@ -2156,7 +2168,7 @@ impl DefinitionCodecContext {
                 field(value, "shapes", true, |value| {
                     for (shape, ingredient) in record(value)? {
                         choice(
-                            &mut Value::String(shape.clone()),
+                            &Value::String(shape.clone()),
                             &["small_ball", "large_ball", "star", "creeper", "burst"],
                         )?;
                         self.ingredient(ingredient)?;
@@ -2165,7 +2177,6 @@ impl DefinitionCodecContext {
                 })?;
                 &["trail", "twinkle", "fuel", "dye"]
             }
-            "crafting_special_firework_star_fade" => &["target", "dye"],
             "crafting_special_bannerduplicate" => &["banner"],
             "crafting_special_shielddecoration" => &["banner", "target"],
             "crafting_special_repairitem" => return Ok(()),
@@ -2179,9 +2190,9 @@ impl DefinitionCodecContext {
         }
         field(value, "result", true, |value| {
             if matches!(kind, "crafting_transmute" | "crafting_special_mapextending") {
-                self.transmute_result(value)
+                Self::transmute_result(value)
             } else {
-                self.item_template(value)
+                Self::item_template(value)
             }
         })
     }
@@ -2260,7 +2271,7 @@ impl DefinitionCodecContext {
                 })?;
                 match kind {
                     "empty" => Ok(()),
-                    "item" => field(value, "name", true, |value| self.item_template(value)),
+                    "item" => field(value, "name", true, Self::item_template),
                     "dynamic" => field(value, "name", true, |value| identifier(value).map(|_| ())),
                     "loot_table" => field(value, "value", true, |value| self.loot_tables(value)),
                     "tag" => {
@@ -2299,6 +2310,10 @@ impl DefinitionCodecContext {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep codec variants together for source review"
+    )]
     fn typed_loot_function(&self, value: &mut Value) -> DecodeResult {
         record(value)?;
         let kind = identifier(value.get_mut("type").ok_or("Missing field type")?)?;
@@ -2319,7 +2334,7 @@ impl DefinitionCodecContext {
                 )?;
                 field(value, "add", false, boolean)
             }
-            "set_item" => field(value, "item", true, |value| self.item_template(value)),
+            "set_item" => field(value, "item", true, Self::item_template),
             "enchant_with_levels" | "enchant_randomly" => {
                 if kind.path() == "enchant_with_levels" {
                     field(value, "levels", true, |value| {
@@ -2348,7 +2363,7 @@ impl DefinitionCodecContext {
             "set_components" => field(value, "components", true, |value| {
                 let mut template =
                     serde_json::json!({"id":"minecraft:stone", "components":value.clone()});
-                self.item_template(&mut template)
+                Self::item_template(&mut template)
             }),
             "furnace_smelt" => field(value, "use_input_count", false, boolean),
             "enchanted_count_increase" => {
@@ -2521,7 +2536,7 @@ impl DefinitionCodecContext {
             }
             "set_banner_pattern" => {
                 field(value, "patterns", true, |value| {
-                    self.component_value("minecraft:banner_patterns", value)
+                    Self::component_value("minecraft:banner_patterns", value)
                 })?;
                 field(value, "append", true, boolean)
             }
@@ -2564,7 +2579,7 @@ impl DefinitionCodecContext {
             "set_fireworks" => {
                 field(value, "explosions", false, |value| {
                     standalone_list(value, 256, |value| {
-                        self.component_value("minecraft:firework_explosion", value)
+                        Self::component_value("minecraft:firework_explosion", value)
                     })
                 })?;
                 field(value, "flight_duration", false, |value| {
@@ -2595,13 +2610,13 @@ impl DefinitionCodecContext {
                         content["title"] = Value::String(String::new());
                         content["author"] = Value::String(String::new());
                     }
-                    self.component_value(
+                    Self::component_value(
                         if written {
                             "minecraft:written_book_content"
                         } else {
                             "minecraft:writable_book_content"
                         },
-                        &mut content,
+                        &content,
                     )
                 })?;
                 list_operation(value, if written { usize::MAX } else { 100 })
@@ -2645,11 +2660,11 @@ impl DefinitionCodecContext {
         }
     }
 
-    fn component_value(&self, id: &str, value: &mut Value) -> DecodeResult {
+    fn component_value(id: &str, value: &Value) -> DecodeResult {
         let mut components = Map::new();
         components.insert(id.to_owned(), value.clone());
         let mut template = serde_json::json!({"id":"minecraft:stone", "components":components});
-        self.item_template(&mut template)
+        Self::item_template(&mut template)
     }
 
     fn slot_source(&self, value: &mut Value) -> DecodeResult {
@@ -2799,7 +2814,7 @@ fn standalone_list(
     list_operation(value, max)
 }
 
-fn limited_string(value: &mut Value, max: usize) -> DecodeResult {
+fn limited_string(value: &Value, max: usize) -> DecodeResult {
     if value
         .as_str()
         .ok_or("Expected a string")?

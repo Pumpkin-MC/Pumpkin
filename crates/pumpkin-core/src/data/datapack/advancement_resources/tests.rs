@@ -735,15 +735,17 @@ fn builtin_advancements_have_no_unsupported_conditions() -> Result<(), Box<dyn s
         .definitions
         .values()
         .flat_map(|definition| {
-            definition.criteria.iter().filter_map(|(name, criterion)| {
-                (!criterion.conditions().is_supported()).then(|| {
+            definition
+                .criteria
+                .iter()
+                .filter(|&(_, criterion)| !criterion.conditions().is_supported())
+                .map(|(name, criterion)| {
                     format!(
                         "{} criteria.{name}: {}",
                         definition.id,
                         criterion.conditions().unsupported_paths().join(", ")
                     )
                 })
-            })
         })
         .collect();
     assert!(unsupported.is_empty(), "{unsupported:#?}");
