@@ -2994,34 +2994,46 @@ impl DataComponentCodec<Self> for LodestoneTrackerImpl {
     }
 }
 
+fn read_component_identifier(seq: &mut impl NetworkReadExt) -> Result<String, ReadingError> {
+    pumpkin_util::identifier::Identifier::parse(&seq.get_str()?)
+        .map(|id| id.to_string())
+        .map_err(|err| ReadingError::Message(err.to_string()))
+}
+
 impl DataComponentCodec<Self> for ProfileImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_bool(false)?;
-        if let Some(name) = &self.name {
+        let id = self.id.map(|parts| {
+            uuid::Uuid::from_u128(
+                parts
+                    .into_iter()
+                    .fold(0, |id, part| (id << 32) | u128::from(part.cast_unsigned())),
+            )
+        });
+        if let (Some(id), Some(name)) = (id, &self.name) {
             seq.write_bool(true)?;
-            seq.write_string(name)?;
+            seq.write_uuid(&id)?;
+            seq.write_string_bounded(name, 16)?;
         } else {
             seq.write_bool(false)?;
+            seq.write_bool(self.name.is_some())?;
+            if let Some(name) = &self.name {
+                seq.write_string_bounded(name, 16)?;
+            }
+            seq.write_bool(id.is_some())?;
+            if let Some(id) = id {
+                seq.write_uuid(&id)?;
+            }
         }
-        if let Some(id) = &self.id {
-            seq.write_bool(true)?;
-            let uuid = uuid::Uuid::from_u128(
-                ((id[0] as u128) << 96)
-                    | ((id[1] as u128 & 0xFFFFFFFF) << 64)
-                    | ((id[2] as u128 & 0xFFFFFFFF) << 32)
-                    | (id[3] as u128 & 0xFFFFFFFF),
-            );
-            seq.write_uuid(&uuid)?;
-        } else {
-            seq.write_bool(false)?;
+        if self.properties.len() > 16 {
+            return Err(WritingError::Message("Too many profile properties".into()));
         }
         seq.write_var_int(&VarInt::from(self.properties.len() as i32))?;
         for prop in &self.properties {
-            seq.write_string(&prop.name)?;
+            seq.write_string_bounded(&prop.name, 64)?;
             seq.write_string(&prop.value)?;
             if let Some(sig) = &prop.signature {
                 seq.write_bool(true)?;
-                seq.write_string(sig)?;
+                seq.write_string_bounded(sig, 1024)?;
             } else {
                 seq.write_bool(false)?;
             }
@@ -3044,9 +3056,9 @@ impl DataComponentCodec<Self> for ProfileImpl {
         } else {
             seq.write_bool(false)?;
         }
-        if self.model.is_some() {
+        if let Some(model) = &self.model {
             seq.write_bool(true)?;
-            seq.write_var_int(&VarInt(0))?;
+            seq.write_bool(model == "slim")?;
         } else {
             seq.write_bool(false)?;
         }
@@ -3067,10 +3079,10 @@ impl DataComponentCodec<Self> for ProfileImpl {
                 (u >> 32) as i32,
                 u as i32,
             ]);
-            name = Some(seq.get_str()?.to_string());
+            name = Some(seq.get_str_bounded(16)?.to_string());
         } else {
             if seq.get_bool()? {
-                name = Some(seq.get_str()?.to_string());
+                name = Some(seq.get_str_bounded(16)?.to_string());
             }
             if seq.get_bool()? {
                 let uuid = seq.get_uuid()?;
@@ -3083,12 +3095,12 @@ impl DataComponentCodec<Self> for ProfileImpl {
                 ]);
             }
         }
-        let props_len = seq.get_var_int()?.0 as usize;
+        let props_len = read_count(seq, 16)?;
         for _ in 0..props_len {
-            let prop_name = seq.get_str()?.to_string();
+            let prop_name = seq.get_str_bounded(64)?.to_string();
             let prop_value = seq.get_str()?.to_string();
             let sig = if seq.get_bool()? {
-                Some(seq.get_str()?.to_string())
+                Some(seq.get_str_bounded(1024)?.to_string())
             } else {
                 None
             };
@@ -3099,23 +3111,22 @@ impl DataComponentCodec<Self> for ProfileImpl {
             });
         }
         let texture = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let cape = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let elytra = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let model = if seq.get_bool()? {
-            let _ = seq.get_var_int()?;
-            Some("wide".to_string())
+            Some(if seq.get_bool()? { "slim" } else { "wide" }.to_owned())
         } else {
             None
         };
@@ -3137,7 +3148,7 @@ impl DataComponentCodec<Self> for NoteBlockSoundImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let sound = seq.get_str()?.to_string();
+        let sound = read_component_identifier(seq)?;
         Ok(Self { sound })
     }
 }
@@ -3146,14 +3157,18 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            if let Some(pattern) =
-                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
-            {
-                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
-            } else {
-                seq.write_var_int(&VarInt(0))?;
-                seq.write_string(&layer.pattern)?;
-                seq.write_string("")?;
+            match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => {
+                    seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+                }
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => {
+                    seq.write_var_int(&VarInt(0))?;
+                    seq.write_string(&asset_id.to_string())?;
+                    seq.write_string(translation_key)?;
+                }
             }
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
@@ -3161,15 +3176,17 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_LAYERS: usize = 64;
-        let len = read_count(seq, MAX_LAYERS)?;
-        let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
+        // A layer requires at least one byte each for the holder and dye.
+        let len = read_count(seq, crate::MAX_PACKET_DATA_SIZE / 2)?;
+        let mut layers = Vec::new();
         for _ in 0..len {
             let holder_id = seq.get_var_int()?.0;
             let pattern = if holder_id == 0 {
-                let asset_id = seq.get_str()?.to_string();
-                let _translation_key = seq.get_str()?;
-                asset_id
+                BannerPatternHolder::Inline {
+                    asset_id: pumpkin_util::identifier::Identifier::parse(&seq.get_str()?)
+                        .map_err(|err| ReadingError::Message(err.to_string()))?,
+                    translation_key: seq.get_str()?.to_string(),
+                }
             } else {
                 let registry_id = holder_id
                     .checked_sub(1)
@@ -3181,7 +3198,8 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                     })?;
                 pumpkin_data::banner_pattern::BannerPattern::all()
                     .get(registry_id)
-                    .map(|p| p.asset_id().to_string())
+                    .copied()
+                    .map(BannerPatternHolder::Reference)
                     .ok_or_else(|| {
                         ReadingError::Message(format!(
                             "Unknown BannerPattern registry id {registry_id}"
@@ -3298,16 +3316,21 @@ impl DataComponentCodec<Self> for BeesImpl {
         seq.write_var_int(&VarInt::from(self.bees.len() as i32))?;
         for bee in &self.bees {
             let comp = bee.extract_compound();
-            let entity_data = comp
-                .and_then(|c| c.get_compound("entity_data"))
-                .cloned()
-                .unwrap_or_default();
+            let nbt = comp.and_then(|c| c.get_compound("entity_data"));
+            // Legacy or unknown occupant IDs must not prevent an inventory resync.
+            let entity_type = nbt
+                .and_then(|tag| tag.get_string("id"))
+                .and_then(EntityType::from_name)
+                .unwrap_or(&EntityType::BEE);
+            let entity_data = EntityDataImpl {
+                entity_type: Some(entity_type),
+                nbt: nbt.cloned(),
+            };
             let ticks = comp.and_then(|c| c.get_int("ticks_in_hive")).unwrap_or(0);
             let min_ticks = comp
                 .and_then(|c| c.get_int("min_ticks_in_hive"))
                 .unwrap_or(0);
-            seq.write_var_int(&VarInt(i32::from(EntityType::BEE.id)))?;
-            seq.write_nbt(NbtTag::Compound(entity_data))?;
+            entity_data.serialize(seq)?;
             seq.write_var_int(&VarInt(ticks))?;
             seq.write_var_int(&VarInt(min_ticks))?;
         }
@@ -3315,17 +3338,14 @@ impl DataComponentCodec<Self> for BeesImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = seq.get_var_int()?.0 as usize;
+        let len = read_count(seq, MAX_INITIAL_COLLECTION_SIZE)?;
         let mut bees = Vec::with_capacity(len.min(64));
         for _ in 0..len {
-            let _entity_type = seq.get_var_int()?;
-            let nbt = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
+            let entity_data = EntityDataImpl::deserialize(seq)?;
             let ticks = seq.get_var_int()?.0;
             let min_ticks = seq.get_var_int()?.0;
             let mut bee_comp = pumpkin_nbt::compound::NbtCompound::new();
-            if let Some(NbtTag::Compound(c)) = nbt {
-                bee_comp.put_compound("entity_data", c);
-            }
+            bee_comp.put("entity_data", entity_data.write_data());
             bee_comp.put_int("ticks_in_hive", ticks);
             bee_comp.put_int("min_ticks_in_hive", min_ticks);
             bees.push(NbtTag::Compound(bee_comp));
@@ -3346,13 +3366,13 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
 }
 
 impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         Ok(Self {
-            predicate: pumpkin_nbt::compound::NbtCompound::new(),
+            predicate: crate::ser::read_unnamed_compound(seq)?,
         })
     }
 }
@@ -3770,6 +3790,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn beacon_lock_keeps_the_next_slot_aligned() {
+        use crate::codec::item_stack_seralizer::ItemStackSerializer;
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_string("items", "minecraft:emerald".into());
+        let lock = LockImpl { predicate };
+        let mut stack = ItemStack::new(1, &Item::BEACON);
+        stack.set_data_component(lock.clone());
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(stack).write(&mut bytes).unwrap();
+        // The default stream codec for LockCode writes an unnamed NBT compound.
+        assert!(bytes.ends_with(b"\x0a\x08\x00\x05items\x00\x11minecraft:emerald\x00"));
+        bytes.push(0);
+        let mut input = bytes.as_slice();
+        let decoded = ItemStackSerializer::read(&mut input).unwrap().to_stack();
+        assert_eq!(
+            decoded.get_data_component::<LockImpl>().unwrap().predicate,
+            lock.predicate
+        );
+        assert_eq!(input, &[0]);
+        assert!(LockImpl::deserialize(&mut &[0u8][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0x0a, 0, 0, 0][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0][..]).is_ok());
+    }
+
+    #[test]
+    fn bees_component_wire_type_survives_an_empty_entity_tag() {
+        let mut bytes = vec![1];
+        bytes
+            .write_var_int(&VarInt(i32::from(EntityType::BEE.id)))
+            .unwrap();
+        // Empty unnamed compound, 0 ticks in hive, 600 minimum ticks.
+        bytes.extend_from_slice(&[10, 0, 0, 0xd8, 0x04]);
+        let mut bees = BeesImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        let data = bees.bees[0]
+            .extract_compound()
+            .unwrap()
+            .get_compound("entity_data")
+            .unwrap();
+        assert_eq!(data.get_string("id"), Some("minecraft:bee"));
+        let mut encoded = Vec::new();
+        bees.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, bytes);
+
+        let mut legacy = bees.bees[0].extract_compound().unwrap().clone();
+        for id in [None, Some("removed:unknown")] {
+            let mut data = pumpkin_nbt::compound::NbtCompound::new();
+            if let Some(id) = id {
+                data.put_string("id", id.to_string());
+            }
+            legacy.put_compound("entity_data", data);
+            bees.bees[0] = NbtTag::Compound(legacy.clone());
+            encoded.clear();
+            bees.serialize(&mut encoded).unwrap();
+            assert_eq!(encoded, bytes);
+        }
+    }
+
+    #[test]
     fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {
         let mut bytes = vec![1]; // one bundle entry
         for _ in 0..5000 {
@@ -3927,6 +4008,38 @@ mod tests {
         let decoded = ProfileImpl::deserialize(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.name.as_deref(), Some("Notch"));
         assert_eq!(decoded.id, Some([1, 2, 3, 4]));
+        let mut bytes = Vec::new();
+        decoded.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, encoded);
+    }
+
+    #[test]
+    fn profile_property_limits_count_utf16_units() {
+        let mut profile = textured_profile();
+        profile.properties[0].name = "é".repeat(64);
+        profile.properties[0].signature = Some("😀".repeat(512));
+        let mut bytes = Vec::new();
+        profile.serialize(&mut bytes).unwrap();
+        assert_eq!(
+            ProfileImpl::deserialize(&mut bytes.as_slice()).unwrap(),
+            profile
+        );
+        profile.properties[0].name.push('x');
+        assert!(profile.serialize(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn profile_slim_model_and_property_limits() {
+        let wire = [0, 0, 0, 0, 0, 0, 0, 1, 1];
+        let profile = ProfileImpl::deserialize(&mut wire.as_slice()).unwrap();
+        assert_eq!(profile.model.as_deref(), Some("slim"));
+        let mut bytes = Vec::new();
+        profile.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, wire);
+        assert!(matches!(
+            ProfileImpl::deserialize(&mut [0, 0, 0, 17].as_slice()),
+            Err(ReadingError::TooLarge(_))
+        ));
     }
 
     #[test]
@@ -4224,15 +4337,15 @@ mod tests {
         let banner_patterns = BannerPatternsImpl {
             layers: vec![
                 pumpkin_data::data_component_impl::BannerPatternLayer {
-                    pattern: pumpkin_data::banner_pattern::BannerPattern::Rhombus
-                        .asset_id()
-                        .to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::Rhombus,
+                    ),
                     color: pumpkin_data::dye_color::DyeColor::Cyan,
                 },
                 pumpkin_data::data_component_impl::BannerPatternLayer {
-                    pattern: pumpkin_data::banner_pattern::BannerPattern::Border
-                        .asset_id()
-                        .to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::Border,
+                    ),
                     color: pumpkin_data::dye_color::DyeColor::Black,
                 },
             ],
@@ -4242,5 +4355,34 @@ mod tests {
         banner_patterns.serialize(&mut banner_bytes).unwrap();
         // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
         assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
+    }
+
+    #[test]
+    fn banner_inline_layers_preserve_holder_and_translation_key() {
+        // An inline holder can use the same asset as a registered pattern.
+        let inline = BannerPatternsImpl {
+            layers: vec![
+                BannerPatternLayer {
+                    pattern: BannerPatternHolder::Inline {
+                        asset_id: pumpkin_util::identifier::Identifier::parse("minecraft:base")
+                            .unwrap(),
+                        translation_key: "test.pattern".into(),
+                    },
+                    color: pumpkin_data::dye_color::DyeColor::Red,
+                };
+                65
+            ],
+        };
+        let mut bytes = Vec::new();
+        inline.serialize(&mut bytes).unwrap();
+        assert_eq!(&bytes[..2], &[65, 0]);
+        assert_eq!(
+            BannerPatternsImpl::deserialize(&mut bytes.as_slice()).unwrap(),
+            inline
+        );
+        assert_eq!(
+            BannerPatternsImpl::read_data(&inline.write_data()),
+            Some(inline)
+        );
     }
 }

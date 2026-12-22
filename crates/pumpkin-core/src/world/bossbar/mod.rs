@@ -13,6 +13,8 @@ use pumpkin_protocol::java::client::play::{BosseventAction, CBossEvent};
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
+pub mod custom_bossbar;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BossbarColor {
     Pink,

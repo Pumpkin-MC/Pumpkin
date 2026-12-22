@@ -2854,7 +2854,15 @@ impl Entity {
     }
 
     fn default_portal_cooldown(&self) -> u32 {
-        if self.entity_type == &EntityType::PLAYER {
+        // Entity.getDimensionChangingDelay uses the first passenger's delay for a player.
+        if self.entity_type == &EntityType::PLAYER
+            || self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .first()
+                .is_some_and(|passenger| passenger.get_player().is_some())
+        {
             10
         } else {
             300
@@ -4180,6 +4188,13 @@ impl Entity {
         self.velocity.store(velo);
     }
 
+    fn cancel_gateway(&self) {
+        self.portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|portal| portal.portal_type == PortalType::EndGateway);
+    }
+
     /// Advances the portal timer and, once it completes, teleports the entity and its passengers.
     fn tick_portal(&self, caller: &dyn EntityBase) {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
@@ -4190,6 +4205,10 @@ impl Entity {
         };
         let mut should_remove = false;
         if let Some(portal_processor) = manager_guard.as_mut() {
+            // Keep the accepted use alive across ticks until the world drains its result.
+            if portal_processor.gateway_request.is_some() {
+                return;
+            }
             if portal_processor.process_portal_teleportation(
                 &self.world.load(),
                 caller,
@@ -4206,15 +4225,27 @@ impl Entity {
                 let entity_id = self.entity_id;
 
                 if let Some(server) = world_clone.server.upgrade() {
+                    let gateway_request =
+                        (portal_type == PortalType::EndGateway).then(|| Arc::new(()));
+                    portal_processor
+                        .gateway_request
+                        .clone_from(&gateway_request);
                     server.spawn_task(async move {
-                        let Some(entity_arc) = world_clone.get_entity_by_id(entity_id) else {
+                        let entity = world_clone.get_entity_by_id(entity_id);
+                        let Some(entity_arc) = entity.filter(|entity| {
+                            entity.can_use_portal()
+                                && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
+                        }) else {
+                            // A suspended pearl also needs completion on an aborted lookup.
+                            if let Some(request) = gateway_request {
+                                world_clone.queue_portal_teleport(
+                                    entity_id,
+                                    TeleportCause::EndGateway,
+                                    crate::world::portal::PortalDestination::Gateway(request, None),
+                                );
+                            }
                             return;
                         };
-                        if !entity_arc.can_use_portal()
-                            || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), &world_clone)
-                        {
-                            return;
-                        }
                         let transition = portal_type
                             .get_portal_destination(
                                 &world_clone,
@@ -4222,6 +4253,7 @@ impl Entity {
                                 entity_arc.as_ref(),
                                 entry_pos,
                                 src_portal.as_ref(),
+                                gateway_request,
                             )
                             .await;
 
@@ -4229,6 +4261,7 @@ impl Entity {
                             let cause = match portal_type {
                                 PortalType::Nether => TeleportCause::NetherPortal,
                                 PortalType::End => TeleportCause::EndPortal,
+                                PortalType::EndGateway => TeleportCause::EndGateway,
                             };
                             world_clone.queue_portal_teleport(entity_id, cause, transition);
                         }
@@ -4241,6 +4274,14 @@ impl Entity {
         if should_remove {
             *manager_guard = None;
         }
+    }
+
+    fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
+        // A plugin can protect part of the platform without blocking the landing.
+        crate::world::portal::end::EndPortal::create_platform(world)
+            || world.no_block_collision(
+                self.current_bounding_box(position, &self.entity_dimension.load()),
+            )
     }
 
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
@@ -4258,9 +4299,40 @@ impl Entity {
             return;
         }
         let dest_world = transition.new_world;
+        if source_world.dimension == Dimension::THE_END
+            && dest_world.dimension == Dimension::OVERWORLD
+        {
+            let needs_credits = |passenger: &Arc<dyn EntityBase>| {
+                passenger
+                    .get_player()
+                    .is_some_and(|player| !player.seen_credits.load(Ordering::Relaxed))
+            };
+            let entity = entity_arc.get_entity();
+            if entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(needs_credits)
+                || (entity.entity_type == &EntityType::ENDER_PEARL
+                    && entity_arc
+                        .get_owner_entity()
+                        .as_ref()
+                        .is_some_and(needs_credits))
+            {
+                return;
+            }
+        }
+        let entity = entity_arc.get_entity();
+        if cause == TeleportCause::EndPortal
+            && source_world.dimension != Dimension::THE_END
+            && !entity_arc.is_spectator()
+            && !entity.prepare_end_platform(&dest_world, transition.position)
+        {
+            return;
+        }
 
         // after the lookup, so passengers don't get the movement during it
-        let entity = entity_arc.get_entity();
         let old_yaw = entity.yaw.load();
         let old_pitch = entity.pitch.load();
         let old_pos = entity.pos.load();
@@ -4310,6 +4382,12 @@ impl Entity {
         ) else {
             return;
         };
+
+        if matches!(cause, TeleportCause::EndPortal | TeleportCause::EndGateway)
+            && entity_arc.get_player().is_none()
+        {
+            dest_world.place_portal_ticket(BlockPos::floored_v(position));
+        }
 
         // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
         // as vanilla `ServerPlayer.teleport` leaves them be.
@@ -4373,9 +4451,15 @@ impl Entity {
         }
     }
 
-    pub fn try_use_portal(&self, caller: &dyn EntityBase, portal_world: Arc<World>, pos: BlockPos) {
+    pub fn try_use_portal(
+        &self,
+        caller: &dyn EntityBase,
+        portal_world: Arc<World>,
+        pos: BlockPos,
+        portal_type: PortalType,
+    ) -> bool {
         if !caller.can_use_portal() {
-            return;
+            return false;
         }
         let mut portal_event =
             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
@@ -4386,96 +4470,77 @@ impl Entity {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }
         if portal_event.cancelled {
-            return;
+            return false;
         }
 
         // Vanilla `EndPortalBlock.entityInside`: the End's exit portal rolls the
         // credits for a player who has not seen them, before any cooldown. A Nether
         // portal in the End does not.
-        // TODO: such a Nether portal also gets `PortalType::End` below; vanilla
-        // `NetherPortalBlock.getPortalDestination` sends it to the Nether.
         let world = self.world.load();
         if world.dimension == Dimension::THE_END
-            && portal_world.dimension != Dimension::THE_END
-            && world.get_block(&pos) == &pumpkin_data::Block::END_PORTAL
+            && portal_type == PortalType::End
             && let Some(player) = caller.get_player()
             && let Some(player) = self.world.load().get_player_by_uuid(player.gameprofile.id)
             && player.start_end_credits()
         {
-            return;
+            return true;
         }
 
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown
                 .store(self.default_portal_cooldown(), Ordering::Relaxed);
-            return;
+            return true;
         }
 
         let Some(server) = portal_world.server.upgrade() else {
-            return;
+            return false;
         };
 
         if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
         {
-            return;
+            return false;
         }
 
         let mut manager = self
             .portal_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let world = self.world.load();
-        if manager.is_none() {
-            let portal_type = if portal_world.dimension == Dimension::THE_END
-                || self.world.load().dimension == Dimension::THE_END
-            {
-                PortalType::End
-            } else {
-                PortalType::Nether
-            };
-
-            let mut new_manager = PortalProcessor::new(portal_type, pos, portal_world);
-
-            let (block, state) = world.get_block_and_state(&pos);
-            let source_axis = (block == &pumpkin_data::Block::NETHER_PORTAL).then(|| {
-                let props = <pumpkin_data::block_properties::NetherPortalLikeProperties as pumpkin_data::block_properties::BlockProperties>::from_state_id(state.id, block);
-                props.axis
-            });
-
-            if let Some(axis) = source_axis
-                && let Some(portal) = NetherPortal::get_on_axis(&world, &pos, axis)
-                && portal.was_already_valid()
-            {
-                new_manager.set_source_portal(SourcePortalInfo {
-                    lower_corner: portal.lower_corner(),
-                    axis: portal.axis(),
-                    width: portal.width(),
-                    height: portal.height(),
-                });
+        if manager.as_ref().is_none_or(|current| {
+            current.portal_type != portal_type || current.gateway_request.is_some()
+        }) {
+            *manager = Some(PortalProcessor::new(portal_type, pos, portal_world));
+        } else if let Some(current) = manager.as_mut() {
+            if current.inside_portal_this_tick {
+                return true;
             }
-
-            *manager = Some(new_manager);
-        } else if let Some(manager) = manager.as_mut() {
-            manager.entry_position = pos;
-            manager.inside_portal_this_tick = true;
-            if manager.source_portal.is_none() {
-                let (block, state) = world.get_block_and_state(&pos);
-                if block == &pumpkin_data::Block::NETHER_PORTAL {
-                    let props = <pumpkin_data::block_properties::NetherPortalLikeProperties as pumpkin_data::block_properties::BlockProperties>::from_state_id(state.id, block);
-                    if let Some(portal) = NetherPortal::get_on_axis(&world, &pos, props.axis)
-                        && portal.was_already_valid()
-                    {
-                        manager.set_source_portal(SourcePortalInfo {
-                            lower_corner: portal.lower_corner(),
-                            axis: portal.axis(),
-                            width: portal.width(),
-                            height: portal.height(),
-                        });
-                    }
+            current.entry_position = pos;
+            current.inside_portal_this_tick = true;
+        }
+        if portal_type == PortalType::Nether
+            && let Some(current) = manager.as_mut()
+            && current.source_portal.is_none()
+        {
+            let (block, state) = world.get_block_and_state_id(&pos);
+            if block == &pumpkin_data::Block::NETHER_PORTAL {
+                let axis =
+                    pumpkin_data::block_properties::NetherPortalLikeProperties::from_state_id(
+                        state,
+                    )
+                    .axis;
+                if let Some(portal) = NetherPortal::get_on_axis(&world, &pos, axis)
+                    && portal.was_already_valid()
+                {
+                    current.set_source_portal(SourcePortalInfo {
+                        lower_corner: portal.lower_corner(),
+                        axis: portal.axis(),
+                        width: portal.width(),
+                        height: portal.height(),
+                    });
                 }
             }
         }
+        true
     }
 
     /// Extinguishes this entity.
@@ -4860,14 +4925,18 @@ impl Entity {
         }
     }
 
-    pub fn get_rotation_16(&self) -> u8 {
-        let adjusted_yaw = self.yaw.load().rem_euclid(360.0);
+    fn rotation_segment(yaw: f32) -> u8 {
+        // SegmentedAnglePrecision rounds the f32 product toward positive infinity on ties.
+        let turns = yaw * (16.0 / 360.0);
+        ((f64::from(turns) + 0.5).floor() as i32 & 15) as u8
+    }
 
-        ((adjusted_yaw / 22.5).round() as u8) % 16
+    pub fn get_rotation_16(&self) -> u8 {
+        Self::rotation_segment(self.yaw.load())
     }
 
     pub fn get_flipped_rotation_16(&self) -> u8 {
-        (self.get_rotation_16() + 8) % 16
+        Self::rotation_segment(self.yaw.load() + 180.0)
     }
 
     pub fn get_facing(&self) -> Facing {
@@ -5562,6 +5631,10 @@ impl Entity {
                 .map(Teleported::ToWorld);
         }
 
+        if cause == TeleportCause::EndGateway && self.entity_type == &EntityType::ENDER_PEARL {
+            self.set_velocity(Vector3::default());
+        }
+        self.cancel_gateway();
         self.apply_teleport_transform(position, yaw, pitch);
         // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
         // for a hanging entity is its block.
@@ -7890,6 +7963,14 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_segment_rounds_before_wrapping_negative_yaw() {
+        assert_eq!(Entity::rotation_segment(-11.250_01), 15);
+        assert_eq!(Entity::rotation_segment(-11.25), 0);
+        assert_eq!(Entity::rotation_segment(11.249_999), 0);
+        assert_eq!(Entity::rotation_segment(11.25), 1);
+    }
 
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()

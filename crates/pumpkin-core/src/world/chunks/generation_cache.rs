@@ -73,7 +73,7 @@ impl WorldGenerationCache {
         self.apply_while(|| true);
     }
 
-    pub(super) fn apply_while(self, current: impl Fn() -> bool) {
+    pub(in crate::world) fn apply_while(self, current: impl Fn() -> bool) {
         for (pos, state_id) in self.pending {
             if !current() {
                 return;
