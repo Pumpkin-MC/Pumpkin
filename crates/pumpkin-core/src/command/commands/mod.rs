@@ -202,6 +202,7 @@ pub fn default_dispatcher(
     whitelist::register(&mut dispatcher, registry);
 
     apply_command_overrides(&mut dispatcher, registry, commands_config);
+    dispatcher.tree.freeze_builtins();
 
     dispatcher
 }

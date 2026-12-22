@@ -9,7 +9,10 @@ use std::{
 
 use crate::{
     LoggerOption,
-    command::client_suggestions,
+    command::{
+        client_suggestions,
+        node::{dispatcher::CommandOwner, registration::CommandScope},
+    },
     entity::player::Player,
     net::ClientPlatform,
     plugin::{
@@ -45,7 +48,8 @@ pub struct Context {
     pub logger: Arc<OnceLock<LoggerOption>>,
     /// Set when unload starts: handlers, services and loaders are refused from then on.
     closed: AtomicBool,
-    /// Set by a command registration: the tree keeps its code for good.
+    command_scope: Arc<CommandScope>,
+    /// An escaped parse or trait object may still need the native library.
     commands: AtomicBool,
     /// Set before unload's last sweep, after `on_unload`: commands and permissions are refused.
     /// A lock: sealing waits for a permission registration that is under way.
@@ -69,6 +73,12 @@ impl Context {
         logger: Arc<OnceLock<LoggerOption>>,
     ) -> Self {
         let permission_manager = server.permission_manager.clone();
+        let command_scope = Arc::new(CommandScope::new(CommandOwner {
+            manager: plugin_manager.id,
+            token: plugin_manager
+                .next_plugin_token
+                .fetch_add(1, Ordering::Relaxed),
+        }));
         Self {
             metadata,
             server,
@@ -76,6 +86,7 @@ impl Context {
             permission_manager,
             logger,
             closed: AtomicBool::new(false),
+            command_scope,
             commands: AtomicBool::new(false),
             sealed: RwLock::new(false),
         }
@@ -83,6 +94,10 @@ impl Context {
 
     /// Refuses further handlers, services and loaders, set before unload takes them off.
     pub(crate) fn close(&self) {
+        // Serialize only publication with close. Never run callbacks, destroy
+        // old snapshots or send packets while holding this lock.
+        let _exclusive = self.sealed.write().unwrap_or_else(PoisonError::into_inner);
+        self.command_scope.close();
         self.closed.store(true, Ordering::SeqCst);
     }
 
@@ -101,7 +116,11 @@ impl Context {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Library must stay loaded: the command tree holds its code.
+    pub(crate) fn command_owner(&self) -> CommandOwner {
+        self.command_scope.owner()
+    }
+
+    /// Old snapshots and parsed values can outlive the current tree.
     pub(crate) fn mark_commands(&self) {
         self.commands.store(true, Ordering::SeqCst);
     }
@@ -232,35 +251,7 @@ impl Context {
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
         permission: P,
     ) {
-        let permission = permission.into();
-
-        let full_permission_node = if permission.contains(':') {
-            permission
-        } else {
-            format!("{}:{permission}", self.metadata.name)
-        };
-
-        let mut node = node.into();
-        node.meta.source = Some(self.metadata.name.clone());
-        node.owned
-            .requirements
-            .0
-            .push(crate::command::node::Requirement(Arc::new(move |source| {
-                source.has_permission(&full_permission_node)
-            })));
-
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
-            if self.is_sealed() {
-                return Arc::clone(dispatcher);
-            }
-            self.mark_commands();
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.register(node.clone());
-            Arc::new(new_dispatcher)
-        });
-
-        self.reload_commands_for_everyone();
+        self.register_command_with_aliases(node, &[], permission);
     }
 
     /// Registers a new command with aliases to the server with a specified permission level.
@@ -287,43 +278,89 @@ impl Context {
                 source.has_permission(&full_permission_node)
             })));
 
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
-            if self.is_sealed() {
-                return Arc::clone(dispatcher);
+        let dispatcher = &self.server.command_dispatcher;
+        if let Err(target) = dispatcher.load().tree.stabilize_redirects(&mut node) {
+            tracing::warn!(plugin = %self.metadata.name, ?target, "Invalid local command redirect");
+            return;
+        }
+        loop {
+            if self.is_closed() || self.is_sealed() {
+                return;
             }
-            self.mark_commands();
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.register_with_aliases(node.clone(), aliases);
-            Arc::new(new_dispatcher)
-        });
-
+            let current = dispatcher.load_full();
+            let mut next = (*current).clone();
+            let conflicts = match next.register_owned(&self.command_scope, node.clone(), aliases) {
+                Ok(conflicts) => conflicts,
+                Err(name) => {
+                    tracing::warn!(plugin = %self.metadata.name, %name, "Command already registered");
+                    return;
+                }
+            };
+            let next = Arc::new(next);
+            let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+            if *sealed || self.is_closed() {
+                return;
+            }
+            let previous = dispatcher.compare_and_swap(&current, next.clone());
+            let published = Arc::ptr_eq(&previous, &current);
+            if published {
+                self.mark_commands();
+            }
+            drop(sealed);
+            // Even a losing candidate can own plugin destructors.
+            drop(next);
+            if !published {
+                continue;
+            }
+            for alias in conflicts {
+                tracing::warn!(plugin = %self.metadata.name, %alias, "Skipping occupied command alias");
+            }
+            break;
+        }
         self.reload_commands_for_everyone();
     }
 
-    /// Unregisters a command from the server.
-    ///
-    /// # Arguments
-    /// - `name`: The name of the command to unregister.
+    /// Remove this load's command and aliases. Foreign names are ignored.
     pub fn unregister_command(&self, name: &str) {
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_plugin_command_and_aliases(name);
-            Arc::new(new_dispatcher)
-        });
+        self.remove_commands(Some(name));
+    }
 
+    fn remove_commands(&self, name: Option<&str>) {
+        let dispatcher = &self.server.command_dispatcher;
+        let owner = self.command_owner();
+        loop {
+            let current = dispatcher.load_full();
+            let mut next = (*current).clone();
+            let changed = match name {
+                Some(name) => next.unregister_owned(owner, name),
+                None => next.unregister_owner(owner),
+            };
+            if !changed {
+                return;
+            }
+            let next = Arc::new(next);
+            let previous = dispatcher.compare_and_swap(&current, next.clone());
+            if Arc::ptr_eq(&previous, &current) {
+                current.retire_removed(&next);
+                break;
+            }
+        }
         self.reload_commands_for_everyone();
     }
 
-    pub(crate) fn unregister_commands(&self) {
-        let source = self.metadata.name.clone();
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_commands_from_source(&source);
-            Arc::new(new_dispatcher)
-        });
-
-        self.reload_commands_for_everyone();
+    /// Called after close on both successful unload and failed initialization.
+    pub(crate) async fn retire_commands(&self) -> bool {
+        if !self.has_commands() {
+            return true;
+        }
+        self.remove_commands(None);
+        tokio::time::timeout(crate::plugin::HANDLER_DRAIN_TIMEOUT, async {
+            while !self.command_scope.is_drained() {
+                tokio::time::sleep(crate::plugin::HANDLER_DRAIN_POLL).await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     /// Removes every permission node this plugin registered, so it is free again

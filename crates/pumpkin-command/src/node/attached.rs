@@ -354,7 +354,10 @@ impl<S: CommandSource> AttachedNode<S> {
             }
             Self::Argument(node) => {
                 let mut reader = StringReader::new(input);
-                let parsed = node.meta.argument_type.parse(&mut reader);
+                let Some(callbacks) = node.meta.callbacks() else {
+                    return false;
+                };
+                let parsed = callbacks.parser.parse(&mut reader);
                 if parsed.is_ok() {
                     matches!(reader.peek(), Some(' ') | None)
                 } else {
@@ -405,7 +408,10 @@ impl<S: CommandSource> AttachedNode<S> {
             Self::Root(_) => Vec::new(),
             Self::Literal(node) => vec![node.meta.literal.to_string()],
             Self::Command(node) => vec![node.meta.literal.to_string()],
-            Self::Argument(node) => node.meta.argument_type.examples(),
+            Self::Argument(node) => node
+                .meta
+                .callbacks()
+                .map_or_else(Vec::new, |cb| cb.parser.examples()),
         }
     }
 }

@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 14;
+pub const PLUGIN_API_VERSION: u32 = 15;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1011,9 +1011,7 @@ impl PluginManager {
 
         // Claiming the name and inserting the record: two loads of
         // the same plugin would otherwise both initialize and register handlers
-        let token = self
-            .next_plugin_token
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = context.command_owner().token;
         // `None`: taken off already, or its owner is closed. The owner goes by token, a
         // same-named replacement must not vouch for a retired loader. Looked up under the
         // loaders lock: the owner's record keeps its name until its loader is off
@@ -1208,29 +1206,32 @@ impl PluginManager {
                     // failing partway through, leaving them would block every future load.
                     // Closed first: it can't add a loader the children snapshot misses
                     context.close();
+                    let commands_drained = context.retire_commands().await;
                     let children_unloading =
                         !self_ref_clone.unload_children(&plugin_name).await;
                     let owner = self_ref_clone.loader_owner(&loader_clone).await;
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
-                    context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
-                    // Unloading too: an owner unload its on_unload waits on gives up right away
-                    let mut unloading =
-                        UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
-                    unloading.push((manager_id, token));
-                    let _ = UNLOADING_PLUGINS
-                        .scope(
-                            unloading,
-                            AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
-                                .catch_unwind(),
-                        )
-                        .await;
+                    if commands_drained {
+                        // Unloading too: an owner unload its on_unload waits on gives up right away
+                        let mut unloading =
+                            UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+                        unloading.push((manager_id, token));
+                        let _ = UNLOADING_PLUGINS
+                            .scope(
+                                unloading,
+                                AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
+                                    .catch_unwind(),
+                            )
+                            .await;
+                    } else {
+                        warn!("Skipping on_unload for {plugin_name}: command callbacks still running");
+                    }
                     // on_unload can register again, that must not outlive the library
                     registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
                     // Last sweep: the plugin's own tasks can't register past it
                     context.seal();
-                    context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
                     self_ref_clone.pin_owner(&context, owner.as_deref());

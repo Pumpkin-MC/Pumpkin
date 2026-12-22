@@ -1,3 +1,4 @@
+use super::registration::Registration;
 use crate::context::command_context::{CommandContextBuilder, ParsedArgument};
 use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
@@ -77,10 +78,14 @@ pub enum NodeIdClassification {
 ///   Parses and accepts a specific type of value. This is very dynamic.
 #[derive(Clone)]
 pub struct Tree<S: CommandSource = DummySource> {
+    // Only aliases created at registration belong to the family. An arbitrary
+    // root redirect can have its own owner, permissions and executor.
+    pub(super) aliases: FxHashMap<String, String>,
+    pub(super) owners: FxHashMap<String, Arc<Registration>>,
     // Node one changes with every registration. The middle segment is shared
     // by snapshots, and only the suffix is rebuilt when plugins leave.
     root: AttachedNode<S>,
-    builtins: Arc<Vec<AttachedNode<S>>>,
+    builtins: Arc<[AttachedNode<S>]>,
     builtin_ids: Arc<FxHashMap<GlobalNodeId, NodeId>>,
     nodes: Vec<AttachedNode<S>>,
 
@@ -107,6 +112,8 @@ impl<S: CommandSource> Tree<S> {
         let mut ids_map = FxHashMap::default();
         ids_map.insert(node.owned.global_id, ROOT_NODE_ID);
         Self {
+            aliases: FxHashMap::default(),
+            owners: FxHashMap::default(),
             root: AttachedNode::Root(node),
             builtins: Arc::default(),
             builtin_ids: Arc::default(),
@@ -118,8 +125,8 @@ impl<S: CommandSource> Tree<S> {
     /// Share the server's completed command definitions across snapshots.
     /// Call once, after applying overrides and before registering plugins.
     pub fn freeze_builtins(&mut self) {
-        assert!(self.builtin_ids.is_empty());
-        self.builtins = Arc::new(std::mem::take(&mut self.nodes));
+        assert!(self.builtin_ids.is_empty() && self.owners.is_empty());
+        self.builtins = std::mem::take(&mut self.nodes).into();
         self.builtin_ids = Arc::new(std::mem::take(&mut self.ids_map));
     }
 
@@ -171,14 +178,15 @@ impl<S: CommandSource> Tree<S> {
             }
         };
         let update = |id: &mut NodeId| {
-            if let Some(new) = translate(*id) {
+            translate(*id).is_some_and(|new| {
                 *id = new;
                 true
-            } else {
-                false
-            }
+            })
         };
         self.root.children_mut_ref().retain(|_, id| update(id));
+        let roots = self.root.children_ref();
+        self.aliases.retain(|name, _| roots.contains_key(name));
+        self.owners.retain(|name, _| roots.contains_key(name));
         self.ids_map.retain(|_, id| update(id));
         let mut positions = remap.iter();
         self.nodes.retain_mut(|node| {
@@ -364,46 +372,30 @@ impl<S: CommandSource> Tree<S> {
 
     #[must_use]
     pub fn get_relevant_nodes(&self, reader: &mut StringReader, node: NodeId) -> Vec<NodeId> {
-        let children = self.get_children(node);
-        let mut literals = Vec::new();
-        let mut commands = Vec::new();
-        let mut arguments = Vec::new();
-        for child in children {
-            let id = self.classify_id(child);
-            match id {
-                NodeIdClassification::Root => {}
-                NodeIdClassification::Literal(literal) => literals.push(literal),
-                NodeIdClassification::Command(command) => commands.push(command),
-                NodeIdClassification::Argument(arg) => arguments.push(arg),
-            }
+        let children = self[node].children_ref();
+        let token = reader
+            .remaining_part()
+            .split(' ')
+            .next()
+            .unwrap_or_default();
+        if let Some(&id) = children.get(token)
+            && matches!(
+                self[id],
+                AttachedNode::Command(_) | AttachedNode::Literal(_)
+            )
+        {
+            return vec![id];
         }
-
-        // Priority order:
-        // 1. Commands > Literals
-        // 2. Arguments
-
-        if !literals.is_empty() || !commands.is_empty() {
-            let cursor = reader.cursor();
-            while !matches!(reader.peek(), None | Some(' ')) {
-                reader.skip();
-            }
-            let new_cursor = reader.cursor();
-            reader.set_cursor(cursor);
-            let text = &reader.string()[cursor..new_cursor];
-
-            for command in commands {
-                if self[command].meta.literal == text {
-                    return vec![command.into()];
-                }
-            }
-            for literal in literals {
-                if self[literal].meta.literal == text {
-                    return vec![literal.into()];
-                }
-            }
+        // Only commands can be root children. In particular, do not walk all
+        // installed plugins when an unknown command is entered.
+        if node == ROOT_NODE_ID {
+            return Vec::new();
         }
-
-        arguments.into_iter().map(ArgumentNodeId::into).collect()
+        children
+            .values()
+            .copied()
+            .filter(|id| matches!(self[*id], AttachedNode::Argument(_)))
+            .collect()
     }
 
     /// Parses the given node, returning an error on failure.
@@ -435,13 +427,47 @@ impl<S: CommandSource> Tree<S> {
                 let start = reader.cursor();
                 let result = node
                     .meta
-                    .argument_type
+                    .callbacks()
+                    .ok_or_else(|| {
+                        crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND
+                            .create(reader, TextComponent::text(node.meta.name.to_string()))
+                    })?
+                    .parser
                     .parse_with_source(reader, &command_context_builder.source)?;
                 let range = StringRange::between(start, reader.cursor());
                 let parsed = ParsedArgument::new(range, result);
                 command_context_builder.with_argument(node.meta.name.to_string(), Arc::new(parsed));
                 command_context_builder.with_node(node_id, range);
             }
+        }
+        Ok(())
+    }
+
+    /// Capture local targets before publishing a command through a retrying
+    /// update. A concurrent removal can reuse the same local ID for another
+    /// command. Global targets remain stable across compaction.
+    pub fn stabilize_redirects(&self, node: &mut CommandDetachedNode<S>) -> Result<(), NodeId> {
+        self.stabilize_branch(&mut node.redirect, &mut node.children)
+    }
+
+    fn stabilize_branch(
+        &self,
+        redirect: &mut Option<Redirection>,
+        children: &mut FxHashMap<String, DetachedNode<S>>,
+    ) -> Result<(), NodeId> {
+        if let Some(Redirection::Local(id)) = *redirect {
+            if id.0.get() > self.len() {
+                return Err(id);
+            }
+            *redirect = Some(Redirection::Global(self[id].global_id()));
+        }
+        for child in children.values_mut() {
+            let (redirect, children) = match child {
+                DetachedNode::Command(n) => (&mut n.redirect, &mut n.children),
+                DetachedNode::Literal(n) => (&mut n.redirect, &mut n.children),
+                DetachedNode::Argument(n) => (&mut n.redirect, &mut n.children),
+            };
+            self.stabilize_branch(redirect, children)?;
         }
         Ok(())
     }
@@ -566,6 +592,22 @@ mod test {
     use crate::node::attached::NodeId;
     use crate::node::tree::{AmbiguityConsumer, Tree};
     use crate::source::DummySource;
+
+    #[test]
+    fn a_retried_redirect_cannot_follow_a_reused_local_id() {
+        use crate::node::Redirection;
+
+        let mut tree = Tree::<DummySource>::new();
+        let first = tree.add_child_to_root(CommandArgumentBuilder::new("first", ""));
+        tree.add_child_to_root(CommandArgumentBuilder::new("second", ""));
+        let mut command = CommandArgumentBuilder::new("dependent", "")
+            .redirect(first)
+            .build();
+        tree.stabilize_redirects(&mut command).unwrap();
+        tree.remove_roots(vec![first.into()]);
+        assert_eq!(tree.get("second"), Some(first));
+        assert_eq!(tree.resolve(command.redirect.unwrap()), None);
+    }
 
     #[test]
     fn adding_nodes() {

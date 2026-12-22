@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
     dispatcher::CommandDispatcher,
-    tree::ROOT_NODE_ID,
+    tree::{ROOT_NODE_ID, Tree},
 };
 use crate::entity::player::Player;
 use crate::plugin::player::player_command_send::PlayerCommandSendEvent;
@@ -158,22 +158,21 @@ pub fn send_c_commands_packet(
                 proto_nodes.push(node);
             }
             AttachedNode::Argument(argument_attached_node) => {
-                let arg_type = &argument_attached_node.meta.argument_type;
+                let Some(callbacks) = argument_attached_node.meta.callbacks() else {
+                    // A newer snapshot is being sent. Do not send a partial graph.
+                    return;
+                };
 
                 let node = ProtoNode {
                     children,
                     node_type: ProtoNodeType::Argument {
                         name: &argument_attached_node.meta.name,
                         is_executable: argument_attached_node.owned.command.is_some(),
-                        parser: arg_type.client_side_parser(),
-                        override_suggestion_type: if argument_attached_node
-                            .meta
-                            .suggestion_provider
-                            .is_some()
-                        {
+                        parser: callbacks.parser.client_side_parser(),
+                        override_suggestion_type: if callbacks.provider.is_some() {
                             Some(SuggestionProviders::AskServer)
                         } else {
-                            arg_type.override_suggestion_providers()
+                            callbacks.parser.override_suggestion_providers()
                         },
                         redirect_target,
                         restricted: !satisfies_requirements,
@@ -190,6 +189,7 @@ pub fn send_c_commands_packet(
 }
 
 struct BuilderContext<'a> {
+    source: &'a super::CommandSource,
     enum_values: &'a mut Vec<String>,
     enums: &'a mut Vec<EnumData>,
 }
@@ -199,51 +199,38 @@ pub fn send_bedrock_commands_packet(
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
+    let packet = bedrock_commands(player, server, dispatcher);
+    if let crate::net::ClientPlatform::Bedrock(bedrock_client) = player.client.as_ref()
+        && let Ok(data) = bedrock_client.serialize_packet(&packet)
+    {
+        bedrock_client.try_enqueue_packet(data);
+    }
+}
+
+fn bedrock_commands(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &CommandDispatcher,
+) -> CAvailableCommands {
     let mut enum_values: Vec<String> = Vec::new();
     let mut enums: Vec<EnumData> = Vec::new();
     let mut commands: Vec<CommandData> = Vec::new();
 
-    let tree_nodes: Vec<&AttachedNode> = dispatcher.tree.iter().collect();
-
-    let root_child_ids: Vec<NodeId> = tree_nodes
-        .first()
-        .and_then(|n| {
-            if let AttachedNode::Root(_) = n {
-                Some(n.children_ref().values().copied().collect())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-
-    let mut usable_commands = Vec::with_capacity(root_child_ids.len());
-    for child_id in root_child_ids {
-        let idx = child_id.0.get() - 1;
-        let Some(node) = tree_nodes.get(idx) else {
+    let tree = &dispatcher.tree;
+    let source = super::CommandSender::Player(player.clone()).into_source(server);
+    let roots = tree[ROOT_NODE_ID].children_ref();
+    let mut usable_commands = Vec::with_capacity(roots.len());
+    for &id in roots.values() {
+        let AttachedNode::Command(cmd) = &tree[id] else {
             continue;
         };
-
-        let (name, lowercase, is_executable, child_ids) = match node {
-            AttachedNode::Literal(lit) => (
-                lit.meta.literal.as_ref(),
-                lit.meta.literal_lowercase.as_str(),
-                lit.owned.command.is_some(),
-                node.children_ref().values().copied().collect::<Vec<_>>(),
-            ),
-            AttachedNode::Command(cmd) => (
-                cmd.meta.literal.as_ref(),
-                cmd.meta.literal_lowercase.as_str(),
-                cmd.owned.command.is_some(),
-                node.children_ref().values().copied().collect::<Vec<_>>(),
-            ),
-            _ => continue,
-        };
-
-        if !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name) {
+        let name = cmd.meta.literal.as_ref();
+        if !is_enabled_unshadowed_root_literal(dispatcher, &cmd.meta.literal_lowercase, name)
+            || !tree.can_use(id, &source)
+        {
             continue;
         }
-
-        usable_commands.push((name, is_executable, child_ids));
+        usable_commands.push((name, cmd.owned.command.is_some(), id));
     }
 
     let allowed = filter_sent_commands(
@@ -252,18 +239,18 @@ pub fn send_bedrock_commands_packet(
         usable_commands.iter().map(|(name, _, _)| *name),
     );
 
-    for (name, is_executable, child_ids) in usable_commands {
+    for (name, is_executable, id) in usable_commands {
         if allowed.as_ref().is_some_and(|set| !set.contains(name)) {
             continue;
         }
 
         let mut ctx = BuilderContext {
+            source: &source,
             enum_values: &mut enum_values,
             enums: &mut enums,
         };
 
-        let overloads =
-            build_overloads_from_attached_nodes(&tree_nodes, &child_ids, is_executable, &mut ctx);
+        let overloads = build_overloads_from_attached_nodes(tree, id, is_executable, &mut ctx);
 
         commands.push(CommandData {
             name: name.to_string(),
@@ -276,7 +263,7 @@ pub fn send_bedrock_commands_packet(
         });
     }
 
-    let packet = CAvailableCommands {
+    CAvailableCommands {
         enum_values,
         chained_subcommand_values: Vec::new(),
         post_fixes: Vec::new(),
@@ -285,18 +272,12 @@ pub fn send_bedrock_commands_packet(
         commands,
         soft_enums: Vec::new(),
         constraints: Vec::new(),
-    };
-
-    if let crate::net::ClientPlatform::Bedrock(bedrock_client) = player.client.as_ref()
-        && let Ok(data) = bedrock_client.serialize_packet(&packet)
-    {
-        bedrock_client.try_enqueue_packet(data);
     }
 }
 
 fn build_overloads_from_attached_nodes(
-    tree: &[&AttachedNode],
-    child_ids: &[NodeId],
+    tree: &Tree,
+    parent: NodeId,
     is_root_executable: bool,
     ctx: &mut BuilderContext,
 ) -> Vec<OverloadData> {
@@ -307,7 +288,7 @@ fn build_overloads_from_attached_nodes(
             parameter_data: Vec::new(),
         });
     }
-    collect_overloads_from_attached(tree, child_ids, &Vec::new(), &mut overloads, ctx);
+    collect_overloads_from_attached(tree, parent, &[], &mut overloads, ctx);
     if overloads.is_empty() {
         overloads.push(OverloadData {
             is_chaining: false,
@@ -318,15 +299,17 @@ fn build_overloads_from_attached_nodes(
 }
 
 fn collect_overloads_from_attached(
-    tree: &[&AttachedNode],
-    child_ids: &[NodeId],
+    tree: &Tree,
+    parent: NodeId,
     current_params: &[ParamData],
     overloads: &mut Vec<OverloadData>,
     ctx: &mut BuilderContext,
 ) {
-    for &child_id in child_ids {
-        let idx = child_id.0.get() - 1;
-        let Some(node) = tree.get(idx) else { continue };
+    for &child_id in tree[parent].children_ref().values() {
+        if !tree.can_use(child_id, ctx.source) {
+            continue;
+        }
+        let node = &tree[child_id];
 
         match node {
             AttachedNode::Literal(lit) => {
@@ -346,14 +329,13 @@ fn collect_overloads_from_attached(
                     is_optional: false,
                     options: 0,
                 });
-                let grandchild_ids: Vec<NodeId> = node.children_ref().values().copied().collect();
                 if lit.owned.command.is_some() {
                     overloads.push(OverloadData {
                         is_chaining: false,
                         parameter_data: params.clone(),
                     });
                 }
-                collect_overloads_from_attached(tree, &grandchild_ids, &params, overloads, ctx);
+                collect_overloads_from_attached(tree, child_id, &params, overloads, ctx);
             }
             AttachedNode::Command(cmd) => {
                 let name = cmd.meta.literal.as_ref();
@@ -372,17 +354,20 @@ fn collect_overloads_from_attached(
                     is_optional: false,
                     options: 0,
                 });
-                let grandchild_ids: Vec<NodeId> = node.children_ref().values().copied().collect();
                 if cmd.owned.command.is_some() {
                     overloads.push(OverloadData {
                         is_chaining: false,
                         parameter_data: params.clone(),
                     });
                 }
-                collect_overloads_from_attached(tree, &grandchild_ids, &params, overloads, ctx);
+                collect_overloads_from_attached(tree, child_id, &params, overloads, ctx);
             }
             AttachedNode::Argument(arg) => {
-                let parser = arg.meta.argument_type.client_side_parser();
+                let Some(callbacks) = arg.meta.callbacks() else {
+                    continue;
+                };
+                let parser = callbacks.parser.client_side_parser();
+                drop(callbacks);
                 let mut params = current_params.to_vec();
                 params.push(ParamData {
                     name: arg.meta.name.to_string(),
@@ -390,14 +375,13 @@ fn collect_overloads_from_attached(
                     is_optional: false,
                     options: 0,
                 });
-                let grandchild_ids: Vec<NodeId> = node.children_ref().values().copied().collect();
                 if arg.owned.command.is_some() {
                     overloads.push(OverloadData {
                         is_chaining: false,
                         parameter_data: params.clone(),
                     });
                 }
-                collect_overloads_from_attached(tree, &grandchild_ids, &params, overloads, ctx);
+                collect_overloads_from_attached(tree, child_id, &params, overloads, ctx);
             }
             AttachedNode::Root(_) => {}
         }

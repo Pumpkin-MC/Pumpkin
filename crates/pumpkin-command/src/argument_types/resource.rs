@@ -254,9 +254,12 @@ impl ResourceArgument {
             DISPATCHER_PARSE_EXCEPTION.create_without_context(TextComponent::text(format!(
                 "argument with name '{name}' isn't a ResourceArgument"
             )));
-        let result_argument = node
+        let callbacks = node
             .meta
-            .argument_type
+            .callbacks()
+            .ok_or_else(|| invalid_argument.clone())?;
+        let result_argument = callbacks
+            .parser
             .as_any()
             .downcast_ref::<Self>()
             .ok_or(invalid_argument)?;

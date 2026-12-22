@@ -90,7 +90,7 @@ pub enum LoaderError {
     LibraryInUse,
 
     #[error(
-        "Commands of the plugin stay in the command tree, its library stays loaded until restart"
+        "Retired command references may survive, keeping the plugin library loaded until restart"
     )]
     CommandsResident,
 

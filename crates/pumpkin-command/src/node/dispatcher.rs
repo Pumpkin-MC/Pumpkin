@@ -8,6 +8,7 @@ use crate::errors::error_types::{
 use crate::node::Redirection;
 use crate::node::attached::{CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
+use crate::node::registration::{CommandScope, Registration};
 use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
 use crate::source::{CommandSource, DummySource, ReturnValue};
 use crate::string_reader::StringReader;
@@ -83,11 +84,6 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// configuration. A disabled command behaves as if it does not exist: it
     /// cannot be executed and is left out of listings and suggestions.
     disabled: FxHashSet<String>,
-
-    // Only aliases created at registration belong to the family. An arbitrary
-    // root redirect can have its own owner, permissions and executor.
-    aliases: FxHashMap<String, String>,
-    owners: FxHashMap<String, CommandOwner>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -110,8 +106,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             tree,
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
-            aliases: FxHashMap::default(),
-            owners: FxHashMap::default(),
         }
     }
 
@@ -132,7 +126,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// [`Self::unregister_owned`] with the identity of their particular load.
     pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
         let primary = self.primary_command_name(name);
-        if !self.owners.contains_key(&primary)
+        if !self.tree.owners.contains_key(&primary)
             && self
                 .tree
                 .get(&primary)
@@ -151,7 +145,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .filter_map(|id| {
                 let meta = &self.tree[id].meta;
                 (meta.source.as_deref() == Some(source)
-                    && !self.owners.contains_key(meta.literal.as_ref()))
+                    && !self.tree.owners.contains_key(meta.literal.as_ref()))
                 .then(|| meta.literal.to_string())
             })
             .collect();
@@ -162,7 +156,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         if names.is_empty() {
             return false;
         }
-        for (alias, primary) in &self.aliases {
+        for (alias, primary) in &self.tree.aliases {
             if names.contains(primary) {
                 names.insert(alias.clone());
             }
@@ -172,24 +166,42 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .filter_map(|name| self.tree.get(name).map(NodeId::from))
             .collect();
         self.tree.remove_roots(roots);
-        self.aliases.retain(|name, _| self.tree.get(name).is_some());
-        self.owners.retain(|name, _| self.tree.get(name).is_some());
+
         true
+    }
+
+    /// Revoke old snapshots only after successfully publishing a removal.
+    /// Losing a compare-and-swap must never retire a live registration.
+    pub fn retire_removed(&self, published: &Self) {
+        for (name, reg) in &self.tree.owners {
+            if !published
+                .tree
+                .owners
+                .get(name)
+                .is_some_and(|next| Arc::ptr_eq(reg, next))
+            {
+                reg.retire();
+            }
+        }
     }
 
     /// Remove one family by its primary name or an actual alias.
     pub fn unregister_owned(&mut self, owner: CommandOwner, name: &str) -> bool {
         let primary = self.primary_command_name(name);
-        self.owners.get(&primary) == Some(&owner)
+        self.tree
+            .owners
+            .get(&primary)
+            .is_some_and(|reg| reg.scope.owner == owner)
             && self.remove_families(FxHashSet::from_iter([primary]))
     }
 
     /// Remove all registrations of this load in one pass.
     pub fn unregister_owner(&mut self, owner: CommandOwner) -> bool {
         let names = self
+            .tree
             .owners
             .iter()
-            .filter(|(_, value)| **value == owner)
+            .filter(|(_, value)| value.scope.owner == owner)
             .map(|(name, _)| name.clone())
             .collect();
         self.remove_families(names)
@@ -210,6 +222,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         };
         self.disabled.contains(name.trim_start_matches('/'))
             || self
+                .tree
                 .aliases
                 .get(name)
                 .is_some_and(|primary| self.disabled.contains(primary.trim_start_matches('/')))
@@ -225,7 +238,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Collect aliases registered for a primary command.
     #[must_use]
     pub fn tree_alias_names(&self, primary: &str) -> Vec<String> {
-        self.aliases
+        self.tree
+            .aliases
             .iter()
             .filter(|(_, target)| target.eq_ignore_ascii_case(primary))
             .map(|(alias, _)| alias.clone())
@@ -236,7 +250,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     #[must_use]
     pub fn primary_command_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
-        self.aliases.get(&name).cloned().unwrap_or(name)
+        self.tree.aliases.get(&name).cloned().unwrap_or(name)
     }
 
     /// Extracts the command name (the first whitespace-separated token) from a
@@ -270,15 +284,26 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// definition. Occupied aliases are skipped and returned to the caller.
     pub fn register_owned(
         &mut self,
-        owner: CommandOwner,
-        node: CommandDetachedNode<S>,
+        scope: &Arc<CommandScope>,
+        mut node: CommandDetachedNode<S>,
         aliases: &[String],
     ) -> Result<Vec<String>, String> {
         let primary = Self::normalize_command_name(&node.meta.literal);
-        if self.has_command(&primary) && self.owners.get(&primary) != Some(&owner) {
+        if self.has_command(&primary)
+            && !self
+                .tree
+                .owners
+                .get(&primary)
+                .is_some_and(|reg| Arc::ptr_eq(&reg.scope, scope))
+        {
             return Err(primary);
         }
-        self.owners.insert(primary, owner);
+        let registration = self
+            .tree
+            .owners
+            .entry(primary)
+            .or_insert_with(|| Arc::new(Registration::new(scope.clone())));
+        registration.bind(&mut node);
         let mut conflicts = Vec::new();
         self.insert_family(node, aliases, &mut conflicts);
         Ok(conflicts)
@@ -297,11 +322,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let id = self.tree.add_child_to_root(node);
         if merging {
             // Merging another definition may have replaced the root executor.
-            for (alias, primary) in &self.aliases {
-                if primary == &name
-                    && let Some(alias_id) = self.tree.get(alias)
-                {
-                    self.tree[alias_id].owned.command = self.tree[id].owned.command.clone();
+            for alias in self.tree_alias_names(&name) {
+                if let Some(alias_id) = self.tree.get(&alias) {
+                    let command = self.tree[id].owned.command.clone();
+                    self.tree[alias_id].owned.command = command;
                 }
             }
         }
@@ -312,7 +336,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 .map(|tail| format!("/{tail}"))
                 .or_else(|| alias.strip_prefix('/').map(|tail| format!("//{tail}")));
             for candidate in std::iter::once(alias).chain(alternate) {
-                if candidate == name || self.aliases.get(&candidate) == Some(&name) {
+                if candidate == name || self.tree.aliases.get(&candidate) == Some(&name) {
                     continue;
                 }
                 if self.has_command(&candidate) {
@@ -328,7 +352,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 }
                 self.tree
                     .add_child_to_root(builder.redirect(Redirection::Local(id.into())).build());
-                self.aliases.insert(candidate, name.clone());
+                self.tree.aliases.insert(candidate, name.clone());
             }
         }
         id
@@ -674,11 +698,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 }
                 NodeIdClassification::Argument(argument_node_id) => {
                     let node = &self.tree[argument_node_id];
-                    if let Some(provider) = &node.meta.suggestion_provider {
+                    let Some(callbacks) = node.meta.callbacks() else {
+                        continue;
+                    };
+                    if let Some(provider) = callbacks.provider {
                         suggestions.push(provider.suggest(&context, builder));
                     } else {
-                        suggestions
-                            .push(node.meta.argument_type.list_suggestions(&context, builder));
+                        suggestions.push(callbacks.parser.list_suggestions(&context, builder));
                     }
                 }
             }
@@ -1115,7 +1141,7 @@ mod test {
 
     #[test]
     fn removing_a_family_preserves_other_owners_and_redirects() {
-        use super::CommandOwner;
+        use super::{Arc, CommandOwner, CommandScope};
         use crate::node::Redirection;
         let mut dispatcher = CommandDispatcher::<DummySource>::new();
         let a = CommandOwner {
@@ -1126,30 +1152,38 @@ mod test {
             manager: 1,
             token: 2,
         };
+        let scope_a = Arc::new(CommandScope::new(a));
+        let scope_b = Arc::new(CommandScope::new(b));
         let command = |name| CommandArgumentBuilder::new(name, "").build();
         dispatcher.register(command("builtin"));
         dispatcher.tree.freeze_builtins();
         assert!(
             dispatcher
-                .register_owned(a, command("builtin"), &[])
+                .register_owned(&scope_a, command("builtin"), &[])
                 .is_err()
         );
         dispatcher
-            .register_owned(a, command("//first"), &["x".into()])
+            .register_owned(&scope_a, command("//first"), &["x".into()])
             .unwrap();
-        assert!(dispatcher.register_owned(b, command("x"), &[]).is_err());
+        assert!(
+            dispatcher
+                .register_owned(&scope_b, command("x"), &[])
+                .is_err()
+        );
         assert_eq!(
             dispatcher
-                .register_owned(b, command("second"), &["X".into(), "y".into()])
+                .register_owned(&scope_b, command("second"), &["X".into(), "y".into()])
                 .unwrap(),
             ["x"]
         );
+        let mut dispatcher = CommandDispatcher::from_existing_tree(dispatcher.tree);
+        assert_eq!(dispatcher.primary_command_name("x"), "//first");
         assert!(!dispatcher.unregister_owned(b, "x"));
         let first = dispatcher.tree.get("//first").unwrap();
         let global = dispatcher.tree[first].owned.global_id;
         dispatcher
             .register_owned(
-                b,
+                &scope_b,
                 CommandArgumentBuilder::new("dependent", "")
                     .redirect(Redirection::Global(global))
                     .build(),
@@ -1180,17 +1214,18 @@ mod test {
 
     #[test]
     fn reload_does_not_merge_previous_subcommands() {
-        use super::CommandOwner;
+        use super::{Arc, CommandOwner, CommandScope};
         let mut dispatcher = CommandDispatcher::new();
         let source = DummySource::dummy();
         let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(7);
         for token in 0..100 {
             let owner = CommandOwner { manager: 1, token };
+            let scope = Arc::new(CommandScope::new(owner));
             for child in ["new", "other"] {
                 let command = CommandArgumentBuilder::new("demo", "")
                     .then(LiteralArgumentBuilder::new(child).executes(executor));
                 dispatcher
-                    .register_owned(owner, command.build(), &["alias".into()])
+                    .register_owned(&scope, command.build(), &["alias".into()])
                     .unwrap();
             }
             assert_eq!(dispatcher.tree.len(), 5);

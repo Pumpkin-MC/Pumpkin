@@ -43,7 +43,7 @@ impl Registrations {
 /// Hands a plugin's library back to its loader once nothing runs its handlers, holds its
 /// services, or holds its instance.
 ///
-/// `commands`: its commands stay in the command tree, the library is kept right away.
+/// `commands`: old snapshots may still need library code for destruction.
 /// `children_unloading`: plugins from its loaders still run, the library is kept right away.
 /// A loader without `can_unload` keeps it right away too, without an error.
 ///
@@ -67,8 +67,7 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Ok(());
     }
-    // Tree never drops nodes: executors and argument types run its code
-    // TODO: remove a plugin's nodes from the command tree after reload
+    // A retired command may still own trait objects, parsed arguments or errors.
     if commands {
         drop(registrations);
         drop(instance);
@@ -400,14 +399,16 @@ impl PluginManager {
 
         // Closed first: the owner can't add a loader the children snapshot misses
         context.close();
+        let commands_drained = context.retire_commands().await;
         let children_unloading = !self.unload_children(name).await;
         let owner = self.loader_owner(&loader).await;
         let mut registrations = self.take_registrations(name).await;
-        context.unregister_commands();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
 
-        if let Some(instance) = &instance {
+        if !commands_drained {
+            warn!("Skipping on_unload for {name}: command callbacks still running");
+        } else if let Some(instance) = &instance {
             let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
             unloading.push((self.id, token));
             match UNLOADING_PLUGINS
@@ -427,7 +428,6 @@ impl PluginManager {
         }
         // Last sweep: the plugin's own tasks can't register past it
         context.seal();
-        context.unregister_commands();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
         self.pin_owner(&context, owner.as_deref());
@@ -488,7 +488,7 @@ impl PluginManager {
     }
 
     /// Commands of a plugin from another plugin's loader run that plugin's code too.
-    /// Called after `on_unload`, which can still register commands.
+    /// A removed command may still be held by an earlier snapshot.
     pub(super) fn pin_owner(&self, context: &Context, owner: Option<&str>) {
         let Some(owner) = owner.filter(|_| context.has_commands()) else {
             return;

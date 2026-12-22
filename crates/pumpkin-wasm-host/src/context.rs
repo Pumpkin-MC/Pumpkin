@@ -770,14 +770,14 @@ impl pumpkin::plugin::context::HostContextWithStore<PluginHostState> for HasSelf
             let state = host.get();
             Ok((state.get(&context)?.clone(), state.take(command)?))
         })?;
-        let aliases = if command.names.len() > 1 {
-            command.names[1..].to_vec()
-        } else {
-            Vec::new()
-        };
+        let names = command.names;
         let node = command.builder.build();
         crate::run_blocking(accessor, move || {
-            context.register_command_with_aliases(node, &aliases, permission);
+            context.register_command_with_aliases(
+                node,
+                names.get(1..).unwrap_or_default(),
+                permission,
+            );
         })
         .await
     }

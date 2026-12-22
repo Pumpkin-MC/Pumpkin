@@ -1,6 +1,7 @@
 pub mod attached;
 pub mod detached;
 pub mod dispatcher;
+pub mod registration;
 pub mod tree;
 
 use crate::argument_types::argument_type::AnyArgumentType;
@@ -208,11 +209,33 @@ impl CommandNodeMetadata {
 #[derive(Clone)]
 pub struct ArgumentNodeMetadata<S: CommandSource = DummySource> {
     pub name: Cow<'static, str>,
-    pub argument_type: Arc<dyn AnyArgumentType<S>>,
-    pub suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
+    pub(crate) argument_type: Arc<dyn AnyArgumentType<S>>,
+    registration: Option<Arc<registration::Registration>>,
+    pub(crate) suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
+}
+
+/// Borrowed access to plugin callbacks for a single invocation.
+pub struct ArgumentCallbacks<'a, S: CommandSource> {
+    _permit: Option<registration::Permit<'a>>,
+    pub parser: &'a dyn AnyArgumentType<S>,
+    pub provider: Option<&'a dyn SuggestionProvider<S>>,
 }
 
 impl<S: CommandSource> ArgumentNodeMetadata<S> {
+    /// Retired arguments must not call plugin code, including client metadata.
+    #[must_use]
+    pub fn callbacks(&self) -> Option<ArgumentCallbacks<'_, S>> {
+        let permit = match &self.registration {
+            Some(registration) => Some(registration.enter()?),
+            None => None,
+        };
+        Some(ArgumentCallbacks {
+            _permit: permit,
+            parser: self.argument_type.as_ref(),
+            provider: self.suggestion_provider.as_deref(),
+        })
+    }
+
     pub fn new(
         name: impl Into<Cow<'static, str>>,
         argument_type: Arc<dyn AnyArgumentType<S>>,
@@ -221,6 +244,7 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
         Self {
             name: name.into(),
             argument_type,
+            registration: None,
             suggestion_provider,
         }
     }
