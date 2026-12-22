@@ -5875,6 +5875,9 @@ impl World {
         }
 
         // Send teleport packet after at least the center chunk was delivered
+        player
+            .sent_position_teleport
+            .store(false, Ordering::Relaxed);
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
