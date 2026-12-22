@@ -226,6 +226,14 @@ impl FishingBobberEntity {
         if !hooked.is_client_authoritative() {
             hooked.get_entity().add_velocity(delta * 0.1);
         }
+        if let Some(item) = hooked.get_item_entity() {
+            let caught = item
+                .get_item_stack()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .item;
+            Self::trigger_fished_item(player, caught);
+        }
         world.send_entity_status(
             &self.entity,
             EntityStatus::FishingRodReelIn,
@@ -237,6 +245,12 @@ impl FishingBobberEntity {
             5
         };
         Some(if on_ground { 2 } else { damage })
+    }
+
+    fn trigger_fished_item(player: &Player, item: &Item) {
+        player.trigger_advancement(AdvancementTrigger::FishedItem {
+            item_id: format!("minecraft:{}", item.registry_key),
+        });
     }
 
     fn reel_in_caught_fish(
@@ -291,9 +305,7 @@ impl FishingBobberEntity {
             return None;
         }
         for (_, item_stack, _) in &catches {
-            player.trigger_advancement(AdvancementTrigger::FishedItem {
-                item_id: format!("minecraft:{}", item_stack.item.registry_key),
-            });
+            Self::trigger_fished_item(player, item_stack.item);
         }
 
         let player_pos = player.get_entity().pos.load();
@@ -1014,6 +1026,38 @@ mod tests {
         use_rod(2);
         assert!(hook.entity.is_removed());
         assert_eq!(uses(), 1);
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hooked_cod_awards_fishy_business() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        let rod = ItemStack::new(1, &Item::FISHING_ROD);
+        player.inventory.set_stack_in_hand(Hand::Right, rod.clone());
+        let entity = Entity::new(
+            world.clone(),
+            player.position(),
+            &EntityType::FISHING_BOBBER,
+        );
+        let hook = FishingBobberEntity::new(entity, &player, 0.0, 0.0, 0, 0, Hand::Right);
+        let cod = Arc::new(ItemEntity::new(
+            Entity::new(world.clone(), player.position(), &EntityType::ITEM),
+            ItemStack::new(1, &Item::COD),
+        ));
+        assert!(world.spawn_entity(cod.clone()));
+        hook.set_hooked_entity(Some(cod.get_entity()));
+        assert_eq!(hook.reel_in(&player, &rod, Hand::Right), 3);
+        assert!(player.has_advancement(pumpkin_data::Advancement::HUSBANDRY_FISHY_BUSINESS));
         player.remove().await;
         server.shutdown().await;
         Ok(())
