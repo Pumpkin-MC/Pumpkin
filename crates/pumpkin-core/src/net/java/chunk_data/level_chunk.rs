@@ -12,7 +12,9 @@ use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::math::position::{BlockPos, get_local_cord};
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
-use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
+use pumpkin_world::chunk::palette::{
+    BlockPalette, NetworkPalette, NetworkSerialization, SectionBiomePalette,
+};
 use std::io::Write;
 
 /// Sent by the server to provide the client with the full data for a chunk.
@@ -77,6 +79,9 @@ impl ClientPacket for CChunkData<'_> {
             }
         }
 
+        // Snapshot NBT separately so the section and pending-entity locks never overlap.
+        let mut entities_buf = Vec::new();
+        let trials = self.write_block_entities(&mut entities_buf, *version)?;
         let mut sections_buf = Vec::new();
         {
             let block_sections =
@@ -93,6 +98,18 @@ impl ClientPacket for CChunkData<'_> {
                 })?;
                 write_palette(&mut sections_buf, biomes.convert_network())?;
             }
+            for mut trial in trials {
+                if trial.is_active(&block_sections, chunk.section.min_y) {
+                    trial.tag.put_long("next_mob_spawns_at", trial.next);
+                }
+                write_entry(
+                    &mut entities_buf,
+                    *version,
+                    &trial.pos,
+                    trial.id,
+                    &trial.tag,
+                )?;
+            }
         }
         write.write_var_int(&sections_buf.len().try_into().map_err(|_| {
             WritingError::Message(format!(
@@ -102,7 +119,7 @@ impl ClientPacket for CChunkData<'_> {
         })?)?;
         write.write_slice(&sections_buf)?;
 
-        self.write_block_entities(&mut write, *version)?;
+        write.write_slice(&entities_buf)?;
 
         // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
         light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
@@ -114,7 +131,7 @@ impl CChunkData<'_> {
         &self,
         mut write: impl Write,
         version: JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
+    ) -> Result<Vec<TrialSpawnerUpdate>, WritingError> {
         let chunk = self.chunk;
         let mut trials = Vec::new();
         {
@@ -143,12 +160,12 @@ impl CChunkData<'_> {
                     if let Some(spawn) = data.get_compound("spawn_data") {
                         tag.put_compound("spawn_data", spawn.clone());
                     }
-                    trials.push((
-                        *pos,
+                    trials.push(TrialSpawnerUpdate {
+                        pos: *pos,
                         id,
                         tag,
-                        data.get_long("next_mob_spawns_at").unwrap_or_default(),
-                    ));
+                        next: data.get_long("next_mob_spawns_at").unwrap_or_default(),
+                    });
                     continue;
                 }
                 // Command text and output are sent only when a game master opens the editor.
@@ -178,23 +195,34 @@ impl CChunkData<'_> {
                 write_entry(&mut write, version, pos, id, &client_nbt)?;
             }
         }
-        // Block writers lock sections before pending NBT.
-        for (pos, id, mut tag, next) in trials {
-            let rel = pos.chunk_relative_position();
-            if let Some(state) =
-                chunk
-                    .section
-                    .get_block_absolute_y(rel.x as usize, rel.y, rel.z as usize)
-                && state.to_block().id == pumpkin_data::BlockId::TRIAL_SPAWNER
-                && TrialSpawnerLikeProperties::from_state_id(state).trial_spawner_state
-                    == TrialSpawnerState::Active
-            {
-                tag.put_long("next_mob_spawns_at", next);
-            }
-            write_entry(&mut write, version, &pos, id, &tag)?;
-        }
+        Ok(trials)
+    }
+}
 
-        Ok(())
+struct TrialSpawnerUpdate {
+    pos: BlockPos,
+    id: usize,
+    tag: NbtCompound,
+    next: i64,
+}
+
+impl TrialSpawnerUpdate {
+    fn is_active(&self, sections: &[BlockPalette], min_y: i32) -> bool {
+        let rel = self.pos.chunk_relative_position();
+        let Some(y) = rel
+            .y
+            .checked_sub(min_y)
+            .and_then(|y| usize::try_from(y).ok())
+        else {
+            return false;
+        };
+        let Some(section) = sections.get(y / BlockPalette::SIZE) else {
+            return false;
+        };
+        let state = section.get(rel.x as usize, y % BlockPalette::SIZE, rel.z as usize);
+        state.to_block().id == pumpkin_data::BlockId::TRIAL_SPAWNER
+            && TrialSpawnerLikeProperties::from_state_id(state).trial_spawner_state
+                == TrialSpawnerState::Active
     }
 }
 
@@ -299,7 +327,7 @@ mod tests {
                 .section
                 .set_block_absolute_y(1, 64, 1, props.to_state_id(block));
             let mut buf = Vec::new();
-            packet.write_block_entities(&mut buf, JavaMinecraftVersion::V_26_4)?;
+            packet.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4_1)?;
             let contains = |key: &[u8]| buf.windows(key.len()).any(|bytes| bytes == key);
             assert!(contains(b"spawn_data"));
             assert!(!contains(b"normal_config"));
