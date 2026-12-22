@@ -57,7 +57,7 @@ impl BrushData {
         true
     }
 
-    fn check_reset(&mut self, now: i64) {
+    const fn check_reset(&mut self, now: i64) {
         if self.count != 0 && now >= self.reset_at {
             self.count = self.count.saturating_sub(2);
             self.reset_at = now + RETRACTION_TICKS;
@@ -229,7 +229,10 @@ impl BrushableBlockBlockEntity {
         let Some(entity) = world.get_live_block_entity(&self.position) else {
             return;
         };
-        if props.dusted != stage {
+        if props.dusted == stage {
+            // Reloading keeps the block state but resets the brush count.
+            world.update_block_entity(&entity);
+        } else {
             world.refresh_block_entity_nbt(&entity);
             props.dusted = stage;
             world.set_block_state(
@@ -237,9 +240,6 @@ impl BrushableBlockBlockEntity {
                 props.to_state_id(block),
                 BlockFlags::NOTIFY_ALL,
             );
-        } else {
-            // Reloading keeps the block state but resets the brush count.
-            world.update_block_entity(&entity);
         }
     }
 
@@ -409,7 +409,7 @@ mod tests {
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .load_from(0, time)
+                .load_from(0, time);
         };
         let brush = ItemStack::new(1, &Item::BRUSH);
         for tick in [0, 10, 20, 30, 40, 50, 60] {

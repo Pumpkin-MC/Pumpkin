@@ -474,17 +474,14 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn brush_offhand_excavates_seeded_loot_on_tenth_stroke()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+    fn start_offhand_brushing(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        pos: BlockPos,
+    ) -> Result<ItemStack, Box<dyn std::error::Error>> {
         use pumpkin_nbt::compound::NbtCompound;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
-        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
-        let pos = BlockPos::new(8, 65, 8);
+        let world = player.world();
         world
             .level
             .loaded_chunks
@@ -509,7 +506,7 @@ mod tests {
             .advancements
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_player(&player);
+            .set_player(player);
         player.teleport(Vector3::new(8.5, 64.0, 11.5), None, None, player.world());
         player.get_entity().set_rotation(180.0, 0.0);
         let brush = ItemStack::new(1, &Item::BRUSH);
@@ -529,11 +526,26 @@ mod tests {
             .client
             .java()
             .ok_or("missing client")?
-            .handle_use_item_on(&player, &packet, &server)?;
+            .handle_use_item_on(player, &packet, server)?;
         assert_eq!(
             player.living_entity.item_use_time.load(Ordering::Relaxed),
             200
         );
+        Ok(brush)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brush_offhand_excavates_seeded_loot_on_tenth_stroke()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        let brush = start_offhand_brushing(&server, &player, pos)?;
         let tick = |time| {
             world
                 .level_time
