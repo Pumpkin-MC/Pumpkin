@@ -89,9 +89,7 @@ pub enum LoaderError {
     )]
     LibraryInUse,
 
-    #[error(
-        "Retired command references may survive, keeping the plugin library loaded until restart"
-    )]
+    #[error("Command references may survive, keeping the plugin library loaded until restart")]
     CommandsResident,
 
     #[error("Invalid loader data")]

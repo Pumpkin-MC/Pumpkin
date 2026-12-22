@@ -44,7 +44,7 @@ pub struct Context {
     pub logger: Arc<OnceLock<LoggerOption>>,
     /// Set when unload begins, before removing registrations.
     command_scope: Arc<CommandScope>,
-    /// Stays set after removal because an old snapshot can still hold plugin code.
+    /// Published commands and registrations still in flight at seal keep the library mapped.
     commands: AtomicBool,
     /// The write lock waits for command publication and permission inserts to finish.
     sealed: RwLock<bool>,
@@ -95,7 +95,13 @@ impl Context {
 
     /// Closes permission and worldgen overlay registration before final cleanup.
     pub(crate) fn seal(&self) {
-        *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
+        let mut sealed = self.sealed.write().unwrap_or_else(PoisonError::into_inner);
+        *sealed = true;
+        // No new registration can take a scope reference. Apart from this context,
+        // only registrations and the commands they build can hold one.
+        if Arc::strong_count(&self.command_scope) > 1 {
+            self.mark_commands();
+        }
     }
 
     #[must_use]
@@ -103,7 +109,7 @@ impl Context {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Old snapshots and parsed values can outlive the current tree.
+    /// Command objects can outlive the current tree or never reach it.
     pub(crate) fn mark_commands(&self) {
         self.commands.store(true, Ordering::SeqCst);
     }
@@ -250,6 +256,28 @@ impl Context {
         aliases: &[String],
         permission: P,
     ) {
+        let scope = {
+            let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+            if *sealed {
+                return;
+            }
+            Arc::clone(&self.command_scope)
+        };
+        // Keep the scope until even the original arguments and losing candidates
+        // have been dropped, without running plugin destructors under the lock.
+        self.register_command_in_scope(&scope, node, aliases, permission);
+    }
+
+    fn register_command_in_scope(
+        &self,
+        scope: &Arc<CommandScope>,
+        node: impl Into<crate::command::node::detached::CommandDetachedNode>,
+        aliases: &[String],
+        permission: impl Into<String>,
+    ) {
+        if scope.is_closed() {
+            return;
+        }
         let permission = permission.into();
 
         let full_permission_node = if permission.contains(':') {
@@ -269,7 +297,7 @@ impl Context {
             }
         };
         loop {
-            if self.is_closed() || self.is_sealed() {
+            if scope.is_closed() {
                 return;
             }
             let current = dispatcher.load_full();
@@ -282,7 +310,7 @@ impl Context {
             }
             let mut next = (*current).clone();
             let conflicts = match next.register_owned(
-                &self.command_scope,
+                scope,
                 node.clone(),
                 aliases,
                 Some(&full_permission_node),
@@ -295,7 +323,7 @@ impl Context {
             };
             let next = Arc::new(next);
             let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
-            if *sealed || self.is_closed() {
+            if *sealed || scope.is_closed() {
                 return;
             }
             let previous = dispatcher.compare_and_swap(&current, next.clone());

@@ -1303,6 +1303,58 @@ async fn topological_sort_skips_only_the_broken_plugin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn unload_keeps_the_library_while_a_rejected_command_is_dropping() {
+    use crate::command::{
+        CommandSource,
+        argument_builder::{ArgumentBuilder, command},
+    };
+    use std::sync::mpsc;
+
+    struct BlockOnDrop(Arc<Notify>, mpsc::SyncSender<()>);
+    impl Drop for BlockOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+            let _ = self.1.send(());
+        }
+    }
+
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let path = loader.add("demo", ok(), ok());
+    let server = test_server(&world, loader.clone()).await;
+    let manager = &server.plugin_manager;
+    manager.try_load_plugin(&server, &path).await.unwrap();
+    let context = manager.active_plugin_context("demo").unwrap();
+
+    // The built-in command wins both times. Only the second attempt overlaps unload.
+    context.register_command(command("help", ""), "run");
+    assert!(!context.has_commands());
+    let dropping = Arc::new(Notify::new());
+    let (wait, release) = mpsc::sync_channel(0);
+    let guard = BlockOnDrop(dropping.clone(), wait);
+    let registration = tokio::task::spawn_blocking(move || {
+        let node = command("help", "").requires(move |_: &CommandSource| {
+            let _ = &guard;
+            true
+        });
+        context.register_command(node, "run");
+    });
+    tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, dropping.notified())
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, manager.unload_plugin("demo")).await;
+    drop(release);
+    registration.await.unwrap();
+    assert!(matches!(
+        result,
+        Ok(Err(ManagerError::LoaderError(
+            LoaderError::CommandsResident
+        )))
+    ));
+    assert_eq!(loader.unloaded(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn replacement_commands_are_isolated_from_retired_contexts() {
     use crate::command::{
         CommandContext, CommandSender,

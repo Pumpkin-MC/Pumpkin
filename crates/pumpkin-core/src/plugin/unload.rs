@@ -43,7 +43,7 @@ impl Registrations {
 /// Hands a plugin's library back to its loader once nothing runs its handlers, holds its
 /// services, or holds its instance.
 ///
-/// `commands`: old snapshots may still need library code for destruction.
+/// `commands`: old snapshots or unfinished registrations may still need library code.
 /// `children_unloading`: plugins from its loaders still run, the library is kept right away.
 /// A loader without `can_unload` keeps it right away too, without an error.
 ///
@@ -67,11 +67,11 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Ok(());
     }
-    // A retired command may still own trait objects, parsed arguments or errors.
+    // Command objects can outlive publication or still be dropping after a failed attempt.
     if commands {
         drop(registrations);
         drop(instance);
-        warn!("Plugin {name} registered commands, keeping its library loaded");
+        warn!("Command references may outlive {name}, keeping its library loaded");
         keep_library(loader, loader_data);
         return Err(LoaderError::CommandsResident);
     }
