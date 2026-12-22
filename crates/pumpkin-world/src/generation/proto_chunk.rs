@@ -1959,56 +1959,7 @@ impl ProtoChunk {
             }
         }
 
-        Self::schedule_open_liquid_ticks(
-            cache,
-            center_x,
-            center_z,
-            i32::from(generation_min_y),
-            i32::from(generation_height),
-        );
-
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
-    }
-
-    /// Schedules a first fluid tick for center-chunk liquids that touch air beside or below.
-    fn schedule_open_liquid_ticks<T: GenerationCache>(
-        cache: &mut T,
-        chunk_x: i32,
-        chunk_z: i32,
-        min_y: i32,
-        height: i32,
-    ) {
-        const OPEN_SIDES: [(i32, i32, i32); 5] =
-            [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)];
-
-        let start_x = chunk_pos::start_block_x(chunk_x);
-        let start_z = chunk_pos::start_block_z(chunk_z);
-        for x in start_x..start_x + 16 {
-            for z in start_z..start_z + 16 {
-                for y in min_y..min_y + height {
-                    let id = GenerationCache::get_block_state(cache, &Vector3::new(x, y, z));
-                    if !BlockState::from_id(id).is_liquid() {
-                        continue;
-                    }
-                    let open = OPEN_SIDES.iter().any(|(dx, dy, dz)| {
-                        let neighbour = GenerationCache::get_block_state(
-                            cache,
-                            &Vector3::new(x + dx, y + dy, z + dz),
-                        );
-                        BlockState::from_id(neighbour).is_air()
-                    });
-                    if !open {
-                        continue;
-                    }
-                    let (fluid, _) = Fluid::fluid_state_of(id);
-                    if fluid.id != Fluid::EMPTY.id {
-                        cache
-                            .get_center_chunk_mut()
-                            .schedule_fluid_tick(x, y, z, fluid);
-                    }
-                }
-            }
-        }
     }
 
     fn generate_structure_step<T: GenerationCache>(
