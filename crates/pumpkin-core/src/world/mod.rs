@@ -581,7 +581,7 @@ impl World {
     ) -> i32 {
         let chunk_pos = Vector2::new(x >> 4, z >> 4);
         self.level
-            .get_or_fetch_chunk(chunk_pos, |chunk| {
+            .try_get_or_fetch_chunk(chunk_pos, |chunk| {
                 chunk
                     .heightmap
                     .lock()
@@ -595,6 +595,7 @@ impl World {
                     )
             })
             .await
+            .unwrap_or(self.min_y)
     }
 
     #[must_use]
