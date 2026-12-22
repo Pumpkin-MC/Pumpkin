@@ -9,7 +9,7 @@ use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::chunk::{ChunkData, ChunkHeightmaps};
 use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
 use std::io::Write;
 
@@ -61,12 +61,15 @@ impl ClientPacket for CChunkData<'_> {
                 .lock()
                 .map_err(|_| WritingError::Message("heightmap lock poisoned".into()))?;
             write.write_var_int(&VarInt(3))?; // Map size
+            // A missing map is sent as zeros at the length this dimension's clients expect.
+            let empty_heightmap =
+                vec![0i64; ChunkHeightmaps::longs_for_height((chunk.section.count * 16) as u32)];
             for (index, data) in [
                 (1, heightmaps.world_surface.as_deref()),
                 (4, heightmaps.motion_blocking.as_deref()),
                 (5, heightmaps.motion_blocking_no_leaves.as_deref()),
             ] {
-                let data = data.unwrap_or(&[0; 37]);
+                let data = data.unwrap_or(empty_heightmap.as_slice());
                 write.write_var_int(&VarInt(index))?;
                 write.write_var_int(&VarInt(data.len() as i32))?;
                 for val in data {

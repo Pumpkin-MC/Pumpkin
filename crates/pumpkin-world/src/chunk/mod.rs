@@ -429,13 +429,17 @@ pub struct ChunkHeightmaps {
 }
 
 impl ChunkHeightmaps {
-    /// Default longs a vanilla heightmap occupies: 256 columns of 9 bits, 7 columns per long.
+    /// Longs a vanilla heightmap occupies in a 384-block dimension: 256 columns of 9 bits, 7 columns per long.
     pub const LONGS: usize = 37;
 
+    /// Bits per heightmap entry. Vanilla uses `ceil(log2(height + 1))`, which equals the bit width of
+    /// a height that is a multiple of 16. A 128-block dimension therefore packs 8 bits per entry in
+    /// 32 longs, and a client discards a heightmap whose length differs from that.
     #[must_use]
     pub const fn bits_per_entry(dimension_height: u32) -> usize {
         let bits = dimension_height.bit_width() as usize;
-        if bits < 9 { 9 } else { bits }
+        // Dimension heights are at least 16, so this only guards the division in `longs_for_height`.
+        if bits == 0 { 1 } else { bits }
     }
 
     #[must_use]
@@ -1397,6 +1401,26 @@ mod tests {
     use super::ChunkSections;
     use crate::chunk::palette::BlockPalette;
     use pumpkin_data::{Block, block_properties::has_random_ticks};
+
+    #[test]
+    fn heightmap_packing_matches_vanilla_for_every_dimension_height() {
+        // Vanilla packs ceil(log2(height + 1)) bits per entry, 256 columns per map.
+        for (height, bits, longs) in [
+            (16, 5, 22),
+            (128, 8, 32),
+            (256, 9, 37),
+            (384, 9, 37),
+            (512, 10, 43),
+            (4064, 12, 52),
+        ] {
+            assert_eq!(super::ChunkHeightmaps::bits_per_entry(height), bits);
+            assert_eq!(super::ChunkHeightmaps::longs_for_height(height), longs);
+        }
+        assert_eq!(
+            super::ChunkHeightmaps::longs_for_height(384),
+            super::ChunkHeightmaps::LONGS
+        );
+    }
 
     #[test]
     fn random_tick_mask_covers_sections_past_32() {
