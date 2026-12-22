@@ -314,7 +314,10 @@ pub fn build_banner_actor(
         let mut bedrock_pats = Vec::new();
         for tag in pats {
             if let Some(compound) = tag.extract_compound() {
-                let pattern_name = compound.get_string("pattern").unwrap_or("b");
+                let pattern_name = compound
+                    .get_string("pattern")
+                    .or_else(|| compound.get_compound("pattern")?.get_string("asset_id"))
+                    .unwrap_or("b");
                 let color_idx = compound
                     .get_string("color")
                     .and_then(pumpkin_data::dye_color::DyeColor::by_name)
@@ -372,7 +375,11 @@ mod tests {
         let mut pat_comp = NbtCompound::new();
         pat_comp.put_string("pattern", "stripe_top".to_string());
         pat_comp.put_string("color", "black".to_string());
-        let patterns = vec![NbtTag::Compound(pat_comp)];
+        let mut inline = NbtCompound::new();
+        inline.put_string("asset_id", "minecraft:flower".to_string());
+        let mut layer = NbtCompound::new();
+        layer.put_compound("pattern", inline);
+        let patterns = vec![NbtTag::Compound(pat_comp), NbtTag::Compound(layer)];
 
         let nbt = build_banner_actor(pos, DyeColor::Red, Some(&patterns), None);
         assert_eq!(nbt.get_string("id"), Some("Banner"));
@@ -382,7 +389,13 @@ mod tests {
         );
 
         let pat_list = nbt.get_list("Patterns").expect("Patterns missing");
-        assert_eq!(pat_list.len(), 1);
+        assert_eq!(pat_list.len(), 2);
+        assert_eq!(
+            pat_list[1]
+                .extract_compound()
+                .and_then(|layer| layer.get_string("Pattern")),
+            Some("flo")
+        );
         let first = pat_list[0].extract_compound().expect("compound");
         assert_eq!(first.get_string("Pattern"), Some("ts"));
     }

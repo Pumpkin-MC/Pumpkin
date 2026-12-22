@@ -479,9 +479,9 @@ impl MapData {
         self.save_dirty = true;
     }
 
-    pub(crate) fn remove_frame(&mut self, entity_id: i32) {
+    pub(crate) fn remove_frame(&mut self, pos: [i32; 3]) {
         let before = self.frames.len();
-        self.frames.retain(|frame| frame.entity_id != entity_id);
+        self.frames.retain(|frame| frame.pos != pos);
         self.save_dirty |= before != self.frames.len();
     }
 
@@ -921,18 +921,28 @@ mod tests {
             .create_map(id, Dimension::OVERWORLD.clone(), 0, 0, 1);
         let mut filled = ItemStack::new(1, &Item::FILLED_MAP);
         filled.set_data_component(MapIdImpl { id });
-        let mut use_map = || {
+        let uses = || {
+            player.get_stat(
+                pumpkin_data::statistic::StatisticCategory::Used,
+                i32::from(Item::FILLED_MAP.id),
+            )
+        };
+        let mut use_map = |location| {
+            crate::item::record_item_use(&player, filled.item);
             server.item_registry.use_on_block(
                 &mut filled,
                 &player,
-                pos,
+                location,
                 BlockDirection::Up,
                 Vector3::default(),
                 &Block::RED_BANNER,
                 &server,
             )
         };
-        assert!(use_map() == BlockActionResult::Success);
+        assert!(use_map(pos) == BlockActionResult::Success);
+        assert_eq!(uses(), 1);
+        assert!(use_map(pos.up()) == BlockActionResult::Fail);
+        assert_eq!(uses(), 1);
         let saved = {
             let map = map
                 .lock()
@@ -950,7 +960,7 @@ mod tests {
             );
             map.to_saved_data()
         };
-        assert!(use_map() == BlockActionResult::Success);
+        assert!(use_map(pos) == BlockActionResult::Success);
         assert!(
             map.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -976,9 +986,80 @@ mod tests {
             });
         }
         assert!(!restored.toggle_banner(&world, pos, id));
-        restored.remove_frame(256);
+        restored.remove_frame([0, 64, 16]);
         assert!(restored.toggle_banner(&world, pos, id));
         assert!(restored.toggle_banner(&world, pos, id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn banner_limit_tracks_live_frames_across_moves_and_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, RemovalReason, decoration::item_frame::ItemFrameEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_nbt::compound::NbtCompound;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let id = server.next_map_id();
+        let map = server
+            .map_manager
+            .create_map(id, Dimension::OVERWORLD.clone(), 0, 0, 1);
+        let mut filled = ItemStack::new(1, &Item::FILLED_MAP);
+        filled.set_data_component(MapIdImpl { id });
+        let frame = Arc::new(ItemFrameEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.5, 1.5),
+            &EntityType::ITEM_FRAME,
+        )));
+        assert!(world.add_entity_silent(frame.clone()));
+        let markers = || {
+            map.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .frames
+                .clone()
+        };
+        frame.set_item(filled.clone(), false);
+        frame.send_map_data(&world);
+        frame
+            .teleport_with_cause(
+                Vector3::new(5.5, 64.5, 1.5),
+                None,
+                None,
+                world.clone(),
+                crate::plugin::api::events::player::player_teleport::TeleportCause::Command,
+            )
+            .ok_or("frame teleport failed")?;
+        // Inspect the saved markers before the next periodic send.
+        assert_eq!(markers().len(), 1);
+        assert_eq!(markers()[0].pos, [5, 64, 1]);
+        let mut tag = NbtCompound::new();
+        tag.put_compound(
+            "Item",
+            ItemStack::new(1, &Item::STONE)
+                .to_nbt()
+                .ok_or("missing item")?,
+        );
+        frame.read_custom_nbt(&tag);
+        assert!(markers().is_empty());
+        frame.set_item(filled, false);
+        frame.send_map_data(&world);
+        frame.on_remove(RemovalReason::UnloadedToChunk);
+        assert_eq!(markers().len(), 1);
+        frame.set_fixed(true);
+        // An unloaded frame may still have the same numeric ID from an earlier session.
+        map.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .track_frame(MapFrameSaveData {
+                pos: [8, 64, 1],
+                rotation: 0,
+                entity_id: frame.get_entity().entity_id,
+            });
+        frame.kill(frame.as_ref());
+        assert_eq!(markers().len(), 1);
+        assert_eq!(markers()[0].pos, [8, 64, 1]);
         Ok(())
     }
 }
