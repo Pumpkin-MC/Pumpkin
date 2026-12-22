@@ -4,6 +4,15 @@ package pumpkin:plugin@0.2.1;
 interface java-packets {
   use common.{ inexpressible-host-type, nbt-tree };
   use uuid.{ uuid };
+  /// A property of a game profile, such as the skin textures.
+  record profile-property {
+    /// The property name, for example `textures`.
+    name: string,
+    /// The property value.
+    value: string,
+    /// The Mojang signature of the value, if it is signed.
+    signature: option<string>,
+  }
   /// Sent by the client to inform the server about its local settings
   record config-s-client-information-config {
     /// The language code used by the client (e.g., "`en_us`")
@@ -699,7 +708,7 @@ interface java-packets {
     username: string,
     /// A list of properties for the player's profile, such as skin data and signatures.
     /// This is typically retrieved from the Mojang authentication servers.
-    properties: list<property>,
+    properties: list<profile-property>,
     /// (<1.21.2) Whether strict error handling should be enabled.
     strict-error-handling: bool,
     /// Added in 26.2
@@ -1781,7 +1790,7 @@ interface java-packets {
   /// Generated; extracted from variant arm. See `player-action.add-player` for details.
   record player-action-add-player {
     name: string,
-    properties: list<property>,
+    properties: list<profile-property>,
   }
   variant player-action {
     add-player(player-action-add-player),
