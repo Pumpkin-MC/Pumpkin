@@ -496,7 +496,8 @@ pub struct NoteBlockSoundImpl {
 }
 impl NoteBlockSoundImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|sound| Self {
+        let sound = pumpkin_util::identifier::Identifier::parse(data.extract_string()?).ok()?;
+        Some(Self {
             sound: sound.to_string(),
         })
     }

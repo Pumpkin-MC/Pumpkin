@@ -266,18 +266,6 @@ impl BlockRegistry {
             place_context,
         );
 
-        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
-            // Wall variants can have different properties from the item's standing block.
-            let block = new_state.to_block();
-            for (key, value) in block_state_comp.properties.iter() {
-                if let Ok(property) = block.parse_property(key, value) {
-                    new_state = block
-                        .with_property(new_state, property)
-                        .unwrap_or(new_state);
-                }
-            }
-        }
-
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
@@ -316,6 +304,19 @@ impl BlockRegistry {
         event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
             return Ok(None);
+        }
+
+        // Obstruction uses the natural placement shape, before the item's state overrides.
+        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
+            // Wall variants can have different properties from the item's standing block.
+            let block = new_state.to_block();
+            for (key, value) in block_state_comp.properties.iter() {
+                if let Ok(property) = block.parse_property(key, value) {
+                    new_state = block
+                        .with_property(new_state, property)
+                        .unwrap_or(new_state);
+                }
+            }
         }
 
         // A placement callback may have replaced the validated target, even with the same block.

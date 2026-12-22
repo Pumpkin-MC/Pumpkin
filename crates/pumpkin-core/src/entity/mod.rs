@@ -4925,14 +4925,18 @@ impl Entity {
         }
     }
 
-    pub fn get_rotation_16(&self) -> u8 {
-        let adjusted_yaw = self.yaw.load().rem_euclid(360.0);
+    fn rotation_segment(yaw: f32) -> u8 {
+        // SegmentedAnglePrecision rounds the f32 product toward positive infinity on ties.
+        let turns = yaw * (16.0 / 360.0);
+        ((f64::from(turns) + 0.5).floor() as i32 & 15) as u8
+    }
 
-        ((adjusted_yaw / 22.5).round() as u8) % 16
+    pub fn get_rotation_16(&self) -> u8 {
+        Self::rotation_segment(self.yaw.load())
     }
 
     pub fn get_flipped_rotation_16(&self) -> u8 {
-        (self.get_rotation_16() + 8) % 16
+        Self::rotation_segment(self.yaw.load() + 180.0)
     }
 
     pub fn get_facing(&self) -> Facing {
@@ -7959,6 +7963,14 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_segment_rounds_before_wrapping_negative_yaw() {
+        assert_eq!(Entity::rotation_segment(-11.250_01), 15);
+        assert_eq!(Entity::rotation_segment(-11.25), 0);
+        assert_eq!(Entity::rotation_segment(11.249_999), 0);
+        assert_eq!(Entity::rotation_segment(11.25), 1);
+    }
 
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()

@@ -2994,34 +2994,46 @@ impl DataComponentCodec<Self> for LodestoneTrackerImpl {
     }
 }
 
+fn read_component_identifier(seq: &mut impl NetworkReadExt) -> Result<String, ReadingError> {
+    pumpkin_util::identifier::Identifier::parse(&seq.get_str()?)
+        .map(|id| id.to_string())
+        .map_err(|err| ReadingError::Message(err.to_string()))
+}
+
 impl DataComponentCodec<Self> for ProfileImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_bool(false)?;
-        if let Some(name) = &self.name {
+        let id = self.id.map(|parts| {
+            uuid::Uuid::from_u128(
+                parts
+                    .into_iter()
+                    .fold(0, |id, part| (id << 32) | u128::from(part.cast_unsigned())),
+            )
+        });
+        if let (Some(id), Some(name)) = (id, &self.name) {
             seq.write_bool(true)?;
-            seq.write_string(name)?;
+            seq.write_uuid(&id)?;
+            seq.write_string_bounded(name, 16)?;
         } else {
             seq.write_bool(false)?;
+            seq.write_bool(self.name.is_some())?;
+            if let Some(name) = &self.name {
+                seq.write_string_bounded(name, 16)?;
+            }
+            seq.write_bool(id.is_some())?;
+            if let Some(id) = id {
+                seq.write_uuid(&id)?;
+            }
         }
-        if let Some(id) = &self.id {
-            seq.write_bool(true)?;
-            let uuid = uuid::Uuid::from_u128(
-                ((id[0] as u128) << 96)
-                    | ((id[1] as u128 & 0xFFFFFFFF) << 64)
-                    | ((id[2] as u128 & 0xFFFFFFFF) << 32)
-                    | (id[3] as u128 & 0xFFFFFFFF),
-            );
-            seq.write_uuid(&uuid)?;
-        } else {
-            seq.write_bool(false)?;
+        if self.properties.len() > 16 {
+            return Err(WritingError::Message("Too many profile properties".into()));
         }
         seq.write_var_int(&VarInt::from(self.properties.len() as i32))?;
         for prop in &self.properties {
-            seq.write_string(&prop.name)?;
+            seq.write_string_bounded(&prop.name, 64)?;
             seq.write_string(&prop.value)?;
             if let Some(sig) = &prop.signature {
                 seq.write_bool(true)?;
-                seq.write_string(sig)?;
+                seq.write_string_bounded(sig, 1024)?;
             } else {
                 seq.write_bool(false)?;
             }
@@ -3044,9 +3056,9 @@ impl DataComponentCodec<Self> for ProfileImpl {
         } else {
             seq.write_bool(false)?;
         }
-        if self.model.is_some() {
+        if let Some(model) = &self.model {
             seq.write_bool(true)?;
-            seq.write_var_int(&VarInt(0))?;
+            seq.write_bool(model == "slim")?;
         } else {
             seq.write_bool(false)?;
         }
@@ -3067,10 +3079,10 @@ impl DataComponentCodec<Self> for ProfileImpl {
                 (u >> 32) as i32,
                 u as i32,
             ]);
-            name = Some(seq.get_str()?.to_string());
+            name = Some(seq.get_str_bounded(16)?.to_string());
         } else {
             if seq.get_bool()? {
-                name = Some(seq.get_str()?.to_string());
+                name = Some(seq.get_str_bounded(16)?.to_string());
             }
             if seq.get_bool()? {
                 let uuid = seq.get_uuid()?;
@@ -3083,12 +3095,12 @@ impl DataComponentCodec<Self> for ProfileImpl {
                 ]);
             }
         }
-        let props_len = seq.get_var_int()?.0 as usize;
+        let props_len = read_count(seq, 16)?;
         for _ in 0..props_len {
-            let prop_name = seq.get_str()?.to_string();
+            let prop_name = seq.get_str_bounded(64)?.to_string();
             let prop_value = seq.get_str()?.to_string();
             let sig = if seq.get_bool()? {
-                Some(seq.get_str()?.to_string())
+                Some(seq.get_str_bounded(1024)?.to_string())
             } else {
                 None
             };
@@ -3099,23 +3111,22 @@ impl DataComponentCodec<Self> for ProfileImpl {
             });
         }
         let texture = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let cape = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let elytra = if seq.get_bool()? {
-            Some(seq.get_str()?.to_string())
+            Some(read_component_identifier(seq)?)
         } else {
             None
         };
         let model = if seq.get_bool()? {
-            let _ = seq.get_var_int()?;
-            Some("wide".to_string())
+            Some(if seq.get_bool()? { "slim" } else { "wide" }.to_owned())
         } else {
             None
         };
@@ -3137,7 +3148,7 @@ impl DataComponentCodec<Self> for NoteBlockSoundImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let sound = seq.get_str()?.to_string();
+        let sound = read_component_identifier(seq)?;
         Ok(Self { sound })
     }
 }
@@ -3997,6 +4008,38 @@ mod tests {
         let decoded = ProfileImpl::deserialize(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.name.as_deref(), Some("Notch"));
         assert_eq!(decoded.id, Some([1, 2, 3, 4]));
+        let mut bytes = Vec::new();
+        decoded.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, encoded);
+    }
+
+    #[test]
+    fn profile_property_limits_count_utf16_units() {
+        let mut profile = textured_profile();
+        profile.properties[0].name = "é".repeat(64);
+        profile.properties[0].signature = Some("😀".repeat(512));
+        let mut bytes = Vec::new();
+        profile.serialize(&mut bytes).unwrap();
+        assert_eq!(
+            ProfileImpl::deserialize(&mut bytes.as_slice()).unwrap(),
+            profile
+        );
+        profile.properties[0].name.push('x');
+        assert!(profile.serialize(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn profile_slim_model_and_property_limits() {
+        let wire = [0, 0, 0, 0, 0, 0, 0, 1, 1];
+        let profile = ProfileImpl::deserialize(&mut wire.as_slice()).unwrap();
+        assert_eq!(profile.model.as_deref(), Some("slim"));
+        let mut bytes = Vec::new();
+        profile.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, wire);
+        assert!(matches!(
+            ProfileImpl::deserialize(&mut [0, 0, 0, 17].as_slice()),
+            Err(ReadingError::TooLarge(_))
+        ));
     }
 
     #[test]

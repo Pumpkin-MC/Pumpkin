@@ -2074,6 +2074,13 @@ impl Serialize for ProfileNbt {
     }
 }
 
+impl ProfileNbt {
+    #[must_use]
+    pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+    }
+}
+
 impl<'de> Deserialize<'de> for ProfileNbt {
     /// Reads what vanilla's `ResolvableProfile` codec reads: a player name, or a
     /// compound with `name`, `id`, `properties` or skin overrides.
