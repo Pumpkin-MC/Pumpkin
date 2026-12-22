@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_data::{Block, BlockDirection, BlockId, world::WorldEvent};
+use pumpkin_data::{Block, BlockDirection, world::WorldEvent};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::world::BlockFlags;
 
@@ -11,88 +11,77 @@ type EndPortalFrameProperties = pumpkin_data::block_properties::EndPortalFrameLi
 pub struct EndPortal;
 
 impl EndPortal {
-    const FRAME_BLOCK: Block = Block::END_PORTAL_FRAME;
-    const FRAME_BLOCK_ID: BlockId = Self::FRAME_BLOCK.id;
-
     pub fn get_new_portal(world: &Arc<World>, pos: BlockPos) {
-        let mid_pos = Self::get_mid_pos(world, pos);
-        if let Some(mid_pos) = mid_pos
-            && Self::is_valid_portal(world, mid_pos)
-        {
-            Self::create_portal(world, mid_pos);
-        }
-    }
-
-    fn get_mid_pos(world: &World, pos: BlockPos) -> Option<BlockPos> {
         let (block, state) = world.get_block_and_state_id(&pos);
-        if block != &Self::FRAME_BLOCK {
-            return None;
+        if block != &Block::END_PORTAL_FRAME {
+            return;
         }
-
-        let properties = EndPortalFrameProperties::from_state_id(state);
-        let facing_dir = properties.facing;
-        let left_pos = pos.offset_dir(facing_dir.rotate_clockwise().to_offset(), 1);
-        let right_pos = pos.offset_dir(facing_dir.rotate_counter_clockwise().to_offset(), 1);
-
-        let left_block = world.get_block(&left_pos);
-        let right_block = world.get_block(&right_pos);
-
-        let offset = match (left_block.id, right_block.id) {
-            (Self::FRAME_BLOCK_ID, Self::FRAME_BLOCK_ID) => 0, // Middle block
-            (Self::FRAME_BLOCK_ID, _) => -1,                   // Right block (offset left)
-            (_, Self::FRAME_BLOCK_ID) => 1,                    // Left block (offset right)
-            _ => return None,
-        };
-
-        Some(
-            pos.offset_dir(facing_dir.to_offset(), 2)
-                .offset_dir(facing_dir.rotate_counter_clockwise().to_offset(), offset),
-        )
+        let facing = EndPortalFrameProperties::from_state_id(state).facing;
+        let middle = pos.offset_dir(facing.to_offset(), 2);
+        // The clicked frame can be any of the three on its side. Corners are wildcards.
+        for offset in -1..=1 {
+            let center = middle.offset_dir(facing.rotate_clockwise().to_offset(), offset);
+            if Self::is_valid_portal(world, center) {
+                Self::create_portal(world, center);
+                return;
+            }
+        }
     }
 
-    fn is_valid_portal(world: &World, pos: BlockPos) -> bool {
-        for dir in BlockDirection::horizontal() {
-            let mid_pos = pos.offset_dir(dir.to_offset(), 2);
-            let left_pos = mid_pos.offset_dir(dir.rotate_clockwise().to_offset(), 1);
-            let right_pos = mid_pos.offset_dir(dir.rotate_counter_clockwise().to_offset(), 1);
+    fn is_valid_portal(world: &World, center: BlockPos) -> bool {
+        BlockDirection::horizontal().into_iter().all(|dir| {
+            let side = center.offset_dir(dir.to_offset(), 2);
+            (-1..=1).all(|offset| {
+                let pos = side.offset_dir(dir.rotate_clockwise().to_offset(), offset);
+                let (block, state) = world.get_block_and_state_id(&pos);
+                if block != &Block::END_PORTAL_FRAME {
+                    return false;
+                }
+                let frame = EndPortalFrameProperties::from_state_id(state);
+                frame.eye && frame.facing == dir.to_facing().opposite()
+            })
+        })
+    }
 
-            let (mid_block, mid_state) = world.get_block_and_state_id(&mid_pos);
-            let (left_block, left_state) = world.get_block_and_state_id(&left_pos);
-            let (right_block, right_state) = world.get_block_and_state_id(&right_pos);
+    pub(super) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
 
-            if left_block.id != Self::FRAME_BLOCK_ID
-                || mid_block.id != Self::FRAME_BLOCK_ID
-                || right_block.id != Self::FRAME_BLOCK_ID
-            {
-                return false;
-            }
-
-            let mid_properties = EndPortalFrameProperties::from_state_id(mid_state);
-            let left_properties = EndPortalFrameProperties::from_state_id(left_state);
-            let right_properties = EndPortalFrameProperties::from_state_id(right_state);
-
-            let facing = dir.to_facing();
-
-            if left_properties.facing != facing.opposite()
-                || mid_properties.facing != facing.opposite()
-                || right_properties.facing != facing.opposite()
-            {
-                return false;
-            }
-
-            if !left_properties.eye || !mid_properties.eye || !right_properties.eye {
-                return false;
+    pub(crate) fn create_platform(world: &Arc<World>) {
+        let origin = Self::END_SPAWN_POINT.add(0, -1, 0);
+        for z in -2..=2 {
+            for x in -2..=2 {
+                for y in -1..=2 {
+                    let pos = origin.add(x, y, z);
+                    let block = if y == -1 {
+                        &Block::OBSIDIAN
+                    } else {
+                        &Block::AIR
+                    };
+                    if world.get_block(&pos) != block {
+                        Self::replace(world, pos, block, BlockFlags::NOTIFY_ALL);
+                    }
+                }
             }
         }
-        true
+    }
+
+    fn replace(world: &Arc<World>, pos: BlockPos, block: &Block, flags: BlockFlags) {
+        if !world.get_block_state(&pos).is_air()
+            && world
+                .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+                .is_none()
+        {
+            return;
+        }
+        world.set_block_state(&pos, block.default_state.id, flags);
     }
 
     fn create_portal(world: &Arc<World>, pos: BlockPos) {
         for x in -1..=1 {
             for z in -1..=1 {
-                world.set_block_state(
-                    &pos.offset(Vector3::new(x, 0, z)),
-                    Block::END_PORTAL.default_state.id,
+                Self::replace(
+                    world,
+                    pos.offset(Vector3::new(x, 0, z)),
+                    &Block::END_PORTAL,
                     BlockFlags::NOTIFY_LISTENERS,
                 );
             }
