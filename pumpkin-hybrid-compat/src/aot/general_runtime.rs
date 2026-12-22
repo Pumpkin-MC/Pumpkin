@@ -477,7 +477,7 @@ impl GeneralModule {
         // With `PUMPKIN_AOT_TRACE`, a refused call names the last refusal site it reached, as the
         // compilation's trace numbers them (`SITE n`).
         if (outcome.0 == 11
-            || (outcome.0 == 7 && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some()))
+            || (matches!(outcome.0, 7 | 10) && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some()))
             && std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
         {
             // SAFETY: a module exports its refusal site as one `i64`.

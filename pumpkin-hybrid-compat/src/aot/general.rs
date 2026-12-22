@@ -5560,6 +5560,13 @@ impl Emitter<'_> {
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) => {
+                    // On request, a call that ends in an exception names where it was made.
+                    if std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some()
+                        && !candidate.class.ends_with("Exception")
+                        && plain.is_a(name.as_ref(), "java/lang/Throwable")
+                    {
+                        self.mark_refusal(&mut b, &candidate, opcode)?;
+                    }
                     initialize_for_use(
                         &mut b,
                         initializer_refs
@@ -10199,6 +10206,15 @@ public class PolyRawBoxAdapter implements JsonDeserializer<PolyRawBox<?>> {
 import com.google.gson.*;
 import java.util.UUID;
 import net.minecraft.util.LowerCaseEnumTypeAdapterFactory;
+class PolyMade {
+    int num = 1;
+    String name = "x", none = null;
+    java.util.List<String> types = java.util.List.of("a");
+    java.util.Map<String, Integer> stats = new java.util.LinkedHashMap<>();
+    float height = 7f / 10;
+    Integer max = 3;
+    static String json() { PolyMade made = new PolyMade(); made.stats.put("hp", 45); return new Gson().toJson(made); }
+}
 public class PolyGsonTest {
     static int checkSeq(CharSequence a, CharSequence b, CharSequence empty) {
         if (a.length() != 4 || a.charAt(1) != 'b') return 30;
@@ -10215,6 +10231,7 @@ public class PolyGsonTest {
         if (!(p1 instanceof PolySub s1) || !"t1".equals(s1.tag) || s1.count != 7) return 10;
         PolyBase p2 = gson.fromJson("{\"kind\":\"sub2\",\"tag\":\"t2\",\"count\":9,\"extra\":\"ok\"}", PolyBase.class);
         if (!(p2 instanceof PolySub2 s2) || !"t2".equals(s2.tag) || s2.count != 9 || !"ok".equals(s2.extra)) return 11;
+        if (!PolyMade.json().equals("{\"num\":1,\"name\":\"x\",\"types\":[\"a\"],\"stats\":{\"hp\":45},\"height\":0.7,\"max\":3}")) return 81;
         String dumped = gson.toJson(s2);
         PolySub2 roundtrip = gson.fromJson(dumped, PolySub2.class);
         if (!"t2".equals(roundtrip.tag) || roundtrip.count != 9 || !"ok".equals(roundtrip.extra)) return 12;

@@ -745,7 +745,8 @@ pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
 /// Gson's reflective binding of the JAR's classes, written at compile time: what the model's
 /// `pumpkin/library/GsonBindings` does in place of reflection (see `com.google.gson.Gson`).
 ///
-/// The bound classes are those a class literal names in a method that uses Gson, those whose
+/// The bound classes are those a class literal names in a method that uses Gson, those made in
+/// a method that serializes an object, those whose
 /// fields carry Gson's annotations and the type arguments of the JAR's `TypeToken` subclasses;
 /// then, until nothing changes, the classes of their fields (generic arguments included) and
 /// their superclasses. A bound class gets `gson$fill(gson, json, object)`, which sets each
@@ -867,6 +868,19 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
                 }
                 _ => false,
             });
+            // What a method makes and serializes by its own class, as Cobblemon's species for
+            // Showdown: no literal names it.
+            let serializes = ops.opcodes.iter().any(|(_, opcode)| {
+                matches!(opcode, Opcode::Invokevirtual(call) if call.class_name == GSON
+                    && call.name_and_type.name.starts_with("toJson")
+                    && call.name_and_type.descriptor.starts_with("(Ljava/lang/Object;"))
+            });
+            if serializes {
+                pending.extend(ops.opcodes.iter().filter_map(|(_, opcode)| match opcode {
+                    Opcode::New(made) => Some(made.to_string()),
+                    _ => None,
+                }));
+            }
             if uses_gson {
                 for (_, opcode) in &ops.opcodes {
                     if let Opcode::Ldc(Loadable::ClassInfo(literal)) | Opcode::LdcW(Loadable::ClassInfo(literal)) = opcode {
