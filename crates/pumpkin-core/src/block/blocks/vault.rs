@@ -1,6 +1,7 @@
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_world::world::BlockFlags;
@@ -31,7 +32,7 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
         let state_id = args.world.get_block_state_id(args.position);
-        let mut props = VaultLikeProperties::from_state_id(state_id);
+        let props = VaultLikeProperties::from_state_id(state_id);
         if props.vault_state != VaultState::Active {
             return BlockActionResult::PassToDefaultBlockAction;
         }
@@ -43,12 +44,13 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
 
-        let item_id = args.item_stack.item.id;
-        let is_valid_key = if props.ominous {
-            item_id == Item::OMINOUS_TRIAL_KEY.id
-        } else {
-            item_id == Item::TRIAL_KEY.id
-        };
+        let key_item = configured_key_item(vault_entity, props.ominous);
+        // Vanilla `canEjectReward` is false for an empty configured key.
+        if key_item.is_empty() {
+            return BlockActionResult::SuccessServer;
+        }
+        let is_valid_key = args.item_stack.are_items_and_components_equal(&key_item)
+            && args.item_stack.item_count >= key_item.item_count;
 
         if !is_valid_key {
             args.world.play_sound(
@@ -69,35 +71,6 @@ impl BlockBehaviour for VaultBlock {
             );
             return BlockActionResult::SuccessServer;
         }
-
-        vault_entity.mark_rewarded(player_uuid);
-
-        args.item_stack
-            .decrement_unless_creative(args.player.gamemode.load(), 1);
-
-        args.world.play_sound(
-            Sound::BlockVaultInsertItem,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-        args.world.play_sound(
-            Sound::BlockVaultOpenShutter,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-
-        props.vault_state = VaultState::Ejecting;
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL,
-        );
-
-        args.world.play_sound(
-            Sound::BlockVaultEjectItem,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
 
         let custom_loot_table = vault_entity
             .config
@@ -124,18 +97,88 @@ impl BlockBehaviour for VaultBlock {
                 generate_loot_from_handle(&handle, rand::random(), &params)
             })
             .unwrap_or_default();
-
-        for stack in loot_stacks {
-            args.world.drop_stack(args.position, stack);
+        if loot_stacks.is_empty() {
+            return BlockActionResult::SuccessServer;
         }
 
-        props.vault_state = VaultState::Active;
+        vault_entity.mark_rewarded(player_uuid);
+        args.player.increment_stat(
+            pumpkin_data::statistic::StatisticCategory::Used,
+            args.item_stack.item.id as i32,
+            1,
+        );
+        args.item_stack
+            .decrement_unless_creative(args.player.gamemode.load(), key_item.item_count);
+
+        let game_time = args
+            .world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age;
+        vault_entity.begin_unlocking(loot_stacks, game_time);
+
+        let mut next_props = props;
+        next_props.vault_state = VaultState::Unlocking;
         args.world.set_block_state(
             args.position,
-            props.to_state_id(args.block),
+            next_props.to_state_id(args.block),
             BlockFlags::NOTIFY_ALL,
+        );
+        args.world.play_sound(
+            Sound::BlockVaultInsertItem,
+            SoundCategory::Blocks,
+            &args.position.to_f64(),
         );
 
         BlockActionResult::SuccessServer
+    }
+}
+
+/// Vanilla `VaultConfig.keyItem`: the configured key, defaulting to the trial key variants
+/// Pumpkin uses when a structure has no config.
+fn configured_key_item(vault: &VaultBlockEntity, ominous: bool) -> ItemStack {
+    vault
+        .config
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|config| config.get_compound("key_item"))
+        .and_then(ItemStack::read_item_stack)
+        .unwrap_or_else(|| {
+            ItemStack::new(
+                1,
+                if ominous {
+                    &Item::OMINOUS_TRIAL_KEY
+                } else {
+                    &Item::TRIAL_KEY
+                },
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn configured_key_item_reads_count_and_item() {
+        let vault = VaultBlockEntity::new(BlockPos::new(0, 0, 0));
+        let mut key = NbtCompound::new();
+        key.put_string("id", "minecraft:ominous_trial_key".to_string());
+        key.put_int("count", 2);
+        let mut config = NbtCompound::new();
+        config.put_compound("key_item", key);
+        *vault
+            .config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(config);
+
+        let item = configured_key_item(&vault, true);
+
+        assert_eq!(item.item.id, Item::OMINOUS_TRIAL_KEY.id);
+        assert_eq!(item.item_count, 2);
     }
 }
