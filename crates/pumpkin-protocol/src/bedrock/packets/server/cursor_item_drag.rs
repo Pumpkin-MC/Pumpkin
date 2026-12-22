@@ -1,4 +1,4 @@
-// Last verified for v2225
+// Last verified for v2259
 
 use crate::serial::PacketRead;
 use pumpkin_macros::packet;

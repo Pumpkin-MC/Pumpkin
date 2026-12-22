@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 // Bidirectional. The server sends `from_server = true`, then the client echoes it. A client
 // may also send `from_server = false` as its own ping, which the server echoes.
 

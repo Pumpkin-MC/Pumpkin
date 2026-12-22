@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_nbt::compound::NbtCompound;

@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{bedrock::types::TitleType, codec::var_int::VarInt, serial::PacketWrite};
 use pumpkin_macros::packet;

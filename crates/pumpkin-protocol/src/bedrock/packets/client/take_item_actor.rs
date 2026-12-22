@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
 use pumpkin_macros::packet;
