@@ -142,7 +142,7 @@ fn check_dynamic_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut Xoroshiro,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         DynamicLootCondition::None => true,
@@ -244,7 +244,7 @@ fn check_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut Xoroshiro,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         LootCondition::None => true,
@@ -361,7 +361,7 @@ fn apply_bonus_formula(
     base_count: i32,
     bonus: LootBonusFormula,
     fortune_level: i32,
-    rng: &mut Xoroshiro,
+    rng: &mut impl RandomImpl,
 ) -> i32 {
     match bonus {
         LootBonusFormula::OreDrops => {
@@ -551,6 +551,26 @@ pub fn generate_loot_from_handle(
         LootTableHandle::Static(table) => generate_loot_with_context(table, seed, params),
         LootTableHandle::Dynamic(table) => generate_dynamic_loot_with_context(table, seed, params),
     }
+}
+
+/// Vanilla `LootContext.Builder.withOptionalRandomSeed` uses a legacy random source for explicit seeds.
+pub(crate) fn generate_archaeology_loot(
+    handle: &LootTableHandle,
+    seed: i64,
+    params: &LootContextParameters,
+) -> Vec<ItemStack> {
+    if seed == 0 {
+        return generate_loot_from_handle(handle, rand::random(), params);
+    }
+    let table = match handle {
+        LootTableHandle::Static(table) => generation::Table::Static(table),
+        LootTableHandle::Dynamic(table) => generation::Table::Dynamic(table),
+    };
+    generation::generate_with_random(
+        table,
+        pumpkin_util::random::legacy_rand::LegacyRand::from_seed(seed as u64),
+        params,
+    )
 }
 
 /// Places loot into empty slots of `slots`. Occupied slots stay.
