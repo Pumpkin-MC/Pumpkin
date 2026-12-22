@@ -45,7 +45,7 @@ pub enum PortalType {
 
 pub(crate) enum PortalDestination {
     Ready(TeleportTransition),
-    Gateway(Option<GatewayExit>),
+    Gateway(Arc<()>, Option<GatewayExit>),
 }
 
 impl PortalType {
@@ -169,12 +169,14 @@ impl PortalType {
         caller: &dyn crate::entity::EntityBase,
         entry_pos: BlockPos,
         source_portal: Option<&SourcePortalInfo>,
+        gateway_request: Option<Arc<()>>,
     ) -> Option<PortalDestination> {
         match self {
             Self::End => Self::end_destination(current_level, dest_world, caller)
                 .await
                 .map(PortalDestination::Ready),
             Self::EndGateway => Some(PortalDestination::Gateway(
+                gateway_request?,
                 EndGatewayBlockEntity::prepare_exit(&dest_world, entry_pos).await,
             )),
             Self::Nether => {
@@ -309,6 +311,8 @@ pub struct PortalProcessor {
     pub inside_portal_this_tick: bool,
     pub destination_world: Arc<World>,
     pub source_portal: Option<SourcePortalInfo>,
+    // Each lookup owns a distinct allocation, even for repeated use of the same gateway.
+    pub(crate) gateway_request: Option<Arc<()>>,
 }
 
 impl PortalProcessor {
@@ -324,6 +328,7 @@ impl PortalProcessor {
             inside_portal_this_tick: true,
             destination_world,
             source_portal: None,
+            gateway_request: None,
         }
     }
 

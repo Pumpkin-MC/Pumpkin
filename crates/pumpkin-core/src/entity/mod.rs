@@ -4188,6 +4188,13 @@ impl Entity {
         self.velocity.store(velo);
     }
 
+    fn cancel_gateway(&self) {
+        self.portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|portal| portal.portal_type == PortalType::EndGateway);
+    }
+
     /// Advances the portal timer and, once it completes, teleports the entity and its passengers.
     fn tick_portal(&self, caller: &dyn EntityBase) {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
@@ -4198,6 +4205,10 @@ impl Entity {
         };
         let mut should_remove = false;
         if let Some(portal_processor) = manager_guard.as_mut() {
+            // Keep the accepted use alive across ticks until the world drains its result.
+            if portal_processor.gateway_request.is_some() {
+                return;
+            }
             if portal_processor.process_portal_teleportation(
                 &self.world.load(),
                 caller,
@@ -4214,6 +4225,11 @@ impl Entity {
                 let entity_id = self.entity_id;
 
                 if let Some(server) = world_clone.server.upgrade() {
+                    let gateway_request =
+                        (portal_type == PortalType::EndGateway).then(|| Arc::new(()));
+                    portal_processor
+                        .gateway_request
+                        .clone_from(&gateway_request);
                     server.spawn_task(async move {
                         let entity = world_clone.get_entity_by_id(entity_id);
                         let Some(entity_arc) = entity.filter(|entity| {
@@ -4221,11 +4237,11 @@ impl Entity {
                                 && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
                         }) else {
                             // A suspended pearl also needs completion on an aborted lookup.
-                            if portal_type == PortalType::EndGateway {
+                            if let Some(request) = gateway_request {
                                 world_clone.queue_portal_teleport(
                                     entity_id,
                                     TeleportCause::EndGateway,
-                                    crate::world::portal::PortalDestination::Gateway(None),
+                                    crate::world::portal::PortalDestination::Gateway(request, None),
                                 );
                             }
                             return;
@@ -4237,6 +4253,7 @@ impl Entity {
                                 entity_arc.as_ref(),
                                 entry_pos,
                                 src_portal.as_ref(),
+                                gateway_request,
                             )
                             .await;
 
@@ -4489,10 +4506,9 @@ impl Entity {
             .portal_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if manager
-            .as_ref()
-            .is_none_or(|current| current.portal_type != portal_type)
-        {
+        if manager.as_ref().is_none_or(|current| {
+            current.portal_type != portal_type || current.gateway_request.is_some()
+        }) {
             *manager = Some(PortalProcessor::new(portal_type, pos, portal_world));
         } else if let Some(current) = manager.as_mut() {
             if current.inside_portal_this_tick {
@@ -5614,6 +5630,7 @@ impl Entity {
         if cause == TeleportCause::EndGateway && self.entity_type == &EntityType::ENDER_PEARL {
             self.set_velocity(Vector3::default());
         }
+        self.cancel_gateway();
         self.apply_teleport_transform(position, yaw, pitch);
         // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
         // for a hanging entity is its block.

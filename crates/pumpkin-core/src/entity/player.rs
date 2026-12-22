@@ -5833,6 +5833,7 @@ impl Player {
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
+                self.living_entity.entity.cancel_gateway();
                 if missing_respawn_block {
                     self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
                 }
@@ -6182,6 +6183,7 @@ impl Player {
         cause: TeleportCause,
     ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        self.living_entity.entity.cancel_gateway();
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
