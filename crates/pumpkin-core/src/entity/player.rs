@@ -5763,6 +5763,13 @@ impl Player {
         }
     }
 
+    pub(crate) fn on_inside_end_portal(&self, block: &Block) {
+        self.trigger_advancement(advancement::trigger::AdvancementTrigger::EnterBlock {
+            block_id: format!("minecraft:{}", block.name),
+        });
+        self.living_entity.entity.fall_distance.store(0.0);
+    }
+
     /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the first
     /// time a player steps into the End's exit portal (`seenCredits`), the credits roll
     /// instead of the teleport, and the player leaves the level until the client says
@@ -5839,13 +5846,15 @@ impl Player {
         let Some(server) = world.server.upgrade() else {
             return true;
         };
-        let dest_world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let dest_world = server.find_respawn_dimension();
         let player = self.clone();
         server.spawn_task(async move {
-            let entry_pos = player.get_entity().block_pos.load();
-            let transition = crate::world::portal::PortalType::End
-                .get_portal_destination(&world, dest_world, player.as_ref(), entry_pos, None)
-                .await;
+            let transition = crate::world::portal::PortalType::end_destination(
+                &world,
+                dest_world,
+                player.as_ref(),
+            )
+            .await;
             if let Some(transition) = transition {
                 if Arc::ptr_eq(&transition.new_world, &world) {
                     player.request_teleport_to(
@@ -6100,7 +6109,18 @@ impl Player {
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch);
+                player.send_teleport(position, event_yaw, event_pitch, cause);
+                if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                    if let Some(client) = player.client.java() {
+                        client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
+                            pumpkin_data::world::WorldEvent::SoundPortalTravel as i32,
+                            BlockPos::ZERO,
+                            0,
+                            false,
+                        ));
+                    }
+                    new_world.place_portal_ticket(BlockPos::floored_v(position));
+                }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
@@ -6304,12 +6324,18 @@ impl Player {
         else {
             return false;
         };
-        self.send_teleport(position, yaw, pitch);
+        self.send_teleport(position, yaw, pitch, cause);
         true
     }
 
     /// Moves the player and sends the position packet, without firing an event.
-    fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
+    fn send_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
@@ -6322,16 +6348,19 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                // TODO: vanilla sends the entity's delta movement here, so
-                // portals and similar transitions keep the velocity.
+                let keep_delta = cause == TeleportCause::EndGateway
+                    || (cause == TeleportCause::EndPortal
+                        && self.world().dimension == Dimension::THE_END);
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
                     yaw.unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
-                    // TODO: relative position and delta flags.
                     [
+                        keep_delta.then_some(PositionFlag::DeltaX),
+                        keep_delta.then_some(PositionFlag::DeltaY),
+                        keep_delta.then_some(PositionFlag::DeltaZ),
                         yaw.is_none().then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
                     ]
@@ -9566,7 +9595,10 @@ impl EntityBase for Player {
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
             }
-            self.send_teleport(position, yaw, pitch);
+            self.send_teleport(position, yaw, pitch, cause);
+            if cause == TeleportCause::EndGateway {
+                world.place_portal_ticket(BlockPos::floored_v(position));
+            }
             let entity = self.get_entity();
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());

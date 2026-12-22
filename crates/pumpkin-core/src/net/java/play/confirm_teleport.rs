@@ -368,9 +368,16 @@ mod view_tests {
             .loaded_chunks
             .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
         for _ in 0..2 {
-            player
-                .get_entity()
-                .try_use_portal(player.as_ref(), overworld.clone(), PORTAL);
+            player.get_entity().try_use_portal(
+                player.as_ref(),
+                overworld.clone(),
+                PORTAL,
+                if portal == &Block::END_PORTAL {
+                    crate::world::portal::PortalType::End
+                } else {
+                    crate::world::portal::PortalType::Nether
+                },
+            );
         }
     }
 
