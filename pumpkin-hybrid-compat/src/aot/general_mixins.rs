@@ -23,6 +23,70 @@ pub(super) const RETURNABLE: &str =
 /// Spacing of the renumbered offsets: any gap works, as jumps are recomputed from indexes.
 const STEP: usize = 8;
 
+/// The mixins whose injections the server does not run yet: their mod works without what they
+/// change, which the server's log names. Any other injection without a hook refuses its JAR.
+// shortcut: Cobblemon's changes to vanilla mobs, bees, brewing, riding and old saves are not made;
+// take a class out as `SERVER_HOOKS` gets its points.
+const WITHOUT_HOOK: [&str; 52] = [
+    "com/cobblemon/mod/common/mixin/AbstractArrowMixin",
+    "com/cobblemon/mod/common/mixin/BeeEntityMixin",
+    "com/cobblemon/mod/common/mixin/BeehiveBlockEntityMixin",
+    "com/cobblemon/mod/common/mixin/BeeOccupantMixin",
+    "com/cobblemon/mod/common/mixin/ChunkStorageMixin",
+    "com/cobblemon/mod/common/mixin/CrashReportMixin",
+    "com/cobblemon/mod/common/mixin/DecoratedPotPatternsMixin",
+    "com/cobblemon/mod/common/mixin/EnderPearlItemMixin",
+    "com/cobblemon/mod/common/mixin/EntityCreeperMixin",
+    "com/cobblemon/mod/common/mixin/EntityFoxMixin",
+    "com/cobblemon/mod/common/mixin/EntitySkeletonMixin",
+    "com/cobblemon/mod/common/mixin/EntityStorageMixin",
+    "com/cobblemon/mod/common/mixin/EntityVillagerMixin",
+    "com/cobblemon/mod/common/mixin/ItemStackComponentizationFixMixin",
+    "com/cobblemon/mod/common/mixin/LecternBlockMixin",
+    "com/cobblemon/mod/common/mixin/LightningBoltMixin",
+    "com/cobblemon/mod/common/mixin/LivingEntityMixin",
+    "com/cobblemon/mod/common/mixin/MinecraftDedicatedServerMixin",
+    "com/cobblemon/mod/common/mixin/MinecraftServerMixin",
+    "com/cobblemon/mod/common/mixin/NbtUtilsMixin",
+    "com/cobblemon/mod/common/mixin/NoteBlockMixin",
+    "com/cobblemon/mod/common/mixin/PhantomSweepAttackGoalMixin",
+    "com/cobblemon/mod/common/mixin/PiglinBarterMixin",
+    "com/cobblemon/mod/common/mixin/PiglinEntityMixin",
+    "com/cobblemon/mod/common/mixin/PlayerAdvancementsMixin",
+    "com/cobblemon/mod/common/mixin/PlayerMixin",
+    "com/cobblemon/mod/common/mixin/PointedDripstoneBlockMixin",
+    "com/cobblemon/mod/common/mixin/PowderSnowBlockMixin",
+    "com/cobblemon/mod/common/mixin/ServerEntityMixin",
+    "com/cobblemon/mod/common/mixin/ServerLevelMixin",
+    "com/cobblemon/mod/common/mixin/ServerPlayerMixin",
+    "com/cobblemon/mod/common/mixin/ShearsDispenserBehaviorMixin",
+    "com/cobblemon/mod/common/mixin/SimpleBlockFeatureMixin",
+    "com/cobblemon/mod/common/mixin/StructureMixin",
+    "com/cobblemon/mod/common/mixin/StructurePoolGeneratorMixin",
+    "com/cobblemon/mod/common/mixin/StructureProcessorListMixin",
+    "com/cobblemon/mod/common/mixin/SweetBerryBushBlockMixin",
+    "com/cobblemon/mod/common/mixin/TargetingConditionsMixin",
+    "com/cobblemon/mod/common/mixin/brewing/BrewingStandBlockEntityMixin",
+    "com/cobblemon/mod/common/mixin/brewing/BrewingStandMenuMixin",
+    "com/cobblemon/mod/common/mixin/brewing/IngredientSlotMixin",
+    "com/cobblemon/mod/common/mixin/brewing/PotionSlotMixin",
+    "com/cobblemon/mod/common/mixin/entity/EntityMixin",
+    "com/cobblemon/mod/common/mixin/entity/TameableEntityMixin",
+    "com/cobblemon/mod/common/mixin/pokeball/ThrownEntityMixin",
+    "com/cobblemon/mod/fabric/mixin/EntityMixin",
+    "com/cobblemon/mod/fabric/mixin/FabricBrewingStandMenuMixin",
+    "com/cobblemon/mod/fabric/mixin/FabricSoundEngineMixin",
+    "com/cobblemon/mod/fabric/mixin/ServerPlayerMixin",
+    "com/cobblemon/mod/fabric/mixin/RecipeBookSettingsMixin",
+    "com/cobblemon/mod/fabric/mixin/RecipeBookTypeMixin",
+    "com/cobblemon/mod/fabric/mixin/ServerEntityMixin",
+];
+
+/// Whether a mixin is one of those (`WITHOUT_HOOK`).
+pub(super) fn without_hook(name: &str) -> bool {
+    WITHOUT_HOOK.contains(&name)
+}
+
 /// The mixin classes a mod's configurations list for a server: `mixins`, `server` and `common`
 /// of every configuration `fabric.mod.json` names, except those for the client alone, or for a
 /// NeoForge mod (`neoforge`) those its `neoforge.mods.toml` names.
@@ -31,6 +95,7 @@ const STEP: usize = 8;
 /// which inject nothing and which its code calls, stay. Use a fresh instance: its `.aot-cache`
 /// keeps what it compiled.
 pub(super) fn skipping_injections(names: Vec<String>, parsed: &[ClassFile<'_>]) -> Vec<String> {
+    let names: Vec<String> = names.into_iter().filter(|name| !without_hook(name)).collect();
     if std::env::var_os("PUMPKIN_AOT_SKIP_MIXINS").is_none() {
         return names;
     }
@@ -5555,6 +5620,12 @@ pub(super) fn server_injections(
             .try_into()
             .map_err(|_| format!("{name}: varios objetivos"))?;
         if defined(&target) {
+            continue;
+        }
+        // A class of a mod that is not installed: Mixin warns and leaves the mixin out.
+        const SERVED: [&str; 6] =
+            ["net/minecraft/", "com/mojang/", "net/fabricmc/", "net/neoforged/", "net/minecraftforge/", "com/natamus/"];
+        if !SERVED.iter().any(|package| target.starts_with(package)) {
             continue;
         }
         let interface = class

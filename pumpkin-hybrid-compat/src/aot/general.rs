@@ -7762,7 +7762,16 @@ pub fn server_injections(jar: &std::path::Path, fml: Option<mixins::Fml>) -> Res
         .iter()
         .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
         .collect();
-    let configured = mixins::skipping_injections(mixins::configured(&jar_resources(jar)?, fml), &parsed);
+    let configured = mixins::configured(&jar_resources(jar)?, fml);
+    let inert: Vec<&str> = configured
+        .iter()
+        .filter(|name| mixins::without_hook(name))
+        .map(|name| name.rsplit('/').next().unwrap_or_default())
+        .collect();
+    if !inert.is_empty() {
+        println!("{}: mixins sin efecto en este servidor: {}", jar.display(), inert.join(", "));
+    }
+    let configured = mixins::skipping_injections(configured, &parsed);
     Ok(mixins::server_injections(&parsed, &configured, &|name| {
         seen.contains(name)
     })?)
