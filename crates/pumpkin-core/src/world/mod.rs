@@ -1,5 +1,6 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
+use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -1392,7 +1393,7 @@ impl World {
 
     fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        let block_entities: Vec<Arc<dyn BlockEntity>> = {
+        let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
@@ -1430,17 +1431,23 @@ impl World {
                 chunk
                     .block_entity_snapshot_revision
                     .fetch_add(1, Ordering::Release);
-                for entity in block_entities {
+                block_entities.retain(|entity| {
                     let pos = entity.get_position();
-                    if live
+                    if !live
                         .get(&pos)
-                        .is_some_and(|current| Arc::ptr_eq(current, &entity))
+                        .is_some_and(|current| Arc::ptr_eq(current, entity))
                     {
-                        live.remove(&pos);
-                        if entity.is_ticking() {
-                            self.untrack_ticking_block_entity(chunk_pos, &pos);
-                        }
+                        return false;
                     }
+                    live.remove(&pos);
+                    if entity.is_ticking() {
+                        self.untrack_ticking_block_entity(chunk_pos, &pos);
+                    }
+                    true
+                });
+                drop(live);
+                for entity in block_entities {
+                    entity.set_removed(self);
                 }
             }
             self.block_entities
@@ -7446,8 +7453,9 @@ impl World {
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
+                entity.clone().on_block_replaced(self, position);
             }
+            entity.set_removed(self);
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
                 return replaced_block_state_id;
             };
@@ -9026,7 +9034,13 @@ impl World {
         load_nbt.put_int("x", pos.0.x);
         load_nbt.put_int("y", pos.0.y);
         load_nbt.put_int("z", pos.0.z);
-        let reloaded = crate::block::entities::block_entity_from_nbt(&load_nbt)?;
+        // A beacon menu holds the live data delegate across /data edits.
+        let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
+            beacon.load_additional(&load_nbt);
+            existing.clone()
+        } else {
+            block_entity_from_nbt(&load_nbt)?
+        };
 
         let mut after = NbtCompound::new();
         reloaded.write_nbt(&mut after);
@@ -9543,43 +9557,47 @@ impl World {
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
         let chunk_pos = block_pos.chunk_position();
         let remove_live = || {
-            let removed = self
+            let detached = self
                 .block_entities
                 .get_mut(&chunk_pos)
-                .is_some_and(|mut live| {
+                .and_then(|mut live| {
                     let removed = live.remove(block_pos);
-                    if let Some(ref entity) = removed
-                        && entity.is_ticking()
-                    {
+                    if removed.as_ref().is_some_and(|entity| entity.is_ticking()) {
                         self.untrack_ticking_block_entity(chunk_pos, block_pos);
                     }
-                    removed.is_some()
+                    removed
                 });
-            if removed {
+            if detached.is_some() {
                 self.block_entities
                     .remove_if(&chunk_pos, |_, entities| entities.is_empty());
             }
-            removed
+            detached
         };
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
-        if self
+        let detached = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
                 let mut pending = chunk
                     .pending_block_entities
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed_live = remove_live();
+                let removed = remove_live();
                 let removed_pending = pending.remove(block_pos).is_some();
-                if removed_live || removed_pending {
+                if removed.is_some() || removed_pending {
                     self.custom_block_entity_data.remove(block_pos);
                     chunk.mark_dirty(true);
                 }
+                removed
             })
-            .is_none()
-            && remove_live()
-        {
-            self.custom_block_entity_data.remove(block_pos);
+            .unwrap_or_else(|| {
+                let removed = remove_live();
+                if removed.is_some() {
+                    self.custom_block_entity_data.remove(block_pos);
+                }
+                removed
+            });
+        if let Some(entity) = detached {
+            entity.set_removed(self);
         }
         self.moving_blocks.untrack(block_pos);
     }
