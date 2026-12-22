@@ -593,11 +593,7 @@ impl FishingBobberEntity {
         let fish_y = f64::from(block_pos.0.y) + 1.0;
         let fish_z = pos.z + f64::from(angle_cos * remaining as f32 * 0.1);
         let splash_pos = BlockPos::floored(fish_x, fish_y - 1.0, fish_z);
-        if !world
-            .get_fluid_and_fluid_state(&splash_pos)
-            .0
-            .matches_type(&Fluid::WATER)
-        {
+        if !Self::is_source_water(world, &splash_pos) {
             return;
         }
         if rand::random::<f32>() < 0.15 {
@@ -692,11 +688,7 @@ impl FishingBobberEntity {
             let fish_y = f64::from(block_pos.0.y) + 1.0;
             let fish_z = pos.z + f64::from(cos(radians) * distance) * 0.1;
             let splash_pos = BlockPos::floored(fish_x, fish_y - 1.0, fish_z);
-            if world
-                .get_fluid_and_fluid_state(&splash_pos)
-                .0
-                .matches_type(&Fluid::WATER)
-            {
+            if Self::is_source_water(world, &splash_pos) {
                 world.spawn_particle(
                     Vector3::new(fish_x, fish_y, fish_z),
                     Vector3::new(0.1, 0.0, 0.1),
@@ -754,12 +746,17 @@ impl FishingBobberEntity {
         layer.unwrap_or(OpenWaterType::Invalid)
     }
 
+    fn is_source_water(world: &World, pos: &BlockPos) -> bool {
+        let (fluid, state) = world.get_fluid_and_fluid_state(pos);
+        fluid.matches_type(&Fluid::WATER) && state.is_source
+    }
+
     fn get_open_water_type_for_block(world: &World, pos: &BlockPos) -> OpenWaterType {
         let (block, state) = world.get_block_and_state(pos);
         if !state.is_air() && block != &Block::LILY_PAD {
-            let (fluid, fluid_state) = world.get_fluid_and_fluid_state(pos);
-            let has_collision = state.get_block_collision_shapes_at(pos).next().is_some();
-            if fluid.matches_type(&Fluid::WATER) && fluid_state.is_source && !has_collision {
+            if Self::is_source_water(world, pos)
+                && state.get_block_collision_shapes_at(pos).next().is_none()
+            {
                 return OpenWaterType::InsideWater;
             }
             return OpenWaterType::Invalid;
