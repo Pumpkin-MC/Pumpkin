@@ -4925,14 +4925,18 @@ impl Entity {
         }
     }
 
-    pub fn get_rotation_16(&self) -> u8 {
-        let adjusted_yaw = self.yaw.load().rem_euclid(360.0);
+    fn rotation_segment(yaw: f32) -> u8 {
+        // SegmentedAnglePrecision rounds the f32 product toward positive infinity on ties.
+        let turns = yaw * (16.0 / 360.0);
+        ((f64::from(turns) + 0.5).floor() as i32 & 15) as u8
+    }
 
-        ((adjusted_yaw / 22.5).round() as u8) % 16
+    pub fn get_rotation_16(&self) -> u8 {
+        Self::rotation_segment(self.yaw.load())
     }
 
     pub fn get_flipped_rotation_16(&self) -> u8 {
-        (self.get_rotation_16() + 8) % 16
+        Self::rotation_segment(self.yaw.load() + 180.0)
     }
 
     pub fn get_facing(&self) -> Facing {
@@ -4965,10 +4969,11 @@ impl Entity {
         let pitch = self.pitch.load().to_radians();
         let yaw = -self.yaw.load().to_radians();
 
-        let sin_p = pitch.sin();
-        let cos_p = pitch.cos();
-        let sin_y = yaw.sin();
-        let cos_y = yaw.cos();
+        // Direction.orderedByNearest uses the vanilla table, including exact cardinal zeros.
+        let sin_p = pumpkin_util::math::sin(pitch);
+        let cos_p = pumpkin_util::math::cos(pitch);
+        let sin_y = pumpkin_util::math::sin(yaw);
+        let cos_y = pumpkin_util::math::cos(yaw);
 
         let east_west = if sin_y > 0.0 {
             Facing::East

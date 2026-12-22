@@ -266,32 +266,6 @@ impl BlockRegistry {
             place_context,
         );
 
-        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>()
-            && let Some(props) = placed_block.properties(new_state)
-        {
-            let mut prop_list = props.to_props();
-            for (k, v) in block_state_comp.properties.iter() {
-                for p in &mut prop_list {
-                    if p.key().to_str() == k.as_ref() {
-                        for state_entry in placed_block.states {
-                            if let Some(sp) = placed_block.properties(state_entry.id)
-                                && let Some(candidate) = sp
-                                    .to_props()
-                                    .into_iter()
-                                    .find(|cp| cp.key() == p.key() && cp.value_str() == v.as_ref())
-                            {
-                                *p = candidate;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            new_state = placed_block
-                .from_properties(&prop_list)
-                .to_state_id(placed_block);
-        }
-
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
@@ -332,6 +306,19 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        // Obstruction uses the natural placement shape, before the item's state overrides.
+        if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
+            // Wall variants can have different properties from the item's standing block.
+            let block = new_state.to_block();
+            for (key, value) in block_state_comp.properties.iter() {
+                if let Ok(property) = block.parse_property(key, value) {
+                    new_state = block
+                        .with_property(new_state, property)
+                        .unwrap_or(new_state);
+                }
+            }
+        }
+
         // A placement callback may have replaced the validated target, even with the same block.
         if world
             .set_block_state_if(
@@ -365,7 +352,8 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && (existing_be.resource_location() != CommandBlockEntity::ID
+                    && ((existing_be.resource_location() != CommandBlockEntity::ID
+                        && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
                         || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();

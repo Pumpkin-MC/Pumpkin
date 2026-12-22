@@ -895,6 +895,8 @@ mod test {
             "calibrated_sculk_sensor",
             "sculk_shrieker",
             "shulker_box",
+            "sign",
+            "hanging_sign",
             "piston",
         ];
         let pos = BlockPos::new(0, 64, 0);

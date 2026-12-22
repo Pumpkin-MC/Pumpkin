@@ -253,6 +253,9 @@ impl DataComponentImpl for WaxedImpl {
     fn write_data(&self) -> NbtTag {
         NbtTag::Compound(NbtCompound::new())
     }
+    fn get_hash(&self) -> i32 {
+        super::get_map_hash([]) as i32
+    }
     default_impl!(Waxed);
 }
 
