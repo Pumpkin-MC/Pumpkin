@@ -128,7 +128,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// [`Self::unregister_owned`] with the identity of their particular load.
     pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
         let primary = self.primary_command_name(name);
-        if !self.tree.owners.contains_key(&primary)
+        if !self.tree.owners.contains_key(primary.as_str())
             && let Some(id) = self.tree.get(&primary)
             && self.tree[id].meta.source.is_some()
         {
@@ -174,7 +174,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         if self
             .tree
             .owners
-            .get(&primary)
+            .get(primary.as_str())
             .is_some_and(|family| family.registration.scope.owner == owner)
             && let Some(id) = self.tree.get(&primary)
         {
@@ -234,19 +234,22 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Collect aliases registered for a primary command.
     #[must_use]
     pub fn tree_alias_names(&self, primary: &str) -> Vec<String> {
+        self.aliases_for(primary).map(str::to_owned).collect()
+    }
+
+    fn aliases_for<'a>(&'a self, primary: &'a str) -> impl Iterator<Item = &'a str> {
         self.tree
             .aliases
             .iter()
-            .filter(|(_, target)| target.eq_ignore_ascii_case(primary))
-            .map(|(alias, _)| alias.clone())
-            .collect()
+            .filter(move |(_, target)| target.eq_ignore_ascii_case(primary))
+            .map(|(alias, _)| alias.as_ref())
     }
 
     /// Return the primary literal of a registered alias, using its exact tree spelling.
     /// A redirect with its own definition is not an alias.
     #[must_use]
     pub fn alias_target(&self, literal: &str) -> Option<&str> {
-        self.tree.aliases.get(literal).map(String::as_str)
+        self.tree.aliases.get(literal).map(AsRef::as_ref)
     }
 
     /// Resolve an alias without following unrelated redirects.
@@ -280,7 +283,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
         node: impl Into<CommandDetachedNode<S>>,
         aliases: &[Str],
     ) -> CommandNodeId {
-        self.insert_family(node.into(), aliases, &mut Vec::new())
+        let mut node = node.into();
+        let primary = Self::prepare_primary(&mut node);
+        self.insert_family(&primary, node, aliases, &mut Vec::new())
     }
 
     /// Extend a command in this scope or register a new primary. Other primaries
@@ -293,7 +298,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         aliases: &[String],
         permission: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let primary = Self::normalize_command_name(&node.meta.literal);
+        let primary = Self::prepare_primary(&mut node);
         let merging = self.has_command(&primary);
         if merging
             && !self
@@ -302,64 +307,78 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 .get(&primary)
                 .is_some_and(|family| Arc::ptr_eq(&family.registration.scope, scope))
         {
-            return Err(primary);
+            return Err(node.meta.literal.into_owned());
         }
         self.tree
             .owners
-            .entry(primary)
+            .entry(Arc::clone(&primary))
             .or_insert_with(|| CommandFamily::new(scope.clone()))
             .bind(&mut node, permission, merging);
         let mut conflicts = Vec::new();
-        self.insert_family(node, aliases, &mut conflicts);
+        self.insert_family(&primary, node, aliases, &mut conflicts);
         Ok(conflicts)
+    }
+
+    fn prepare_primary(node: &mut CommandDetachedNode<S>) -> Arc<str> {
+        let literal = node.meta.literal.to_mut();
+        literal.make_ascii_lowercase();
+        node.meta.literal_lowercase.clone_from(literal);
+        Arc::from(literal.as_str())
     }
 
     fn insert_family<Str: AsRef<str>>(
         &mut self,
-        mut node: CommandDetachedNode<S>,
+        name: &Arc<str>,
+        node: CommandDetachedNode<S>,
         aliases: &[Str],
         conflicts: &mut Vec<String>,
     ) -> CommandNodeId {
-        let name = Self::normalize_command_name(&node.meta.literal);
-        node.meta.literal = name.clone().into();
-        node.meta.literal_lowercase.clone_from(&name);
-        let merging = self.has_command(&name);
+        let merging = self.has_command(name);
         let id = self.tree.add_child_to_root(node);
         if merging {
             // Aliases share the merged executor and all its access checks.
-            for alias in self.tree_alias_names(&name) {
-                if let Some(alias_id) = self.tree.get(&alias) {
-                    let command = self.tree[id].owned.command.clone();
-                    let requirements = self.tree[id].owned.requirements.clone();
-                    self.tree[alias_id].owned.command = command;
-                    self.tree[alias_id].owned.requirements = requirements;
-                }
+            let alias_ids: Vec<_> = self
+                .aliases_for(name)
+                .filter_map(|alias| self.tree.get(alias))
+                .collect();
+            for alias_id in alias_ids {
+                let command = self.tree[id].owned.command.clone();
+                let requirements = self.tree[id].owned.requirements.clone();
+                self.tree[alias_id].owned.command = command;
+                self.tree[alias_id].owned.requirements = requirements;
             }
         }
-        for literal in std::iter::once(name.as_str()).chain(aliases.iter().map(AsRef::as_ref)) {
+        let slash_primary = name.starts_with('/').then_some(name.as_ref());
+        for literal in slash_primary
+            .into_iter()
+            .chain(aliases.iter().map(AsRef::as_ref))
+        {
             let alias = literal.to_ascii_lowercase();
             let alternate = alias
                 .strip_prefix("//")
                 .map(|tail| format!("/{tail}"))
                 .or_else(|| alias.strip_prefix('/').map(|tail| format!("//{tail}")));
             for candidate in std::iter::once(alias).chain(alternate) {
-                if candidate == name || self.tree.aliases.get(&candidate) == Some(&name) {
+                if candidate == name.as_ref()
+                    || self.alias_target(&candidate) == Some(name.as_ref())
+                {
                     continue;
                 }
                 if self.has_command(&candidate) {
                     conflicts.push(candidate);
                     continue;
                 }
+                let alias = Arc::from(candidate.as_str());
                 let main = &self.tree[id];
                 let mut builder =
-                    CommandArgumentBuilder::new(candidate.clone(), main.meta.description.clone())
+                    CommandArgumentBuilder::new(candidate, main.meta.description.clone())
                         .overwrite_requirements(main.owned.requirements.clone());
                 if let Some(command) = &main.owned.command {
                     builder = builder.executes_arc(command.clone());
                 }
                 self.tree
                     .add_child_to_root(builder.redirect(Redirection::Local(id.into())).build());
-                self.tree.aliases.insert(candidate, name.clone());
+                self.tree.aliases.insert(alias, Arc::clone(name));
             }
         }
         id

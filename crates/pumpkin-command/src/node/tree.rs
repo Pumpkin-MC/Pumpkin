@@ -80,8 +80,8 @@ pub enum NodeIdClassification {
 pub struct Tree<S: CommandSource = DummySource> {
     // Only aliases created at registration belong to the family. An arbitrary
     // root redirect can have its own owner, permissions and executor.
-    pub(super) aliases: FxHashMap<String, String>,
-    pub(super) owners: FxHashMap<String, CommandFamily>,
+    pub(super) aliases: FxHashMap<Arc<str>, Arc<str>>,
+    pub(super) owners: FxHashMap<Arc<str>, CommandFamily>,
     // Node one changes with every registration. The middle segment is shared
     // by snapshots, and only the suffix is rebuilt when plugins leave.
     root: AttachedNode<S>,
@@ -190,8 +190,10 @@ impl<S: CommandSource> Tree<S> {
         };
         self.root.children_mut_ref().retain(|_, id| update(id));
         let roots = self.root.children_ref();
-        self.aliases.retain(|name, _| roots.contains_key(name));
-        self.owners.retain(|name, _| roots.contains_key(name));
+        self.aliases
+            .retain(|name, _| roots.contains_key(name.as_ref()));
+        self.owners
+            .retain(|name, _| roots.contains_key(name.as_ref()));
         self.ids_map.retain(|_, id| update(id));
         let mut positions = remap.iter();
         self.nodes.retain_mut(|node| {
@@ -309,7 +311,7 @@ impl<S: CommandSource> Tree<S> {
 
         let name = node.name();
         let existing = self[parent].children_ref().get(&name).copied();
-        let owned = parent == ROOT_NODE_ID && self.owners.contains_key(&name);
+        let owned = parent == ROOT_NODE_ID && self.owners.contains_key(name.as_str());
         let child = self.attach(node, existing, owned);
         self[parent].children_mut_ref().insert(name, child);
         child
