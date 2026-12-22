@@ -26,16 +26,17 @@ pub fn deserialize_java_int<'de, D: serde::Deserializer<'de>>(
     } else {
         digits.len()
     };
-    let mut value = digits[..length].iter().fold(0u32, |value, digit| {
-        value.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
-    });
-    if power >= 32 {
-        value = 0;
+    let mut value = if power >= 32 {
+        0
     } else {
+        let mut value = digits[..length].iter().fold(0u32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+        });
         for _ in 0..power {
             value = value.wrapping_mul(10);
         }
-    }
+        value
+    };
     if negative {
         value = value.wrapping_neg();
     }
