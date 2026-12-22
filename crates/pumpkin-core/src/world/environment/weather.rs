@@ -1,4 +1,4 @@
-use super::World;
+use crate::world::World;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 use rand::RngExt;
 
@@ -117,7 +117,7 @@ impl Weather {
         }
     }
 
-    pub(super) fn should_advance_cycle(&self, world: &World) -> bool {
+    pub(in crate::world) fn should_advance_cycle(&self, world: &World) -> bool {
         self.weather_cycle_enabled && world.level_info.load().game_rules.advance_weather
     }
 

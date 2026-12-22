@@ -3,11 +3,11 @@
 //!
 //! See vanilla `EnderDragonFight` and `DragonRespawnStage`.
 
-use super::generation_cache::WorldGenerationCache;
 use crate::entity::{
     ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
     player::advancement::trigger::AdvancementTrigger,
 };
+use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
@@ -18,31 +18,32 @@ use pumpkin_world::{
     chunk::ChunkHeightmapType,
     chunk_system::ChunkLoading,
     generation::feature::features::end_spike::EndSpikeFeature,
+    level::Level,
     world_info::{WorldInfoError, data_files::read_saved_data},
 };
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info};
 use uuid::Uuid;
 
-use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
+use pumpkin_data::{Block, dimension::Dimension, entity::EntityType, world::WorldEvent};
 use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     text::TextComponent,
 };
 use pumpkin_world::world::BlockFlags;
 
-use super::{
-    World,
-    bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
-};
 use crate::entity::{
     Entity, EntityBase, boss::ender_dragon::EnderDragonEntity,
     decoration::end_crystal::EndCrystalEntity,
 };
+use crate::world::{
+    World,
+    bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
+};
 
 // ── Constants (match vanilla exactly) ────────────────────────────────────────
 
-pub(super) const SAVE_FILE: &str = "ender_dragon_fight.dat";
+pub(in crate::world) const SAVE_FILE: &str = "ender_dragon_fight.dat";
 pub const MAX_TICKS_BEFORE_DRAGON_RESPAWN: i32 = 1200;
 pub const TIME_BETWEEN_CRYSTAL_SCANS: i32 = 100;
 pub const TIME_BETWEEN_PLAYER_SCANS: i32 = 20;
@@ -89,8 +90,8 @@ pub struct DragonFight {
 
     // ── Transient counters & testing flags ────────────────────────────────────
     check_saved_arena: bool,
-    pub(super) arena_revision: u64,
-    pub(super) arena_updates: usize,
+    pub(in crate::world) arena_revision: u64,
+    pub(in crate::world) arena_updates: usize,
     pub skip_arena_loaded_check: bool,
     pub alive_crystals: i32,
     ticks_since_dragon_seen: i32,
@@ -178,11 +179,11 @@ impl DragonFight {
         }
     }
 
-    pub(super) fn for_dimension(
-        level: &super::Level,
-        dimension: &super::Dimension,
+    pub(in crate::world) fn for_dimension(
+        level: &Level,
+        dimension: &Dimension,
     ) -> Option<Mutex<Self>> {
-        if dimension.minecraft_name != super::Dimension::THE_END.minecraft_name {
+        if dimension.minecraft_name != Dimension::THE_END.minecraft_name {
             return None;
         }
 
@@ -278,7 +279,7 @@ impl DragonFight {
         Ok(fight)
     }
 
-    pub(super) fn save(&self) -> NbtCompound {
+    pub(in crate::world) fn save(&self) -> NbtCompound {
         let mut data = NbtCompound::new();
         data.put_bool("needs_state_scanning", self.needs_state_scanning);
         data.put_bool("dragon_killed", self.dragon_killed);
@@ -641,7 +642,7 @@ impl DragonFight {
         None
     }
 
-    pub(super) fn arena_chunks(&self) -> impl Iterator<Item = Vector2<i32>> + use<> {
+    pub(in crate::world) fn arena_chunks(&self) -> impl Iterator<Item = Vector2<i32>> + use<> {
         let center = self.origin.chunk_position();
         // A discovered podium can straddle the arena boundary. Include crystals whose
         // hitboxes overlap the four placement blocks, even in an adjacent chunk.
@@ -662,7 +663,7 @@ impl DragonFight {
             })
             .chain(podium)
     }
-    pub(super) const fn has_players(&self) -> bool {
+    pub(in crate::world) const fn has_players(&self) -> bool {
         !self.bossbar_players.is_empty()
     }
 

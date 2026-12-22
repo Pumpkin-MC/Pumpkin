@@ -118,6 +118,10 @@ impl BlockEntity for SkullBlockEntity {
         }
     }
 
+    fn is_loot_item(&self, block: &pumpkin_data::Block, stack: &ItemStack) -> bool {
+        stack.item.id == block.item_id
+    }
+
     fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
         if stack.item == &Item::PLAYER_HEAD {
             self.collect_item_components(stack);

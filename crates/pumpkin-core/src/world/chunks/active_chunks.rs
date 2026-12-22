@@ -3,13 +3,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ActivePlayerArea {
+pub(in crate::world) struct ActivePlayerArea {
     pub center: Vector2<i32>,
     pub simulation_distance: i32,
 }
 
 #[derive(Default)]
-pub(super) struct ActiveChunkTracker {
+pub(in crate::world) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
     forced_chunks: FxHashSet<Vector2<i32>>,

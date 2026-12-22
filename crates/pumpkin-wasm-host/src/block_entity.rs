@@ -840,10 +840,8 @@ impl HostBannerBlockEntity for PluginHostState {
     ) -> wasmtime::Result<Option<String>> {
         Ok(self
             .get(&res)?
-            .custom_name
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+            .get_custom_name()
+            .map(pumpkin_util::text::TextComponent::get_text))
     }
 
     fn drop(&mut self, rep: Resource<BannerBlockEntity>) -> wasmtime::Result<()> {

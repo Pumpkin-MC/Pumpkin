@@ -6,10 +6,10 @@ use rand::RngExt;
 
 use crate::entity::{EntityBase, player::Player};
 
-use super::World;
+use crate::world::World;
 
 /// Player box, joined with a live vehicle's box; `true` when mounted.
-pub(super) fn pickup_body(player: &Player) -> (BoundingBox, bool) {
+pub(in crate::world) fn pickup_body(player: &Player) -> (BoundingBox, bool) {
     let entity = player.get_entity();
     let hitbox = entity.bounding_box.load();
     match entity.get_vehicle() {
@@ -32,7 +32,7 @@ pub fn pickup_area(player: &Player) -> BoundingBox {
 
 /// Vanilla `Player.aiStep` pickup: touches every entity in the area, then one random orb.
 /// Runs after the player moved and before entities tick, like `doTick` after the level tick.
-pub(super) fn touch_entities(world: &World, player: &Arc<Player>) {
+pub(in crate::world) fn touch_entities(world: &World, player: &Arc<Player>) {
     if player.living_entity.health.load() <= 0.0
         || player.is_spectator()
         || player.world().uuid != world.uuid
