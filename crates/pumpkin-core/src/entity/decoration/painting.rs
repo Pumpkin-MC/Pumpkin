@@ -1,9 +1,11 @@
 use core::f32;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
+use crate::block::blocks::redstone::is_diode;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
@@ -14,6 +16,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::Metadata;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -52,6 +55,7 @@ pub struct PaintingEntity {
     pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     pub entity: Entity,
     variant_id: AtomicU32,
+    ticks_since_last_check: AtomicU8,
 }
 
 impl PaintingEntity {
@@ -66,6 +70,7 @@ impl PaintingEntity {
             last_damage: std::sync::OnceLock::new(),
             entity,
             variant_id: AtomicU32::new(variant.id()),
+            ticks_since_last_check: AtomicU8::new(0),
         }
     }
 
@@ -108,7 +113,7 @@ impl PaintingEntity {
     }
 
     /// The direction the painting faces, from the spawn packet's data field.
-    fn facing(&self) -> BlockDirection {
+    pub(super) fn facing(&self) -> BlockDirection {
         BlockDirection::from_index(self.entity.data.load(Ordering::Relaxed) as u8)
             .unwrap_or(BlockDirection::South)
     }
@@ -117,6 +122,43 @@ impl PaintingEntity {
     fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
         let variant = self.variant();
         super::hanging_block(position, self.facing(), variant.width(), variant.height())
+    }
+
+    /// Vanilla `Painting.calculateBoundingBox`: the whole canvas, a pixel deep.
+    pub(super) fn bounding_box(&self) -> BoundingBox {
+        let variant = self.variant();
+        super::hanging_bounding_box(
+            self.entity.pos.load(),
+            self.facing(),
+            f64::from(variant.width()),
+            f64::from(variant.height()),
+        )
+    }
+
+    /// Vanilla `HangingEntity.survives`. `None` while a block it needs is in an unloaded chunk.
+    fn survives(&self) -> Option<bool> {
+        let world = self.entity.world.load();
+        let bounding_box = self.bounding_box();
+        let facing = self.facing();
+        let support = bounding_box
+            .shift(facing.to_offset().to_f64() * -0.5)
+            .contract_all(1.0e-7);
+        // Covers the support blocks and the block collision scan's one-block margin.
+        if !super::chunks_loaded_under(&world, &bounding_box.expand_all(1.0)) {
+            return None;
+        }
+        if !world.no_block_collision(bounding_box) {
+            return Some(false);
+        }
+        let supported = BlockPos::iterate(
+            BlockPos::floored_v(support.min),
+            BlockPos::floored_v(support.max),
+        )
+        .all(|pos| {
+            let (block, state) = world.get_block_and_state(&pos);
+            state.is_solid() || is_diode(block)
+        });
+        Some(supported && super::hanging_can_coexist(&self.entity, facing, &bounding_box, false))
     }
 
     /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
@@ -336,6 +378,17 @@ impl EntityBase for PaintingEntity {
             self.drop_painting(cause);
         }
         true
+    }
+
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        self.entity.tick(caller, server);
+        if super::support_check_due(&self.ticks_since_last_check)
+            && !self.entity.is_removed()
+            && self.survives() == Some(false)
+            && self.entity.world.load().discard_entity(self)
+        {
+            self.drop_painting(None);
+        }
     }
 
     fn can_hit(&self) -> bool {
