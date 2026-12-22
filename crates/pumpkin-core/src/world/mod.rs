@@ -1,6 +1,7 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
+use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -9025,6 +9026,14 @@ impl World {
         // A beacon menu holds the live data delegate across /data edits.
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
+            existing.clone()
+        } else if let Some(command) = existing.as_any().downcast_ref::<CommandBlockEntity>() {
+            // A running command can edit its own block and still has to report its result.
+            let was_auto = command.auto.load(Ordering::Relaxed);
+            command.load_additional(&load_nbt);
+            crate::block::blocks::command::CommandBlock::schedule_auto_if_needed(
+                self, command, &pos, was_auto,
+            );
             existing.clone()
         } else {
             block_entity_from_nbt(&load_nbt)?
