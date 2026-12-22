@@ -250,6 +250,14 @@ fn runtime_mutations_update_resource_identities() -> Result<(), Box<dyn std::err
     let recipes = RecipeManager::new();
     datapacks.load_all(world.path(), &["file/mutations.zip".to_owned()], &recipes)?;
     let loaded_recipes = recipes.get_dynamic_recipes_internal();
+    recipes.add_recipes(Vec::new());
+    assert!(
+        datapacks
+            .advancement_definitions
+            .load()
+            .json("minecraft:recipe", "example:entry")
+            .is_some()
+    );
     recipes.set_recipes(loaded_recipes);
     assert!(
         datapacks

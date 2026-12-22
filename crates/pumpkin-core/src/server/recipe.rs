@@ -32,7 +32,7 @@ impl RecipeManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resources);
     }
 
-    fn update_recipes(&self, update: impl Fn(&mut Vec<DynamicRecipe>)) {
+    fn update_recipes(&self, replace: bool, update: impl Fn(&mut Vec<DynamicRecipe>)) {
         let resources = self
             .resources
             .read()
@@ -53,8 +53,10 @@ impl RecipeManager {
                             .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok())
                     })
                     .collect();
-                Arc::make_mut(&mut next.json)
-                    .retain(|(registry, _), _| registry != "minecraft:recipe");
+                if replace {
+                    Arc::make_mut(&mut next.json)
+                        .retain(|(registry, _), _| registry != "minecraft:recipe");
+                }
                 Arc::make_mut(&mut next.tags)
                     .iter_mut()
                     .filter(|((registry, _), _)| registry == "minecraft:recipe")
@@ -74,20 +76,20 @@ impl RecipeManager {
     }
 
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
-        self.update_recipes(move |recipes| recipes.push(recipe.clone()));
+        self.update_recipes(false, move |recipes| recipes.push(recipe.clone()));
     }
 
     pub fn add_recipes(&self, new_recipes: impl IntoIterator<Item = DynamicRecipe>) {
         let new_recipes: Vec<_> = new_recipes.into_iter().collect();
-        self.update_recipes(move |recipes| recipes.extend(new_recipes.clone()));
+        self.update_recipes(false, move |recipes| recipes.extend(new_recipes.clone()));
     }
 
     pub fn set_recipes(&self, new_recipes: Vec<DynamicRecipe>) {
-        self.update_recipes(move |recipes| recipes.clone_from(&new_recipes));
+        self.update_recipes(true, move |recipes| recipes.clone_from(&new_recipes));
     }
 
     pub fn clear(&self) {
-        self.update_recipes(Vec::clear);
+        self.update_recipes(true, Vec::clear);
     }
 
     pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {

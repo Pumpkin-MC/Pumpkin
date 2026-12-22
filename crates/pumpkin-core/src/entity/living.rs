@@ -4891,7 +4891,7 @@ impl LivingEntity {
         let config = &server.advanced_config.pvp;
 
         // Vanilla flashes only for a full hit, not the rest landing within the cooldown
-        if config.hurt_animation && took_full_damage {
+        if config.hurt_animation && took_full_damage && !was_blocked {
             let entity_id = self.entity.entity_id;
             let hurt_yaw = source.map_or(0.0, |source| {
                 let src = source.get_entity().pos.load();
@@ -6204,6 +6204,56 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn shield_block_does_not_send_hurt_animation() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{dimension::Dimension, item::Item, packet::CURRENT_MC_VERSION};
+        use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+        use tokio::io::BufReader;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Blocking")?;
+        let shield = ItemStack::new(1, &Item::SHIELD);
+        let delay = shield
+            .get_data_component::<BlocksAttacksImpl>()
+            .ok_or("Missing shield blocking component")?
+            .block_delay_ticks();
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Left, shield.clone());
+        let living = &player.living_entity;
+        living.set_active_hand(
+            Hand::Left,
+            shield.clone(),
+            shield.get_max_use_time() - delay,
+        );
+        let health = living.health.load();
+        assert!(living.is_blocking());
+        assert!(!living.damage_with_context(
+            player.as_ref(),
+            4.0,
+            DamageType::PLAYER_ATTACK,
+            Some(player.position().add_raw(0.0, 0.0, 1.0)),
+            None,
+            None,
+        ));
+        assert_eq!(living.health.load(), health);
+        let client = player.client.java().ok_or("Missing Java client")?;
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1)
+                .await?;
+        assert!(!packets.iter().any(|packet| {
+            packet.id == pumpkin_data::packet::clientbound::play::HURT_ANIMATION.0
+        }));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn pvp_death_dispatches_both_advancements_with_the_right_subject()
