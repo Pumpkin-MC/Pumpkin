@@ -34,7 +34,9 @@ pub struct CriterionProgress(pub Option<SystemTime>);
 
 impl CriterionProgress {
     pub fn grant(&mut self) {
-        self.0 = Some(SystemTime::now());
+        if self.0.is_none() {
+            self.0 = Some(SystemTime::now());
+        }
     }
 
     pub const fn revoke(&mut self) {
@@ -55,15 +57,12 @@ fn timestamp_nanos(time: SystemTime) -> i128 {
         .map_or_else(|error| -nanos(error.duration()), nanos)
 }
 
-/// Represents the progress of a given advancement for a player.
-///
-/// Tracks whether the advancement has been fully completed. In the future,
-/// this will also track specific criteria progress.
+/// Represents a player's progress for a given advancement.
 #[derive(Debug, Clone, Default)]
 pub struct AdvancementProgress {
-    /// Indicates the different progress of all criteria currently only a boolean
+    /// Completion state and timestamp for each criterion.
     pub criteria: HashMap<Arc<str>, CriterionProgress>,
-    /// The Requirement for the Advancement to be mark as complete
+    /// The requirements that determine whether the advancement is complete.
     pub requirements: AdvancementRequirement,
 }
 
@@ -94,11 +93,25 @@ impl AdvancementProgress {
         }
     }
 
-    /// Check if a criterion his mark has complete
-    fn is_criterion_done(&self, criterion: &str) -> bool {
+    #[must_use]
+    pub fn get_criterion(&self, criterion: &str) -> Option<&CriterionProgress> {
+        self.criteria.get(criterion)
+    }
+
+    /// Returns `true` if the named criterion has been completed.
+    #[must_use]
+    pub fn is_criterion_done(&self, criterion: &str) -> bool {
         self.criteria
             .get(criterion)
             .is_some_and(CriterionProgress::is_done)
+    }
+
+    /// Returns `true` if the named criterion exists and has not been completed.
+    #[must_use]
+    pub fn is_criterion_incomplete(&self, criterion: &str) -> bool {
+        self.criteria
+            .get(criterion)
+            .is_some_and(|progress| !progress.is_done())
     }
 
     /// Returns `true` if the advancement has any progress. Currently just returns if it is fully complete.
@@ -338,6 +351,11 @@ impl AdvancementAward {
         self.awarded
     }
 
+    #[must_use]
+    pub const fn completed(&self) -> bool {
+        self.completed
+    }
+
     pub fn combine(self, other: Self) -> Self {
         Self {
             awarded: self.awarded || other.awarded,
@@ -542,7 +560,10 @@ impl PlayerAdvancement {
 
         let json = match std::fs::read(&self.path) {
             Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.progress.clear();
+                return Ok(());
+            }
             Err(error) => return Err(AdvancementDataError::Io(error)),
         };
 
@@ -792,6 +813,28 @@ impl PlayerAdvancement {
             .is_some_and(|definition| self.revoke_definition(&definition, criterion))
     }
 
+    /// Revokes every completed criterion of an advancement.
+    pub fn revoke_advancement(&mut self, advancement: &Advancement) -> bool {
+        self.definitions
+            .definitions
+            .get(&advancement.id)
+            .cloned()
+            .is_some_and(|definition| self.revoke_advancement_definition(&definition))
+    }
+
+    /// Revokes every completed criterion of a definition-backed advancement.
+    pub fn revoke_advancement_definition(&mut self, advancement: &AdvancementDefinition) -> bool {
+        let Some(progress) = self.progress.map.get(&advancement.id) else {
+            return false;
+        };
+        let completed: Vec<_> = progress.get_completed_criteria().collect();
+        let mut revoked = false;
+        for criterion in completed {
+            revoked |= self.revoke_definition(advancement, &criterion);
+        }
+        revoked
+    }
+
     pub fn revoke_definition(
         &mut self,
         advancement: &AdvancementDefinition,
@@ -872,6 +915,31 @@ mod tests {
     use crate::data::advancement_data::AdvancementManager;
     use pumpkin_data::Advancement;
     use tempfile::tempdir;
+
+    #[test]
+    fn reload_missing_file_resets_live_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = manager.new_player_advancement(Uuid::new_v4());
+        let advancement = Advancement::STORY_ROOT;
+        assert!(player.award(advancement, "crafting_table").completed());
+        player.save()?;
+        std::fs::remove_file(&player.path)?;
+        player.reload()?;
+        assert!(!player.progress.map.contains_key(&advancement.id));
+        assert!(player.is_first_packet);
+        assert!(
+            player
+                .active_listeners
+                .values()
+                .flat_map(|listeners| listeners.iter())
+                .any(|listener| listener.advancement.id == advancement.id)
+        );
+        player.save()?;
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&player.path)?)?;
+        assert!(saved.get(advancement.id.to_string()).is_none());
+        Ok(())
+    }
 
     #[test]
     fn vanilla_file_metadata_and_partial_progress_survive_load()
@@ -1087,6 +1155,25 @@ mod tests {
     }
 
     #[test]
+    fn definition_rebind_preserves_partial_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+
+        assert!(player.award(advancement, "desert_pyramid").awarded());
+        let timestamp = player.progress.map[&advancement.id].criteria["desert_pyramid"].0;
+        player.rebind(manager.definitions.load_full());
+
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, timestamp);
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+        assert!(player.award(advancement, "has_sherd").completed());
+        Ok(())
+    }
+
+    #[test]
     fn legacy_progress_does_not_disappear_during_migration()
     -> Result<(), Box<dyn std::error::Error>> {
         let progress: AdvancementProgress =
@@ -1206,6 +1293,53 @@ mod tests {
     }
 
     #[test]
+    fn criterion_progress_preserves_timestamps_and_reports_incomplete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut progress = AdvancementProgress::default();
+        progress.update(AdvancementRequirement::from_const(&[&["a"], &["b"]]));
+        assert!(progress.is_criterion_incomplete("a"));
+        assert!(!progress.is_criterion_done("a"));
+        assert!(!progress.is_criterion_incomplete("missing"));
+
+        assert!(progress.grant_progress("a"));
+        let timestamp = progress
+            .get_criterion("a")
+            .and_then(|criterion| criterion.0)
+            .ok_or("missing completion timestamp")?;
+        assert!(!progress.grant_progress("a"));
+        assert_eq!(
+            progress
+                .get_criterion("a")
+                .and_then(|criterion| criterion.0),
+            Some(timestamp)
+        );
+
+        let fixed = UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let criterion = progress.get_criterion("b").ok_or("missing criterion")?;
+        assert!(!criterion.is_done());
+        progress
+            .criteria
+            .get_mut("b")
+            .ok_or("missing mutable criterion")?
+            .0 = Some(fixed);
+        progress
+            .criteria
+            .get_mut("b")
+            .ok_or("missing mutable criterion")?
+            .grant();
+        assert_eq!(
+            progress
+                .get_criterion("b")
+                .and_then(|criterion| criterion.0),
+            Some(fixed)
+        );
+        assert!(progress.is_criterion_done("b"));
+        assert!(!progress.is_criterion_incomplete("b"));
+        assert!(progress.is_done());
+        Ok(())
+    }
+
+    #[test]
     fn advancement_progress() {
         let mut criteria = HashMap::new();
         criteria.insert(Arc::from("testCriteria"), CriterionProgress::default());
@@ -1228,6 +1362,42 @@ mod tests {
         progress.grant_progress("testCriteria2");
         assert!(progress.is_done());
         assert!(progress.has_progress());
+    }
+
+    #[test]
+    fn player_progress_and_revocation_are_isolated() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false)?);
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+        let mut first = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+        let mut second = PlayerAdvancement::new(manager, Uuid::new_v4());
+
+        assert!(first.award(advancement, "desert_pyramid").awarded());
+        assert!(!first.progress.map[&advancement.id].is_done());
+        assert!(!second.progress.map.contains_key(&advancement.id));
+
+        assert!(second.award(advancement, "desert_well").awarded());
+        assert!(first.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(!first.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(second.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(!second.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(!second.progress.map[&advancement.id].is_done());
+
+        assert!(first.award(advancement, "has_sherd").completed());
+        assert!(first.progress.map[&advancement.id].is_done());
+        assert!(!second.progress.map[&advancement.id].is_done());
+
+        assert!(first.revoke(advancement, "has_sherd"));
+        assert!(!first.progress.map[&advancement.id].is_done());
+        assert!(first.progress.map[&advancement.id].is_criterion_done("desert_pyramid"));
+        assert!(first.award(advancement, "has_sherd").completed());
+
+        assert!(first.revoke_advancement(advancement));
+        assert!(!first.progress.map[&advancement.id].has_progress());
+        assert!(!first.revoke_advancement(advancement));
+        assert!(second.progress.map[&advancement.id].is_criterion_done("desert_well"));
+        assert!(!second.progress.map[&advancement.id].is_done());
+        Ok(())
     }
 
     #[test]
@@ -1420,6 +1590,62 @@ mod tests {
             pa.progress.len(),
             "Loaded advancements count should match"
         );
+    }
+
+    #[test]
+    fn partial_progress_survives_reconnect_and_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let uuid = Uuid::new_v4();
+        let advancement = Advancement::ADVENTURE_SALVAGE_SHERD;
+        let first_timestamp = UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let second_timestamp = UNIX_EPOCH + std::time::Duration::from_secs(200);
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        assert!(player.award(advancement, "desert_pyramid").awarded());
+        assert!(!player.progress.map[&advancement.id].is_done());
+        player.progress.map[&advancement.id]
+            .criteria
+            .get_mut("desert_pyramid")
+            .ok_or("missing criterion")?
+            .0 = Some(first_timestamp);
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+
+        assert!(player.award(advancement, "has_sherd").completed());
+        player.progress.map[&advancement.id]
+            .criteria
+            .get_mut("has_sherd")
+            .ok_or("missing criterion")?
+            .0 = Some(second_timestamp);
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert_eq!(progress.criteria["has_sherd"].0, Some(second_timestamp));
+        assert!(player.revoke(advancement, "has_sherd"));
+        assert!(!player.progress.map[&advancement.id].is_done());
+        player.save()?;
+
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, uuid);
+        player.load()?;
+        let progress = &player.progress.map[&advancement.id];
+        assert!(!progress.is_done());
+        assert_eq!(progress.criteria["desert_pyramid"].0, Some(first_timestamp));
+        assert!(progress.is_criterion_incomplete("has_sherd"));
+        Ok(())
     }
 
     #[tokio::test]

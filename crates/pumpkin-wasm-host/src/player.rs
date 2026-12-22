@@ -2799,17 +2799,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
             return Ok(false);
         };
         let mut guard = player.advancements.lock_ignore_poison();
-        let progress = guard.progress.get_mut_or_start_progress(&advancement);
-        if !progress.has_progress() {
-            return Ok(false);
-        }
-        let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
-        let mut any_revoked = false;
-        for criterion in completed {
-            if guard.revoke_definition(&advancement, &criterion) {
-                any_revoked = true;
-            }
-        }
+        let any_revoked = guard.revoke_advancement_definition(&advancement);
         drop(guard);
         if any_revoked {
             PlayerAdvancement::flush_dirty(player, true);

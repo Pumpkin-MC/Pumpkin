@@ -652,6 +652,75 @@ fn reload_publishes_complete_snapshots_and_rebinds_existing_player_state()
 }
 
 #[test]
+fn reload_changes_parent_and_requirements_without_reawarding_criteria()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::data::advancement_data::AdvancementManager;
+    let world = tempfile::tempdir()?;
+    let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+    let mut datapacks = super::super::DatapackManager::new();
+    datapacks.advancement_definitions = manager.definitions.clone();
+    let recipes = crate::server::recipe::RecipeManager::new();
+    let enabled = ["file/custom".to_owned()];
+    let id = Identifier::parse("example:child")?;
+    let path = "data/example/advancement/child.json";
+    pack(
+        world.path(),
+        "custom",
+        META,
+        &[
+            ("data/example/advancement/parent.json", DEFINITION),
+            (
+                path,
+                r#"{"criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"}}}"#,
+            ),
+        ],
+    )?;
+    datapacks.load_all(world.path(), &enabled, &recipes)?;
+    let mut player = manager.clone().new_player_advancement(uuid::Uuid::new_v4());
+    let original = manager.get(&id).ok_or("missing child")?;
+    assert!(player.award_definition(&original, "a").awarded());
+    assert!(!player.progress.map[&id].is_done());
+    let timestamp = player.progress.map[&id].criteria["a"].0;
+    pack(
+        world.path(),
+        "custom",
+        META,
+        &[(
+            path,
+            r#"{"parent":"example:parent","criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"}},"requirements":[["a","b"]]}"#,
+        )],
+    )?;
+    datapacks.load_all(world.path(), &enabled, &recipes)?;
+    player.rebind(manager.definitions.load_full());
+    let replacement = manager.get(&id).ok_or("missing replacement")?;
+    assert_eq!(
+        replacement.parent,
+        Some(Identifier::parse("example:parent")?)
+    );
+    assert!(player.progress.map[&id].is_done());
+    assert_eq!(player.progress.map[&id].criteria["a"].0, timestamp);
+    assert!(!player.progress.map[&id].is_criterion_done("b"));
+    assert!(!player.award_definition(&replacement, "a").awarded());
+    assert!(
+        !player
+            .active_listeners
+            .values()
+            .flat_map(|listeners| listeners.iter())
+            .any(|listener| listener.advancement.id == id)
+    );
+    assert!(player.revoke_definition(&replacement, "a"));
+    assert!(!player.progress.map[&id].is_done());
+    assert_eq!(
+        player.active_listeners["minecraft:impossible"]
+            .iter()
+            .filter(|listener| listener.advancement.id == id)
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn builtin_advancements_have_no_unsupported_conditions() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = prepare(std::path::Path::new("."), &["vanilla".to_owned()])?;
     let unsupported: Vec<_> = snapshot

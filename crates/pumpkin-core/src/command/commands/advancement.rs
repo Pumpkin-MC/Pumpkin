@@ -100,9 +100,9 @@ impl Action {
         guard: &mut PlayerAdvancement,
         advancement: &Arc<Advancement>,
     ) -> (bool, AdvancementAward) {
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
         match self {
             Self::Grant => {
+                let progress = guard.progress.get_mut_or_start_progress(advancement);
                 if progress.is_done() {
                     return (false, AdvancementAward::default());
                 }
@@ -111,17 +111,11 @@ impl Action {
                 for criterion in criteria {
                     result = result.combine(guard.award_definition(advancement, &criterion));
                 }
-                (true, result)
+                (result.awarded(), result)
             }
             Self::Revoke => {
-                if !progress.has_progress() {
-                    return (false, AdvancementAward::default());
-                }
-                let criteria: Vec<Arc<str>> = progress.get_completed_criteria().collect();
-                for criterion in criteria {
-                    guard.revoke_definition(advancement, &criterion);
-                }
-                (true, AdvancementAward::default())
+                let revoked = guard.revoke_advancement_definition(advancement);
+                (revoked, AdvancementAward::default())
             }
         }
     }
@@ -670,4 +664,78 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .then(build_action!("grant", Action::Grant))
             .then(build_action!("revoke", Action::Revoke)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::advancement_data::AdvancementManager;
+    use pumpkin_util::identifier::Identifier;
+
+    #[test]
+    fn advancement_disabled_grant_reports_no_change() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempfile::tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), false, false)?);
+        let advancement = manager
+            .get(&Identifier::parse("minecraft:story/root")?)
+            .ok_or("missing root")?;
+        let mut state = manager.new_player_advancement(uuid::Uuid::new_v4());
+        let (performed, result) = Action::Grant.perform_single_inner(&mut state, &advancement);
+        assert!(!performed);
+        assert!(!result.awarded());
+        assert!(!state.progress.map[&advancement.id].has_progress());
+        Ok(())
+    }
+
+    #[test]
+    fn advancement_command_repeated_grants_and_revokes() -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempfile::tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let advancement = Arc::new(Advancement::decode(
+            Identifier::parse("example:alternative")?,
+            r#"{"criteria":{"a":{"trigger":"impossible"},"b":{"trigger":"impossible"},"c":{"trigger":"impossible"}},"requirements":[["a","b"],["c"]]}"#,
+        )?);
+        let mut state = manager.new_player_advancement(uuid::Uuid::new_v4());
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(advancement.id.clone(), advancement.clone())].into())
+                .into(),
+        ));
+        assert!(
+            !Action::Revoke
+                .perform_single_inner(&mut state, &advancement)
+                .0
+        );
+        assert!(state.award_definition(&advancement, "a").awarded());
+        let timestamp = state.progress.map[&advancement.id].criteria["a"].0;
+        let (performed, result) = Action::Grant.perform_single_inner(&mut state, &advancement);
+        assert!(performed && result.completed());
+        let progress = &state.progress.map[&advancement.id];
+        assert_eq!(progress.criteria["a"].0, timestamp);
+        assert!(progress.is_done());
+        assert_eq!(progress.get_completed_criteria().count(), 3);
+        assert!(
+            !Action::Grant
+                .perform_single_inner(&mut state, &advancement)
+                .0
+        );
+        assert!(
+            Action::Revoke
+                .perform_single_inner(&mut state, &advancement)
+                .0
+        );
+        assert!(!state.progress.map[&advancement.id].has_progress());
+        assert!(!state.progress.map[&advancement.id].is_done());
+        assert!(
+            !Action::Revoke
+                .perform_single_inner(&mut state, &advancement)
+                .0
+        );
+        assert!(
+            Action::Grant
+                .perform_single_inner(&mut state, &advancement)
+                .1
+                .completed()
+        );
+        Ok(())
+    }
 }
