@@ -3298,16 +3298,21 @@ impl DataComponentCodec<Self> for BeesImpl {
         seq.write_var_int(&VarInt::from(self.bees.len() as i32))?;
         for bee in &self.bees {
             let comp = bee.extract_compound();
-            let entity_data = comp
-                .and_then(|c| c.get_compound("entity_data"))
-                .cloned()
-                .unwrap_or_default();
+            let nbt = comp.and_then(|c| c.get_compound("entity_data"));
+            // Legacy or unknown occupant IDs must not prevent an inventory resync.
+            let entity_type = nbt
+                .and_then(|tag| tag.get_string("id"))
+                .and_then(EntityType::from_name)
+                .unwrap_or(&EntityType::BEE);
+            let entity_data = EntityDataImpl {
+                entity_type: Some(entity_type),
+                nbt: nbt.cloned(),
+            };
             let ticks = comp.and_then(|c| c.get_int("ticks_in_hive")).unwrap_or(0);
             let min_ticks = comp
                 .and_then(|c| c.get_int("min_ticks_in_hive"))
                 .unwrap_or(0);
-            seq.write_var_int(&VarInt(i32::from(EntityType::BEE.id)))?;
-            seq.write_nbt(NbtTag::Compound(entity_data))?;
+            entity_data.serialize(seq)?;
             seq.write_var_int(&VarInt(ticks))?;
             seq.write_var_int(&VarInt(min_ticks))?;
         }
@@ -3315,17 +3320,14 @@ impl DataComponentCodec<Self> for BeesImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = seq.get_var_int()?.0 as usize;
+        let len = read_count(seq, MAX_INITIAL_COLLECTION_SIZE)?;
         let mut bees = Vec::with_capacity(len.min(64));
         for _ in 0..len {
-            let _entity_type = seq.get_var_int()?;
-            let nbt = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
+            let entity_data = EntityDataImpl::deserialize(seq)?;
             let ticks = seq.get_var_int()?.0;
             let min_ticks = seq.get_var_int()?.0;
             let mut bee_comp = pumpkin_nbt::compound::NbtCompound::new();
-            if let Some(NbtTag::Compound(c)) = nbt {
-                bee_comp.put_compound("entity_data", c);
-            }
+            bee_comp.put("entity_data", entity_data.write_data());
             bee_comp.put_int("ticks_in_hive", ticks);
             bee_comp.put_int("min_ticks_in_hive", min_ticks);
             bees.push(NbtTag::Compound(bee_comp));
@@ -3346,13 +3348,13 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
 }
 
 impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         Ok(Self {
-            predicate: pumpkin_nbt::compound::NbtCompound::new(),
+            predicate: crate::ser::read_unnamed_compound(seq)?,
         })
     }
 }
@@ -3768,6 +3770,67 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beacon_lock_keeps_the_next_slot_aligned() {
+        use crate::codec::item_stack_seralizer::ItemStackSerializer;
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_string("items", "minecraft:emerald".into());
+        let lock = LockImpl { predicate };
+        let mut stack = ItemStack::new(1, &Item::BEACON);
+        stack.set_data_component(lock.clone());
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(stack).write(&mut bytes).unwrap();
+        // The default stream codec for LockCode writes an unnamed NBT compound.
+        assert!(bytes.ends_with(b"\x0a\x08\x00\x05items\x00\x11minecraft:emerald\x00"));
+        bytes.push(0);
+        let mut input = bytes.as_slice();
+        let decoded = ItemStackSerializer::read(&mut input).unwrap().to_stack();
+        assert_eq!(
+            decoded.get_data_component::<LockImpl>().unwrap().predicate,
+            lock.predicate
+        );
+        assert_eq!(input, &[0]);
+        assert!(LockImpl::deserialize(&mut &[0u8][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0x0a, 0, 0, 0][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0][..]).is_ok());
+    }
+
+    #[test]
+    fn bees_component_wire_type_survives_an_empty_entity_tag() {
+        let mut bytes = vec![1];
+        bytes
+            .write_var_int(&VarInt(i32::from(EntityType::BEE.id)))
+            .unwrap();
+        // Empty unnamed compound, 0 ticks in hive, 600 minimum ticks.
+        bytes.extend_from_slice(&[10, 0, 0, 0xd8, 0x04]);
+        let mut bees = BeesImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        let data = bees.bees[0]
+            .extract_compound()
+            .unwrap()
+            .get_compound("entity_data")
+            .unwrap();
+        assert_eq!(data.get_string("id"), Some("minecraft:bee"));
+        let mut encoded = Vec::new();
+        bees.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, bytes);
+
+        let mut legacy = bees.bees[0].extract_compound().unwrap().clone();
+        for id in [None, Some("removed:unknown")] {
+            let mut data = pumpkin_nbt::compound::NbtCompound::new();
+            if let Some(id) = id {
+                data.put_string("id", id.to_string());
+            }
+            legacy.put_compound("entity_data", data);
+            bees.bees[0] = NbtTag::Compound(legacy.clone());
+            encoded.clear();
+            bees.serialize(&mut encoded).unwrap();
+            assert_eq!(encoded, bytes);
+        }
+    }
 
     #[test]
     fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {

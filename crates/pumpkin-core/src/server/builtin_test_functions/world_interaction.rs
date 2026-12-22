@@ -422,3 +422,81 @@ pub(super) async fn test_sleeper_wakes_when_hurt(test: GameTestContext) -> GameT
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_beacon_payment(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_inventory::{
+        beacon_screen_handler::BeaconScreenHandler, screen_handler::ScreenHandler,
+    };
+
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::IRON_BLOCK).await?;
+    let pos = BlockPos::new(2, 1, 2);
+    test.set_block_default(&pos, &Block::BEACON).await?;
+    test.set_block_default(&pos.up(), &Block::RED_STAINED_GLASS)
+        .await?;
+    let simulated = test
+        .spawn_simulated_player(
+            "BeaconTester",
+            Vector3::new(1.5, 1., 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = server_world(&test)?
+        .get_player_by_id(simulated.entity_id())
+        .ok_or_else(|| GameTestError::World("Missing beacon tester".into()))?;
+    simulated.use_block(&test.absolute_pos(&pos), Hand::Right)?;
+    simulated.set_held_item(Hand::Right, ItemStack::new(1, &Item::EMERALD))?;
+    test.start_sequence()
+        .then_idle(85)
+        .then_execute(move |test| {
+            let player = player.clone();
+            let simulated = simulated.clone();
+            async move {
+                let inserted = {
+                    let screen = player
+                        .current_screen_handler
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    let mut handler = screen
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let menu = handler
+                        .as_any_mut()
+                        .downcast_mut::<BeaconScreenHandler>()
+                        .ok_or_else(|| {
+                            GameTestError::World("Beacon menu did not stay open".into())
+                        })?;
+                    test.assert_true(
+                        menu.get_behaviour().tracked_property_values[0] == 1,
+                        "Open beacon did not receive pyramid level",
+                    )?;
+                    menu.quick_move(player.as_ref(), 28);
+                    test.assert_true(
+                        !menu.update_effects(player.as_ref(), Some(0), Some(0)),
+                        "Level one beacon accepted Speed II",
+                    )?;
+                    test.assert_true(
+                        menu.update_effects(player.as_ref(), Some(0), None),
+                        "Beacon rejected Speed after an invalid selection",
+                    )?;
+                    test.assert_true(
+                        !menu.get_behaviour().slots[0].has_stack()
+                            && menu.get_behaviour().tracked_property_values[1] == 1,
+                        "Speed did not consume and sync the payment",
+                    )?;
+                    simulated.set_held_item(Hand::Right, ItemStack::new(1, &Item::DIAMOND))?;
+                    !menu.quick_move(player.as_ref(), 28).is_empty()
+                };
+                test.assert_true(inserted, "Second payment did not enter the beacon")?;
+                test.set_block_default(&pos, &Block::AIR).await
+            }
+        })
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            test.assert_item_entity_count("minecraft:diamond", &pos, 3., 1)
+                .await
+        })
+        .then_succeed();
+    Ok(())
+}

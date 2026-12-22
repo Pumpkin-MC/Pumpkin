@@ -36,6 +36,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:barrel_and_trapped_chest_store_items" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/barrel_and_trapped_chest_store_items.json"
         )),
+        "pumpkin:beacon_payment" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/beacon_payment.json"
+        )),
         "pumpkin:birch_and_jungle_doors_redstone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/birch_and_jungle_doors_redstone.json"
         )),
@@ -528,8 +531,38 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:redstone_nor_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_nor_gate.json"
         )),
+        "pumpkin:redstone_observer_chain" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chain.json"
+        )),
+        "pumpkin:redstone_observer_chunk_border" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chunk_border.json"
+        )),
+        "pumpkin:redstone_observer_clock" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock.json"
+        )),
+        "pumpkin:redstone_observer_clock_bench" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock_bench.json"
+        )),
+        "pumpkin:redstone_observer_ignores_other_sides" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_ignores_other_sides.json"
+        )),
+        "pumpkin:redstone_observer_indirect_changes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_indirect_changes.json"
+        )),
+        "pumpkin:redstone_observer_output_source" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_source.json"
+        )),
+        "pumpkin:redstone_observer_output_through_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_through_block.json"
+        )),
         "pumpkin:redstone_observer_pulse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse.json"
+        )),
+        "pumpkin:redstone_observer_pulse_length" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse_length.json"
+        )),
+        "pumpkin:redstone_observer_rapid_changes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_rapid_changes.json"
         )),
         "pumpkin:redstone_or_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_or_gate.json"
@@ -974,6 +1007,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:bamboo_crimson_warped_doors_redstone",
         "pumpkin:ban_ip_rejects_simulated_players",
         "pumpkin:barrel_and_trapped_chest_store_items",
+        "pumpkin:beacon_payment",
         "pumpkin:birch_and_jungle_doors_redstone",
         "pumpkin:blast_furnace_smelts_raw_iron",
         "pumpkin:block_entity_replacement",
@@ -1138,7 +1172,17 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_lamp_stays_lit_while_powered",
         "pumpkin:redstone_nand_gate_two_torches",
         "pumpkin:redstone_nor_gate",
+        "pumpkin:redstone_observer_chain",
+        "pumpkin:redstone_observer_chunk_border",
+        "pumpkin:redstone_observer_clock",
+        "pumpkin:redstone_observer_clock_bench",
+        "pumpkin:redstone_observer_ignores_other_sides",
+        "pumpkin:redstone_observer_indirect_changes",
+        "pumpkin:redstone_observer_output_source",
+        "pumpkin:redstone_observer_output_through_block",
         "pumpkin:redstone_observer_pulse",
+        "pumpkin:redstone_observer_pulse_length",
+        "pumpkin:redstone_observer_rapid_changes",
         "pumpkin:redstone_or_gate",
         "pumpkin:redstone_parity_2to4_binary_decoder",
         "pumpkin:redstone_parity_4bit_shift_register",
