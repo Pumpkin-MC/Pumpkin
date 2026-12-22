@@ -219,7 +219,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn only_admitted_callbacks_finish_and_old_parses_do_not_pin_the_new_tree() {
+    fn retirement_drains_callbacks_and_releases_executors() {
         let owner = CommandOwner {
             manager: 2,
             token: 5,

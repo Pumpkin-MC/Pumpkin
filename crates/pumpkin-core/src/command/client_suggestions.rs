@@ -510,7 +510,7 @@ mod tests {
     use super::send_commands;
     use crate::{
         command::{
-            argument_builder::{ArgumentBuilder, command},
+            argument_builder::{ArgumentBuilder, command, literal},
             context::command_context::CommandContext,
             node::{CommandExecutor, CommandExecutorResult, dispatcher::CommandDispatcher},
         },
@@ -668,8 +668,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        dispatcher.register(command("allowed_cmd", "allowed").executes(NoopExecutor));
-        dispatcher.register(command("hidden_cmd", "hidden").executes(NoopExecutor));
+        dispatcher.register_with_aliases(
+            command("hidden_cmd", "hidden").then(literal("run").executes(NoopExecutor)),
+            &["allowed_cmd"],
+        );
         dispatcher.register(
             command("op_only_cmd", "op")
                 .requires("minecraft:command.op")
@@ -689,11 +691,13 @@ mod tests {
         server.command_dispatcher.store(Arc::new(dispatcher));
         send_commands(&player, &server);
 
-        let seen_cmds = seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        assert_eq!(seen_cmds, vec!["allowed_cmd", "hidden_cmd"]);
+        let mut names = std::mem::take(
+            &mut *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        names.sort_unstable();
+        assert_eq!(names, ["allowed_cmd", "hidden_cmd"]);
 
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let packet =
@@ -702,17 +706,22 @@ mod tests {
 
         let mut cursor = &packet.payload[..];
         let node_count = cursor.get_var_int()?.0;
-        assert_eq!(node_count, 4);
+        assert_eq!(node_count, 5);
         let root_flags = cursor.get_u8()?;
         assert_eq!(root_flags, 0);
         let root_children_len = cursor.get_var_int()?.0;
         assert_eq!(root_children_len, 1);
         let only_child_idx = cursor.get_var_int()?.0;
-        assert_eq!(only_child_idx, 1);
+        // The alias follows the root, the run literal and its hidden primary.
+        assert_eq!(only_child_idx, 3);
 
         let bedrock = super::bedrock_commands(&player, &server, &server.command_dispatcher.load());
         assert_eq!(bedrock.commands.len(), 1);
-        assert_eq!(bedrock.commands[0].name, "allowed_cmd");
+        let alias = &bedrock.commands[0];
+        assert_eq!(alias.name, "allowed_cmd");
+        let params = &alias.overloads[0].parameter_data;
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "run");
 
         if let Some(client) = player.client.java() {
             client.close();

@@ -45,13 +45,12 @@ pub struct Context {
     pub plugin_manager: Arc<PluginManager>,
     pub permission_manager: Arc<PermissionManager>,
     pub logger: Arc<OnceLock<LoggerOption>>,
-    /// Set when unload starts: handlers, services and loaders are refused from then on.
+    /// Set when unload begins, before removing registrations.
     closed: AtomicBool,
     command_scope: Arc<CommandScope>,
-    /// An escaped parse or trait object may still need the native library.
+    /// Stays set after removal because an old snapshot can still hold plugin code.
     commands: AtomicBool,
-    /// Set before unload's last sweep, after `on_unload`: commands and permissions are refused.
-    /// A lock: sealing waits for a permission registration that is under way.
+    /// The write lock waits for command publication and permission inserts to finish.
     sealed: RwLock<bool>,
 }
 impl Context {
@@ -91,7 +90,8 @@ impl Context {
         }
     }
 
-    /// Refuses further handlers, services and loaders, set before unload takes them off.
+    /// Stops new command callbacks and closes registration for commands, handlers,
+    /// services, loaders and client versions. Running callbacks can finish.
     pub(crate) fn close(&self) {
         // Serialize only publication with close. Never run callbacks, destroy
         // old snapshots or send packets while holding this lock.
@@ -105,7 +105,7 @@ impl Context {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Refuses further commands and permissions, set before unload's last sweep of them.
+    /// Closes permission and worldgen overlay registration before final cleanup.
     pub(crate) fn seal(&self) {
         *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
     }

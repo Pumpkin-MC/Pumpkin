@@ -1229,9 +1229,8 @@ impl PluginManager {
                     } else {
                         warn!("Skipping on_unload for {plugin_name}: command callbacks still running");
                     }
-                    // on_unload can register again, that must not outlive the library
+                    // on_unload can still register handlers directly through PluginManager.
                     registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
-                    // Last sweep: the plugin's own tasks can't register past it
                     context.seal();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();

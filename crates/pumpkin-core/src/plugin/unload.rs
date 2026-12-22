@@ -426,10 +426,9 @@ impl PluginManager {
                 Ok(Err(e)) => warn!("Plugin {name} failed to unload cleanly: {e}"),
                 Err(_) => error!("Plugin {name} panicked in on_unload"),
             }
-            // on_unload can register again, that must not outlive the library
+            // on_unload can still register handlers directly through PluginManager.
             registrations.extend(self.take_registrations(name).await);
         }
-        // Last sweep: the plugin's own tasks can't register past it
         context.seal();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
@@ -557,9 +556,8 @@ impl PluginManager {
             return false;
         }
 
-        // A child another unload claimed can still register in its on_unload, so the owner's
-        // state is only final once it is done. Its on_unload may itself wait on this unload,
-        // directly or through a spawned task, so the wait is bounded
+        // A child unloading elsewhere may still pin its loader's library.
+        // Bound the wait because its on_unload may itself be waiting for us.
         let on_this_task = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
         let busy = |p: &LoadedPlugin| {
             p.unloading && owned.iter().any(|loader| Arc::ptr_eq(loader, &p.loader))
