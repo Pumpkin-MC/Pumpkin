@@ -1289,6 +1289,11 @@ fn dispatch(slot: i64, receiver: i64, arguments: &[i64], status: i64) -> i64 {
         {
             eprintln!("HOSTREFUSED {}.{}{}", slot.class, slot.name, slot.descriptor);
         }
+        // Diagnosis only: `null` or zero for what the server does not serve, to list the next gaps.
+        static LENIENT: OnceLock<bool> = OnceLock::new();
+        if *LENIENT.get_or_init(|| std::env::var_os("PUMPKIN_AOT_LENIENT").is_some()) {
+            return 0;
+        }
         // SAFETY: the module passes its status word, which it checks after the call.
         unsafe { (status as *mut i32).write(UNSUPPORTED) };
         0

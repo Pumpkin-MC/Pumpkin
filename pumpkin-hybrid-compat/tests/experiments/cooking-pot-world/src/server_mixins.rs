@@ -94,6 +94,7 @@ mod items;
 mod entities;
 mod fabric_registries;
 mod hosted_objects;
+mod mth;
 mod futures;
 mod block_entities;
 mod deferred;
@@ -2262,6 +2263,46 @@ fn direction_name(side: BlockDirection) -> i64 {
     string(&format!("{side:?}").to_uppercase())
 }
 
+/// `Mth`'s draws between two bounds, on the caller's random source.
+fn mth_random(name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<i64>> {
+    let draw = |descriptor: &str, bound: &[i64]| {
+        let slot = HostSlot {
+            class: "net/minecraft/util/RandomSource".to_owned(),
+            name: name.to_owned(),
+            descriptor: descriptor.to_owned(),
+        };
+        serve_slot(&slot, handle_of(arguments[0]), bound)
+    };
+    Some(match (name, descriptor) {
+        ("nextInt", "(Lnet/minecraft/util/RandomSource;II)I") => {
+            let (low, high) = (arguments[1] as i32, arguments[2] as i32);
+            if low >= high {
+                Some(arguments[1])
+            } else {
+                let bound = high.wrapping_sub(low).wrapping_add(1);
+                draw("(I)I", &[i64::from(bound)]).map(|drawn| i64::from((drawn as i32).wrapping_add(low)))
+            }
+        }
+        ("nextFloat", "(Lnet/minecraft/util/RandomSource;FF)F") => {
+            let (low, high) = (float(arguments[1]), float(arguments[2]));
+            if low >= high {
+                Some(arguments[1])
+            } else {
+                draw("()F", &[]).map(|drawn| i64::from((float(drawn) * (high - low) + low).to_bits()))
+            }
+        }
+        ("nextDouble", "(Lnet/minecraft/util/RandomSource;DD)D") => {
+            let (low, high) = (f64::from_bits(arguments[1] as u64), f64::from_bits(arguments[2] as u64));
+            if low >= high {
+                Some(arguments[1])
+            } else {
+                draw("()D", &[]).map(|drawn| (f64::from_bits(drawn as u64) * (high - low) + low).to_bits() as i64)
+            }
+        }
+        _ => return None,
+    })
+}
+
 #[allow(clippy::too_many_lines)]
 fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     let this = get(receiver);
@@ -2327,6 +2368,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         arguments,
     ) {
         return answer;
+    }
+    if class == "Mth" {
+        if let Some(answer) = mth::serve(name, &slot.descriptor, arguments) {
+            return Some(answer);
+        }
+        if let Some(answer) = mth_random(name, &slot.descriptor, arguments) {
+            return answer;
+        }
     }
     if let Some(answer) = entities::serve(class, name, this.clone(), arguments) {
         return answer;

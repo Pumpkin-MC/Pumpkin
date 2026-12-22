@@ -49,6 +49,12 @@ public final class Lists {
         if (a instanceof Long l) {
             return Long.compare(l, (Long) b);
         }
+        if (a instanceof Short s) {
+            return s - (Short) b;
+        }
+        if (a instanceof Byte n) {
+            return n - (Byte) b;
+        }
         if (a instanceof Double d) {
             return Double.compare(d, (Double) b);
         }
@@ -56,10 +62,11 @@ public final class Lists {
             return Float.compare(f, (Float) b);
         }
         if (a instanceof Boolean z) {
-            return Boolean.compare(z, (Boolean) b);
+            boolean x = z, y = (Boolean) b;
+            return x == y ? 0 : x ? 1 : -1;
         }
         if (a instanceof Character c) {
-            return Character.compare(c, (Character) b);
+            return c - (Character) b;
         }
         return ((Comparable) a).compareTo(b);
     }

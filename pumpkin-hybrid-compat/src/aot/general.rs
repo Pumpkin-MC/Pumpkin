@@ -10377,6 +10377,11 @@ public class PolyGsonTest {
         if (Math.nextAfter(one, one) != one || Math.nextAfter(one - one, -1.0) != -Double.MIN_VALUE) return 77;
         if (Math.nextAfter((float) one, 2.0) != 1.0000001f || Math.nextAfter(-(float) one, 0.0) != -0.99999994f) return 78;
         if (!Double.isNaN(Math.nextAfter(Double.NaN, one))) return 79;
+        Comparable[] naturals = {Integer.valueOf(3), "b", Long.valueOf(3), Short.valueOf((short) 3), Boolean.TRUE, 'b', 3.0};
+        Object[] lesser = {Integer.valueOf(2), "a", Long.valueOf(2), Short.valueOf((short) 2), Boolean.FALSE, 'a', 2.0};
+        for (int i = 0; i < naturals.length; i++) {
+            if (naturals[i].compareTo(lesser[i]) <= 0 || naturals[i].compareTo(naturals[i]) != 0) return 80;
+        }
         return 0;
     }
 }

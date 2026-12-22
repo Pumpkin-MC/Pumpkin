@@ -4454,6 +4454,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             &*call.name_and_type.name,
             &*call.name_and_type.descriptor,
         ) {
+            // Kotlin's `compareValues`: a box or a string has no compiled `compareTo(Object)`.
+            (true, "java/lang/Comparable", "compareTo", "(Ljava/lang/Object;)I") => (
+                LISTS,
+                "compareNatural",
+                "(Ljava/lang/Object;Ljava/lang/Object;)I".to_owned(),
+            ),
             (true, _, "addAll", "(Ljava/util/Collection;)Z")
                 if COLLECTIONS.contains(&owner) || ABSTRACT.contains(&owner) =>
             (
