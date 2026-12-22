@@ -6940,7 +6940,10 @@ impl World {
     ) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
-            entity.get_entity().entity_type.id.to_string(),
+            format!(
+                "minecraft:{}",
+                entity.get_entity().entity_type.resource_name
+            ),
             entity.get_entity().pos.load(),
             self.clone(),
         );

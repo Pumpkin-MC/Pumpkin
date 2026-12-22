@@ -871,7 +871,7 @@ mod tests {
             event: &'a mut crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
         ) -> crate::plugin::BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.entity_type != EntityType::ARROW.id.to_string() {
+                if event.entity_type != "minecraft:arrow" {
                     return;
                 }
                 match self.mode.load(std::sync::atomic::Ordering::Relaxed) {

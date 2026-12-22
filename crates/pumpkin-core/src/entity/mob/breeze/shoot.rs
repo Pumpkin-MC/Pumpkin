@@ -296,7 +296,7 @@ mod tests {
             event: &'a mut EntitySpawnEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async {
-                if event.entity_type.parse() != Ok(EntityType::BREEZE_WIND_CHARGE.id) {
+                if event.entity_type != "minecraft:breeze_wind_charge" {
                     return;
                 }
                 let attempt = self.attempts.fetch_add(1, Relaxed);
