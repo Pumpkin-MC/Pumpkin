@@ -604,6 +604,7 @@ mod test {
             .redirect(first)
             .build();
         tree.stabilize_redirects(&mut command).unwrap();
+        assert!(matches!(command.redirect, Some(Redirection::Global(_))));
         tree.remove_roots(vec![first.into()]);
         assert_eq!(tree.get("second"), Some(first));
         assert_eq!(tree.resolve(command.redirect.unwrap()), None);

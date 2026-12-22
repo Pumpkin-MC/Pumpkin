@@ -694,7 +694,7 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
     let child = child_loader.add(
         "c",
         hook(|context| async move {
-            // Its code stays in the tree, so p's library stays for good
+            // Even failed registration cleanup must pin the loader's library
             context.register_command(
                 crate::command::argument_builder::command("late", ""),
                 "late",
@@ -731,6 +731,7 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
     });
     started.notified().await;
 
+    assert!(!server.command_dispatcher.load().has_command("late"));
     // The child's commands pin p, so p's library must stay
     let unloading = Arc::clone(&server);
     let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
@@ -1299,4 +1300,77 @@ async fn topological_sort_skips_only_the_broken_plugin() {
             "Plugin Broken depends on missing plugin: NotInstalled".to_string()
         )]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacement_commands_are_isolated_from_retired_contexts() {
+    use crate::command::{
+        CommandContext, CommandSender,
+        argument_builder::{ArgumentBuilder, command},
+    };
+    struct Value(i32);
+    impl crate::command::node::CommandExecutor for Value {
+        fn execute(&self, _: &CommandContext) -> pumpkin_command::node::CommandExecutorResult {
+            Ok(self.0)
+        }
+    }
+
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let path = loader.add(
+        "demo",
+        hook(|ctx| async move {
+            ctx.register_command_with_aliases(
+                command("example", "").executes(Value(41)),
+                &["short".into()],
+                "run",
+            );
+            Ok(())
+        }),
+        hook(|ctx| async move {
+            ctx.register_command(command("late", ""), "late");
+            Ok(())
+        }),
+    );
+    let server = test_server(&world, loader.clone()).await;
+    let manager = &server.plugin_manager;
+    let source = CommandSender::Console.into_source(&server);
+    let initial = server.command_dispatcher.load().tree.len();
+    assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+    let old = server.command_dispatcher.load_full();
+    let pending = old.parse_input("short", &source);
+    assert_eq!(old.execute_input("short", &source), Ok(41));
+    let retired = manager
+        .plugins
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|p| p.metadata.name == "demo")
+        .unwrap()
+        .context
+        .clone();
+    assert!(matches!(
+        manager.unload_plugin("demo").await,
+        Err(ManagerError::LoaderError(LoaderError::CommandsResident))
+    ));
+    assert_eq!(server.command_dispatcher.load().tree.len(), initial);
+    assert!(old.execute(pending).is_err());
+
+    let replacement = loader.add(
+        "demo",
+        hook(|ctx| async move {
+            ctx.register_command(command("example", "").executes(Value(42)), "run");
+            Ok(())
+        }),
+        ok(),
+    );
+    assert!(manager.try_load_plugin(&server, &replacement).await.is_ok());
+    retired.unregister_command("example");
+    retired.register_command(command("late", ""), "late");
+    let current = server.command_dispatcher.load_full();
+    assert_eq!(current.execute_input("example", &source), Ok(42));
+    assert!(!current.has_command("short"));
+    assert!(!current.has_command("late"));
+    assert_eq!(current.tree.len(), initial + 1);
+    assert_eq!(loader.unloaded(), 0);
 }

@@ -717,4 +717,59 @@ mod tests {
         client.await_tasks().await;
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn client_graphs_drop_removed_branches_and_reindex_survivors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_command::{dispatcher::CommandOwner, node::registration::CommandScope};
+
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        let mut dispatcher = CommandDispatcher::default();
+        let owner = CommandOwner {
+            manager: 1,
+            token: 7,
+        };
+        let scope = Arc::new(CommandScope::new(owner));
+        dispatcher
+            .register_owned(
+                &scope,
+                command("obsolete", "").executes(NoopExecutor).build(),
+                &["gone".into()],
+            )
+            .unwrap();
+        dispatcher.register(command("live", "").executes(NoopExecutor));
+        dispatcher.register(
+            command("hidden", "")
+                .requires("minecraft:command.op")
+                .executes(NoopExecutor),
+        );
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for (nodes, visible) in [(5, 3), (3, 1)] {
+            let bedrock = super::bedrock_commands(&player, &server, &dispatcher);
+            assert_eq!(bedrock.commands.len(), visible);
+            assert!(bedrock.commands.iter().any(|cmd| cmd.name == "live"));
+            assert!(bedrock.commands.iter().all(|cmd| cmd.name != "hidden"));
+            send_c_commands_packet(&player, &server, &dispatcher);
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            assert_eq!(packet.id, CCommands::to_id(CURRENT_MC_VERSION));
+            let mut cursor = &packet.payload[..];
+            assert_eq!(cursor.get_var_int()?.0, nodes);
+            assert_eq!(cursor.get_u8()?, 0);
+            assert_eq!(usize::try_from(cursor.get_var_int()?.0)?, visible);
+            if visible == 1 {
+                assert_eq!(cursor.get_var_int()?.0, 1);
+                assert!(!cursor.windows(8).any(|bytes| bytes == b"obsolete"));
+            } else {
+                scope.close();
+                assert!(dispatcher.unregister_owner(owner));
+            }
+        }
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
 }
