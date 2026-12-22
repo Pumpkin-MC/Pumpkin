@@ -1695,6 +1695,7 @@ impl ToFromWasmEvent for AreaEffectCloudApplyEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
+        self.affected_entities = data.affected_entities;
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
@@ -2164,6 +2165,7 @@ impl ToFromWasmEvent for PotionSplashEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
+        self.affected_entities = data.affected_entities;
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
@@ -2252,5 +2254,32 @@ impl ToFromWasmEvent for VillagerReputationChangeEvent {
             reputation_change: data.reputation_change,
             cancelled: data.cancelled,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn potion_and_cloud_apply_plugin_target_changes() {
+        let mut state = PluginHostState::new();
+        let mut potion = PotionSplashEvent::new(
+            1,
+            BlockPos::new(0, 0, 0),
+            "minecraft:splash_potion".to_owned(),
+            vec![2, 3],
+        );
+        let mut potion_data = potion.to_wasm_event(&mut state);
+        potion_data.affected_entities.remove(0);
+        potion.apply_wasm_event(potion_data, &mut state);
+        assert_eq!(potion.affected_entities, vec![3]);
+
+        let mut cloud = AreaEffectCloudApplyEvent::new(1, vec![2, 3]);
+        let mut cloud_data = cloud.to_wasm_event(&mut state);
+        cloud_data.affected_entities.clear();
+        cloud.apply_wasm_event(cloud_data, &mut state);
+        assert!(cloud.affected_entities.is_empty());
     }
 }
