@@ -196,12 +196,8 @@ pub mod dragon_fight;
 pub mod end_podium;
 pub mod entity_tracker;
 pub mod environment;
-#[cfg(test)]
-mod late_peaceful_tests;
 pub mod natural_spawner;
 mod player_touch;
-#[cfg(test)]
-mod tnt_bench;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
 pub mod weather;

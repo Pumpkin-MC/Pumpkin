@@ -1,3 +1,6 @@
+mod late_peaceful_tests;
+mod tnt_bench;
+
 #[test]
 fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
     // Vanilla `willTickThisTick`: ticks of this tick that haven't run, not the ones that
