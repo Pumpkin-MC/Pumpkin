@@ -5782,19 +5782,13 @@ impl World {
                 );
                 return FinishRespawn::Cancelled;
             }
-            CenterChunkSend::Unencodable => {
-                player.client.try_kick(
-                    crate::net::DisconnectReason::Kicked,
-                    &TextComponent::text("Could not encode the destination chunk."),
-                );
-                player.clear_center_chunk_wait(checkpoint.id);
+            CenterChunkSend::Unencodable | CenterChunkSend::Deferred => {
                 return FinishRespawn::Incomplete;
             }
             CenterChunkSend::Failed => {
                 player.clear_center_chunk_wait(checkpoint.id);
                 return FinishRespawn::Incomplete;
             }
-            CenterChunkSend::Deferred => return FinishRespawn::Incomplete,
         }
         self.finish_respawn_after_center_chunk_locked(player, checkpoint)
             .await
@@ -5853,19 +5847,13 @@ impl World {
                             .notify_center_chunk_cancelled(&[target_chunk], checkpoint.chunk_epoch);
                         return FinishRespawn::Cancelled;
                     }
-                    CenterChunkSend::Unencodable => {
-                        player.client.try_kick(
-                            crate::net::DisconnectReason::Kicked,
-                            &TextComponent::text("Could not encode the destination chunk."),
-                        );
-                        player.clear_center_chunk_wait(checkpoint.id);
+                    CenterChunkSend::Unencodable | CenterChunkSend::Deferred => {
                         return FinishRespawn::Incomplete;
                     }
                     CenterChunkSend::Failed => {
                         player.clear_center_chunk_wait(checkpoint.id);
                         return FinishRespawn::Incomplete;
                     }
-                    CenterChunkSend::Deferred => return FinishRespawn::Incomplete,
                 }
             }
         }

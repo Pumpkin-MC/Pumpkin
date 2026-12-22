@@ -1685,7 +1685,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut ready, cancelled) = sender.fail_delivery_with_cancelled(dropped);
         let delivered = sender.mark_delivered(deliveries);
-        ready.extend(delivered.iter().copied());
+        ready.extend(delivered);
         drop(sender);
         if !cancelled.is_empty() {
             player.notify_center_chunk_cancelled(&cancelled, epoch);
@@ -1695,12 +1695,12 @@ impl Player {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let delivered: Vec<_> = delivered
+        let ready: Vec<_> = ready
             .into_iter()
             .filter(|pos| sender.is_chunk_ready(pos))
             .collect();
-        if !delivered.is_empty() {
-            player.notify_center_chunk_delivered(&delivered, epoch);
+        if !ready.is_empty() {
+            player.notify_center_chunk_delivered(&ready, epoch);
         }
         drop(sender);
         Some(player)
