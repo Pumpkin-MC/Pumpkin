@@ -13,6 +13,10 @@ impl JavaClient {
             return;
         }
         let world = player.world();
+        let edit = world
+            .command_block_edit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pos = packet.pos;
         let Some(block_entity) = world.get_block_entity(&pos) else {
             return;
@@ -74,6 +78,7 @@ impl JavaClient {
         if enabled {
             entity.on_updated(&world);
         }
+        drop(edit);
         if !packet.command.is_empty() {
             let key = if enabled {
                 translation::java::ADVMODE_SETCOMMAND_SUCCESS

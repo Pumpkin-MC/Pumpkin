@@ -430,6 +430,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_block_concurrent_edits_keep_mode_and_command_together() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(4, 64, 4);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let entity = place(&world, pos, &Block::COMMAND_BLOCK, Facing::Up)?;
+        let (first, _first_peer) = test_support::java_sound_recipient(&server, &world, "First")?;
+        let (second, _second_peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
+        for player in [&first, &second] {
+            player.gamemode.store(GameMode::Creative);
+            player.permission_lvl.store(PermissionLvl::Two);
+        }
+        let impulse = first.client.java().ok_or("missing client")?;
+        let repeating = second.client.java().ok_or("missing client")?;
+        let manual = SSetCommandBlock {
+            pos,
+            command: "say impulse",
+            mode: VarInt(2),
+            flags: 0,
+        };
+        let automatic = SSetCommandBlock {
+            pos,
+            command: "say repeat",
+            mode: VarInt(1),
+            flags: SSetCommandBlock::FLAG_AUTOMATIC,
+        };
+        for _ in 0..64 {
+            rayon::join(
+                || impulse.handle_set_command_block(&first, &manual),
+                || repeating.handle_set_command_block(&second, &automatic),
+            );
+            let repeats = world.get_block(&pos) == &Block::REPEATING_COMMAND_BLOCK;
+            assert_eq!(
+                entity.get_command(),
+                if repeats {
+                    automatic.command
+                } else {
+                    manual.command
+                }
+            );
+            assert_eq!(entity.auto.load(Ordering::Relaxed), repeats);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn command_block_editor_requires_permission_and_preserves_powered_entity() -> TestResult {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
