@@ -36,26 +36,26 @@ pub mod chunker;
 mod entity_index;
 pub(crate) use entity_index::EntityIndex;
 mod block_update;
-pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
 pub mod game_event;
 pub mod generation_cache;
 pub mod loot;
 pub mod map;
-pub mod patrol_spawner;
-pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
 pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
 pub mod sleep_status;
+pub mod spawner;
+pub use spawner::{
+    cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,
+    wandering_trader_spawner,
+};
 pub mod stopwatches;
 pub mod time;
 pub(crate) mod vibration;
-pub mod village_siege;
-pub mod wandering_trader_spawner;
 
 use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
@@ -196,7 +196,6 @@ pub mod dragon_fight;
 pub mod end_podium;
 pub mod entity_tracker;
 pub mod environment;
-pub mod natural_spawner;
 mod player_touch;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
