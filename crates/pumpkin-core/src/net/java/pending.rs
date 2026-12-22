@@ -10,7 +10,7 @@ use pumpkin_config::networking::compression::CompressionInfo;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
-    codec::var_int::VarInt,
+    codec::{synced_registries::SyncedRegistries, var_int::VarInt},
     java::{
         client::config::CConfigDisconnect,
         client::login::CLoginDisconnect,
@@ -88,6 +88,7 @@ pub struct PendingConnection {
     pub pending_stream_keys: Option<StreamKeys>,
     /// Compression announced to the client, switched on at login acknowledgement.
     pub requested_compression: Option<CompressionInfo>,
+    pub synced_registries: Arc<SyncedRegistries>,
     /// Whether the known packs exchange was started. It runs once, like a vanilla config task.
     pub known_packs_started: bool,
     /// Whether `CKnownPacks` was sent and its answer is still awaited.
@@ -148,6 +149,7 @@ impl PendingConnection {
             finish_config_sent: false,
             pending_stream_keys: None,
             requested_compression: None,
+            synced_registries: SyncedRegistries::vanilla(),
             verify_token: None,
             session_key_exchange: None,
             vine_challenge: None,
