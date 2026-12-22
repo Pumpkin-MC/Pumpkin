@@ -390,11 +390,8 @@ impl BlockEntity for BeaconBlockEntity {
         let previous = self.levels.load(Ordering::Relaxed);
         let mut levels = previous;
         // The 80-tick update sees the previous scan, even on a completion tick.
-        if world.get_world_age() % 80 == 0
-            && !self.beam().completed.is_empty()
-            && let Some(current) = self.update_base(world)
-        {
-            levels = current;
+        if world.get_world_age() % 80 == 0 && !self.beam().completed.is_empty() {
+            levels = self.update_base(world).unwrap_or(previous);
             if previous != levels {
                 self.levels.store(levels, Ordering::Relaxed);
                 self.dirty.store(true, Ordering::Relaxed);
@@ -753,12 +750,17 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
-        let pos = BlockPos::new(8, 64, 8);
+        let pos = BlockPos::new(12, 64, 8);
         player.get_entity().set_pos(pos.to_centered_f64());
         world
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let east = pos.offset(Vector3::new(4, 0, 0)).chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(east, ChunkData::empty_sync(1, 0));
         world.set_block_state(&pos, Block::BEACON.default_state.id, BlockFlags::NOTIFY_ALL);
         let entity = world.get_block_entity(&pos).ok_or("beacon missing")?;
         let beacon = entity
@@ -771,8 +773,8 @@ mod tests {
             (3, &Block::EMERALD_BLOCK),
             (4, &Block::DIAMOND_BLOCK),
         ] {
-            for x in 8 - layer..=8 + layer {
-                for z in 8 - layer..=8 + layer {
+            for x in pos.0.x - layer..=pos.0.x + layer {
+                for z in pos.0.z - layer..=pos.0.z + layer {
                     world.set_block_state(
                         &BlockPos::new(x, 64 - layer, z),
                         block.default_state.id,
@@ -782,34 +784,41 @@ mod tests {
             }
             assert_eq!(beacon.update_base(&world), Some(layer));
         }
-        world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age = 80;
-        beacon.tick(&world);
-        world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age = 160;
-        beacon.tick(&world);
+        let tick = |age| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = age;
+            beacon.tick(&world);
+        };
+        tick(80);
+        tick(160);
         assert!(player.has_advancement(Advancement::NETHER_CREATE_FULL_BEACON));
         assert!(!player.has_effect(&StatusEffect::SPEED));
 
         let speed = Some(i32::from(StatusEffect::SPEED.id));
         assert!(beacon.select_effects(player.as_ref(), speed, speed));
+        // The fourth layer extends into the neighbouring chunk.
+        world.level.loaded_chunks.remove(&east);
+        tick(240);
+        assert_eq!(
+            player.get_effect(&StatusEffect::SPEED).map(|e| e.amplifier),
+            Some(1)
+        );
+        player.remove_effect(&StatusEffect::SPEED);
+
         for (level, radius, duration) in
             [(1, 20., 220), (2, 30., 260), (3, 40., 300), (4, 50., 340)]
         {
             player
                 .get_entity()
-                .set_pos(Vector3::new(9.4 + radius, 200., 8.5));
+                .set_pos(Vector3::new(f64::from(pos.0.x) + 1.4 + radius, 200., 8.5));
             beacon.apply_effects(&world, level);
             assert!(!player.has_effect(&StatusEffect::SPEED));
             player
                 .get_entity()
-                .set_pos(Vector3::new(9.2 + radius, 200., 8.5));
+                .set_pos(Vector3::new(f64::from(pos.0.x) + 1.2 + radius, 200., 8.5));
             beacon.apply_effects(&world, level);
             let effect = player
                 .get_effect(&StatusEffect::SPEED)
