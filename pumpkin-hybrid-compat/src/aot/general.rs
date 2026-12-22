@@ -1214,7 +1214,7 @@ fn plain_classes(
         .implements
         .entry(strings::STRING.to_owned())
         .or_default()
-        .insert("java/lang/CharSequence".to_owned());
+        .extend(["java/lang/CharSequence".to_owned(), "java/lang/Comparable".to_owned()]);
     plain.concats = strings::concat_sites(parsed);
     plain.records = records::record_sites(parsed);
     // `StringBuilder`: its `char[]` is a reference field, so no static field may hold one.
@@ -5100,7 +5100,11 @@ impl Emitter<'_> {
                                 .into_iter()
                                 .filter(|&id| id != foreign)
                                 .collect();
-
+                            if op == host::HostOp::Checkcast
+                                && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some()
+                            {
+                                self.mark_refusal(&mut b, &candidate, opcode)?;
+                            }
                             self.host_instanceof(
                                 &mut b,
                                 slot,
@@ -10239,6 +10243,9 @@ public class PolyGsonTest {
         if (!(p2 instanceof PolySub2 s2) || !"t2".equals(s2.tag) || s2.count != 9 || !"ok".equals(s2.extra)) return 11;
         if (!PolyMade.json().equals("{\"num\":1,\"name\":\"x\",\"types\":[\"a\"],\"stats\":{\"hp\":45},\"height\":0.7,\"max\":3}")) return 81;
         if (PolyHelper.load() != 1) return 82;
+        Object[] texts = {"p1", PolyKind.HIGH};
+        @SuppressWarnings("unchecked") Comparable<Object> first = (Comparable<Object>) texts[0];
+        if (first.compareTo("p2") >= 0 || !(texts[1] instanceof Comparable)) return 83;
         String dumped = gson.toJson(s2);
         PolySub2 roundtrip = gson.fromJson(dumped, PolySub2.class);
         if (!"t2".equals(roundtrip.tag) || roundtrip.count != 9 || !"ok".equals(roundtrip.extra)) return 12;
