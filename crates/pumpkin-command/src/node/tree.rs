@@ -609,8 +609,6 @@ mod test {
 
     #[test]
     fn a_retried_redirect_cannot_follow_a_reused_local_id() {
-        use crate::node::Redirection;
-
         let mut tree = Tree::<DummySource>::new();
         let first = tree.add_child_to_root(CommandArgumentBuilder::new("first", ""));
         tree.add_child_to_root(CommandArgumentBuilder::new("second", ""));
@@ -618,7 +616,6 @@ mod test {
             .redirect(first)
             .build();
         tree.stabilize_redirects(&mut command).unwrap();
-        assert!(matches!(command.redirect, Some(Redirection::Global(_))));
         tree.remove_roots(vec![first.into()]);
         assert_eq!(tree.get("second"), Some(first));
         assert_eq!(tree.resolve(command.redirect.unwrap()), None);

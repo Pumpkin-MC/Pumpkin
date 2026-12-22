@@ -215,7 +215,8 @@ mod tests {
     use crate::node::attached::AttachedNode;
     use crate::node::dispatcher::CommandDispatcher;
     use crate::source::DummySource;
-    use std::sync::Barrier;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[test]
     fn only_admitted_callbacks_finish_and_old_parses_do_not_pin_the_new_tree() {
@@ -224,21 +225,16 @@ mod tests {
             token: 5,
         };
         let scope = Arc::new(CommandScope::new(owner));
-        let entered = Arc::new(Barrier::new(2));
-        let finish = Arc::new(Barrier::new(2));
+        let (entered, started) = mpsc::channel();
         let marker = Arc::new(41);
         let weak = Arc::downgrade(&marker);
         let mut old = CommandDispatcher::new();
-        let executor = {
-            let entered = entered.clone();
-            let finish = finish.clone();
-            let called = AtomicBool::new(false);
-            move |_: &CommandContext| {
-                assert!(!called.swap(true, Ordering::Relaxed));
-                entered.wait();
-                finish.wait();
-                Ok(*marker)
-            }
+        let executor = move |_: &CommandContext| {
+            let (finish, resume) = mpsc::channel();
+            entered.send(finish).expect("unexpected second invocation");
+            // Dropping the sender on assertion failure also releases the callback.
+            let _ = resume.recv();
+            Ok(*marker)
         };
         let command = CommandArgumentBuilder::new("old", "").executes(executor);
         old.register_owned(&scope, command.build(), &["alias".into()], None)
@@ -248,12 +244,13 @@ mod tests {
         let mut next = old.clone();
         std::thread::scope(|threads| {
             let running = threads.spawn(|| old.execute_input("old", &source));
-            entered.wait();
+            let finish = started.recv_timeout(Duration::from_secs(10)).unwrap();
+            drop(started);
             scope.close();
             assert!(!scope.is_drained());
             assert!(next.unregister_owner(owner));
             old.retire_removed(&next);
-            finish.wait();
+            finish.send(()).unwrap();
             assert_eq!(running.join().unwrap(), Ok(41));
         });
         assert!(scope.is_drained());
