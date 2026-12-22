@@ -243,6 +243,7 @@ impl Server {
 
         let block_registry = super::block::registry::default_registry();
 
+        let mut new_world = false;
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(mut level_info) => {
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
@@ -276,7 +277,7 @@ impl Server {
                     disabled: basic_config.initial_disabled_packs.clone(),
                 };
                 DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
-                AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
+                new_world = true;
                 default_data
             }
             Err(
@@ -300,7 +301,7 @@ impl Server {
         };
 
         let mut level_info = level_info;
-        if basic_config.hardcore {
+        if basic_config.hardcore && !new_world {
             level_info.difficulty = Difficulty::Hard;
             level_info.difficulty_locked = true;
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
@@ -548,16 +549,31 @@ impl Server {
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
             let world = Arc::new(World::load(
-                level.clone(),
+                level,
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
             worlds_vec.push(world);
+        }
+
+        for world in &worlds_vec {
+            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+            world.level.world_portal.store(Arc::new(Some(portal)));
+        }
+
+        if new_world {
+            // Do not leave default metadata that a retry would treat as an existing world.
+            if let Err(error) = initialize_spawn(&worlds_vec[0], &world_path).await {
+                // Stop the chunk workers and break the portal cycles of unpublished worlds.
+                for world in &worlds_vec {
+                    world.level.shutdown().await;
+                    world.level.world_portal.store(Arc::new(None));
+                }
+                return Err(error);
+            }
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -2157,6 +2173,17 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+async fn initialize_spawn(world: &World, path: &Path) -> Result<(), WorldInfoError> {
+    // On failure shutdown must discard the generated chunks. A retry may choose
+    // another seed, and the unpublished world's live entities are not saved.
+    let pending = &world.level.initial_spawn_pending;
+    pending.store(true, Ordering::Relaxed);
+    world.set_initial_spawn_y().await?;
+    AnvilLevelInfo.write_world_info(&world.level_info.load(), path)?;
+    pending.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
 /// Resolves a portable world name below `root`. The primary world also accepts its own name.
 /// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
@@ -2364,6 +2391,37 @@ mod worldgen_tests {
         );
         assert!(server.get_world_by_name("blocked").is_none());
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn initial_spawn_failed_save_leaves_no_terrain_for_a_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use pumpkin_util::math::position::BlockPos;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let first = world(&folder);
+        let portal = Arc::new(super::WorldPortal(first.clone()));
+        first.level.world_portal.store(Arc::new(Some(portal)));
+        let info = first.level_info.load_full();
+        let spawn = BlockPos::new(info.spawn_x, 0, info.spawn_z).chunk_position();
+        let blocked = folder.path().join("level.dat");
+        std::fs::create_dir(&blocked)?;
+        let result = super::initialize_spawn(&first, folder.path()).await;
+        let generated = first.level.is_chunk_generated(spawn).await;
+        first.level.shutdown().await;
+        first.level.world_portal.store(Arc::new(None));
+        drop(first);
+        assert!(generated);
+        assert!(result.is_err());
+
+        std::fs::remove_dir(blocked)?;
+        let retry = world(&folder);
+        let persisted = retry.level.is_chunk_generated(spawn).await;
+        retry.level.shutdown().await;
+        assert!(!persisted);
         Ok(())
     }
 

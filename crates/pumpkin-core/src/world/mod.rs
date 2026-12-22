@@ -4547,56 +4547,83 @@ impl World {
         }
     }
 
+    /// Moves the world spawn onto the surface of its column, which Vanilla's
+    /// `MinecraftServer.setInitialSpawn` does before a new world is first saved.
+    pub async fn set_initial_spawn_y(&self) -> std::io::Result<()> {
+        let info = self.level_info.load_full();
+        let position = Vector2::new(info.spawn_x, info.spawn_z);
+        let chunk_pos = Vector2::new(position.x >> 4, position.y >> 4);
+        let spawn_y = self
+            .level
+            .try_get_or_fetch_chunk(chunk_pos, |chunk| {
+                self.spawn_y_or_surface(info.spawn_y, || self.surface_y_in_chunk(chunk, position))
+            })
+            .await
+            .ok_or_else(|| std::io::Error::other("could not load the initial spawn chunk"))?;
+        let mut new_info = (*info).clone();
+        new_info.spawn_y = spawn_y;
+        self.level_info.store(Arc::new(new_info));
+        Ok(())
+    }
+
     /// Returns the y to spawn at for the given column, keeping `spawn_y` in dimensions with a
     /// ceiling where the top block is the ceiling.
     fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
+        self.spawn_y_or_surface(spawn_y, || self.surface_y(position))
+    }
+
+    fn spawn_y_or_surface(&self, spawn_y: i32, surface: impl FnOnce() -> Option<i32>) -> i32 {
         if self.dimension.has_ceiling {
             return spawn_y;
         }
-        let top = self.get_top_block(position);
-        if top > self.dimension.min_y {
-            top + 1
-        } else {
-            spawn_y
-        }
+        surface().map_or(spawn_y, |top| top + 1)
     }
 
     /// Gets the y position of the first non air block from the top down
     pub fn get_top_block(&self, position: Vector2<i32>) -> i32 {
+        self.surface_y(position).unwrap_or(self.dimension.min_y)
+    }
+
+    fn surface_y(&self, position: Vector2<i32>) -> Option<i32> {
         let chunk_pos = Vector2::new(position.x >> 4, position.y >> 4);
+        self.level
+            .read_chunk_sync(&chunk_pos, |chunk| self.surface_y_in_chunk(chunk, position))
+            .flatten()
+    }
+
+    fn surface_y_in_chunk(
+        &self,
+        chunk: &pumpkin_world::chunk::ChunkData,
+        position: Vector2<i32>,
+    ) -> Option<i32> {
         let relative_x = (position.x & 15) as usize;
         let relative_z = (position.y & 15) as usize;
 
-        self.level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                let height = chunk
-                    .heightmap
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(
-                        ChunkHeightmapType::WorldSurface,
-                        position.x,
-                        position.y,
-                        self.dimension.min_y,
-                    );
+        let height = chunk
+            .heightmap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(
+                ChunkHeightmapType::WorldSurface,
+                position.x,
+                position.y,
+                self.dimension.min_y,
+            );
 
-                if height >= self.dimension.min_y {
-                    return height;
-                }
+        if height >= self.dimension.min_y {
+            return Some(height);
+        }
 
-                for y in (self.dimension.min_y..self.dimension.min_y + self.dimension.height).rev()
-                {
-                    if let Some(block_id) = chunk
-                        .section
-                        .get_block_absolute_y(relative_x, y, relative_z)
-                        && !is_air(block_id)
-                    {
-                        return y;
-                    }
-                }
-                self.dimension.min_y
-            })
-            .unwrap_or(self.dimension.min_y)
+        for y in (self.dimension.min_y..self.dimension.min_y + self.dimension.height).rev() {
+            if let Some(block_id) = chunk
+                .section
+                .get_block_absolute_y(relative_x, y, relative_z)
+                && !is_air(block_id)
+            {
+                return Some(y);
+            }
+        }
+        None
     }
 
     pub fn get_heightmap_height(&self, height_map: ChunkHeightmapType, x: i32, z: i32) -> i32 {
