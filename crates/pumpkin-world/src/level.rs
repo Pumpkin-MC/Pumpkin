@@ -154,8 +154,7 @@ pub struct TickData {
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
     scheduled_chunks: Vec<Vector2<i32>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
-    block_merge: ChunkTickMerge<&'static Block>,
-    fluid_merge: ChunkTickMerge<&'static Fluid>,
+    merge: ChunkTickMerge,
 }
 
 impl TickData {
@@ -821,8 +820,6 @@ impl Level {
             }
         }
 
-        // TODO: vanilla caps block and fluid ticks at 65536 each per tick
-        // (`maxTicksToProcess`); the rest stay queued for the next tick.
         // 2. Scheduled block ticks. Fluid ticks follow in `collect_fluid_ticks`.
         self.snapshot_scheduled_chunks(ticks);
         self.collect_due(
@@ -831,12 +828,14 @@ impl Level {
             &ticks.scheduled_chunks,
             // Vanilla packs both queues with the level time. The chunk can save while the
             // block ticks run, so the fluid clock must be current before fluid collection.
-            |chunk, now| {
-                chunk.fluid_ticks.advance_clock(now);
+            |chunk, start_tick| {
+                if let Some(now) = start_tick {
+                    chunk.fluid_ticks.advance_clock(now);
+                }
                 &chunk.block_ticks
             },
             &mut ticks.block_ticks,
-            &mut ticks.block_merge,
+            &mut ticks.merge,
         );
     }
 
@@ -857,7 +856,7 @@ impl Level {
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
             &mut ticks.fluid_ticks,
-            &mut ticks.fluid_merge,
+            &mut ticks.merge,
         );
 
         // Forget chunks without ticks. Enqueue releases the queue lock before registering the
@@ -896,35 +895,39 @@ impl Level {
     /// Vanilla `LevelTicks.tick` for one queue type. A chunk starts counting down its saved
     /// ticks once it is in block ticking range (`startTickingChunk`), and runs due ticks only
     /// while its entities are live too (`tickCheck`); otherwise they wait and run overdue
-    /// later. `queue` picks a chunk's queue at `now`. `merge` orders ticks across chunks like
+    /// later. `queue` receives the clock only on the first visit. `merge` orders ticks across chunks like
     /// `drainContainers`.
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
         waiting_for_entities: &mut Vec<Vector2<i32>>,
         chunks: &[Vector2<i32>],
-        queue: fn(&ChunkData, i64) -> &ChunkTickScheduler<&'static T>,
+        queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
         out: &mut Vec<OrderedTick<&'static T>>,
-        merge: &mut ChunkTickMerge<&'static T>,
+        merge: &mut ChunkTickMerge,
     ) {
         let now = self.tick_clock.load(Ordering::Relaxed);
         let entity_ready = self.lock_entity_ready_chunks();
-        for &pos in chunks {
+        for (index, &pos) in chunks.iter().enumerate() {
             let Some(chunk) = self.loaded_chunks.get(&pos) else {
                 continue;
             };
-            let queue = queue(chunk.value(), now);
+            let queue = queue(chunk.value(), Some(now));
             if !Self::in_block_ticking_range(pos, active_chunks) {
                 queue.advance_clock(now);
             } else if entity_ready.contains(&pos) {
-                let start = out.len();
-                queue.step_tick(now, out);
-                merge.push_run(start, out.len());
+                if let Some(head) = queue.due_head(now) {
+                    merge.push(index, head);
+                }
             } else if queue.start_ticking(now) {
                 waiting_for_entities.push(pos);
             }
         }
-        merge.merge(out);
+        drop(entity_ready);
+        merge.merge(out, |index, next, ticks| {
+            let chunk = self.loaded_chunks.get(&chunks[index])?;
+            queue(chunk.value(), None).drain_due(now, next, ticks)
+        });
     }
 
     /// Vanilla `inBlockTickingRange`: entity ticking chunks (`active_chunks`) and the ring
@@ -1920,6 +1923,34 @@ mod tests {
             .clone();
         chunk.live.store(live, Ordering::Release);
         level.queue_entity_tick_update(pos);
+    }
+
+    #[tokio::test]
+    async fn tick_limit_keeps_overflow_scheduled_across_chunks() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let chunks = [Vector2::new(0, 0), Vector2::new(1, 0)];
+        let level = tick_test_level(&folder, &chunks);
+        let active = chunks.into_iter().collect();
+        let mut ticks = TickData::default();
+        for i in 0..65_536 {
+            let pos = BlockPos::new(i % 16, i / 256, (i / 16) % 16);
+            level.schedule_block_tick(&Block::OBSERVER, pos, 1, TickPriority::Normal);
+        }
+        let last = BlockPos::new(15, 255, 15);
+        let urgent = BlockPos::new(16, 64, 0);
+        level.schedule_block_tick(&Block::OBSERVER, urgent, 1, TickPriority::High);
+        level.schedule_fluid_tick(&Fluid::WATER, urgent, 1, TickPriority::Normal);
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!(ticks.block_ticks.len(), 65_536);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        assert_eq!(ticks.block_ticks[0].position, urgent);
+        assert!(level.is_block_tick_scheduled(&last, &Block::OBSERVER));
+        level.schedule_block_tick(&Block::OBSERVER, last, 1, TickPriority::Normal);
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert_eq!(ticks.block_ticks[0].position, last);
+        level.shutdown().await;
     }
 
     #[tokio::test]

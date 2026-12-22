@@ -46,7 +46,7 @@
 //!   calls [`ChunkTickScheduler::schedule_tick`].
 //! - `Level::is_block_tick_scheduled` ([`ChunkTickScheduler::is_scheduled`]): "do I
 //!   already have a tick waiting?". Observers use it, for example.
-//! - [`ChunkTickScheduler::step_tick`]: takes every due tick out of one chunk.
+//! - `drain_due` takes due ticks until another chunk goes first or the budget runs out.
 //! - [`ChunkTickScheduler::start_ticking`]: unpacks `pending` for a chunk in range whose
 //!   entities aren't live yet, so its ticks count down but don't run.
 //! - [`ChunkTickScheduler::advance_clock`]: only moves `now` for a chunk out of range, so
@@ -60,15 +60,15 @@
 //! 1. `now` goes up by one.
 //! 2. Every chunk in `scheduled_chunks` is visited, sorted by position so the result is
 //!    the same every run:
-//!    - Chunk is ticking: `step_tick` first moves `pending` ticks into the heap. They
+//!    - Chunk is ticking: `due_head` first moves `pending` ticks into the heap. They
 //!      get negative `sub_tick_order`s, so they run before ticks scheduled later. Then
-//!      it pops every tick with `trigger_tick <= now`.
+//!      it reports the first due tick without removing it.
 //!    - Chunk is in range, but its entities aren't live yet: `start_ticking` unpacks
 //!      `pending`, so the wait counts as delay, like vanilla `startTickingChunk`.
 //!    - Chunk is out of range: `advance_clock` only. Its ticks wait and become overdue.
 //! 3. `ChunkTickMerge` combines the ticks of all chunks like vanilla `drainContainers`.
 //!    Each chunk keeps its own order, and the chunks take turns by
-//!    `(priority, sub_tick_order)` of their next tick.
+//!    `(priority, sub_tick_order)` of their next tick. After 65,536 ticks the rest stay queued.
 //! 4. `World::tick_chunks` runs the block ticks one at a time (never in parallel; that
 //!    would break redstone timing). Then `Level::collect_fluid_ticks` does steps 2 and 3
 //!    for the fluid queues, and the fluid ticks run the same way. Collecting them only
@@ -111,7 +111,7 @@ use std::{
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::tick::{OrderedTick, ScheduledTick};
+use crate::tick::{MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickPriority};
 
 /// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`. See the module docs for the
 /// whole flow. Buffers keep their capacity when they drain.
@@ -155,24 +155,36 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Moves the ticks due at `now` to `out`, in `(trigger, priority, sub_tick_order)` order.
-    /// Returns whether ticks are left.
-    pub fn step_tick(&self, now: i64, out: &mut Vec<OrderedTick<&'a T>>) -> bool {
+    pub(crate) fn due_head(&self, now: i64) -> Option<(TickPriority, i64)> {
         let mut inner = self.lock();
         inner.now = now;
-        // Vanilla `startTickingChunk` unpacks between ticks, before the clock advances.
         inner.unpack(now - 1);
-        while inner
-            .queue
-            .peek()
-            .is_some_and(|Reverse(tick)| tick.trigger_tick <= now)
-        {
-            if let Some(Reverse(tick)) = inner.queue.pop() {
-                inner.queued_ticks.remove(&(tick.position, tick.value));
-                out.push(tick);
+        let Reverse(head) = inner.queue.peek()?;
+        (head.trigger_tick <= now).then_some((head.priority, head.sub_tick_order))
+    }
+
+    /// Vanilla `drainFromCurrentContainer` leaves unselected ticks scheduled for deduplication.
+    pub(crate) fn drain_due(
+        &self,
+        now: i64,
+        next_best: Option<(TickPriority, i64)>,
+        out: &mut Vec<OrderedTick<&'a T>>,
+    ) -> Option<(TickPriority, i64)> {
+        let mut inner = self.lock();
+        while out.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+            let Reverse(head) = inner.queue.peek()?;
+            if head.trigger_tick > now {
+                break;
             }
+            let key = (head.priority, head.sub_tick_order);
+            if next_best.is_some_and(|best| key > best) {
+                return Some(key);
+            }
+            let Reverse(tick) = inner.queue.pop()?;
+            inner.queued_ticks.remove(&(tick.position, tick.value));
+            out.push(tick);
         }
-        !inner.queued_ticks.is_empty()
+        None
     }
 
     /// Vanilla `startTickingChunk` for a chunk that may not run its ticks yet: saved ticks
@@ -289,7 +301,6 @@ impl<T> Default for ChunkTickScheduler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tick::TickPriority;
 
     static A: u8 = 0;
     static B: u8 = 1;
@@ -309,7 +320,8 @@ mod tests {
 
     fn step(scheduler: &ChunkTickScheduler<&'static u8>, now: i64) -> Vec<i32> {
         let mut out = Vec::new();
-        scheduler.step_tick(now, &mut out);
+        scheduler.due_head(now);
+        scheduler.drain_due(now, None, &mut out);
         out.iter().map(|t| t.position.0.x).collect()
     }
 

@@ -157,68 +157,43 @@ where
 /// chunk keeps its own `DRAIN_ORDER`, and chunks take turns by their next tick in
 /// `INTRA_TICK_DRAIN_ORDER` (priority, schedule order). Trigger ticks are never compared
 /// across chunks. Keeps its buffers between ticks.
-pub(crate) struct ChunkTickMerge<T> {
-    /// `(next, end)` of each chunk's run in the collected ticks, in chunk visit order.
-    runs: Vec<(usize, usize)>,
+#[derive(Default)]
+pub(crate) struct ChunkTickMerge {
     heads: BinaryHeap<Reverse<(TickPriority, i64, usize)>>,
-    merged: Vec<OrderedTick<T>>,
 }
 
-impl<T> Default for ChunkTickMerge<T> {
-    fn default() -> Self {
-        Self {
-            runs: Vec::new(),
-            heads: BinaryHeap::new(),
-            merged: Vec::new(),
-        }
-    }
-}
-
-impl<T: Clone> ChunkTickMerge<T> {
-    /// Marks `start..end` of the collected ticks as one chunk's due ticks.
-    pub(crate) fn push_run(&mut self, start: usize, end: usize) {
-        if end > start {
-            self.runs.push((start, end));
-        }
+impl ChunkTickMerge {
+    pub(crate) fn push(&mut self, chunk: usize, (priority, order): (TickPriority, i64)) {
+        self.heads.push(Reverse((priority, order, chunk)));
     }
 
-    pub(crate) fn merge(&mut self, ticks: &mut Vec<OrderedTick<T>>) {
-        // One chunk is already in order.
-        if self.runs.len() > 1 {
-            self.merged.clear();
-            self.heads.clear();
-            for (run, &(start, _)) in self.runs.iter().enumerate() {
-                let head = &ticks[start];
-                self.heads
-                    .push(Reverse((head.priority, head.sub_tick_order, run)));
+    pub(crate) fn merge<T>(
+        &mut self,
+        ticks: &mut Vec<OrderedTick<T>>,
+        mut drain: impl FnMut(
+            usize,
+            Option<(TickPriority, i64)>,
+            &mut Vec<OrderedTick<T>>,
+        ) -> Option<(TickPriority, i64)>,
+    ) {
+        while ticks.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+            let Some(Reverse((_, _, chunk))) = self.heads.pop() else {
+                break;
+            };
+            let next_best = self
+                .heads
+                .peek()
+                .map(|Reverse((priority, order, _))| (*priority, *order));
+            if let Some(head) = drain(chunk, next_best, ticks) {
+                self.push(chunk, head);
             }
-            while let Some(Reverse((_, _, run))) = self.heads.pop() {
-                // Vanilla `drainFromCurrentContainer`: keep draining while not after the
-                // best head of the other chunks.
-                let next_best = self
-                    .heads
-                    .peek()
-                    .map(|Reverse((priority, order, _))| (*priority, *order));
-                let (next, end) = &mut self.runs[run];
-                loop {
-                    self.merged.push(ticks[*next].clone());
-                    *next += 1;
-                    if *next == *end {
-                        break;
-                    }
-                    let head = &ticks[*next];
-                    let key = (head.priority, head.sub_tick_order);
-                    if next_best.is_some_and(|best| key > best) {
-                        self.heads.push(Reverse((key.0, key.1, run)));
-                        break;
-                    }
-                }
-            }
-            std::mem::swap(ticks, &mut self.merged);
         }
-        self.runs.clear();
+        self.heads.clear();
     }
 }
+
+/// Vanilla `ServerLevel` applies this budget separately to blocks and fluids.
+const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
 
 #[cfg(test)]
 mod tests {
@@ -237,13 +212,33 @@ mod tests {
     fn merged(chunks: &[&[OrderedTick<i64>]]) -> Vec<i64> {
         let mut ticks = Vec::new();
         let mut merge = ChunkTickMerge::default();
-        for chunk in chunks {
-            let start = ticks.len();
-            ticks.extend_from_slice(chunk);
-            merge.push_run(start, ticks.len());
-        }
-        merge.merge(&mut ticks);
-        ticks.iter().map(|tick| tick.value).collect()
+        let queues: Vec<_> = chunks
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| {
+                let queue = scheduler::ChunkTickScheduler::default();
+                for tick in *chunk {
+                    queue.schedule_tick(
+                        &ScheduledTick {
+                            position: tick.position,
+                            value: &tick.value,
+                            delay: 0,
+                            priority: tick.priority,
+                        },
+                        tick.trigger_tick,
+                        tick.sub_tick_order,
+                    );
+                }
+                if let Some(key) = queue.due_head(5) {
+                    merge.push(index, key);
+                }
+                queue
+            })
+            .collect();
+        merge.merge(&mut ticks, |index, next, out| {
+            queues[index].drain_due(5, next, out)
+        });
+        ticks.iter().map(|tick| *tick.value).collect()
     }
 
     #[test]

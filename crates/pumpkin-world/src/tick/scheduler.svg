@@ -70,8 +70,8 @@
 
   <rect class="box" x="250" y="366" width="196" height="96"/>
   <text class="title" x="262" y="386">2. per chunk</text>
-  <text class="small" x="262" y="404">in range, entities: step_tick</text>
-  <text class="small" x="262" y="419">  unpack pending, pop due</text>
+  <text class="small" x="262" y="404">in range, entities: due_head</text>
+  <text class="small" x="262" y="419">  unpack pending, peek due</text>
   <text class="small" x="262" y="434">in range only: start_ticking</text>
   <text class="small" x="262" y="449">out of range: advance_clock</text>
 
@@ -80,7 +80,7 @@
   <text class="small" x="498" y="404">each chunk keeps its order,</text>
   <text class="small" x="498" y="419">chunks take turns by</text>
   <text class="small" x="498" y="434">(priority, sub_tick_order)</text>
-  <text class="small" x="498" y="449">vanilla drainContainers</text>
+  <text class="small" x="498" y="449">drain up to 65,536 ticks</text>
 
   <rect class="run" x="706" y="366" width="174" height="96"/>
   <text class="title" x="718" y="386">4. World::tick_chunks</text>
@@ -95,7 +95,7 @@
 
   <!-- step reads the chunk scheduler -->
   <path class="line" d="M348,366 L348,170 L500,170"/>
-  <text class="label" x="356" y="300">pops due ticks</text>
+  <text class="label" x="356" y="300">reads due ticks</text>
 
   <!-- new ticks scheduled while running -->
   <path class="line" d="M793,462 L793,520 L8,520 L8,51 L20,51"/>
