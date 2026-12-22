@@ -252,6 +252,25 @@ impl ItemFrameEntity {
             return;
         };
 
+        // Framed maps share the tracked decoration limit with banner markers.
+        {
+            let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+            if data.tracking_position {
+                let pos = self.entity.block_pos.load().0;
+                let frame = pumpkin_world::world_info::data_files::MapFrameSaveData {
+                    pos: [pos.x, pos.y, pos.z],
+                    rotation: match self.get_facing() {
+                        BlockDirection::South => 0,
+                        BlockDirection::West => 90,
+                        BlockDirection::North => 180,
+                        BlockDirection::East => 270,
+                        BlockDirection::Up | BlockDirection::Down => -90,
+                    },
+                    entity_id: self.entity.entity_id,
+                };
+                data.track_frame(frame);
+            }
+        }
         for player in world.players.load().iter() {
             let payload = {
                 let mut map_data = map.lock().unwrap_or_else(PoisonError::into_inner);
@@ -291,6 +310,14 @@ impl ItemFrameEntity {
         }
 
         let item_stack = self.get_item();
+        if let Some(id) = item_stack.get_data_component::<MapIdImpl>()
+            && let Some(server) = self.entity.world.load().server.upgrade()
+            && let Some(map) = server.map_manager.get_map(id.id)
+        {
+            map.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove_frame(self.entity.entity_id);
+        }
         *self
             .item_stack
             .lock()

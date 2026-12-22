@@ -2641,11 +2641,7 @@ impl Player {
             let block_state = world.get_block_state(pos);
             let above_state = world.get_block_state(&pos.up());
 
-            // Check if blocks are passable (non-solid or air)
-            let block_safe = block_state.is_air() || !block_state.is_solid();
-            let above_safe = above_state.is_air() || !above_state.is_solid();
-
-            if block_safe && above_safe {
+            if Self::can_respawn_in(block_state) && Self::can_respawn_in(above_state) {
                 let position = Vector3::new(
                     f64::from(pos.0.x) + 0.5,
                     f64::from(pos.0.y) + 0.1,
@@ -2824,6 +2820,12 @@ impl Player {
         Self::find_respawn_pos(world, &above_pos)
     }
 
+    fn can_respawn_in(state: &pumpkin_data::BlockState) -> bool {
+        state.is_air()
+            || !state.is_solid()
+            || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
+    }
+
     /// Check if a position is valid for respawning (vanilla Dismounting.findRespawnPos logic).
     /// Returns the spawn position if valid, None otherwise.
     fn find_respawn_pos(world: &Arc<crate::world::World>, pos: &BlockPos) -> Option<Vector3<f64>> {
@@ -2841,14 +2843,7 @@ impl Player {
             return None;
         }
 
-        // Need solid floor below or at position
-        let has_floor = below_state.is_solid() || state.is_solid();
-        if !has_floor {
-            return None;
-        }
-
-        // Position must not be inside a solid block
-        if state.is_solid() && !state.is_air() {
+        if Self::can_respawn_in(below_state) || !Self::can_respawn_in(state) {
             return None;
         }
 

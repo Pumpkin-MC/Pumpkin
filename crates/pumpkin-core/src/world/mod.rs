@@ -8159,7 +8159,7 @@ impl World {
             && let Some(block_entity) = self.get_block_entity(position)
         {
             for stack in &mut items {
-                if Block::from_item_id(stack.item.id) == Some(block) {
+                if block_entity.is_loot_item(block, stack) {
                     block_entity.collect_loot_components(stack, tool_for_components);
                 }
             }

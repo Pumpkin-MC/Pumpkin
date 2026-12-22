@@ -482,3 +482,80 @@ pub(super) async fn test_suspicious_blocks_break_when_they_land(
         .then_succeed();
     Ok(())
 }
+
+pub(super) async fn test_banner_placement_and_drops(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::{EntityBase, mob::raider::create_ominous_banner};
+    use pumpkin_data::block_properties::BannerProperties;
+    use pumpkin_world::world::BlockFlags;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let placer = Placer::spawn(&test).await?;
+    let world = server_world(&test)?;
+    let center = BlockPos::new(3, 1, 3);
+    let pos = test.absolute_pos(&center);
+    let player = placer.player.get_entity();
+    for rotation in 0..16 {
+        player.set_rotation(f32::from(rotation) * 22.5 - 180.0, 0.0);
+        placer.place(&test, &Block::RED_BANNER, center.down(), Face::Up, 1.0)?;
+        let state = world.get_block_state_id(&pos);
+        test.assert_true(
+            state.to_block() == &Block::RED_BANNER
+                && BannerProperties::from_state_id(state).rotation == rotation,
+            format!("Wrong standing banner rotation at segment {rotation}"),
+        )?;
+        test.set_block_default(&center, &Block::AIR).await?;
+    }
+
+    // South has no support. The wall state on the east support must win before DOWN.
+    player.set_rotation(0.0, 25.0);
+    let support = pos.add(1, 0, 0);
+    world.set_block_state(
+        &support,
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.set_block_default(&center, &Block::SHORT_GRASS).await?;
+    let banner = create_ominous_banner();
+    let context = BlockPlaceContext {
+        clicked_pos: pos,
+        clicked_face: BlockDirection::Up,
+        cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+    };
+    let placed = placer.server.block_registry.place_block(
+        &placer.player,
+        &Block::WHITE_BANNER,
+        &placer.server,
+        &context,
+        &banner,
+    );
+    test.assert_true(
+        matches!(placed, Ok(Some(_))) && world.get_block(&pos) == &Block::WHITE_WALL_BANNER,
+        "Banner did not attach to the available wall",
+    )?;
+    world.set_block_state(
+        &support,
+        Block::AIR.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.assert_true(
+        world.get_block_state(&pos).is_air(),
+        "Unsupported wall banner remained",
+    )?;
+    test.assert_true(
+        world
+            .get_nearby_entities(pos.to_centered_f64(), 1.0)
+            .values()
+            .any(|entity| {
+                entity.get_item_entity().is_some_and(|item| {
+                    item.get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .are_equal(&banner)
+                })
+            }),
+        "Wall banner lost its ominous components on support removal",
+    )?;
+    test.succeed();
+    Ok(())
+}
