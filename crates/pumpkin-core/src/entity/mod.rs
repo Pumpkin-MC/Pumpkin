@@ -4969,10 +4969,11 @@ impl Entity {
         let pitch = self.pitch.load().to_radians();
         let yaw = -self.yaw.load().to_radians();
 
-        let sin_p = pitch.sin();
-        let cos_p = pitch.cos();
-        let sin_y = yaw.sin();
-        let cos_y = yaw.cos();
+        // Direction.orderedByNearest uses the vanilla table, including exact cardinal zeros.
+        let sin_p = pumpkin_util::math::sin(pitch);
+        let cos_p = pumpkin_util::math::cos(pitch);
+        let sin_y = pumpkin_util::math::sin(yaw);
+        let cos_y = pumpkin_util::math::cos(yaw);
 
         let east_west = if sin_y > 0.0 {
             Facing::East

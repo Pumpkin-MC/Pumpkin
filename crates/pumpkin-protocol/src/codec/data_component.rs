@@ -3528,12 +3528,12 @@ fn serialize_sign_messages(
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
     for msg in messages {
-        seq.write_nbt(NbtTag::String(msg.to_string().into()))?;
+        seq.write_nbt(write_sign_line(msg))?;
     }
-    if let Some(filtered) = filtered_messages {
+    if let Some(filtered) = filtered_messages.filter(|filtered| *filtered != messages) {
         seq.write_bool(true)?;
         for msg in filtered {
-            seq.write_nbt(NbtTag::String(msg.to_string().into()))?;
+            seq.write_nbt(write_sign_line(msg))?;
         }
     } else {
         seq.write_bool(false)?;
@@ -3552,32 +3552,19 @@ type DeserializedSignData = (
 fn deserialize_sign_messages(
     seq: &mut impl NetworkReadExt,
 ) -> Result<DeserializedSignData, ReadingError> {
-    let mut messages = [
-        Cow::Borrowed(""),
-        Cow::Borrowed(""),
-        Cow::Borrowed(""),
-        Cow::Borrowed(""),
-    ];
-    for slot in &mut messages {
-        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
-        if let Some(t) = tag {
-            *slot = Cow::Owned(pumpkin_util::text::TextComponent::from_nbt(&t).get_text());
+    let read_lines = |seq: &mut _| {
+        let mut lines = std::array::from_fn(|_| Cow::Borrowed(""));
+        for line in &mut lines {
+            let tag = NetworkReadExt::get_nbt_with_version(seq, &JavaMinecraftVersion::V_26_4)?
+                .ok_or_else(|| ReadingError::Message("Missing sign line".to_owned()))?;
+            *line = read_sign_line(&tag)
+                .ok_or_else(|| ReadingError::Message("Invalid sign line".to_owned()))?;
         }
-    }
+        Ok::<_, ReadingError>(lines)
+    };
+    let messages = read_lines(seq)?;
     let filtered_messages = if seq.get_bool()? {
-        let mut filtered = [
-            Cow::Borrowed(""),
-            Cow::Borrowed(""),
-            Cow::Borrowed(""),
-            Cow::Borrowed(""),
-        ];
-        for slot in &mut filtered {
-            let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
-            if let Some(t) = tag {
-                *slot = Cow::Owned(pumpkin_util::text::TextComponent::from_nbt(&t).get_text());
-            }
-        }
-        Some(filtered)
+        Some(read_lines(seq)?).filter(|lines| *lines != messages)
     } else {
         None
     };
@@ -3585,7 +3572,7 @@ fn deserialize_sign_messages(
     let color = u8::try_from(color_id)
         .ok()
         .and_then(pumpkin_data::dye_color::DyeColor::by_id)
-        .ok_or_else(|| ReadingError::Message(format!("Invalid SignText DyeColor {color_id}")))?;
+        .unwrap_or(pumpkin_data::dye_color::DyeColor::White);
     let has_glowing_text = seq.get_bool()?;
     Ok((messages, filtered_messages, color, has_glowing_text))
 }
@@ -3788,6 +3775,47 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_components_keep_styled_and_filtered_lines() {
+        let mut messages = SignTextFrontImpl::DEFAULT.messages;
+        messages[0] =
+            r#"{"text":"run","click_event":{"action":"run_command","command":"/say test"}}"#.into();
+        let mut filtered = SignTextFrontImpl::DEFAULT.messages;
+        filtered[0] = r#"{"text":"filtered","bold":true}"#.into();
+        let sign = SignTextFrontImpl {
+            messages,
+            filtered_messages: Some(filtered),
+            color: pumpkin_data::dye_color::DyeColor::Blue,
+            has_glowing_text: true,
+        };
+        let nbt = sign.write_data();
+        let saved = SignTextFrontImpl::read_data(&nbt).unwrap();
+        let mut bytes = Vec::new();
+        saved.serialize(&mut bytes).unwrap();
+        bytes.push(42);
+        let mut input = bytes.as_slice();
+        let decoded = SignTextFrontImpl::deserialize(&mut input).unwrap();
+        assert_eq!(input, &[42]);
+        assert_eq!(decoded.write_data(), nbt);
+        // SignText.CODEC and DataComponents.WAXED with Java 26.4.1 HashOps.CRC32C_INSTANCE.
+        assert_eq!(decoded.get_hash(), 683_925_693);
+        assert_eq!(WaxedImpl.get_hash(), -982_207_288);
+        let plain = SignTextBackImpl {
+            messages: ["Hello", "世界", "§Ω", ""].map(Cow::Borrowed),
+            ..SignTextBackImpl::DEFAULT
+        };
+        assert_eq!(plain.get_hash(), -342_477_679);
+        assert!(decoded.messages[0].contains("/say test"));
+        assert!(decoded.filtered_messages.unwrap()[0].contains("bold"));
+        assert!(SignTextFrontImpl::deserialize(&mut &bytes[..bytes.len() - 2]).is_err());
+        let mut malformed = pumpkin_nbt::compound::NbtCompound::new();
+        malformed.put_list("messages", vec![NbtTag::String("one".into())]);
+        assert!(SignTextFrontImpl::read_data(&NbtTag::Compound(malformed.clone())).is_none());
+        malformed.put_list("messages", vec![NbtTag::Int(0); 4]);
+        assert!(SignTextFrontImpl::deserialize(&mut &[3u8, 0, 0, 0, 1][..]).is_err());
+        assert!(SignTextFrontImpl::read_data(&NbtTag::Compound(malformed)).is_none());
+    }
 
     #[test]
     fn beacon_lock_keeps_the_next_slot_aligned() {

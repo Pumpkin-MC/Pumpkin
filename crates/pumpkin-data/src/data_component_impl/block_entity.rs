@@ -310,19 +310,131 @@ impl DataComponentImpl for SulfurCubeContentImpl {
     default_impl!(SulfurCubeContent);
 }
 
-fn read_sign_messages(list: &[NbtTag]) -> [Cow<'static, str>; 4] {
-    std::array::from_fn(|i| {
-        list.get(i)
-            .and_then(|tag| match tag {
-                NbtTag::String(s) => Some(Cow::Owned(s.to_string())),
-                NbtTag::Compound(c) => c
-                    .get_string("text")
-                    .or_else(|| c.get_string("translate"))
-                    .map(|s| Cow::Owned(s.to_string())),
-                _ => None,
-            })
-            .unwrap_or(Cow::Borrowed(""))
+// Score and NBT sources are resolved by the server once it has the sign position.
+// The shared TextComponent codec only represents their resolved display text.
+fn has_data_source(tag: &NbtTag) -> bool {
+    if let NbtTag::List(parts) = tag {
+        return parts.iter().any(has_data_source);
+    }
+    let Some(data) = tag.extract_compound() else {
+        return false;
+    };
+    data.get_compound("score").is_some_and(|score| {
+        score.get_string("name").is_some() && score.get_string("objective").is_some()
+    }) || (data.get_string("nbt").is_some()
+        && ["block", "entity", "storage"]
+            .iter()
+            .any(|key| data.get_string(key).is_some())
+        && !(data.get_bool("interpret") == Some(true) && data.get_bool("plain") == Some(true)))
+        || (data.get_string("selector").is_some()
+            && data
+                .get("separator")
+                .is_some_and(|tag| !matches!(tag, NbtTag::String(_))))
+        || ["extra", "with"]
+            .iter()
+            .any(|key| data.get(key).is_some_and(has_data_source))
+        || data
+            .get_compound("hover_event")
+            .and_then(|hover| hover.get("value"))
+            .is_some_and(has_data_source)
+}
+
+/// Sign lines use component JSON internally, with an empty string for default lines.
+#[must_use]
+pub fn read_sign_line(tag: &NbtTag) -> Option<Cow<'static, str>> {
+    use pumpkin_util::text::TextComponent;
+    if has_data_source(tag) {
+        return Some(Cow::Owned(
+            pumpkin_util::text::nbt_tag_to_json(tag).to_string(),
+        ));
+    }
+    let component = TextComponent::try_from_nbt(tag)?;
+    Some(if component == TextComponent::empty() {
+        Cow::Borrowed("")
+    } else {
+        Cow::Owned(component.to_json_for_version(&crate::packet::CURRENT_MC_VERSION))
     })
+}
+
+#[must_use]
+pub fn write_sign_line(line: &str) -> NbtTag {
+    use pumpkin_util::text::TextComponent;
+    if let Ok(component) = serde_json::from_str::<TextComponent>(line) {
+        component.to_nbt_tag_for_version(&crate::packet::CURRENT_MC_VERSION)
+    } else if let Ok(value) = serde_json::from_str(line)
+        && let tag = pumpkin_util::text::hover::json_to_nbt(&value)
+        && has_data_source(&tag)
+    {
+        tag
+    } else {
+        NbtTag::String(line.into())
+    }
+}
+
+// HashOps sees the component codec's string shorthand for plain literals and a
+// map for styled lines. NBT compounds alone cannot distinguish booleans from bytes.
+fn sign_text_hash(
+    messages: &[Cow<'static, str>; 4],
+    filtered_messages: Option<&[Cow<'static, str>; 4]>,
+    color: crate::dye_color::DyeColor,
+    glowing: bool,
+) -> i32 {
+    use super::{get_i32_hash, get_list_hash, get_map_hash, get_str_hash};
+    use serde_json::Value;
+    fn get_bool_hash(val: bool) -> u32 {
+        crc32c::crc32c(&[13, u8::from(val)])
+    }
+    fn component_hash(value: &Value) -> u32 {
+        match value {
+            Value::String(s) => get_str_hash(s),
+            Value::Bool(b) => get_bool_hash(*b),
+            Value::Array(values) => get_list_hash(values.iter().map(component_hash)),
+            Value::Object(map) => {
+                get_map_hash(map.iter().map(|(k, v)| (k.as_str(), component_hash(v))))
+            }
+            Value::Number(n) => get_i32_hash(n.as_i64().unwrap_or_default() as i32),
+            Value::Null => crc32c::crc32c(&[1]),
+        }
+    }
+    let lines = |lines: &[Cow<'static, str>; 4]| {
+        get_list_hash(lines.iter().map(|line| {
+            serde_json::from_str::<pumpkin_util::text::TextComponent>(line).map_or_else(
+                |_| {
+                    serde_json::from_str::<Value>(line)
+                        .map_or_else(|_| get_str_hash(line), |value| component_hash(&value))
+                },
+                |component| {
+                    component_hash(
+                        &component.to_json_value_for_version(&crate::packet::CURRENT_MC_VERSION),
+                    )
+                },
+            )
+        }))
+    };
+    let filtered = filtered_messages
+        .filter(|filtered| *filtered != messages)
+        .map(|filtered| ("filtered_messages", lines(filtered)));
+    get_map_hash(
+        [
+            ("messages", lines(messages)),
+            ("color", get_str_hash(color.name())),
+            ("has_glowing_text", get_bool_hash(glowing)),
+        ]
+        .into_iter()
+        .chain(filtered),
+    ) as i32
+}
+
+fn read_sign_messages(list: &[NbtTag]) -> Option<[Cow<'static, str>; 4]> {
+    let [a, b, c, d] = list else {
+        return None;
+    };
+    Some([
+        read_sign_line(a)?,
+        read_sign_line(b)?,
+        read_sign_line(c)?,
+        read_sign_line(d)?,
+    ])
 }
 
 fn write_sign_text(
@@ -334,18 +446,12 @@ fn write_sign_text(
     let mut compound = NbtCompound::new();
     compound.put_list(
         "messages",
-        messages
-            .iter()
-            .map(|m| NbtTag::String(m.to_string().into()))
-            .collect(),
+        messages.iter().map(|m| write_sign_line(m)).collect(),
     );
-    if let Some(filtered) = filtered_messages {
+    if let Some(filtered) = filtered_messages.filter(|filtered| *filtered != messages) {
         compound.put_list(
             "filtered_messages",
-            filtered
-                .iter()
-                .map(|m| NbtTag::String(m.to_string().into()))
-                .collect(),
+            filtered.iter().map(|m| write_sign_line(m)).collect(),
         );
     }
     compound.put_string("color", color.name().to_string());
@@ -379,21 +485,20 @@ impl SignTextFrontImpl {
     };
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::DEFAULT);
-        };
-        let messages = compound
-            .get_list("messages")
-            .map(|l| read_sign_messages(l))
-            .unwrap_or(Self::DEFAULT.messages);
+        let compound = data.extract_compound()?;
+        let messages = read_sign_messages(compound.get_list("messages")?)?;
         let filtered_messages = compound
             .get_list("filtered_messages")
-            .map(|l| read_sign_messages(l));
-        let color = compound
-            .get_string("color")
-            .and_then(crate::dye_color::DyeColor::by_name)
-            .unwrap_or(crate::dye_color::DyeColor::Black);
-        let has_glowing_text = compound.get_bool("has_glowing_text").unwrap_or(false);
+            .and_then(|list| read_sign_messages(list))
+            .filter(|lines| *lines != messages);
+        let color = match compound.get("color") {
+            Some(tag) => crate::dye_color::DyeColor::by_name(tag.extract_string()?)?,
+            None => crate::dye_color::DyeColor::Black,
+        };
+        let has_glowing_text = match compound.get("has_glowing_text") {
+            Some(_) => compound.get_numeric_byte("has_glowing_text")? != 0,
+            None => false,
+        };
         Some(Self {
             messages,
             filtered_messages,
@@ -405,6 +510,14 @@ impl SignTextFrontImpl {
 impl DataComponentImpl for SignTextFrontImpl {
     fn write_data(&self) -> NbtTag {
         write_sign_text(
+            &self.messages,
+            self.filtered_messages.as_ref(),
+            self.color,
+            self.has_glowing_text,
+        )
+    }
+    fn get_hash(&self) -> i32 {
+        sign_text_hash(
             &self.messages,
             self.filtered_messages.as_ref(),
             self.color,
@@ -452,6 +565,14 @@ impl SignTextBackImpl {
 impl DataComponentImpl for SignTextBackImpl {
     fn write_data(&self) -> NbtTag {
         write_sign_text(
+            &self.messages,
+            self.filtered_messages.as_ref(),
+            self.color,
+            self.has_glowing_text,
+        )
+    }
+    fn get_hash(&self) -> i32 {
+        sign_text_hash(
             &self.messages,
             self.filtered_messages.as_ref(),
             self.color,

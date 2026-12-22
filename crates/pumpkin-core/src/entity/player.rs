@@ -2663,6 +2663,10 @@ impl Player {
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
                 (!state.is_solid() && !state.is_liquid())
+                    || state
+                        .id
+                        .to_block()
+                        .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
                     || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
             })
         {
@@ -3233,7 +3237,7 @@ impl Player {
             return;
         }
 
-        if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) {
+        let messages = if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) {
             let event = crate::plugin::api::events::block::sign_change::SignChangeEvent::new(
                 world.clone(),
                 player_arc,
@@ -3246,24 +3250,39 @@ impl Player {
             } else {
                 event
             };
-            if event.cancelled {
+            if event.cancelled || event.lines.len() != 4 {
                 return;
             }
+            std::array::from_fn(|i| Box::from(event.lines[i].as_str()))
+        } else {
+            lines.map(Box::<str>::from)
+        };
+        if !Arc::ptr_eq(&world, &self.world())
+            || !world
+                .get_block_entity(&location)
+                .is_some_and(|live| Arc::ptr_eq(&live, &block_entity))
+        {
+            return;
         }
-
-        sign_entity
-            .get_text(is_front_text)
-            .set_client_messages(&lines.map(Box::<str>::from));
-        *sign_entity
+        let mut editor = sign_entity
             .currently_editing_player()
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sign_entity.is_waxed() || *editor != Some(self.gameprofile.id) {
+            return;
+        }
+        sign_entity
+            .get_text(is_front_text)
+            .update_messages(&messages, self.is_text_filtering_enabled());
+        *editor = None;
+        drop(editor);
         world.update_block_entity(&block_entity);
     }
 
     pub fn open_sign_editor(&self, location: BlockPos, is_front_text: bool) {
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-            && let Some(server) = self.world().server.upgrade()
+        let world = self.world();
+        if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            && let Some(server) = world.server.upgrade()
         {
             let mut event =
                 crate::plugin::api::events::player::player_open_sign::PlayerOpenSignEvent {
@@ -3273,19 +3292,25 @@ impl Player {
                     cancelled: false,
                 };
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if event.cancelled || !Arc::ptr_eq(&world, &self.world()) {
                 return;
             }
         }
-        if let Some(block_entity) = self.world().get_block_entity(&location)
-            && let Some(sign) =
-                crate::block::entities::sign::SignEntityRef::from_block_entity(&*block_entity)
-        {
-            *sign
-                .currently_editing_player()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.gameprofile.id);
+        let Some(block_entity) = world.get_block_entity(&location) else {
+            return;
+        };
+        let Some(sign) =
+            crate::block::entities::sign::SignEntityRef::from_block_entity(&*block_entity)
+        else {
+            return;
+        };
+        let mut editor = sign.editor(&world);
+        if sign.is_waxed() || editor.is_some_and(|id| id != self.gameprofile.id) {
+            return;
         }
+        *editor = Some(self.gameprofile.id);
+        drop(editor);
+        self.reset_block_change(location);
         self.try_enqueue_packet_editioned(
             &COpenSignEditor::new(location, is_front_text),
             &pumpkin_protocol::bedrock::client::open_sign::COpenSign::new(location, is_front_text),

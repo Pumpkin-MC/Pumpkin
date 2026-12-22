@@ -9482,6 +9482,13 @@ impl World {
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
         if let Some(weak) = self.weak_self() {
+            // Only live NBT applications resolve sign text. Pending chunk entities
+            // load their text before receiving a level in vanilla.
+            if let Some(sign) = crate::block::entities::sign::SignEntityRef::from_block_entity(
+                block_entity.as_ref(),
+            ) {
+                sign.resolve_lines(&weak);
+            }
             block_entity.set_world(weak);
         }
         let block_pos = block_entity.get_position();

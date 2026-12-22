@@ -352,7 +352,8 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && (existing_be.resource_location() != CommandBlockEntity::ID
+                    && ((existing_be.resource_location() != CommandBlockEntity::ID
+                        && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
                         || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();
