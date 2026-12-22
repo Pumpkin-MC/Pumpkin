@@ -756,6 +756,13 @@ pub(super) fn serve(
         ("DyeColor", "values") => {
             Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&(0..16).map(dye).collect::<Vec<_>>()))
         }
+        ("StringRepresentable" | "Enum", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::DyeColor(_) | Object::Direction(_) | Object::Axis(_)))))
+        }
+        ("Enum", "ordinal") if matches!(this, Some(Object::Direction(_))) => {
+            let Some(Object::Direction(side)) = this else { return Some(None) };
+            Some(i64::from(side as u8))
+        }
         ("DyeColor", "instanceof") => Some(i64::from(matches!(this, Some(Object::DyeColor(_))))),
         (_, "getName" | "getSerializedName" | "name" | "toString" | "ordinal" | "getId" | "compareTo")
             if matches!(this, Some(Object::DyeColor(_))) =>

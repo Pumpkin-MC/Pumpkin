@@ -92,6 +92,19 @@ fn read_jar_entry(jar: &Path, entry_name: &str) -> Option<Vec<u8>> {
     })
 }
 
+/// The English texts of a mod's JAR, a file for each of its namespaces.
+pub(super) fn languages(jar: &Path) -> Vec<Vec<u8>> {
+    let names: Vec<String> = File::open(jar)
+        .ok()
+        .and_then(|file| ZipArchive::new(file).ok())
+        .map(|archive| {
+            let named = archive.file_names().filter(|name| name.starts_with("assets/") && name.ends_with("/lang/en_us.json"));
+            named.map(str::to_owned).collect()
+        })
+        .unwrap_or_default();
+    names.iter().filter_map(|name| read_jar_entry(jar, name)).collect()
+}
+
 fn identifier_key(id: &str) -> (String, String) {
     match id.split_once(':') {
         Some((ns, path)) => (ns.to_owned(), path.trim_start_matches('/').to_owned()),

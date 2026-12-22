@@ -105,6 +105,7 @@ mod networking;
 mod resources;
 mod saved_data;
 mod streams;
+mod texts;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -192,10 +193,8 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
         if !matches!(ran, Ok(Some(Ok((0, _))))) {
             let target = module.lambda_call(listener).map(|(target, _)| target);
             let status = match &ran {
-                Ok(Some(Ok((status, word)))) => match argument(*word) {
-                    Some(_) => format!("estado {status}, objeto del servidor"),
-                    None => format!("estado {status}"),
-                },
+                // The result word means nothing after a failure.
+                Ok(Some(Ok((status, _)))) => format!("estado {status}"),
                 Ok(None) => "sin lambda compilada".to_owned(),
                 _ => "error".to_owned(),
             };
@@ -561,7 +560,8 @@ enum Object {
     /// A mod's `EntityType.Builder` and the `EntityType` it built, by their `entities` index.
     ModEntityTypeBuilder(usize),
     ModEntityType(usize),
-    EntityDimensions(f32, f32),
+    /// Width, height, eye height and whether they are fixed.
+    EntityDimensions(f32, f32, f32, bool),
     /// An `AttributeSupplier.Builder` (by `entities` index) and an attribute, by key.
     AttributeBuilder(usize),
     Attribute(String),
@@ -587,8 +587,12 @@ enum Object {
     ModProfession(String),
     /// A `MobEffectInstance`: its effect's `MobEffects` field, duration and amplifier.
     EffectInstance(String, i32, i32),
-    /// A text's `Style`: one inert style, as texts keep none here.
-    TextStyle,
+    /// A text's `Style`, its events, their `Action`s and its contents.
+    TextStyle(Box<pumpkin_util::text::style::Style>),
+    Click(Box<pumpkin_util::text::click::ClickEvent>),
+    Hover(Box<pumpkin_util::text::hover::HoverEvent>),
+    TextAction(String),
+    TextContents(String),
     TextColor(i32),
     PlayerList(Arc<Server>),
     /// An object of a mod's class over a server class no model serves, by `hosted_objects` index.
@@ -726,7 +730,7 @@ enum Object {
     PermissionPredicate(u8),
     /// `Permission.HasCommandLevel`, by vanilla's level.
     Permission(u8),
-    Text(String),
+    Text(texts::Text),
     /// The suggestions of a `SuggestionsBuilder`: what was typed, lowercase, and the matches.
     Suggestions(Rc<RefCell<(String, Vec<String>)>>),
     Future,
@@ -985,8 +989,18 @@ impl Spec {
     }
 }
 
+/// Takes a player that left out of the objects the module may keep, so its data is freed.
+fn forget_player(player: &Arc<Player>) {
+    for known in CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+        if matches!(&known.0, Object::Player(other) | Object::Connection(other) if Arc::ptr_eq(other, player)) {
+            known.0 = Object::Inert;
+        }
+    }
+}
+
 // SAFETY: only constants (blocks, states, directions, axes, keys) and the `lasting` objects
-// enter the process table, and none of them holds an `Rc` or a pointer into a call.
+// enter the process table, and none of them holds a pointer into a call; those with an `Rc`
+// (stacks, NBT, texts) are used only under the module's lock.
 struct Constant(Object);
 unsafe impl Send for Constant {}
 
@@ -1027,6 +1041,17 @@ fn add(object: Object) -> i64 {
             &Object::ChunkPos(x, z) => {
                 return constant(object, |known| matches!(known, &Object::ChunkPos(a, b) if (a, b) == (x, z)));
             }
+            // Players and entities too, which a mod's maps keep.
+            // shortcut: an entity a mod saw stays in memory when it is gone; drop it with the
+            // module's collector, when it has one.
+            Object::Player(player) => {
+                let player = player.clone();
+                return constant(object, |known| matches!(known, Object::Player(other) if Arc::ptr_eq(other, &player)));
+            }
+            Object::Entity(entity) => {
+                let id = entity.get_entity().entity_uuid;
+                return constant(object, |known| matches!(known, Object::Entity(other) if other.get_entity().entity_uuid == id));
+            }
             _ => {}
         }
         // One that holds the module's words needs no `retain`: a reclaimed run drops the
@@ -1059,6 +1084,11 @@ fn lasting(object: &Object) -> bool {
         object,
         Object::World(_)
             | Object::Server(_)
+            | Object::Player(_)
+            | Object::Entity(_)
+            | Object::Connection(_)
+            | Object::PlayerList(_)
+            | Object::BiomeHolder(_)
             | Object::NeoBus(_)
             | Object::NeoContainer(_)
             | Object::NeoDist(_)
@@ -1068,7 +1098,11 @@ fn lasting(object: &Object) -> bool {
             | Object::Storage(_)
             | Object::Identifier(_)
             | Object::Text(_)
-            | Object::TextStyle
+            | Object::TextStyle(_)
+            | Object::Click(_)
+            | Object::Hover(_)
+            | Object::TextAction(_)
+            | Object::TextContents(_)
             | Object::TextColor(_)
             | Object::SyntaxError(_)
             | Object::SimpleExceptionType(_)
@@ -1264,6 +1298,8 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::Key(id) => id.hash(&mut hasher),
         Object::World(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
         Object::Server(server) => (Arc::as_ptr(server) as usize).hash(&mut hasher),
+        Object::Player(player) => (Arc::as_ptr(player) as usize).hash(&mut hasher),
+        Object::Entity(entity) => entity.get_entity().entity_uuid.hash(&mut hasher),
         Object::RegistryKey(name)
         | Object::BuiltInRegistry(name)
         | Object::Holder(name)
@@ -2019,6 +2055,9 @@ fn value_text(object: &Object) -> Option<String> {
         Object::Path(path) => Some(format!("path {}", path.display())),
         Object::ChunkPos(x, z) => Some(format!("chunk {x} {z}")),
         Object::Pos(x, y, z) => Some(format!("pos {x} {y} {z}")),
+        Object::Text(text) => Some(format!("text {:?}", text.borrow().0)),
+        Object::TextStyle(style) => Some(format!("style {style:?}")),
+        Object::TextContents(contents) => Some(format!("contents {contents}")),
         _ => None,
     }
 }
@@ -2435,6 +2474,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = engine_hooks::serve(class, name, this.clone(), arguments) {
         return answer;
     }
+    if let Some(answer) = texts::serve((&slot.class, class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
     if let Some(answer) = items::serve(
         (&slot.class, class, name, &slot.descriptor),
         this.clone(),
@@ -2782,7 +2824,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         // Its custom name or its type's, in English as the server's language has it.
         ("Entity" | "LivingEntity" | "Mob", "getName") if matches!(this, Some(Object::Entity(_))) => {
             let Some(Object::Entity(entity)) = this else { return None };
-            add(Object::Text(entity.get_name().get_text()))
+            add(texts::text(entity.get_name()))
         }
         ("Entity" | "LivingEntity" | "Mob", "setCustomName") => {
             let entity: Arc<dyn pumpkin_core::entity::EntityBase> = match this? {
@@ -2791,7 +2833,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             };
             match argument(arguments[0]) {
-                Some(Object::Text(text)) => entity.get_entity().set_custom_name(TextComponent::text(text)),
+                Some(Object::Text(text)) => entity.get_entity().set_custom_name(text.borrow().clone()),
                 None if arguments[0] == 0 => entity.get_entity().clear_custom_name(),
                 _ => return None,
             }
@@ -2997,6 +3039,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             list
         }
+        ("PlayerList", "getPlayer") if slot.descriptor.starts_with("(Ljava/util/UUID;)") => {
+            let Object::PlayerList(server) = this? else { return None };
+            let id = uuid::Uuid::parse_str(&texts::shown(arguments[0])).ok()?;
+            server.get_player_by_uuid(id).map_or(0, |player| add(Object::Player(player)))
+        }
         ("PlayerList", "getPlayerCount") => {
             let Object::PlayerList(server) = this? else { return None };
             server.get_all_players().len() as i64
@@ -3052,7 +3099,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             // As vanilla's `BlockPos` (a `Vec3i`) and `ChunkPos` print.
             Object::Pos(x, y, z) => string(&format!("BlockPos{{x={x}, y={y}, z={z}}}")),
             Object::ChunkPos(x, z) => string(&format!("[{x}, {z}]")),
-            _ => return None,
+            // As `Object.toString` prints any other: its class and a number.
+            _ => string(&format!("net.minecraft.server.Object@{:x}", receiver.unwrap_or(0))),
         },
         ("ServerLevel", "getLevel") if matches!(this, Some(Object::World(_))) => {
             match this? {
@@ -3785,7 +3833,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             object_array(&positions)
         }
-        ("BlockPos", "relative") => match argument(arguments[0])? {
+        ("BlockPos", "relative") if arguments.len() == 1 => match argument(arguments[0])? {
             Object::Direction(direction) => {
                 let pos = position(this)?.offset(direction.to_offset());
                 add(Object::Pos(pos.0.x, pos.0.y, pos.0.z))
@@ -5508,10 +5556,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         ("DynamicCommandExceptionType", "create") => match this? {
             Object::ExceptionType(Some(target)) => {
                 let message = invoke(module, &target, &[arguments[0]])?;
-                let Some(Object::Text(text)) = argument(message) else {
-                    return None;
-                };
-                add(Object::SyntaxError(text))
+                add(Object::SyntaxError(texts::plain(&texts::read(message)?.0)))
             }
             _ => return None,
         },
@@ -5617,7 +5662,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         ),
         ("SimpleCommandExceptionType", "<init>") => {
             let message = match argument(arguments[0]) {
-                Some(Object::Text(message)) => message,
+                Some(Object::Text(message)) => texts::plain(&message.borrow().0),
                 _ => String::new(),
             };
             constant(
@@ -5676,21 +5721,13 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             })?;
             add(Object::World(world))
         }
-        ("Component", "literal") => add(Object::Text(read_string(arguments[0])?)),
-        // A text the server made (`literal`, `translatable`, a name) is a `MutableComponent`.
-        ("Component" | "MutableComponent" | "FormattedText", "instanceof") => {
-            matches!(this, Some(Object::Text(_))).into()
-        }
         // `sendSuccess(supplier, allowLogging)`: the supplier runs only when someone reads it.
         ("CommandSourceStack", "sendSuccess") => {
             let source = source(this)?;
             if !source.silent {
                 let (status, word) = module.run_lambda(arguments[0], &[])?.ok()?;
-                let Some(Object::Text(text)) = (status == 0).then(|| argument(word)).flatten()
-                else {
-                    return None;
-                };
-                source.send_feedback(TextComponent::text(text), arguments[1] != 0);
+                let text = (status == 0).then(|| texts::read(word)).flatten()?;
+                source.send_feedback(text, arguments[1] != 0);
             }
             0
         }
@@ -5715,12 +5752,12 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             add(Object::Vec3(at.x, at.y, at.z))
         }
         ("CommandSourceStack", "sendSystemMessage" | "sendFailure") => {
-            let Some(Object::Text(text)) = argument(arguments[0]) else { return None };
+            let text = texts::read(arguments[0])?;
             let source = source(this)?;
             if name == "sendFailure" {
-                source.send_error(TextComponent::text(text));
+                source.send_error(text);
             } else {
-                source.send_message(TextComponent::text(text));
+                source.send_message(text);
             }
             0
         }

@@ -4,14 +4,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{item::Item, item_stack::ItemStack};
 use pumpkin_hybrid_compat::aot::general_runtime::{
     byte_array, int_array, long_array, object_array, read_array, read_byte_array, read_int_array, read_string, string,
 };
 use pumpkin_nbt::Nbt;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_util::text::TextComponent;
+use pumpkin_protocol::{VarInt, ser::NetworkWriteExt};
+use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
 
 use super::engine_hooks::{compound, object_of, tag_of};
 use super::items::ItemPredicateSpec;
@@ -333,10 +334,13 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                     }
                     byte_array(&bytes)
                 }
-                _ => {
-                    unserved(&kind);
-                    0
-                }
+                _ => match to_bytes(&kind, &argument(arguments[1])?) {
+                    Some(bytes) => byte_array(&bytes),
+                    None => {
+                        unserved(&kind);
+                        0
+                    }
+                },
             }
         }
         "fromBytes" => {
@@ -360,6 +364,13 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                         None => 0,
                     }
                 }
+                "ComponentSerialization.STREAM_CODEC" => match super::texts::from_bytes(&bytes) {
+                    Some((text, read)) => {
+                        READ.set(read as i64);
+                        add(text)
+                    }
+                    None => 0,
+                },
                 _ => {
                     unserved(&kind);
                     0
@@ -369,6 +380,29 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
         "bytesRead" => READ.get(),
         _ => return None,
     })
+}
+
+/// A server object on the wire, as this instance's version writes it.
+fn to_bytes(kind: &str, value: &Object) -> Option<Vec<u8>> {
+    use pumpkin_java_multiversion::translate::item::write_item_for_version;
+    let version = super::texts::version();
+    let mut bytes = Vec::new();
+    match (kind, value) {
+        ("ComponentSerialization.STREAM_CODEC", Object::Text(text)) => bytes = super::texts::to_bytes(&text.borrow()),
+        ("ItemStack.STREAM_CODEC" | "ItemStack.OPTIONAL_STREAM_CODEC", stack) => {
+            super::items::with_stack(stack, |stack| write_item_for_version(stack, version, &mut bytes))?.ok()?;
+        }
+        // 1.21.1's: the stacks it takes.
+        ("Ingredient.CONTENTS_STREAM_CODEC", Object::Ingredient(spec)) if version <= JavaMinecraftVersion::V_1_21 => {
+            let items = super::items::set_items(spec);
+            bytes.write_var_int(&VarInt(items.len() as i32)).ok()?;
+            for id in items {
+                write_item_for_version(&ItemStack::new(1, Item::from_id(id)?), version, &mut bytes).ok()?;
+            }
+        }
+        _ => return None,
+    }
+    Some(bytes)
 }
 
 /// A codec of a server object with no data here: its error is the mod's, and the log names it.
@@ -404,10 +438,7 @@ fn decode(kind: &str, tag: &NbtTag) -> Option<Object> {
         ("ItemStack.CODEC" | "ItemStack.STRICT_CODEC", NbtTag::Compound(tag)) => {
             Some(Object::Stack(Rc::new(RefCell::new(ItemStack::read_item_stack(tag)?))))
         }
-        // shortcut: the text alone, as the server's components of a mod hold it.
-        ("ComponentSerialization.CODEC", tag) => {
-            Some(Object::Text(TextComponent::try_from_nbt(tag).ok()?.get_text()))
-        }
+        ("ComponentSerialization.CODEC", tag) => Some(super::texts::text(TextComponent::try_from_nbt(tag).ok()?)),
         // shortcut: `count`, `components` and `predicates` are not checked; serve them when a
         // mod's data has them.
         ("ItemPredicate.CODEC", NbtTag::Compound(tag)) => Some(Object::ItemPredicate(match tag.child_tags.get("items") {
@@ -426,7 +457,7 @@ fn encode(kind: &str, value: &Object) -> Option<NbtTag> {
         ("ItemStack.CODEC" | "ItemStack.STRICT_CODEC", value) => {
             super::items::with_stack(value, ItemStack::to_nbt)?.map(NbtTag::Compound)
         }
-        ("ComponentSerialization.CODEC", Object::Text(text)) => Some(NbtTag::String(text.as_str().into())),
+        ("ComponentSerialization.CODEC", Object::Text(text)) => Some(super::texts::to_nbt(&text.borrow())),
         ("ItemPredicate.CODEC", Object::ItemPredicate(spec)) => {
             let mut tag = NbtCompound::new();
             let named = spec.items.iter().cloned().chain(spec.tags.iter().map(|tag| format!("#{tag}")));

@@ -288,6 +288,7 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
             if foreign.contains(class.as_ref())
                 || plain.mixin_interfaces.contains(class.as_ref())
                 || plain.hosted.contains(class.as_ref())
+                || server_implements(class, plain)
                 // A JAR interface only hosted classes implement: the server's objects are its.
                 || plain.hosted_implements.values().any(|all| all.contains(class.as_ref()))
                 // A JDK interface server classes implement: the server's enums are
@@ -300,7 +301,10 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
                 HostOp::Checkcast
             };
             // A hosted class's objects are the server's, which knows which it made of it.
-            let name = if foreign.contains(class.as_ref()) || plain.mixin_interfaces.contains(class.as_ref()) {
+            let name = if foreign.contains(class.as_ref())
+                || plain.mixin_interfaces.contains(class.as_ref())
+                || server_implements(class, plain)
+            {
                 "instanceof"
             } else {
                 "instanceof.hosted"
@@ -317,6 +321,13 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         }
         _ => return None,
     })
+}
+
+/// A type compiled with a mod that the server's enums also are, as `DyeColor` is an `Enum` and a
+/// `StringRepresentable`: the server says which of its objects are one.
+fn server_implements(class: &str, plain: &Plain) -> bool {
+    (class == "net/minecraft/util/StringRepresentable" && plain.mixed.contains(class))
+        || (class == "java/lang/Enum" && against_minecraft(&plain.host_classes))
 }
 
 /// The wire types of a method descriptor, when every type can cross.
@@ -537,6 +548,9 @@ pub(super) fn host_interfaces(
                 ("java/lang/Object", "hashCode", "()I"),
                 // A Minecraft enum's order, which a `TreeMap` of it asks.
                 ("java/lang/Comparable", "compareTo", "(Ljava/lang/Object;)I"),
+                // And as an `Enum`, which a packet writes by its order.
+                ("java/lang/Enum", "ordinal", "()I"),
+                ("java/lang/Enum", "name", "()Ljava/lang/String;"),
                 // A NeoForge `DeferredHolder` a mod keeps as its `Supplier`.
                 ("java/util/function/Supplier", "get", "()Ljava/lang/Object;"),
             ]);

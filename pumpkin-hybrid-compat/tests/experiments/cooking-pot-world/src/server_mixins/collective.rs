@@ -1009,20 +1009,6 @@ pub(super) fn translate(key: &str, values: &[String]) -> String {
     resolve(key, &values)
 }
 
-/// A `String.valueOf` of the module's object: a string, a boxed number or a text.
-pub(super) fn shown(word: i64) -> String {
-    if let Some(text) = read_string(word) {
-        return text;
-    }
-    if let Some(value) = pumpkin_hybrid_compat::aot::general_runtime::read_integer(word) {
-        return value.to_string();
-    }
-    match argument(word) {
-        Some(Object::Text(text)) => text,
-        _ => "null".to_owned(),
-    }
-}
-
 /// `GearFunctions.getGearStringSplit`: Java's `split("',[\\r\\n]+")`, which drops the
 /// trailing empty pieces.
 fn gear_lines(gear: &str) -> Vec<String> {
@@ -1341,7 +1327,7 @@ pub(super) fn serve(
             let values: Vec<String> = pumpkin_hybrid_compat::aot::general_runtime::read_array(values)
                 .unwrap_or_default()
                 .into_iter()
-                .map(shown)
+                .map(super::texts::shown)
                 .collect();
             let mut text = prefix.and_then(read_string).unwrap_or_default();
             let values: Vec<&str> = values.iter().map(String::as_str).collect();
@@ -1527,11 +1513,11 @@ pub(super) fn serve(
                 == "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/network/chat/MutableComponent;Z)V" =>
         {
             let source = super::source(argument(arguments[0]))?;
-            let Object::Text(text) = argument(arguments[1])? else { return Some(None) };
+            let text = super::texts::read(arguments[1])?;
             if arguments[2] != 0 {
                 source.send_feedback(TextComponent::text(String::new()), false);
             }
-            source.send_feedback(TextComponent::text(text), false);
+            source.send_feedback(text, false);
             Some(0)
         }
         ("MessageFunctions", "sendMessage")
@@ -1573,12 +1559,8 @@ pub(super) fn serve(
         }
         ("Player" | "ServerPlayer" | "Entity", "getName") => match this {
             Some(Object::Player(player)) => {
-                Some(add(Object::Text(player.gameprofile.name.clone())))
+                Some(add(super::texts::literal(player.gameprofile.name.clone())))
             }
-            _ => return None,
-        },
-        ("Component" | "MutableComponent", "getString") => match this {
-            Some(Object::Text(text)) => Some(string(&text)),
             _ => return None,
         },
         _ => return None,
@@ -1586,11 +1568,13 @@ pub(super) fn serve(
     Some(answer)
 }
 
-/// `ChatFormatting`'s colour of name `name`, in its order: the colours are its first sixteen.
+/// `ChatFormatting`'s colour of name `name`, in its order: the colours are its first sixteen,
+/// then the formats.
 pub(super) fn colour_named(name: &str) -> Option<i64> {
-    const COLOURS: [&str; 16] = [
+    const COLOURS: [&str; 22] = [
         "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE", "GOLD",
         "GRAY", "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE", "YELLOW", "WHITE",
+        "OBFUSCATED", "BOLD", "STRIKETHROUGH", "UNDERLINE", "ITALIC", "RESET",
     ];
     let id = COLOURS.iter().position(|colour| *colour == name)?;
     Some(formatting(u8::try_from(id).ok()?))
@@ -1610,7 +1594,7 @@ fn colour(word: i64) -> Option<NamedColor> {
     }
 }
 
-fn named(id: u8) -> Option<NamedColor> {
+pub(super) fn named(id: u8) -> Option<NamedColor> {
     use NamedColor::{
         Aqua, Black, Blue, DarkAqua, DarkBlue, DarkGray, DarkGreen, DarkPurple, DarkRed, Gold,
         Gray, Green, LightPurple, Red, White, Yellow,
@@ -1767,6 +1751,11 @@ fn resolve(key: &str, arguments: &[&str]) -> String {
     let Some(value) = texts().and_then(|texts| texts.lang.get(key).cloned()) else {
         return key.to_owned();
     };
+    format(&value, arguments)
+}
+
+/// A text's pattern (`%s`, `%1$s`, `%%`) with its values.
+pub(super) fn format(value: &str, arguments: &[&str]) -> String {
     let mut out = String::new();
     let mut next = 0;
     let mut chars = value.chars().peekable();
@@ -1792,7 +1781,7 @@ fn resolve(key: &str, arguments: &[&str]) -> String {
                 next += 1;
             }
             // A pattern `String.format` rejects leaves the text as it is.
-            _ => return value,
+            _ => return value.to_owned(),
         }
     }
     out

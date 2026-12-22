@@ -309,7 +309,7 @@ fn mod_value(stack: &ItemStack, slot: DataComponent) -> Option<ModValue> {
 }
 
 /// The items of a predicate's set, by id.
-fn set_items(spec: &ItemPredicateSpec) -> Vec<u16> {
+pub(super) fn set_items(spec: &ItemPredicateSpec) -> Vec<u16> {
     let key = pumpkin_data::tag::RegistryKey::Item;
     let mut ids: Vec<u16> = spec.items.iter().filter_map(|name| Some(Item::from_registry_key(name)?.id)).collect();
     for tag in &spec.tags {
@@ -916,14 +916,14 @@ pub(super) fn serve(
         ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::BlockHolder(_))) => {
             Some(1)
         }
-        ("Holder$Reference", "value") => match this? {
+        ("Holder$Reference", "value") if !matches!(this, Some(Object::SetHolder(_))) => match this? {
             Object::Holder(registry) => Some(constant(
                 Object::BuiltInRegistry(registry),
                 |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
             )),
             _ => None,
         },
-        ("Holder$Reference", "instanceof") => Some(
+        ("Holder$Reference", "instanceof") if !matches!(this, Some(Object::SetHolder(_))) => Some(
             matches!(this, Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
                 .into(),
         ),
@@ -1064,6 +1064,11 @@ pub(super) fn serve(
             let Some(Object::ItemProperties(index)) = this.clone() else {
                 return None;
             };
+            // Before the lock: the mod's codec may run. A null value leaves the item without it.
+            let component = (name == "component")
+                .then(|| first().as_ref().and_then(super::components::slot))
+                .flatten()
+                .map(|slot| (slot, (arguments[1] != 0).then(|| unboxed(slot, arguments[1])).flatten()));
             let mut all = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
             let properties = all.get_mut(index)?;
             match name {
@@ -1073,11 +1078,9 @@ pub(super) fn serve(
                 _ => {
                     // shortcut: a component Pumpkin has no slot for yet is not a default of
                     // the registered item; the module's stacks set it.
-                    if let Some(slot) = first().as_ref().and_then(super::components::slot)
-                        && let Some(value) = unboxed(slot, arguments[1])
-                    {
+                    if let Some((slot, value)) = component {
                         properties.components.retain(|(other, _)| *other != slot);
-                        properties.components.push((slot, value));
+                        properties.components.extend(value.map(|value| (slot, value)));
                     }
                 }
             }
@@ -1259,67 +1262,12 @@ pub(super) fn serve(
         ("CreativeModeTabEvents", "modifyOutputEvent") => Some(add(Object::Inert)),
         ("ItemGroupEvents", "modifyEntriesEvent" | "static.MODIFY_ENTRIES_ALL") => Some(add(Object::Inert)),
         ("Event", "register") if matches!(this, Some(Object::Inert)) => Some(0),
-        // A translated text: in English where Collective has the key, as NeoForge's server
-        // language has the mods' texts; else the key, as tooltips, which only the client shows.
-        ("Component", "translatable") => {
-            let key = read_string(arguments[0]).unwrap_or_default();
-            let values: Vec<String> = if descriptor.starts_with("(Ljava/lang/String;[Ljava/lang/Object;)") {
-                pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(super::collective::shown)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            Some(add(Object::Text(super::collective::translate(&key, &values))))
-        }
-        ("Component", "translatableWithFallback") => {
-            let key = read_string(arguments[0])?;
-            let text = super::collective::translate(&key, &[]);
-            Some(add(Object::Text(if text == key { read_string(arguments[1])? } else { text })))
-        }
         ("Language", "getInstance") => Some(add(Object::Inert)),
         ("Language", "has") => {
             let key = read_string(arguments[0])?;
-            Some((super::collective::translate(&key, &[]) != key).into())
+            Some(super::texts::translate(&key, &[]).is_some().into())
         }
-        // A text is its string here: its style, copies and appends.
-        // shortcut: the style is not kept on the text (the client gets plain text); keep it
-        // when chat from a mod (battle messages) must show its colours, with Pumpkin's
-        // `TextComponent` in place of the string.
-        ("MutableComponent", "withStyle" | "setStyle" | "withColor") if matches!(this, Some(Object::Text(_))) => Some(add(this?)),
-        ("Component" | "MutableComponent", "copy" | "plainCopy") if matches!(this, Some(Object::Text(_))) => Some(add(this?)),
-        ("Component", "empty") if full_class.starts_with("net/minecraft/") => Some(add(Object::Text(String::new()))),
-        ("MutableComponent", "append") if full_class.starts_with("net/minecraft/") => {
-            let Some(Object::Text(mut text)) = this else { return None };
-            match argument(arguments[0]) {
-                Some(Object::Text(more)) => text.push_str(&more),
-                _ => text.push_str(&read_string(arguments[0])?),
-            }
-            Some(add(Object::Text(text)))
-        }
-        ("Component" | "MutableComponent", "getStyle") if matches!(this, Some(Object::Text(_))) => {
-            Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle)))
-        }
-        ("Style", "static.EMPTY") => Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle))),
-        ("Style", field) if field.starts_with("with") || field == "applyTo" => {
-            Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle)))
-        }
-        ("Style", "getColor") => Some(0),
-        ("Style", "instanceof") => Some(matches!(this, Some(Object::TextStyle)).into()),
-        ("TextColor", "fromRgb") => Some(add(Object::TextColor(arguments[0] as i32))),
-        ("TextColor", "getValue") => match this? {
-            Object::TextColor(rgb) => Some(i64::from(rgb)),
-            _ => None,
-        },
-        ("TextColor", "formatValue") => match this? {
-            Object::TextColor(rgb) => Some(string(&format!("#{rgb:06x}"))),
-            _ => None,
-        },
-        ("TextColor", "instanceof") => Some(matches!(this, Some(Object::TextColor(_))).into()),
-        // A colour by its index, as Collective's `ColourFunctions` gives it; the styles stay
-        // inert, as only the client draws them.
+        // A colour by its index, as Collective's `ColourFunctions` gives it.
         // Vanilla's items: `Items.BOWL` is `bowl`.
         ("Items", field) if field.starts_with("static.") && Item::from_registry_key(&field[7..].to_ascii_lowercase()).is_some() => {
             Some(item(Item::from_registry_key(&field[7..].to_ascii_lowercase())?))
@@ -1821,7 +1769,7 @@ pub(super) fn serve(
             let (namespace, path) = item.registry_key.split_once(':').unwrap_or(("minecraft", item.registry_key));
             let kind = if pumpkin_data::Block::from_item_id(id).is_some() { "block" } else { "item" };
             let key = format!("{kind}.{namespace}.{}", path.replace('/', "."));
-            Some(if name == "getDescriptionId" { string(&key) } else { add(Object::Text(super::collective::translate(&key, &[]))) })
+            Some(if name == "getDescriptionId" { string(&key) } else { add(super::texts::text(pumpkin_util::text::TextComponent::from_content(pumpkin_util::text::TextContent::Translate { translate: key.into(), bedrock_translate: None, fallback: None, with: Vec::new() }))) })
         }
         ("HolderSet", "unwrapKey") if matches!(this, Some(Object::ItemSet(_))) => {
             let Some(Object::ItemSet(spec)) = this else { return None };

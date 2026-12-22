@@ -21,6 +21,8 @@ struct ModEntityType {
 }
 
 static TYPES: Mutex<Vec<ModEntityType>> = Mutex::new(Vec::new());
+/// What rides each player's shoulder: the player and whether it is the left one.
+static SHOULDERS: Mutex<Vec<((uuid::Uuid, bool), pumpkin_nbt::compound::NbtCompound)>> = Mutex::new(Vec::new());
 
 /// The data slots entity classes define, in order: the class and the serializer's word.
 static DATA_SLOTS: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
@@ -97,25 +99,25 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             | "ridingOffset" | "nameTagOffset" | "passengerAttachments" | "vehicleAttachment",
         ) => Some(add(Object::ModEntityTypeBuilder(builder()?))),
         ("EntityType$Builder", "build") => Some(add(Object::ModEntityType(builder()?))),
-        ("EntityDimensions", "scalable" | "fixed") => {
-            Some(add(Object::EntityDimensions(float(arguments[0]), float(arguments[1]))))
+        ("EntityDimensions", "scalable" | "fixed") if arguments.len() == 2 => {
+            let (width, height) = (float(arguments[0]), float(arguments[1]));
+            Some(add(Object::EntityDimensions(width, height, height * 0.85, name == "fixed")))
         }
-        ("EntityDimensions", "scale") => match this? {
-            Object::EntityDimensions(w, h) => {
-                let sw = float(arguments[0]);
-                let sh = arguments.get(1).copied().map_or(sw, float);
-                Some(add(Object::EntityDimensions(w * sw, h * sh)))
-            }
-            _ => None,
-        },
-        ("EntityDimensions", "withEyeHeight") => match this? {
-            Object::EntityDimensions(w, h) => Some(add(Object::EntityDimensions(w, h))),
-            _ => None,
-        },
-        ("EntityDimensions", "width" | "height") => match this? {
-            Object::EntityDimensions(w, h) => Some(i64::from((if name == "width" { w } else { h }).to_bits())),
-            _ => None,
-        },
+        ("EntityDimensions", "scale" | "withEyeHeight" | "width" | "height" | "eyeHeight" | "fixed") => {
+            let Some(Object::EntityDimensions(width, height, eyes, fixed)) = this else { return Some(None) };
+            Some(match name {
+                "scale" => {
+                    let across = if fixed { 1.0 } else { float(arguments[0]) };
+                    let up = if fixed { 1.0 } else { arguments.get(1).copied().map_or(across, float) };
+                    add(Object::EntityDimensions(width * across, height * up, eyes * up, fixed))
+                }
+                "withEyeHeight" => add(Object::EntityDimensions(width, height, float(arguments[0]), fixed)),
+                "width" => width.to_bits().into(),
+                "height" => height.to_bits().into(),
+                "eyeHeight" => eyes.to_bits().into(),
+                _ => fixed.into(),
+            })
+        }
         ("EntityDimensions", "instanceof") => Some(matches!(this, Some(Object::EntityDimensions(..))).into()),
         // `createLivingAttributes()` and `Mob.createMobAttributes()` through any entity class.
         (_, "createLivingAttributes" | "createMobAttributes") => {
@@ -198,6 +200,29 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         }
         ("MobEffectInstance", "instanceof") => Some(matches!(this, Some(Object::EffectInstance(..))).into()),
         ("EntityDataAccessor", "instanceof") => Some(matches!(this, Some(Object::DataAccessor(..))).into()),
+        // A player's shoulders, `CompoundTag`s of what rides there.
+        // shortcut: only while the server runs, and the client is not told; keep them in the
+        // player's data and its entity data when a Pokémon rides a shoulder.
+        ("Player" | "ServerPlayer", "getShoulderEntityLeft" | "getShoulderEntityRight") => {
+            let Some(Object::Player(player)) = &this else { return Some(None) };
+            let side = (player.gameprofile.id, name.ends_with("Left"));
+            let shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
+            let tag = shoulders.iter().find(|(of, _)| *of == side).map(|(_, tag)| tag.clone());
+            Some(super::codecs::new_compound(tag.unwrap_or_default()))
+        }
+        ("Player" | "ServerPlayer", "setShoulderEntityLeft" | "setShoulderEntityRight") => {
+            let Some(Object::Player(player)) = &this else { return Some(None) };
+            let Some(tag) = argument(arguments[0]).and_then(|tag| super::engine_hooks::compound(&tag, |tag| tag.clone())) else {
+                return Some(None);
+            };
+            let side = (player.gameprofile.id, name.ends_with("Left"));
+            let mut shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
+            shoulders.retain(|(of, _)| *of != side);
+            if !tag.child_tags.is_empty() {
+                shoulders.push((side, tag));
+            }
+            Some(0)
+        }
         ("EntityType", "instanceof") => Some(matches!(this, Some(Object::ModEntityType(_))).into()),
         ("Registry", "register")
             if arguments.len() == 3

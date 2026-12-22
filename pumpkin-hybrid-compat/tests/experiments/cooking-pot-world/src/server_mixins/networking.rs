@@ -191,6 +191,7 @@ pub(super) fn left(server: &Arc<Server>, player: &Arc<Player>) {
     fire(Lifecycle::ConnectionDisconnect, &|| {
         vec![add(Object::Connection(player.clone())), add(Object::Server(server.clone()))]
     });
+    super::forget_player(player);
 }
 
 /// Runs a client's payload through the mod's receiver of its channel.

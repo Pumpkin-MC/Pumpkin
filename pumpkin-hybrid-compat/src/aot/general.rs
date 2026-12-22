@@ -586,6 +586,7 @@ impl Plain {
                     "java/util/function/BiConsumer",
                     "java/util/function/ToIntFunction",
                     "java/util/function/IntFunction",
+                    "java/util/function/UnaryOperator",
                     "java/lang/Runnable",
                 ]
                 .map(String::from),
@@ -6251,12 +6252,12 @@ impl Emitter<'_> {
                     // On a mixed interface a server object's call goes to the table (or reports
                     // `UNSUPPORTED` without a slot); a module object's dispatches below.
                     // So is a JDK interface's whose method has a slot on the server, as a
-                    // NeoForge `DeferredHolder` a mod keeps as its `Supplier`.
-                    let mixed = matches!(opcode, Opcode::Invokeinterface(..))
+                    // NeoForge `DeferredHolder` a mod keeps as its `Supplier`, and `Enum`'s.
+                    let mixed = (matches!(opcode, Opcode::Invokeinterface(..)) || member.class_name == "java/lang/Enum")
                         .then(|| member_key(member))
                         .filter(|key| {
                             plain.mixed.contains(&key.0)
-                                || (key.0.starts_with("java/util/function/") && plain.host_slots.contains_key(key))
+                                || ((key.0 == "java/lang/Enum" || key.0.starts_with("java/util/function/")) && plain.host_slots.contains_key(key))
                         });
                     let merged = mixed.as_ref().map(|key| {
                         let merged = b.create_block();
@@ -7065,7 +7066,8 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 134] = [
+const LIBRARY_MODELS: [&[u8]; 135] = [
+    include_bytes!("jdk/library/BitSet.class"),
     // What DataFixerUpper's codecs use besides collections and Gson.
     include_bytes!("jdk/library/StreamBuilder.class"),
     include_bytes!("jdk/library/Object2IntMap.class"),
@@ -7208,7 +7210,8 @@ const LIBRARY_MODELS: [&[u8]; 134] = [
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
-const STREAM_MODELS: [&[u8]; 19] = [
+const STREAM_MODELS: [&[u8]; 20] = [
+    include_bytes!("jdk/library/PrintWriter.class"),
     include_bytes!("jdk/library/Reader.class"),
     include_bytes!("jdk/library/BufferedReader.class"),
     include_bytes!("jdk/library/InputStreamReader.class"),
