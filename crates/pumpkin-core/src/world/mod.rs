@@ -5978,6 +5978,8 @@ impl World {
                 attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             }
 
+            let destination_chunk = BlockPos::floored_v(position).chunk_position();
+            let hold_respawn_chunk = player.hold_respawn_center_chunk(destination_chunk);
             let (mut chunk_epoch, center_chunk_floor) = player.center_chunk_delivery_snapshot();
             // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
             player
@@ -5996,6 +5998,7 @@ impl World {
                     data_kept,
                 ))
                 .await;
+            drop(hold_respawn_chunk);
 
             if !Arc::ptr_eq(&target_world.level_info, &self.level_info) {
                 Server::sync_immediate_respawn(&target_world.level_info, player, None);

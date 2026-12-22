@@ -683,6 +683,8 @@ pub struct RespawnRequestState {
     pub track_center_chunk_deliveries: bool,
     /// Teleport id bound to an incomplete checkpoint's recovery dispatch.
     pub recovery_teleport: Option<(i32, u64)>,
+    /// Destination chunk whose batch delivery waits for the respawn packet.
+    pub gated_center_chunk: Option<Vector2<i32>>,
 }
 
 /// The post-effect respawn setup needed to finish an interrupted respawn.
@@ -779,6 +781,24 @@ impl Drop for RespawnAttemptUnwindGuard<'_> {
         state.incomplete = true;
         if state.death_generation == self.expected_generation {
             state.awaiting_center_chunk = None;
+        }
+    }
+}
+
+pub(crate) struct RespawnCenterChunkHold<'a> {
+    player: &'a Player,
+    chunk: Vector2<i32>,
+}
+
+impl Drop for RespawnCenterChunkHold<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .player
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.gated_center_chunk == Some(self.chunk) {
+            state.gated_center_chunk = None;
         }
     }
 }
@@ -4130,32 +4150,36 @@ impl Player {
             })
         };
 
-        if let Some(batch) = prepared_batch {
+        if let Some(mut batch) = prepared_batch {
             match self.client.as_ref() {
                 ClientPlatform::Java(_) => {
-                    let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
                             ChunkSend::retain_blocking(&server, &world, &mut batch.chunks)
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
+                    let mut encoded = crate::net::ChunkSender::encode_batch_shared(
                         &batch,
                         &world.encoded_chunk_cache,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                    let cancel_epoch = batch.epoch_snapshot;
                     let mut notify_cancelled = false;
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            if let Some(gated) = self.gated_respawn_center_chunk() {
+                                batch.chunks.retain(|chunk| chunk.position != gated);
+                                encoded.retain(|chunk| chunk.position != gated);
+                            }
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             notify_cancelled = !cancelled.is_empty();
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
                     if notify_cancelled {
-                        self.notify_center_chunk_cancelled(&cancelled, batch.epoch_snapshot);
+                        self.notify_center_chunk_cancelled(&cancelled, cancel_epoch);
                     }
                     self.pair_entities_in_chunks(&world, &commit.sent);
                     if !commit.sent.is_empty()
@@ -4225,7 +4249,12 @@ impl Player {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let chunks = self.chunk_sender.try_lock().map_or_else(
                         |_| Vec::new(),
-                        |mut sender| sender.commit_bedrock_batch(&batch, current_epoch),
+                        |mut sender| {
+                            if let Some(gated) = self.gated_respawn_center_chunk() {
+                                batch.chunks.retain(|chunk| chunk.position != gated);
+                            }
+                            sender.commit_bedrock_batch(&batch, current_epoch)
+                        },
                     );
                     if !chunks.is_empty() {
                         let bedrock = bedrock.clone();
@@ -7487,6 +7516,7 @@ impl Player {
         state.incomplete = false;
         state.awaiting_center_chunk = None;
         state.recovery_teleport = None;
+        state.gated_center_chunk = None;
         Some(checkpoint)
     }
 
@@ -7558,6 +7588,7 @@ impl Player {
         state.center_chunk_deliveries.clear();
         state.track_center_chunk_deliveries = false;
         state.recovery_teleport = None;
+        state.gated_center_chunk = None;
     }
 
     fn clear_respawn_recovery_if_checkpoint(&self, checkpoint_id: u64) -> bool {
@@ -7581,6 +7612,7 @@ impl Player {
         state.center_chunk_deliveries.clear();
         state.track_center_chunk_deliveries = false;
         state.recovery_teleport = None;
+        state.gated_center_chunk = None;
         drop(checkpoint);
         drop(state);
         self.release_retained_respawn_chunks();
@@ -7621,6 +7653,7 @@ impl Player {
         state.center_chunk_deliveries.clear();
         state.track_center_chunk_deliveries = false;
         state.recovery_teleport = None;
+        state.gated_center_chunk = None;
         *self
             .respawn_checkpoint
             .lock()
@@ -7658,6 +7691,35 @@ impl Player {
             self.chunk_send_epoch.load(Ordering::Relaxed),
             state.center_chunk_delivery_seq,
         )
+    }
+
+    pub(crate) fn hold_respawn_center_chunk(
+        &self,
+        chunk: Vector2<i32>,
+    ) -> RespawnCenterChunkHold<'_> {
+        let mut sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sender.hold_respawn_chunk(chunk);
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.gated_center_chunk = Some(chunk);
+        drop(state);
+        drop(sender);
+        RespawnCenterChunkHold {
+            player: self,
+            chunk,
+        }
+    }
+
+    fn gated_respawn_center_chunk(&self) -> Option<Vector2<i32>> {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gated_center_chunk
     }
 
     fn respawn_anchor_debit_matches(&self, world: &Arc<World>, position: &BlockPos) -> bool {
@@ -8012,7 +8074,15 @@ impl Player {
         if !state.track_center_chunk_deliveries {
             return;
         }
-        for &chunk in delivered {
+        let delivered: Vec<_> = delivered
+            .iter()
+            .copied()
+            .filter(|chunk| state.gated_center_chunk != Some(*chunk))
+            .collect();
+        if delivered.is_empty() {
+            return;
+        }
+        for &chunk in &delivered {
             state.center_chunk_delivery_seq = state.center_chunk_delivery_seq.wrapping_add(1);
             let seq = state.center_chunk_delivery_seq;
             state.center_chunk_deliveries.insert(chunk, (epoch, seq));

@@ -370,6 +370,12 @@ impl ChunkSender {
             .saturating_sub(self.awaiting_delivery.len())
     }
 
+    /// Stops treating `pos` as sent while its respawn packet is being queued.
+    pub fn hold_respawn_chunk(&mut self, pos: Vector2<i32>) {
+        self.awaiting_delivery.remove(&pos);
+        self.sent_chunks.remove(&pos);
+    }
+
     /// Records a chunk sent outside the batch path as held.
     pub fn mark_sent_out_of_band(&mut self, pos: Vector2<i32>) {
         self.pending_chunks.remove(&pos);
