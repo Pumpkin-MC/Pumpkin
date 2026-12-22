@@ -133,6 +133,23 @@ impl ThrownItemEntity {
     /// Moves the projectile one tick and handles what it hits.
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = self.get_entity();
+        // While the gateway loads its exit, a pearl must not hit the source bedrock.
+        let in_gateway = |pending: bool| {
+            entity.entity_type == &pumpkin_data::entity::EntityType::ENDER_PEARL
+                && entity
+                    .portal_manager
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|portal| {
+                        portal.portal_type == crate::world::portal::PortalType::EndGateway
+                            && (!pending || portal.portal_time > 0)
+                            && Arc::ptr_eq(&entity.world.load(), &portal.destination_world)
+                    })
+        };
+        if in_gateway(true) {
+            return;
+        }
         let first_tick = entity.first_tick.load(Ordering::Relaxed);
         // The base tick stores the last position, so it has to run before the move.
         entity.tick(caller, server);
@@ -169,6 +186,11 @@ impl ThrownItemEntity {
         entity.set_pos(new_pos);
         update_rotation(entity, false);
         entity.apply_effects_from_blocks(caller);
+
+        if in_gateway(false) {
+            entity.tick_portal(caller);
+            return;
+        }
 
         // Block effects can change the velocity.
         let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());

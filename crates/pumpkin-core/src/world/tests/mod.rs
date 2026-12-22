@@ -1,6 +1,95 @@
 mod late_peaceful_tests;
 mod tnt_bench;
 
+#[tokio::test]
+async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::{
+        block::entities::end_gateway::EndGatewayBlockEntity,
+        entity::{EntityBase, ai::test_support, r#type::from_type},
+        world::portal::PortalType,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_world::chunk::ChunkData;
+    use std::sync::atomic::Ordering;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let entry = BlockPos::new(2, 64, 2);
+    let exit = entry.add(6, 0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(entry.chunk_position(), ChunkData::empty_sync(0, 0));
+    let gateway = Arc::new(EndGatewayBlockEntity::new(entry));
+    gateway.set_exit_position(exit, true);
+    world.add_block_entity(gateway);
+    let cow = from_type(&EntityType::COW, entry.to_f64(), &world, Uuid::new_v4());
+    assert!(world.add_entity_silent(cow.clone()));
+    let entity = cow.get_entity();
+    let enter = |caller: &dyn EntityBase| {
+        let entity = caller.get_entity();
+        entity.portal_cooldown.store(0, Ordering::Relaxed);
+        assert!(entity.try_use_portal(caller, world.clone(), entry, PortalType::EndGateway));
+        entity.base_tick(caller);
+    };
+    let wait_for_exit = async || {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while world.pending_portal_teleports.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    };
+    enter(cow.as_ref());
+    wait_for_exit().await?;
+    entity.base_tick(cow.as_ref());
+    world.drain_pending_portal_teleports();
+    assert_eq!(entity.pos.load(), exit.to_f64());
+
+    cow.teleport(entry.to_f64(), None, None, world.clone());
+    enter(cow.as_ref());
+    wait_for_exit().await?;
+    let other = entry.add(0, 0, 5).to_f64();
+    cow.teleport(other, None, None, world.clone());
+    world.drain_pending_portal_teleports();
+    assert_eq!(entity.pos.load(), other);
+
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gateway")?;
+    player.get_entity().set_pos(entry.to_f64());
+    enter(player.as_ref());
+    wait_for_exit().await?;
+    player.request_teleport(other, 0.0, 0.0);
+    world.drain_pending_portal_teleports();
+    assert_eq!(player.position(), other);
+
+    // An old pearl result must not release a newer use of the same gateway.
+    let pearl = from_type(
+        &EntityType::ENDER_PEARL,
+        entry.to_f64(),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.add_entity_silent(pearl.clone()));
+    enter(pearl.as_ref());
+    wait_for_exit().await?;
+    let stale = world.pending_portal_teleports.pop().ok_or("missing exit")?;
+    enter(pearl.as_ref());
+    wait_for_exit().await?;
+    let latest = world
+        .pending_portal_teleports
+        .pop()
+        .ok_or("missing second exit")?;
+    world.pending_portal_teleports.push(stale);
+    world.drain_pending_portal_teleports();
+    assert_eq!(pearl.get_entity().pos.load(), entry.to_f64());
+    world.pending_portal_teleports.push(latest);
+    world.drain_pending_portal_teleports();
+    assert_eq!(pearl.get_entity().pos.load(), exit.to_f64());
+    Ok(())
+}
+
 #[test]
 fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
     // Vanilla `willTickThisTick`: ticks of this tick that haven't run, not the ones that
