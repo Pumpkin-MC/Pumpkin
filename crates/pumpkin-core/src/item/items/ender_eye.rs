@@ -62,6 +62,12 @@ impl ItemBehaviour for EnderEyeItem {
         props.eye = true;
         let new_state_id = props.to_state_id(block);
 
+        crate::block::push_entities_up(
+            &world,
+            state_id.to_state(),
+            new_state_id.to_state(),
+            &location,
+        );
         world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_LISTENERS);
         world.update_neighbour_for_output_signal(&location, block);
         // Consume one item.

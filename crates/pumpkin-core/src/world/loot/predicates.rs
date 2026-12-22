@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::entity::predicate::execution;
 use pumpkin_data::advancement_condition::{ContextEntity, ContextLocation, ContextPlayer};
 
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World};
+use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,
@@ -341,7 +341,7 @@ fn match_type_specific(
                     None => true,
                     Some(value) if value.is_null() => true,
                     Some(value) => value.as_bool().is_some_and(|expected| {
-                        get_fishing_hook_in_open_water(entity, params.world)
+                        get_fishing_hook_in_open_water(entity)
                             .is_some_and(|actual| actual == expected)
                     }),
                 }
@@ -440,21 +440,11 @@ fn get_raider_has_raid(entity: &dyn EntityBase) -> Option<bool> {
         .map(crate::entity::mob::raider::Raider::has_active_raid)
 }
 
-fn get_fishing_hook_in_open_water(entity: &dyn EntityBase, world: Option<&World>) -> Option<bool> {
-    if entity.get_entity().entity_type.id != pumpkin_data::entity::EntityType::FISHING_BOBBER.id {
-        return None;
-    }
-    let Some(world) = world else {
-        return Some(true);
-    };
-    let pos = BlockPos::containing(
-        entity.get_entity().pos.load().x,
-        entity.get_entity().pos.load().y,
-        entity.get_entity().pos.load().z,
-    );
-    let state = world.get_block_state(&pos);
-    let block = state.id.to_block();
-    Some(block == &pumpkin_data::Block::WATER)
+fn get_fishing_hook_in_open_water(entity: &dyn EntityBase) -> Option<bool> {
+    entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::fishing_bobber::FishingBobberEntity>()
+        .map(crate::entity::projectile::fishing_bobber::FishingBobberEntity::is_open_water_fishing)
 }
 
 pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {

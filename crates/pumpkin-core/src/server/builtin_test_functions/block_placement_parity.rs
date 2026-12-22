@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pumpkin_data::block_properties::{
     ChestLikeProperties, Half, HorizontalFacing, OakTrapdoorLikeProperties, SlabType,
-    SnowLikeProperties, WhiteWoolSlabLikeProperties,
+    SnowLikeProperties, WaterLikeProperties, WhiteWoolSlabLikeProperties,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -315,6 +315,22 @@ pub(super) async fn test_placement_replaces_like_vanilla(
     test.set_block_default(&grass, &Block::SHORT_GRASS).await?;
     placer.place(&test, &Block::STONE, grass, Face::Up, 0.5)?;
     test.assert_block_present(&grass, &Block::STONE).await?;
+
+    // Conduits accept full flowing water as well as sources.
+    for (x, level, waterlogged) in [(1, 0, true), (2, 7, false), (3, 8, true), (4, 15, true)] {
+        let pos = BlockPos::new(x, 1, 6);
+        test.set_block(
+            &pos,
+            WaterLikeProperties { level }.to_state_id(&Block::WATER),
+        )
+        .await?;
+        placer.place(&test, &Block::CONDUIT, pos.down(), Face::Up, 1.0)?;
+        test.assert_block_present(&pos, &Block::CONDUIT).await?;
+        test.assert_true(
+            test.block_state_id(&pos).await.is_waterlogged() == waterlogged,
+            format!("Wrong conduit waterlogging at water level {level}"),
+        )?;
+    }
     test.succeed();
     Ok(())
 }
@@ -464,5 +480,53 @@ pub(super) async fn test_suspicious_blocks_break_when_they_land(
             .await
         })
         .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_end_portal_frame_ring(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::block_properties::EndPortalFrameLikeProperties;
+    use pumpkin_util::Hand;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player("Portal", Vector3::new(2.5, 1., 0.5), GameMode::Survival)
+        .await?;
+    player.set_held_item(Hand::Right, ItemStack::new(2, &Item::ENDER_EYE))?;
+    let center = BlockPos::new(3, 1, 3);
+    let last = BlockPos::new(2, 1, 1);
+    let frame = &Block::END_PORTAL_FRAME;
+    for side in BlockDirection::horizontal() {
+        let outward = side.to_offset();
+        let facing = absolute_facing(&test, center.offset(outward), center)
+            .ok_or_else(|| test.fail("missing frame direction"))?;
+        for offset in -1..=1 {
+            let pos = center
+                .offset_dir(outward, 2)
+                .offset_dir(side.rotate_clockwise().to_offset(), offset);
+            let mut props = EndPortalFrameLikeProperties::default(frame);
+            props.facing = facing;
+            props.eye = pos != last;
+            test.set_block(&pos, props.to_state_id(frame)).await?;
+        }
+    }
+    // An extra corner frame must not make the last frame look like the middle of a side.
+    test.set_block_default(&BlockPos::new(1, 1, 1), frame)
+        .await?;
+    test.set_block_default(&center, &Block::DIRT).await?;
+    player.use_block(&test.absolute_pos(&last), Hand::Right)?;
+    test.assert_true(
+        player.inventory_count(&Item::ENDER_EYE) == 1,
+        "expected one eye to be consumed",
+    )?;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            test.assert_block_present(&center.add(x, 0, z), &Block::END_PORTAL)
+                .await?;
+        }
+    }
+    test.assert_item_entity_present("minecraft:dirt", &center, 2.)
+        .await?;
+    test.succeed();
     Ok(())
 }

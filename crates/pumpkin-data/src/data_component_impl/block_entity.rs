@@ -223,6 +223,24 @@ pub struct BeesImpl {
 #[allow(non_upper_case_globals)]
 pub const BeesImpl: BeesImpl = BeesImpl { bees: Vec::new() };
 impl BeesImpl {
+    pub const MIN_OCCUPATION_TICKS_NECTAR: i32 = 2400;
+    pub const MIN_OCCUPATION_TICKS_NECTARLESS: i32 = 600;
+
+    #[must_use]
+    pub fn bee_occupant(mut data: NbtCompound, ticks_in_hive: i32) -> NbtTag {
+        let minimum = if data.get_bool("HasNectar").unwrap_or(false) {
+            Self::MIN_OCCUPATION_TICKS_NECTAR
+        } else {
+            Self::MIN_OCCUPATION_TICKS_NECTARLESS
+        };
+        data.put_string("id", "minecraft:bee".to_string());
+        let mut occupant = NbtCompound::new();
+        occupant.put_compound("entity_data", data);
+        occupant.put_int("ticks_in_hive", ticks_in_hive);
+        occupant.put_int("min_ticks_in_hive", minimum);
+        NbtTag::Compound(occupant)
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let bees = if let NbtTag::List(list) = data {
             list.clone()

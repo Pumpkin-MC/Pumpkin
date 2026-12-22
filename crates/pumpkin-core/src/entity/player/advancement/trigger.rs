@@ -112,6 +112,7 @@ pub enum AdvancementTrigger {
     AvoidVibration,
     BeeNestDestroyed {
         block_id: String,
+        tool: ItemStack,
         num_bees_inside: i32,
     },
     ChanneledLightning {
@@ -403,12 +404,27 @@ impl Player {
                 }
                 CriterionConditions::BeeNestDestroyed {
                     block: expected,
+                    item,
                     num_bees_inside,
                 } => {
                     expected
                         .as_ref()
                         .is_none_or(|expected| predicate::matches_id(expected, block.name))
-                        && num_bees_inside.is_none_or(|required| occupants >= i64::from(required))
+                        && item.as_ref().is_none_or(|predicate| {
+                            let enchantments = tool
+                                .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>();
+                            let enchantments: Vec<_> = enchantments.as_ref().map_or_else(Vec::new, |enchantments| {
+                                enchantments.enchantment.iter().filter_map(|(enchantment, level)| {
+                                    u32::try_from(*level).ok().map(|level| (enchantment.name, level))
+                                }).collect()
+                            });
+                            predicate.matches(
+                                tool.item.registry_key,
+                                u32::from(tool.item_count),
+                                &enchantments,
+                            )
+                        })
+                        && num_bees_inside.as_ref().is_none_or(|required| required.matches(occupants))
                 }
                 _ => false,
             },
@@ -1410,17 +1426,38 @@ impl Player {
 
             AdvancementTrigger::BeeNestDestroyed {
                 block_id,
+                tool,
                 num_bees_inside,
             } => {
+                let enchants: Vec<(&str, u32)> = tool
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .map_or_else(Vec::new, |e| {
+                        e.enchantment
+                            .iter()
+                            .filter_map(|(ench, lvl)| {
+                                u32::try_from(*lvl).ok().map(|l| (ench.name, l))
+                            })
+                            .collect()
+                    });
                 self.trigger_criterion_event("minecraft:bee_nest_destroyed", |cond| match cond {
                     CriterionConditions::BeeNestDestroyed {
                         block,
+                        item,
                         num_bees_inside: req_bees,
                     } => {
                         block
                             .as_ref()
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
-                            && req_bees.is_none_or(|r| num_bees_inside >= r)
+                            && item.as_ref().is_none_or(|pred| {
+                                pred.matches(
+                                    tool.item.registry_key,
+                                    u32::from(tool.item_count),
+                                    &enchants,
+                                )
+                            })
+                            && req_bees
+                                .as_ref()
+                                .is_none_or(|r| r.matches(i64::from(num_bees_inside)))
                     }
                     _ => false,
                 });

@@ -487,6 +487,27 @@ fn generate_item_condition_tokens(val: &serde_json::Value) -> TokenStream {
         serde_json::Value::Object(m) => m.get("max").and_then(|v| v.as_i64()),
         _ => None,
     });
+    let mut enchantments = Vec::new();
+    if let Some(enchs) = val
+        .get("predicates")
+        .and_then(|p| p.get("minecraft:enchantments"))
+        .and_then(|e| e.as_array())
+    {
+        for ench in enchs {
+            if let Some(enchantment) = ench.get("enchantments").and_then(|v| v.as_str()) {
+                let (min, max) = parse_int_bounds(ench.get("levels"));
+                let min_level = opt_i32_tokens(min);
+                let max_level = opt_i32_tokens(max);
+                enchantments.push(quote! {
+                    EnchantmentCondition {
+                        enchantment: #enchantment,
+                        min_level: #min_level,
+                        max_level: #max_level,
+                    }
+                });
+            }
+        }
+    }
     let tag_tok = opt_str_tokens(tag);
     let cmin_tok = opt_i64_tokens(count_min);
     let cmax_tok = opt_i64_tokens(count_max);
@@ -499,7 +520,7 @@ fn generate_item_condition_tokens(val: &serde_json::Value) -> TokenStream {
             count_max: #cmax_tok,
             durability_min: None,
             durability_max: None,
-            enchantments: &[],
+            enchantments: &[#(#enchantments),*],
         }
     }
 }
@@ -1321,6 +1342,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 .get("blocks")
                 .or_else(|| val.get("block"))
                 .and_then(|v| v.as_str());
+            let item_tok = match val.get("item").map(generate_item_condition_tokens) {
+                Some(t) => quote! { Some(#t) },
+                None => quote! { None },
+            };
             let bees = val
                 .get("num_bees_inside")
                 .and_then(|v| v.as_i64())
@@ -1330,6 +1355,7 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             quote! {
                 AdvancementCondition::BeeNestDestroyed {
                     block: #b_tok,
+                    item: #item_tok,
                     num_bees_inside: #bees_tok,
                 }
             }
