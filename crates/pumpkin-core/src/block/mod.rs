@@ -193,6 +193,8 @@ pub trait BlockBehaviour: Send + Sync {
         0
     }
 
+    fn collect_pick_item_components(&self, _state_id: BlockStateId, _stack: &mut ItemStack) {}
+
     fn get_comparator_output(&self, _args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         None
     }
@@ -466,7 +468,7 @@ pub struct PrepareArgs<'a> {
 }
 
 pub struct GetStateForNeighborUpdateArgs<'a> {
-    pub world: &'a World,
+    pub world: &'a Arc<World>,
     pub block: &'a Block,
     pub state_id: BlockStateId,
     pub position: &'a BlockPos,
@@ -538,7 +540,13 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(
+        world,
+        block,
+        pos,
+        params.tool.as_ref(),
+        roll_loot(world, block, params),
+    )
 }
 
 /// Evaluate predicates against the live block without firing drop callbacks.
@@ -569,36 +577,45 @@ pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
+    tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
-
-    let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
-        block_pos: *pos,
-        world: world.clone(),
-        player: None,
-        items,
-        cancelled: false,
-    };
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    if event.cancelled {
-        return Vec::new();
-    }
-
+    // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
+    let mut items = fire_block_drop_event(world, pos, items);
+    if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
+                block_entity.collect_loot_components(stack, tool);
             }
         }
     }
     items
+}
+
+pub(crate) fn fire_block_drop_event(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+        return items;
+    };
+    let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
+        *pos,
+        world.clone(),
+        None,
+        items,
+    );
+    let event = server.plugin_manager.fire_blocking(&server, event);
+    if event.cancelled {
+        Vec::new()
+    } else {
+        event.items
+    }
 }
 
 pub fn drop_loot(
@@ -620,7 +637,7 @@ pub(crate) fn drop_rolled_loot(
     params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
         world.drop_stack(pos, stack);
     }
 
