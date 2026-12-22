@@ -276,7 +276,12 @@ fn bedrock_commands(
             enums: &mut enums,
         };
 
-        let overloads = build_overloads_from_attached_nodes(tree, id, is_executable, &mut ctx);
+        // Only explicit aliases share their primary's arguments. Visibility is per name.
+        let parent = dispatcher
+            .alias_target(name)
+            .and_then(|primary| tree.get(primary))
+            .map_or(id, Into::into);
+        let overloads = build_overloads_from_attached_nodes(tree, parent, is_executable, &mut ctx);
 
         commands.push(CommandData {
             name: name.to_string(),
@@ -706,7 +711,12 @@ mod tests {
 
         let bedrock = super::bedrock_commands(&player, &server, &server.command_dispatcher.load());
         assert_eq!(bedrock.commands.len(), 1);
-        assert_eq!(bedrock.commands[0].name, "allowed_cmd");
+        let alias = &bedrock.commands[0];
+        assert_eq!(alias.name, "allowed_cmd");
+        assert_eq!(alias.overloads.len(), 1);
+        let params = &alias.overloads[0].parameter_data;
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "run");
 
         if let Some(client) = player.client.java() {
             client.close();
