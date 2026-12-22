@@ -4152,7 +4152,9 @@ impl Player {
         self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
-            if let Ok(mut pending) = self.pending_beacon_refunds.try_lock() {
+            if !self.living_entity.is_dead_or_dying()
+                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+            {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
                     !stack.is_empty()
@@ -7574,8 +7576,10 @@ impl Player {
             return;
         }
 
-        // A plugin may veto the drop after the player has filled the vacated slot.
-        self.inventory.insert_stack_anywhere(&mut payment);
+        // Respawn can clear the inventory again before restoring health.
+        if !self.living_entity.is_dead_or_dying() {
+            self.inventory.insert_stack_anywhere(&mut payment);
+        }
         if !payment.is_empty() {
             self.pending_beacon_refunds
                 .lock()

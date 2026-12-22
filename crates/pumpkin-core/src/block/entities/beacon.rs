@@ -676,7 +676,7 @@ mod tests {
         };
         use pumpkin_data::{dimension::Dimension, item::Item};
         use pumpkin_inventory::{
-            beacon_screen_handler::create_beacon_handler, screen_handler::ScreenHandler,
+            Clearable, beacon_screen_handler::create_beacon_handler, screen_handler::ScreenHandler,
         };
 
         struct CancelRefund(AtomicI32, std::sync::Weak<Player>);
@@ -706,14 +706,33 @@ mod tests {
             .plugin_manager
             .register_blocking(listener.clone(), EventPriority::Normal, None);
         let beacon = Arc::new(BeaconBlockEntity::new(BlockPos::new(8, 64, 8)));
-        let menu = create_beacon_handler(1, player.inventory(), beacon);
-        menu.get_behaviour().slots[0].set_stack(ItemStack::new(1, &Item::EMERALD));
-        *player.current_screen_handler.lock().unwrap() = Arc::new(std::sync::Mutex::new(menu));
-        player.on_handled_screen_closed();
+        let close_with_payment = || {
+            let menu = create_beacon_handler(1, player.inventory(), beacon.clone());
+            menu.get_behaviour().slots[0].set_stack(ItemStack::new(1, &Item::EMERALD));
+            *player.current_screen_handler.lock().unwrap() = Arc::new(std::sync::Mutex::new(menu));
+            player.on_handled_screen_closed();
+        };
+        close_with_payment();
         assert_eq!(player.inventory().count_item(&Item::EMERALD), 1);
         let id = listener.0.load(Ordering::Relaxed);
         assert_ne!(id, -1);
         assert!(world.get_entity_by_id(id).is_none());
+
+        player.living_entity.set_health(0.0);
+        player.inventory().clear();
+        close_with_payment();
+        assert_eq!(player.inventory().count_item(&Item::EMERALD), 0);
+        for _ in 0..20 {
+            player.tick(&server);
+        }
+        assert_eq!(player.inventory().count_item(&Item::EMERALD), 0);
+
+        player.inventory().clear();
+        player.living_entity.reset_state();
+        for _ in 0..40 {
+            player.tick(&server);
+        }
+        assert_eq!(player.inventory().count_item(&Item::EMERALD), 1);
         Ok(())
     }
 
