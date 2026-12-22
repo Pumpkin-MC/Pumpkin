@@ -1647,6 +1647,9 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        if !self.is_seen_by_player(player) {
+            return;
+        }
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
@@ -1657,7 +1660,18 @@ impl TrackedEntity {
     /// Only a client-side reset invalidates queued spawns. An ordered removal must
     /// preserve the spawn for any intervening entity events.
     pub fn forget_player(&self, player: &Player) {
+        if !self.is_seen_by_player(player) {
+            return;
+        }
         self.remove_viewer(player, true);
+    }
+
+    fn is_seen_by_player(&self, player: &Player) -> bool {
+        self.seen_by
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&player.gameprofile.id)
+            .is_some_and(|viewer| std::ptr::eq(viewer.player.as_ref(), player))
     }
 
     fn remove_viewer(&self, player: &Player, forget: bool) -> bool {
