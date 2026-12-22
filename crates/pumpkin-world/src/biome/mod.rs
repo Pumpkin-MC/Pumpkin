@@ -1,9 +1,12 @@
 use rustc_hash::FxHashSet;
 use sha2::{Digest, Sha256};
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::__m256i;
 use std::cell::RefCell;
-use std::sync::LazyLock;
 
-use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
+use pumpkin_data::chunk::{
+    Biome, FlatBiomeNode, NETHER_FLAT_BIOME_TREE, OVERWORLD_FLAT_BIOME_TREE, StaticFlatBiomeTree,
+};
 
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 pub mod cached_chunk_resolver;
@@ -20,33 +23,87 @@ pub use pumpkin_data::chunk::{
     Parameter, ParameterPoint, ParameterRange, TargetPoint, quantize_coord, unquantize_coord,
 };
 
-#[repr(C, align(64))]
-#[derive(Clone, Copy, Default)]
-struct FlatNode {
-    min: [i32; 7],
-    max: [i32; 7],
-    child_or_leaf: i32,
-    len: u32,
+#[inline]
+fn flat_node_squared_distance(node: &FlatBiomeNode, p: &[i32; 7]) -> i64 {
+    let d0 = (p[0] - i32::from(node.max[0]) + 1)
+        .max(i32::from(node.min[0]) - p[0])
+        .max(0) as i64;
+    let d1 = (p[1] - i32::from(node.max[1]) + 1)
+        .max(i32::from(node.min[1]) - p[1])
+        .max(0) as i64;
+    let d2 = (p[2] - i32::from(node.max[2]) + 1)
+        .max(i32::from(node.min[2]) - p[2])
+        .max(0) as i64;
+    let d3 = (p[3] - i32::from(node.max[3]) + 1)
+        .max(i32::from(node.min[3]) - p[3])
+        .max(0) as i64;
+    let d4 = (p[4] - i32::from(node.max[4]) + 1)
+        .max(i32::from(node.min[4]) - p[4])
+        .max(0) as i64;
+    let d5 = (p[5] - i32::from(node.max[5]) + 1)
+        .max(i32::from(node.min[5]) - p[5])
+        .max(0) as i64;
+    let d6 = (p[6] - i32::from(node.max[6]) + 1)
+        .max(i32::from(node.min[6]) - p[6])
+        .max(0) as i64;
+    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
 }
 
-impl FlatNode {
-    #[inline]
-    fn squared_distance(&self, p: &[i32; 7]) -> i64 {
-        let d0 = (p[0] - self.max[0] + 1).max(self.min[0] - p[0]).max(0) as i64;
-        let d1 = (p[1] - self.max[1] + 1).max(self.min[1] - p[1]).max(0) as i64;
-        let d2 = (p[2] - self.max[2] + 1).max(self.min[2] - p[2]).max(0) as i64;
-        let d3 = (p[3] - self.max[3] + 1).max(self.min[3] - p[3]).max(0) as i64;
-        let d4 = (p[4] - self.max[4] + 1).max(self.min[4] - p[4]).max(0) as i64;
-        let d5 = (p[5] - self.max[5] + 1).max(self.min[5] - p[5]).max(0) as i64;
-        let d6 = (p[6] - self.max[6] + 1).max(self.min[6] - p[6]).max(0) as i64;
-        d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
-    }
-}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(std::mem::size_of::<FlatBiomeNode>() == 32);
+    assert!(std::mem::offset_of!(FlatBiomeNode, max) + 16 <= std::mem::size_of::<FlatBiomeNode>());
+};
 
-struct FlatBiomeTree {
-    nodes: Box<[FlatNode]>,
-    leaves: Box<[&'static Biome]>,
-    root_len: usize,
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn flat_node_squared_distance_avx2(
+    node: &FlatBiomeNode,
+    pv: __m256i,
+    pv_plus_1: __m256i,
+    zero: __m256i,
+    mask7: __m256i,
+) -> i64 {
+    use std::arch::x86_64::{
+        __m128i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_unpackhi_epi64,
+        _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
+        _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32, _mm256_srli_epi64,
+        _mm256_sub_epi32,
+    };
+    let base = std::ptr::from_ref(node).cast::<u8>();
+    // SAFETY: `base` has provenance over the entire 32-byte `FlatBiomeNode` (compile-time asserted above).
+    // Bytes 0..16 cover `min[0..7]` plus 2 trailing bytes masked off by `mask7`; bytes `offset_of!(max)..+16`
+    // cover `max[0..7]` plus 2 trailing bytes masked off by `mask7`.
+    #[expect(clippy::cast_ptr_alignment)]
+    let (min128, max128) = unsafe {
+        (
+            _mm_loadu_si128(base.cast::<__m128i>()),
+            _mm_loadu_si128(
+                base.add(std::mem::offset_of!(FlatBiomeNode, max))
+                    .cast::<__m128i>(),
+            ),
+        )
+    };
+    let minv = _mm256_cvtepi16_epi32(min128);
+    let maxv = _mm256_cvtepi16_epi32(max128);
+    let d = _mm256_max_epi32(
+        _mm256_max_epi32(
+            _mm256_sub_epi32(pv_plus_1, maxv),
+            _mm256_sub_epi32(minv, pv),
+        ),
+        zero,
+    );
+    let d = _mm256_and_si256(d, mask7);
+    let even_sq = _mm256_mul_epi32(d, d);
+    let odd = _mm256_srli_epi64(d, 32);
+    let odd_sq = _mm256_mul_epi32(odd, odd);
+    let sum4 = _mm256_add_epi64(even_sq, odd_sq);
+    let hi = _mm256_extracti128_si256(sum4, 1);
+    let lo = _mm256_castsi256_si128(sum4);
+    let sum2 = _mm_add_epi64(lo, hi);
+    let sum1 = _mm_add_epi64(sum2, _mm_unpackhi_epi64(sum2, sum2));
+    _mm_cvtsi128_si64(sum1)
 }
 
 #[derive(Clone, Copy)]
@@ -57,152 +114,205 @@ struct CachedFlatLeaf {
     biome: &'static Biome,
 }
 
-impl FlatBiomeTree {
-    fn from_tree(root: &'static BiomeTree) -> Self {
-        fn build_children(
-            children: &'static [BiomeTree],
-            nodes: &mut Vec<FlatNode>,
-            leaves: &mut Vec<&'static Biome>,
-        ) -> usize {
-            let start = nodes.len();
-            nodes.resize(start + children.len(), FlatNode::default());
-            for (i, child) in children.iter().enumerate() {
-                let params = match child {
-                    BiomeTree::Leaf { parameters, .. } | BiomeTree::Branch { parameters, .. } => {
-                        parameters
-                    }
-                };
-                let min = std::array::from_fn(|d| params[d].min as i32);
-                let max = std::array::from_fn(|d| params[d].max as i32);
-                match child {
-                    BiomeTree::Leaf { biome, .. } => {
-                        let leaf_idx = leaves.len();
-                        leaves.push(biome);
-                        nodes[start + i] = FlatNode {
-                            min,
-                            max,
-                            child_or_leaf: !(leaf_idx as i32),
-                            len: 0,
-                        };
-                    }
-                    BiomeTree::Branch {
-                        nodes: grand_children,
-                        ..
-                    } => {
-                        let child_start = build_children(grand_children, nodes, leaves);
-                        nodes[start + i] = FlatNode {
-                            min,
-                            max,
-                            child_or_leaf: child_start as i32,
-                            len: grand_children.len() as u32,
-                        };
-                    }
-                }
-            }
-            start
-        }
-
-        let BiomeTree::Branch {
-            nodes: root_children,
-            ..
-        } = root
-        else {
-            unreachable!()
-        };
-        let mut nodes = Vec::with_capacity(8192);
-        let mut leaves = Vec::with_capacity(8192);
-        build_children(root_children, &mut nodes, &mut leaves);
-        Self {
-            nodes: nodes.into_boxed_slice(),
-            leaves: leaves.into_boxed_slice(),
-            root_len: root_children.len(),
-        }
+#[inline]
+fn flat_tree_get(
+    tree: &StaticFlatBiomeTree,
+    kind: FlatTreeKind,
+    p64: &[i64; 7],
+    cache: &mut Option<CachedFlatLeaf>,
+) -> &'static Biome {
+    let p: [i32; 7] = [
+        p64[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[3].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
+        p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
+    ];
+    if let Some(prev) = cache
+        && prev.kind == kind
+        && p == prev.point
+    {
+        return prev.biome;
     }
-
-    #[inline]
-    fn get(
-        &self,
-        kind: FlatTreeKind,
-        p64: &[i64; 7],
-        cache: &mut Option<CachedFlatLeaf>,
-    ) -> &'static Biome {
-        let p: [i32; 7] = [
-            p64[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[3].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
-            p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        ];
-        if let Some(prev) = cache
-            && prev.kind == kind
-            && p == prev.point
-        {
+    let lb = flat_node_squared_distance(&tree.root_bounds, &p);
+    let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
+        && prev.kind == kind
+    {
+        let node = &tree.nodes[prev.node_idx];
+        let dist = flat_node_squared_distance(node, &p);
+        if dist == lb {
+            if let Some(c) = cache {
+                c.point = p;
+            }
             return prev.biome;
         }
-        let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
-            && prev.kind == kind
-        {
-            let node = &self.nodes[prev.node_idx];
-            let dist = node.squared_distance(&p);
-            if dist == 0 {
-                if let Some(c) = cache {
-                    c.point = p;
-                }
-                return prev.biome;
-            }
-            (dist, prev.node_idx)
-        } else {
-            (i64::MAX, 0)
-        };
-        self.search(0, self.root_len, &p, &mut best_dist, &mut best_idx);
-        let leaf_idx = (!self.nodes[best_idx].child_or_leaf) as usize;
-        let biome = self.leaves[leaf_idx];
-        *cache = Some(CachedFlatLeaf {
-            kind,
-            node_idx: best_idx,
-            point: p,
-            biome,
-        });
-        biome
+        (dist, prev.node_idx)
+    } else {
+        (i64::MAX, 0)
+    };
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: is_x86_feature_detected!("avx2") verified AVX2 support.
+        unsafe { flat_tree_search_avx2_entry(tree, &p, lb, &mut best_dist, &mut best_idx) };
+    } else {
+        flat_tree_search(
+            tree.nodes,
+            0,
+            tree.root_len,
+            &p,
+            lb,
+            &mut best_dist,
+            &mut best_idx,
+        );
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    flat_tree_search(
+        tree.nodes,
+        0,
+        tree.root_len,
+        &p,
+        lb,
+        &mut best_dist,
+        &mut best_idx,
+    );
+    let biome_id = (!tree.nodes[best_idx].child_or_leaf) as u8;
+    let biome = Biome::from_id(biome_id).unwrap_or(&Biome::THE_VOID);
+    *cache = Some(CachedFlatLeaf {
+        kind,
+        node_idx: best_idx,
+        point: p,
+        biome,
+    });
+    biome
+}
 
-    #[inline]
-    fn search(
-        &self,
-        start: usize,
-        len: usize,
-        p: &[i32; 7],
-        best_dist: &mut i64,
-        best_node: &mut usize,
-    ) {
-        let children = &self.nodes[start..start + len];
-        for (i, node) in children.iter().enumerate() {
-            let dist = node.squared_distance(p);
-            if dist >= *best_dist {
-                continue;
+#[inline]
+fn flat_tree_search(
+    nodes: &[FlatBiomeNode],
+    start: usize,
+    len: usize,
+    p: &[i32; 7],
+    lb: i64,
+    best_dist: &mut i64,
+    best_node: &mut usize,
+) {
+    let children = &nodes[start..start + len];
+    for (i, node) in children.iter().enumerate() {
+        let dist = flat_node_squared_distance(node, p);
+        if dist >= *best_dist {
+            continue;
+        }
+        if node.child_or_leaf < 0 {
+            *best_dist = dist;
+            *best_node = start + i;
+            if dist == lb {
+                return;
             }
-            if node.child_or_leaf < 0 {
-                *best_dist = dist;
-                *best_node = start + i;
-                if dist == 0 {
-                    return;
-                }
-            } else {
-                self.search(
-                    node.child_or_leaf as usize,
-                    node.len as usize,
-                    p,
-                    best_dist,
-                    best_node,
-                );
-                if *best_dist == 0 {
-                    return;
-                }
+        } else {
+            flat_tree_search(
+                nodes,
+                node.child_or_leaf as usize,
+                node.len as usize,
+                p,
+                lb,
+                best_dist,
+                best_node,
+            );
+            if *best_dist == lb {
+                return;
             }
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn flat_tree_search_avx2_entry(
+    tree: &StaticFlatBiomeTree,
+    p: &[i32; 7],
+    lb: i64,
+    best_dist: &mut i64,
+    best_node: &mut usize,
+) {
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_set1_epi32, _mm256_setr_epi32,
+        _mm256_setzero_si256,
+    };
+    let p8 = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0];
+    // SAFETY: p8 is an 8-element i32 array (32 bytes), and _mm256_loadu_si256 allows unaligned loads.
+    #[expect(clippy::cast_ptr_alignment)]
+    let pv = unsafe { _mm256_loadu_si256(p8.as_ptr().cast::<__m256i>()) };
+    let pv_plus_1 = _mm256_add_epi32(pv, _mm256_set1_epi32(1));
+    let zero = _mm256_setzero_si256();
+    let mask7 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, -1, 0);
+    // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+    let _ = unsafe {
+        flat_tree_search_avx2(
+            tree.nodes,
+            0,
+            tree.root_len,
+            pv,
+            pv_plus_1,
+            zero,
+            mask7,
+            lb,
+            best_dist,
+            best_node,
+        )
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[expect(clippy::too_many_arguments)]
+unsafe fn flat_tree_search_avx2(
+    nodes: &[FlatBiomeNode],
+    start: usize,
+    len: usize,
+    pv: __m256i,
+    pv_plus_1: __m256i,
+    zero: __m256i,
+    mask7: __m256i,
+    lb: i64,
+    best_dist: &mut i64,
+    best_node: &mut usize,
+) -> bool {
+    let children = &nodes[start..start + len];
+    for (i, node) in children.iter().enumerate() {
+        // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+        let dist = unsafe { flat_node_squared_distance_avx2(node, pv, pv_plus_1, zero, mask7) };
+        if dist >= *best_dist {
+            continue;
+        }
+        if node.child_or_leaf < 0 {
+            *best_dist = dist;
+            *best_node = start + i;
+            if dist == lb {
+                return true;
+            }
+        } else {
+            // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+            if unsafe {
+                flat_tree_search_avx2(
+                    nodes,
+                    node.child_or_leaf as usize,
+                    node.len as usize,
+                    pv,
+                    pv_plus_1,
+                    zero,
+                    mask7,
+                    lb,
+                    best_dist,
+                    best_node,
+                )
+            } {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,15 +321,10 @@ enum FlatTreeKind {
     Nether,
 }
 
-static OVERWORLD_FLAT_TREE: LazyLock<FlatBiomeTree> =
-    LazyLock::new(|| FlatBiomeTree::from_tree(&OVERWORLD_BIOME_SOURCE));
-static NETHER_FLAT_TREE: LazyLock<FlatBiomeTree> =
-    LazyLock::new(|| FlatBiomeTree::from_tree(&NETHER_BIOME_SOURCE));
-
 thread_local! {
     /// A shortcut; check if last used biome is what we should use.
     ///
-    /// Keyed by the tree the leaf came from. `BiomeTree::get` seeds its search distance from
+    /// Keyed by the tree the leaf came from. `flat_tree_get` seeds its search distance from
     /// this leaf and only accepts strictly closer nodes, so a leaf cached from one dimension's
     /// tree would otherwise beat every node of another's and be returned unchanged. Vanilla
     /// stores `lastResult` on the `RTree` itself rather than sharing one across all of them.
@@ -237,13 +342,13 @@ pub trait BiomeSupplier {
 
 #[derive(Clone, Copy)]
 pub struct MultiNoiseBiomeSupplier {
-    source: &'static BiomeTree,
+    tree: StaticFlatBiomeTree,
     flat_kind: FlatTreeKind,
 }
 
 impl MultiNoiseBiomeSupplier {
-    pub const OVERWORLD: Self = Self::new(&OVERWORLD_BIOME_SOURCE, FlatTreeKind::Overworld);
-    pub const NETHER: Self = Self::new(&NETHER_BIOME_SOURCE, FlatTreeKind::Nether);
+    pub const OVERWORLD: Self = Self::new(OVERWORLD_FLAT_BIOME_TREE, FlatTreeKind::Overworld);
+    pub const NETHER: Self = Self::new(NETHER_FLAT_BIOME_TREE, FlatTreeKind::Nether);
 
     #[must_use]
     pub fn from_preset(preset: &str) -> Option<Self> {
@@ -255,8 +360,42 @@ impl MultiNoiseBiomeSupplier {
         }
     }
 
-    const fn new(source: &'static BiomeTree, flat_kind: FlatTreeKind) -> Self {
-        Self { source, flat_kind }
+    const fn new(tree: StaticFlatBiomeTree, flat_kind: FlatTreeKind) -> Self {
+        Self { tree, flat_kind }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn fill_chunk_biomes(
+        &self,
+        start_biome_x: i32,
+        start_biome_z: i32,
+        bottom_section: i32,
+        top_section: i32,
+        min_biome_y: i32,
+        biomes_per_section: i32,
+        noise: &mut MultiNoiseSampler<'_>,
+        mut write_biome: impl FnMut(i32, i32, i32, u8),
+    ) {
+        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            for sec in bottom_section..=top_section {
+                let start_biome_y = sec * biomes_per_section;
+                for x in 0..biomes_per_section {
+                    for y in 0..biomes_per_section {
+                        for z in 0..biomes_per_section {
+                            let point = noise.sample(
+                                start_biome_x + x,
+                                start_biome_y + y,
+                                start_biome_z + z,
+                            );
+                            let point_list = point.convert_to_list();
+                            let biome =
+                                flat_tree_get(&self.tree, self.flat_kind, &point_list, last_result);
+                            write_biome(x, start_biome_y + y - min_biome_y, z, biome.id);
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -264,12 +403,9 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
         let point = noise.sample(x, y, z);
         let point_list = point.convert_to_list();
-        let flat_tree = match self.flat_kind {
-            FlatTreeKind::Overworld => &*OVERWORLD_FLAT_TREE,
-            FlatTreeKind::Nether => &*NETHER_FLAT_TREE,
-        };
-        LAST_FLAT_LEAF
-            .with_borrow_mut(|last_result| flat_tree.get(self.flat_kind, &point_list, last_result))
+        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            flat_tree_get(&self.tree, self.flat_kind, &point_list, last_result)
+        })
     }
 }
 
@@ -317,25 +453,14 @@ impl BiomeSupplier for ActiveBiomeSupplier {
 impl ActiveBiomeSupplier {
     #[must_use]
     pub fn possible_biomes(&self) -> FxHashSet<u16> {
-        fn collect(tree: &BiomeTree, biomes: &mut FxHashSet<u16>) {
-            match tree {
-                BiomeTree::Leaf { biome, .. } => {
-                    biomes.insert(u16::from(biome.id));
-                }
-                BiomeTree::Branch { nodes, .. } => {
-                    for node in *nodes {
-                        collect(node, biomes);
-                    }
-                }
-            }
-        }
-
         match self {
-            Self::MultiNoise(supplier) => {
-                let mut biomes = FxHashSet::default();
-                collect(supplier.source, &mut biomes);
-                biomes
-            }
+            Self::MultiNoise(supplier) => supplier
+                .tree
+                .nodes
+                .iter()
+                .filter(|node| node.child_or_leaf < 0)
+                .map(|node| u16::from((!node.child_or_leaf) as u8))
+                .collect(),
             Self::End(_) => end::TheEndBiomeSupplier::POSSIBLE_BIOMES
                 .iter()
                 .map(|biome| u16::from(biome.id))
@@ -550,5 +675,47 @@ mod test {
             leaked.is_empty(),
             "non-Nether biomes generated in a Nether chunk: {leaked:?}"
         );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_flat_biome_search_matches_scalar() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for tree in [
+            &super::OVERWORLD_FLAT_BIOME_TREE,
+            &super::NETHER_FLAT_BIOME_TREE,
+        ] {
+            for i in -64i32..64 {
+                let p = [
+                    i * 213,
+                    i * -179,
+                    i * 157 - 4000,
+                    i * -131 + 2500,
+                    i * 97,
+                    i * -241,
+                    0,
+                ];
+                let lb = super::flat_node_squared_distance(&tree.root_bounds, &p);
+                let (mut s_dist, mut s_idx) = (i64::MAX, 0usize);
+                super::flat_tree_search(
+                    tree.nodes,
+                    0,
+                    tree.root_len,
+                    &p,
+                    lb,
+                    &mut s_dist,
+                    &mut s_idx,
+                );
+                let (mut v_dist, mut v_idx) = (i64::MAX, 0usize);
+                // SAFETY: AVX2 checked above.
+                #[expect(clippy::semicolon_if_nothing_returned)]
+                unsafe {
+                    super::flat_tree_search_avx2_entry(tree, &p, lb, &mut v_dist, &mut v_idx)
+                };
+                assert_eq!((s_dist, s_idx), (v_dist, v_idx), "mismatch at i={i}");
+            }
+        }
     }
 }

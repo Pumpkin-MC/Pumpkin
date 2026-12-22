@@ -1538,28 +1538,19 @@ impl ProtoChunk {
                 ));
 
                 let biomes_per_section = biome_coords::from_block(CHUNK_DIM as i32);
-                for i in bottom_section..=top_section {
-                    let start_block_y = section_coords::section_to_block(i);
-                    let start_biome_y = biome_coords::from_block(start_block_y);
-                    for x in 0..biomes_per_section {
-                        for y in 0..biomes_per_section {
-                            for z in 0..biomes_per_section {
-                                let biome = multi.biome(
-                                    start_biome_x + x,
-                                    start_biome_y + y,
-                                    start_biome_z + z,
-                                    multi_noise_sampler,
-                                );
-                                let index = self.local_biome_pos_to_biome_index(
-                                    x,
-                                    start_biome_y + y - min_biome_y,
-                                    z,
-                                );
-                                self.flat_biome_map[index] = biome.id;
-                            }
-                        }
-                    }
-                }
+                multi.fill_chunk_biomes(
+                    start_biome_x,
+                    start_biome_z,
+                    bottom_section,
+                    top_section,
+                    min_biome_y,
+                    biomes_per_section,
+                    multi_noise_sampler,
+                    |x, y, z, biome_id| {
+                        let index = self.local_biome_pos_to_biome_index(x, y, z);
+                        self.flat_biome_map[index] = biome_id;
+                    },
+                );
             }
         }
     }
