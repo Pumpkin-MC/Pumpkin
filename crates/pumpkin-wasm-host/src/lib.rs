@@ -364,14 +364,18 @@ impl Plugin {
                     .await?
             }
         };
-        Ok(PluginMetadata {
+        let metadata = PluginMetadata {
             name: metadata.name,
             version: metadata.version,
             authors: metadata.authors,
             description: metadata.description,
             dependencies: metadata.dependencies,
             permissions: metadata.permissions,
-        })
+        };
+        if !metadata.has_valid_name() {
+            return Err(PluginInitError::InvalidPluginName(metadata.name).into());
+        }
+        Ok(metadata)
     }
 
     pub async fn call_on_load(
@@ -1172,6 +1176,9 @@ pub async fn init_plugin(
         dependencies: metadata.dependencies,
         permissions: metadata.permissions,
     };
+    if !metadata.has_valid_name() {
+        return Err(PluginInitError::InvalidPluginName(metadata.name));
+    }
 
     store
         .data_mut()
@@ -1191,6 +1198,24 @@ mod tests {
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::version::JavaMinecraftVersion;
+
+    #[test]
+    fn rejects_missing_particle_options() {
+        use crate::pumpkin::plugin::java_packets::CParticle;
+        use pumpkin_data::particle::Particle;
+
+        let packet = ClientboundPacket::CParticle(CParticle {
+            force_spawn: false,
+            important: false,
+            position: (0.0, 0.0, 0.0),
+            offset: (0.0, 0.0, 0.0),
+            max_speed: 0.0,
+            particle_count: 1,
+            particle_id: i32::from(Particle::Trail.to_id()),
+            data: Vec::new(),
+        });
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+    }
 
     #[test]
     fn serializes_destroy_stage() {

@@ -1,18 +1,12 @@
-use semver::Version;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let json: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(&fs::read_to_string("../../assets/entities.json").unwrap())
             .expect("Failed to parse entities.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("entity-types");
 
     let mut entity_type_enum = Enum::empty();
@@ -24,7 +18,5 @@ pub fn build() -> String {
         "entity-type",
         TypeDefKind::Enum(entity_type_enum),
     ));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

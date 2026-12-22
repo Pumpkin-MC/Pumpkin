@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface event {
     use common.{block-pos, game-mode, hand, position, click-type};
     use item-stack.{item-stack};
@@ -87,11 +88,35 @@ interface event {
         cancelled: bool
     }
 
+    /// Why a player is teleported.
+    enum teleport-cause {
+        ender-pearl,
+        command,
+        plugin,
+        nether-portal,
+        end-portal,
+        end-gateway,
+        spectate,
+        /// chorus fruit
+        consumable-effect,
+        dismount,
+        exit-bed,
+        unknown,
+    }
+
     record player-teleport-event {
         player: player,
         from-position: position,
         to-position: position,
         cancelled: bool
+    }
+
+    record teleport-details {
+        /// The yaw the player ends up with; none keeps the player's own view.
+        yaw: option<f32>,
+        /// The pitch the player ends up with; none keeps the player's own view.
+        pitch: option<f32>,
+        cause: teleport-cause
     }
 
     record player-change-world-event {
@@ -2354,6 +2379,9 @@ interface event {
 
         get-player-teleport: func() -> result<player-teleport-event>;
         set-player-teleport: func(data: player-teleport-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        teleport-details: func() -> result<teleport-details>;
+        set-teleport-details: func(data: teleport-details) -> result;
 
         get-player-change-world: func() -> result<player-change-world-event>;
         set-player-change-world: func(data: player-change-world-event) -> result;

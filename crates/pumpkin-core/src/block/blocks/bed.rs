@@ -393,6 +393,29 @@ impl BedBlock {
 }
 
 impl BedBlock {
+    pub(crate) fn stand_up(
+        entity: &Entity,
+        world: &World,
+        bed_pos: &BlockPos,
+        state_id: BlockStateId,
+    ) {
+        const STAND_UP_HEIGHT: f64 = 0.1;
+        let facing = BedProperties::from_state_id(state_id)
+            .facing
+            .to_block_direction();
+        let stand_up = Self::find_stand_up_position(
+            entity.entity_type,
+            world,
+            bed_pos,
+            facing,
+            entity.yaw.load(),
+        )
+        .unwrap_or_else(|| bed_pos.up().to_f64().add_raw(0.0, STAND_UP_HEIGHT, 0.0));
+        let yaw = dismount_helper::look_at_yaw(stand_up, bed_pos);
+        entity.set_pos(stand_up);
+        entity.set_rotation(yaw, 0.0);
+    }
+
     pub fn find_stand_up_position(
         entity_type: &'static EntityType,
         world: &World,
@@ -415,6 +438,14 @@ impl BedBlock {
                 || find_stand_up_position_at_offset(entity_type, world, pos, &offsets, false),
             )
         }
+    }
+
+    /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
+    pub(crate) fn get_sleep_height(state: &BlockState) -> Option<f64> {
+        state
+            .get_block_collision_shapes()
+            .map(|shape| shape.max.y)
+            .reduce(f64::max)
     }
 
     pub fn set_occupied(

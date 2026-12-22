@@ -376,6 +376,26 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
+    async fn sync_regions(&self, positions: &[Vector2<i32>]) -> Result<(), ChunkWritingError> {
+        let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
+        let entries: Vec<_> = self
+            .entries()
+            .into_iter()
+            .filter(|entry| regions.contains(&entry.region))
+            .collect();
+        for entry in &entries {
+            entry.save_pending(self.config.clone()).await?;
+        }
+        run_io(move || {
+            entries
+                .iter()
+                .try_for_each(|entry| entry.flush(true, false))
+        })
+        .await
+        .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?
+        .map_err(ChunkWritingError::IoError)
+    }
+
     async fn flush_entries(
         &self,
         mut entries: Vec<Arc<RegionEntry<R, D>>>,
@@ -677,6 +697,19 @@ pub enum LevelFileIO<D> {
     Linear(ChunkFileManager<LinearV2File, D>),
     Anvil(ChunkFileManager<AnvilRegion, D>),
     Pump(ChunkFileManager<PumpFile, D>),
+}
+
+impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
+    pub(crate) async fn sync_regions(
+        &self,
+        positions: &[Vector2<i32>],
+    ) -> Result<(), ChunkWritingError> {
+        match self {
+            Self::Linear(io) => io.sync_regions(positions).await,
+            Self::Anvil(io) => io.sync_regions(positions).await,
+            Self::Pump(io) => io.sync_regions(positions).await,
+        }
+    }
 }
 
 impl<D> FileIO for LevelFileIO<D>

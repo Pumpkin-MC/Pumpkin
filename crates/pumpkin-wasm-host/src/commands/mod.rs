@@ -287,7 +287,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
             pumpkin_core::command::CommandSender::Player(player) => {
                 Ok(CommandSenderType::Player(self.add(player)?))
             }
-            pumpkin_core::command::CommandSender::CommandBlock(block_entity, world) => Ok(
+            pumpkin_core::command::CommandSender::CommandBlock(block_entity, world, _) => Ok(
                 CommandSenderType::CommandBlock((self.add(block_entity)?, self.add(world)?)),
             ),
             pumpkin_core::command::CommandSender::Dummy => Ok(CommandSenderType::Dummy),
