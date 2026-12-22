@@ -1256,16 +1256,8 @@ impl GenerationSchedule {
 
             // Keep the reservation check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
-            let finishing = holder.public.then(|| {
-                level
-                    .finishing_veins
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            if finishing
-                .as_ref()
-                .is_some_and(|reserved| reserved.contains(&pos))
-            {
+            let finishing = holder.public.then(|| level.unload_gate());
+            if finishing.as_ref().is_some_and(|gate| gate.defers(pos)) {
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;

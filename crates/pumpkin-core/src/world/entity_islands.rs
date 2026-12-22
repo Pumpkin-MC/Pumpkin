@@ -450,6 +450,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     {
         links.push(target.get_entity().entity_id);
     }
+    if let Some(hook) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::fishing_bobber::FishingBobberEntity>(
+    ) && let Some(hooked_id) = hook.hooked_id()
+    {
+        links.push(hooked_id);
+    }
     if let Some(mob) = entity.get_mob() {
         links.extend(mob.tick_links());
         if let Some(target) = mob.get_mob_entity().get_target() {

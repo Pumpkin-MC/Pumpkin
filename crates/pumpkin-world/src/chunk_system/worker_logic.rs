@@ -286,7 +286,7 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Error((pos, err)) if err.is_unsupported_chunk_version() => {
+                LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
                     if send
                         .send((
                             pos,

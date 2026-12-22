@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{StructureBlockLikeProperties, StructureblockMode};
 use pumpkin_macros::pumpkin_block;
@@ -9,7 +7,7 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::structure_block::StructureBlockBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, PlacedArgs, PlayerPlacedArgs,
+    BlockBehaviour, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, PlayerPlacedArgs,
 };
 
 #[pumpkin_block("minecraft:structure_block")]
@@ -20,13 +18,6 @@ impl BlockBehaviour for StructureBlock {
         let mut props = StructureBlockLikeProperties::default(args.block);
         props.mode = StructureblockMode::Load;
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let mode = StructureBlockBlockEntity::mode_from_block_state(args.state_id)
-            .unwrap_or(StructureblockMode::Load);
-        let entity = StructureBlockBlockEntity::new_with_mode(*args.position, mode);
-        args.world.add_block_entity(Arc::new(entity));
     }
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {

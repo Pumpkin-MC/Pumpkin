@@ -42,6 +42,20 @@ pub enum ChunkReadingError {
     ParsingError(ChunkParsingError),
 }
 
+impl ChunkReadingError {
+    #[must_use]
+    /// The chunk was saved in a version this build can't read, so it must stay untouched.
+    pub const fn is_unsupported_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+                    | ChunkParsingError::UnsupportedPumpVersion(_)
+            )
+        )
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ChunkWritingError {
     #[error("Io error: {0}")]
@@ -1351,8 +1365,12 @@ pub enum ChunkParsingError {
         mc_version = crate::CURRENT_MC_VERSION
     )]
     UnsupportedDataVersion(i32),
-    #[error("Unsupported Pump chunk format version: {0}")]
-    UnsupportedPumpChunkVersion(u8),
+    /// Written by a newer Pumpkin; loading must not regenerate and overwrite it.
+    #[error(
+        "Unsupported Pump chunk version {0} (this build reads up to {max}); it was saved by a newer Pumpkin",
+        max = crate::chunk::format::PUMP_CHUNK_VERSION
+    )]
+    UnsupportedPumpVersion(u8),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
