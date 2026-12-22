@@ -170,7 +170,8 @@ impl EndPortal {
 
     pub(super) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
 
-    pub(crate) fn create_platform(world: &Arc<World>) {
+    pub(crate) fn create_platform(world: &Arc<World>) -> bool {
+        let mut complete = true;
         let origin = Self::END_SPAWN_POINT.add(0, -1, 0);
         for z in -2..=2 {
             for x in -2..=2 {
@@ -182,22 +183,24 @@ impl EndPortal {
                         &Block::AIR
                     };
                     if world.get_block(&pos) != block {
-                        Self::replace(world, pos, block, BlockFlags::NOTIFY_ALL);
+                        complete &= Self::replace(world, pos, block, BlockFlags::NOTIFY_ALL);
                     }
                 }
             }
         }
+        complete
     }
 
-    fn replace(world: &Arc<World>, pos: BlockPos, block: &Block, flags: BlockFlags) {
+    fn replace(world: &Arc<World>, pos: BlockPos, block: &Block, flags: BlockFlags) -> bool {
         if !world.get_block_state(&pos).is_air()
             && world
                 .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
                 .is_none()
         {
-            return;
+            return false;
         }
         world.set_block_state(&pos, block.default_state.id, flags);
+        true
     }
 
     fn create_portal(world: &Arc<World>, pos: BlockPos) {
@@ -212,7 +215,11 @@ impl EndPortal {
             }
         }
 
-        world.sync_global_world_event(WorldEvent::SoundEndPortalSpawn, pos, 0);
+        if BlockPos::between_closed(pos.add(-1, 0, -1), pos.add(1, 0, 1))
+            .all(|at| world.get_block(&at) == &Block::END_PORTAL)
+        {
+            world.sync_global_world_event(WorldEvent::SoundEndPortalSpawn, pos, 0);
+        }
     }
 }
 

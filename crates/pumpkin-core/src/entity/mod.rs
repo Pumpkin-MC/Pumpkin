@@ -4259,6 +4259,14 @@ impl Entity {
         }
     }
 
+    fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
+        // A plugin can protect part of the platform without blocking the landing.
+        crate::world::portal::end::EndPortal::create_platform(world)
+            || world.no_block_collision(
+                self.current_bounding_box(position, &self.entity_dimension.load()),
+            )
+    }
+
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
@@ -4298,15 +4306,16 @@ impl Entity {
                 return;
             }
         }
+        let entity = entity_arc.get_entity();
         if cause == TeleportCause::EndPortal
             && source_world.dimension != Dimension::THE_END
             && !entity_arc.is_spectator()
+            && !entity.prepare_end_platform(&dest_world, transition.position)
         {
-            crate::world::portal::end::EndPortal::create_platform(&dest_world);
+            return;
         }
 
         // after the lookup, so passengers don't get the movement during it
-        let entity = entity_arc.get_entity();
         let old_yaw = entity.yaw.load();
         let old_pitch = entity.pitch.load();
         let old_pos = entity.pos.load();
