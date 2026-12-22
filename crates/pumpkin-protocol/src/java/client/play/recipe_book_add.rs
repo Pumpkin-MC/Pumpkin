@@ -84,21 +84,21 @@ impl<'a> CRecipeBookAdd<'a> {
     }
 }
 
-fn displayable_crafting(recipe: &CraftingRecipeTypes) -> bool {
+const fn displayable_crafting(recipe: &CraftingRecipeTypes) -> bool {
     !matches!(
         recipe,
         CraftingRecipeTypes::CraftingSpecial(_) | CraftingRecipeTypes::CraftingDecoratedPot { .. }
     )
 }
 
-fn displayable_dynamic(recipe: &DynamicRecipe) -> bool {
+const fn displayable_dynamic(recipe: &DynamicRecipe) -> bool {
     matches!(
         recipe,
         DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
     )
 }
 
-fn cooking_key(recipe: &CookingRecipeType) -> &'static str {
+const fn cooking_key(recipe: &CookingRecipeType) -> &'static str {
     match recipe {
         CookingRecipeType::Smelting(recipe)
         | CookingRecipeType::Blasting(recipe)
