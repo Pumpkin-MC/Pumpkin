@@ -1487,7 +1487,7 @@ impl ChunkData {
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
         if version > PUMP_CHUNK_VERSION {
-            return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
+            return Err(ChunkParsingError::UnsupportedPumpVersion(version));
         }
 
         if version == 0 {

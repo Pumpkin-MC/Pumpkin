@@ -1398,7 +1398,7 @@ impl ChunkReadingError {
             self,
             Self::ParsingError(
                 ChunkParsingError::UnsupportedDataVersion(_)
-                    | ChunkParsingError::UnsupportedPumpChunkVersion(_)
+                    | ChunkParsingError::UnsupportedPumpVersion(_)
             )
         )
     }
@@ -1409,7 +1409,7 @@ impl ChunkParsingError {
     pub const fn is_unsupported_chunk_version(&self) -> bool {
         matches!(
             self,
-            Self::UnsupportedDataVersion(_) | Self::UnsupportedPumpChunkVersion(_)
+            Self::UnsupportedDataVersion(_) | Self::UnsupportedPumpVersion(_)
         )
     }
 }
