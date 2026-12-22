@@ -356,7 +356,11 @@ impl HostCommandBlockEntity for PluginHostState {
     }
 
     fn last_output(&mut self, res: Resource<CommandBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self.get(&res)?.last_output.lock_ignore_poison().clone())
+        Ok(self
+            .get(&res)?
+            .get_last_output()
+            .map(pumpkin_util::text::TextComponent::get_text)
+            .unwrap_or_default())
     }
 
     fn track_output(&mut self, res: Resource<CommandBlockEntity>) -> wasmtime::Result<bool> {

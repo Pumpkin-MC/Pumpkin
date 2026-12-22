@@ -15,7 +15,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::entities::block_entity_from_nbt;
+use crate::block::blocks::command::CommandBlock;
+use crate::block::entities::{block_entity_from_nbt, command_block::CommandBlockEntity};
 use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
@@ -351,7 +352,8 @@ impl BlockRegistry {
         );
 
         if !held_stack.is_empty() && placed_block.has_block_entity() {
-            if let Some(block_entity_data) = held_stack.get_data_component::<BlockEntityDataImpl>()
+            let data = held_stack.get_data_component::<BlockEntityDataImpl>();
+            if let Some(block_entity_data) = data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
             {
                 let expected_id = existing_be
@@ -362,7 +364,10 @@ impl BlockRegistry {
                     .nbt
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches {
+                if id_matches
+                    && (existing_be.resource_location() != CommandBlockEntity::ID
+                        || player.can_use_game_master_blocks())
+                {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
                     for (k, v) in &block_entity_data.nbt.child_tags {
@@ -377,6 +382,9 @@ impl BlockRegistry {
             }
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(held_stack);
+                if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
+                    CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
+                }
                 block_entity.set_changed(&world);
             }
         }
