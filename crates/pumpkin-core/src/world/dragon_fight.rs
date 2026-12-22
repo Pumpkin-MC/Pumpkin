@@ -18,13 +18,14 @@ use pumpkin_world::{
     chunk::ChunkHeightmapType,
     chunk_system::ChunkLoading,
     generation::feature::features::end_spike::EndSpikeFeature,
+    level::Level,
     world_info::{WorldInfoError, data_files::read_saved_data},
 };
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info};
 use uuid::Uuid;
 
-use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
+use pumpkin_data::{Block, dimension::Dimension, entity::EntityType, world::WorldEvent};
 use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     text::TextComponent,
@@ -178,11 +179,8 @@ impl DragonFight {
         }
     }
 
-    pub(super) fn for_dimension(
-        level: &super::Level,
-        dimension: &super::Dimension,
-    ) -> Option<Mutex<Self>> {
-        if dimension.minecraft_name != super::Dimension::THE_END.minecraft_name {
+    pub(super) fn for_dimension(level: &Level, dimension: &Dimension) -> Option<Mutex<Self>> {
+        if dimension.minecraft_name != Dimension::THE_END.minecraft_name {
             return None;
         }
 
