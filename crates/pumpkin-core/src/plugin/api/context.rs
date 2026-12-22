@@ -253,7 +253,8 @@ impl Context {
         self.register_command_with_aliases(node, &[], permission);
     }
 
-    /// Registers a new command with aliases to the server with a specified permission level.
+    /// Registers a command and its aliases. Extending the same primary keeps all
+    /// distinct permissions and custom requirements. Unregister it first to replace them.
     pub fn register_command_with_aliases<P: Into<String>>(
         &self,
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
@@ -270,13 +271,6 @@ impl Context {
 
         let mut node = node.into();
         node.meta.source = Some(self.metadata.name.clone());
-        node.owned
-            .requirements
-            .0
-            .push(crate::command::node::Requirement(Arc::new(move |source| {
-                source.has_permission(&full_permission_node)
-            })));
-
         let dispatcher = &self.server.command_dispatcher;
         let targets = match dispatcher.load().tree.stabilize_redirects(&mut node) {
             Ok(targets) => targets,
@@ -298,7 +292,12 @@ impl Context {
                 return;
             }
             let mut next = (*current).clone();
-            let conflicts = match next.register_owned(&self.command_scope, node.clone(), aliases) {
+            let conflicts = match next.register_owned(
+                &self.command_scope,
+                node.clone(),
+                aliases,
+                Some(&full_permission_node),
+            ) {
                 Ok(conflicts) => conflicts,
                 Err(name) => {
                     tracing::warn!(plugin = %self.metadata.name, %name, "Command already registered");
@@ -412,7 +411,7 @@ impl Context {
     /// # Arguments
     /// - `player`: The player for which the commands will be reloaded.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
-        client_suggestions::send_commands(player, &self.server, None);
+        client_suggestions::send_commands(player, &self.server);
     }
 
     /// Register a permission for this plugin

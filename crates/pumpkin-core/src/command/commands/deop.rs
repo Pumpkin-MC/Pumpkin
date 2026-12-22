@@ -37,12 +37,7 @@ impl CommandExecutor for DeopExecutor {
                 if let Some(player) = server.get_player_by_uuid(profile.id)
                     && let Some(server_arc) = player.world().server.upgrade()
                 {
-                    let command_dispatcher = server_arc.command_dispatcher.load();
-                    player.set_permission_lvl(
-                        &server_arc,
-                        PermissionLvl::Zero,
-                        &command_dispatcher,
-                    );
+                    player.set_permission_lvl(&server_arc, PermissionLvl::Zero);
                 }
 
                 let msg = TextComponent::translate_cross(

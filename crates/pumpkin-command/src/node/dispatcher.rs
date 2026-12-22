@@ -8,7 +8,7 @@ use crate::errors::error_types::{
 use crate::node::Redirection;
 use crate::node::attached::{CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
-use crate::node::registration::{CommandScope, Registration};
+use crate::node::registration::{CommandFamily, CommandScope};
 use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
 use crate::source::{CommandSource, DummySource, ReturnValue};
 use crate::string_reader::StringReader;
@@ -173,14 +173,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Revoke old snapshots only after successfully publishing a removal.
     /// Losing a compare-and-swap must never retire a live registration.
     pub fn retire_removed(&self, published: &Self) {
-        for (name, reg) in &self.tree.owners {
+        for (name, family) in &self.tree.owners {
             if !published
                 .tree
                 .owners
                 .get(name)
-                .is_some_and(|next| Arc::ptr_eq(reg, next))
+                .is_some_and(|next| Arc::ptr_eq(&family.registration, &next.registration))
             {
-                reg.retire();
+                family.registration.retire();
             }
         }
     }
@@ -191,7 +191,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.tree
             .owners
             .get(&primary)
-            .is_some_and(|reg| reg.scope.owner == owner)
+            .is_some_and(|family| family.registration.scope.owner == owner)
             && self.remove_families(FxHashSet::from_iter([primary]))
     }
 
@@ -201,7 +201,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .tree
             .owners
             .iter()
-            .filter(|(_, value)| value.scope.owner == owner)
+            .filter(|(_, family)| family.registration.scope.owner == owner)
             .map(|(name, _)| name.clone())
             .collect();
         self.remove_families(names)
@@ -280,30 +280,32 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.insert_family(node.into(), aliases, &mut Vec::new())
     }
 
-    /// Register a plugin command. An occupied primary rejects the entire
-    /// definition. Occupied aliases are skipped and returned to the caller.
+    /// Extend a command in this scope or register a new primary. Other primaries
+    /// and aliases cannot be replaced. Conflicting aliases are skipped and returned.
+    /// Each distinct fully qualified permission applies to the whole family.
     pub fn register_owned(
         &mut self,
         scope: &Arc<CommandScope>,
         mut node: CommandDetachedNode<S>,
         aliases: &[String],
+        permission: Option<&str>,
     ) -> Result<Vec<String>, String> {
         let primary = Self::normalize_command_name(&node.meta.literal);
-        if self.has_command(&primary)
+        let merging = self.has_command(&primary);
+        if merging
             && !self
                 .tree
                 .owners
                 .get(&primary)
-                .is_some_and(|reg| Arc::ptr_eq(&reg.scope, scope))
+                .is_some_and(|family| Arc::ptr_eq(&family.registration.scope, scope))
         {
             return Err(primary);
         }
-        let registration = self
-            .tree
+        self.tree
             .owners
             .entry(primary)
-            .or_insert_with(|| Arc::new(Registration::new(scope.clone())));
-        registration.bind(&mut node);
+            .or_insert_with(|| CommandFamily::new(scope.clone()))
+            .bind(&mut node, permission, merging);
         let mut conflicts = Vec::new();
         self.insert_family(node, aliases, &mut conflicts);
         Ok(conflicts)
@@ -1164,20 +1166,20 @@ mod test {
         dispatcher.tree.freeze_builtins();
         assert!(
             dispatcher
-                .register_owned(&scope_a, command("builtin"), &[])
+                .register_owned(&scope_a, command("builtin"), &[], None)
                 .is_err()
         );
         dispatcher
-            .register_owned(&scope_a, command("//first"), &["x".into()])
+            .register_owned(&scope_a, command("//first"), &["x".into()], None)
             .unwrap();
         assert!(
             dispatcher
-                .register_owned(&scope_b, command("x"), &[])
+                .register_owned(&scope_b, command("x"), &[], None)
                 .is_err()
         );
         assert_eq!(
             dispatcher
-                .register_owned(&scope_b, command("second"), &["X".into(), "y".into()])
+                .register_owned(&scope_b, command("second"), &["X".into(), "y".into()], None)
                 .unwrap(),
             ["x"]
         );
@@ -1193,6 +1195,7 @@ mod test {
                     .redirect(Redirection::Global(global))
                     .build(),
                 &[],
+                None,
             )
             .unwrap();
         let last = dispatcher.tree.get("dependent").unwrap().into();

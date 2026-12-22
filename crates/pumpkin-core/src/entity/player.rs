@@ -364,7 +364,6 @@ use crate::block;
 use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
-use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
@@ -5082,20 +5081,10 @@ impl Player {
     }
 
     /// Sets the player's permission level and notifies the client.
-    pub fn set_permission_lvl(
-        self: &Arc<Self>,
-        server: &Arc<Server>,
-        lvl: PermissionLvl,
-        command_dispatcher: &CommandDispatcher,
-    ) {
+    pub fn set_permission_lvl(self: &Arc<Self>, server: &Arc<Server>, lvl: PermissionLvl) {
         self.permission_lvl.store(lvl);
         self.send_permission_lvl_update();
-
-        if let ClientPlatform::Bedrock(_) = self.client.as_ref() {
-            client_suggestions::send_bedrock_commands_packet(self, server, command_dispatcher);
-        } else {
-            client_suggestions::send_c_commands_packet(self, server, command_dispatcher);
-        }
+        client_suggestions::send_commands(self, server);
     }
 
     pub fn can_use_game_master_blocks(&self) -> bool {

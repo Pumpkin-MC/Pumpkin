@@ -3529,8 +3529,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         let level = from_wit_permission_level(level);
 
         run_blocking(accessor, move || {
-            let command_dispatcher = server.command_dispatcher.load();
-            player.set_permission_lvl(&server, level, &command_dispatcher);
+            player.set_permission_lvl(&server, level);
         })
         .await
     }

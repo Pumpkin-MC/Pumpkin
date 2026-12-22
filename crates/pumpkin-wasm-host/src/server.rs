@@ -979,8 +979,7 @@ impl pumpkin::plugin::server::HostOpManagerWithStore<PluginHostState> for HasSel
             drop(config);
 
             if let Some(player) = server.get_player_by_uuid(uuid) {
-                let command_dispatcher = server.command_dispatcher.load();
-                player.set_permission_lvl(&server, internal_level, &command_dispatcher);
+                player.set_permission_lvl(&server, internal_level);
             }
         })
         .await
@@ -1009,12 +1008,7 @@ impl pumpkin::plugin::server::HostOpManagerWithStore<PluginHostState> for HasSel
             };
 
             if removed && let Some(player) = server.get_player_by_uuid(uuid) {
-                let command_dispatcher = server.command_dispatcher.load();
-                player.set_permission_lvl(
-                    &server,
-                    pumpkin_util::PermissionLvl::Zero,
-                    &command_dispatcher,
-                );
+                player.set_permission_lvl(&server, pumpkin_util::PermissionLvl::Zero);
             }
 
             removed

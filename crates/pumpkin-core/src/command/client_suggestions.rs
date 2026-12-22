@@ -56,31 +56,8 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
-pub fn send_c_commands_packet(
-    player: &Arc<Player>,
-    server: &Arc<Server>,
-    dispatcher: &CommandDispatcher,
-) {
-    if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
-        send_commands(player, server, Some(dispatcher));
-    }
-}
-
-pub fn send_bedrock_commands_packet(
-    player: &Arc<Player>,
-    server: &Arc<Server>,
-    dispatcher: &CommandDispatcher,
-) {
-    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-        send_commands(player, server, Some(dispatcher));
-    }
-}
-
-pub(crate) fn send_commands(
-    player: &Arc<Player>,
-    server: &Arc<Server>,
-    dispatcher: Option<&CommandDispatcher>,
-) {
+/// Send the current command list for this player's edition and permissions.
+pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>) {
     // Filters can trigger another refresh. Never hold this lock through a callback.
     let lock = || {
         player
@@ -97,16 +74,11 @@ pub(crate) fn send_commands(
         let current = lock();
         (*current == revision).then_some(current)
     };
-    let snapshot;
-    let dispatcher = if let Some(dispatcher) = dispatcher {
-        dispatcher
-    } else {
-        snapshot = server.command_dispatcher.load();
-        &snapshot
-    };
+    // Load only after reserving the revision, including on join and permission changes.
+    let dispatcher = server.command_dispatcher.load();
     match player.client.as_ref() {
         ClientPlatform::Java(client) => {
-            if let Some(packet) = java_commands(player, server, dispatcher)
+            if let Some(packet) = java_commands(player, server, &dispatcher)
                 && let Ok(data) = client.serialize_packet(&packet)
                 && let Some(_guard) = if_current()
             {
@@ -114,7 +86,7 @@ pub(crate) fn send_commands(
             }
         }
         ClientPlatform::Bedrock(client) => {
-            let packet = bedrock_commands(player, server, dispatcher);
+            let packet = bedrock_commands(player, server, &dispatcher);
             if let Ok(data) = client.serialize_packet(&packet) {
                 client.try_enqueue_packet_data_filtering(data, |_| if_current(), |_| None);
             }
@@ -529,7 +501,7 @@ mod tests {
     use pumpkin_util::GameMode;
     use uuid::Uuid;
 
-    use super::send_c_commands_packet;
+    use super::send_commands;
     use crate::{
         command::{
             argument_builder::{ArgumentBuilder, command},
@@ -687,6 +659,7 @@ mod tests {
                 &scope,
                 command("obsolete", "").executes(NoopExecutor).build(),
                 &["gone".into()],
+                None,
             )
             .unwrap();
         dispatcher.register(command("allowed_cmd", "allowed").executes(NoopExecutor));
@@ -707,7 +680,8 @@ mod tests {
             None,
         );
 
-        send_c_commands_packet(&player, &server, &dispatcher);
+        server.command_dispatcher.store(Arc::new(dispatcher));
+        send_commands(&player, &server);
 
         let seen_cmds = seen
             .lock()
@@ -730,7 +704,7 @@ mod tests {
         let only_child_idx = cursor.get_var_int()?.0;
         assert_eq!(only_child_idx, 1);
 
-        let bedrock = super::bedrock_commands(&player, &server, &dispatcher);
+        let bedrock = super::bedrock_commands(&player, &server, &server.command_dispatcher.load());
         assert_eq!(bedrock.commands.len(), 1);
         assert_eq!(bedrock.commands[0].name, "allowed_cmd");
 

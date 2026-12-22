@@ -43,6 +43,49 @@ impl CommandScope {
     }
 }
 
+// Permission names belong to the candidate tree. Only the revocation state
+// is shared with snapshots published before an extension.
+#[derive(Clone)]
+pub(super) struct CommandFamily {
+    pub(super) registration: Arc<Registration>,
+    permissions: Arc<[Arc<str>]>,
+}
+
+impl CommandFamily {
+    pub(super) fn new(scope: Arc<CommandScope>) -> Self {
+        Self {
+            registration: Arc::new(Registration::new(scope)),
+            permissions: Arc::default(),
+        }
+    }
+
+    pub(super) fn bind<S: CommandSource>(
+        &mut self,
+        node: &mut CommandDetachedNode<S>,
+        permission: Option<&str>,
+        merging: bool,
+    ) {
+        if let Some(name) = permission
+            && !self.permissions.iter().any(|p| p.as_ref() == name)
+        {
+            let name = Arc::<str>::from(name);
+            self.permissions = self
+                .permissions
+                .iter()
+                .cloned()
+                .chain([name.clone()])
+                .collect();
+            node.owned
+                .requirements
+                .0
+                .push(Requirement(Arc::new(move |source| {
+                    source.has_permission(&name)
+                })));
+        }
+        self.registration.bind(node, merging);
+    }
+}
+
 pub(super) struct Registration {
     pub(super) scope: Arc<CommandScope>,
     retired: AtomicBool,
@@ -57,7 +100,7 @@ impl Drop for Permit<'_> {
 }
 
 impl Registration {
-    pub(super) const fn new(scope: Arc<CommandScope>) -> Self {
+    const fn new(scope: Arc<CommandScope>) -> Self {
         Self {
             scope,
             retired: AtomicBool::new(false),
@@ -79,10 +122,10 @@ impl Registration {
         (!self.retired.load(Ordering::Acquire)).then_some(permit)
     }
 
-    pub(super) fn bind<S: CommandSource>(self: &Arc<Self>, node: &mut CommandDetachedNode<S>) {
+    fn bind<S: CommandSource>(self: &Arc<Self>, node: &mut CommandDetachedNode<S>, merging: bool) {
         node.meta.description.to_mut();
         self.bind_owned(&mut node.owned, node.redirect.is_some());
-        if node.owned.requirements.0.is_empty() {
+        if !merging && node.owned.requirements.0.is_empty() {
             let registration = self.clone();
             node.owned
                 .requirements
@@ -98,7 +141,7 @@ impl Registration {
 
     fn bind_child<S: CommandSource>(self: &Arc<Self>, node: &mut DetachedNode<S>) {
         let children = match node {
-            DetachedNode::Command(command) => return self.bind(command),
+            DetachedNode::Command(command) => return self.bind(command, false),
             DetachedNode::Literal(literal) => {
                 literal.meta.literal.to_mut();
                 self.bind_owned(&mut literal.owned, literal.redirect.is_some());
@@ -193,7 +236,7 @@ mod tests {
             }
         };
         let command = CommandArgumentBuilder::new("old", "").executes(executor);
-        old.register_owned(&scope, command.build(), &["alias".into()])
+        old.register_owned(&scope, command.build(), &["alias".into()], None)
             .unwrap();
         let source = DummySource::dummy();
         let pending = old.parse_input("alias", &source);
@@ -236,13 +279,15 @@ mod tests {
                 RequiredArgumentBuilder::new("n", IntegerArgumentType::new(1, 10))
                     .executes(|_: &CommandContext| Ok(1)),
             );
-        old.register_owned(&scope, command.build(), &[]).unwrap();
+        old.register_owned(&scope, command.build(), &[], None)
+            .unwrap();
         old.register_owned(
             &scope,
             CommandArgumentBuilder::new("second", "")
                 .executes(|_: &CommandContext| Ok(2))
                 .build(),
             &[],
+            None,
         )
         .unwrap();
         let pending = old.parse_input("first 3", &source);

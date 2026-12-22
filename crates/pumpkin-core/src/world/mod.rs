@@ -4755,10 +4755,7 @@ impl World {
         }
         player.send_abilities_update();
 
-        {
-            let command_dispatcher = server.command_dispatcher.load();
-            client_suggestions::send_bedrock_commands_packet(&player, server, &command_dispatcher);
-        };
+        client_suggestions::send_commands(&player, server);
 
         client
             .enqueue_client_packet(&CUpdateAttributes {
@@ -4996,11 +4993,7 @@ impl World {
 
         // Difficulty of the world
         player.send_difficulty_update();
-        {
-            let command_dispatcher = server.command_dispatcher.load();
-
-            client_suggestions::send_c_commands_packet(player, server, &command_dispatcher);
-        };
+        client_suggestions::send_commands(player, server);
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13
         {

@@ -1,4 +1,4 @@
-use super::registration::Registration;
+use super::registration::CommandFamily;
 use crate::context::command_context::{CommandContextBuilder, ParsedArgument};
 use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
@@ -81,7 +81,7 @@ pub struct Tree<S: CommandSource = DummySource> {
     // Only aliases created at registration belong to the family. An arbitrary
     // root redirect can have its own owner, permissions and executor.
     pub(super) aliases: FxHashMap<String, String>,
-    pub(super) owners: FxHashMap<String, Arc<Registration>>,
+    pub(super) owners: FxHashMap<String, CommandFamily>,
     // Node one changes with every registration. The middle segment is shared
     // by snapshots, and only the suffix is rebuilt when plugins leave.
     root: AttachedNode<S>,
