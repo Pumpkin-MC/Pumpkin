@@ -29,8 +29,6 @@ use std::sync::{
 
 pub const MAX_OCCUPANTS: usize = 3;
 const MIN_TICKS_BEFORE_REENTERING_HIVE: i32 = 400;
-const MIN_OCCUPATION_TICKS_NECTAR: i32 = 2400;
-const MIN_OCCUPATION_TICKS_NECTARLESS: i32 = 600;
 const MAX_HONEY_LEVEL: u8 = 5;
 const IGNORED_BEE_TAGS: &[&str] = &[
     "Air",
@@ -220,7 +218,12 @@ impl BlockEntity for BeehiveBlockEntity {
         if let Some(bees) = stack.get_data_component::<BeesImpl>() {
             stored.extend(bees.bees.iter().cloned());
         }
-        drop(stored);
+    }
+
+    fn set_changed(&self, world: &Arc<World>) {
+        if !self.is_empty() && self.is_fire_nearby(world) {
+            self.empty_all_living_from_hive(world, world.get_block_state_id(&self.position), None);
+        }
         self.dirty.store(true, Relaxed);
     }
 
@@ -272,7 +275,7 @@ impl BeehiveBlockEntity {
     }
 
     pub fn is_full(&self) -> bool {
-        self.occupant_count() >= MAX_OCCUPANTS
+        self.occupant_count() == MAX_OCCUPANTS
     }
 
     pub fn is_empty(&self) -> bool {
@@ -285,7 +288,7 @@ impl BeehiveBlockEntity {
     }
 
     pub fn add_occupant(&self, world: &World, bee: &BeeEntity) {
-        if self.is_full() || bee.get_entity().removed.load(Relaxed) {
+        if self.occupant_count() >= MAX_OCCUPANTS || bee.get_entity().removed.load(Relaxed) {
             return;
         }
         let entity = bee.get_entity();
@@ -305,19 +308,7 @@ impl BeehiveBlockEntity {
         bee.write_nbt(&mut data);
         data.child_tags
             .retain(|key, _| !IGNORED_BEE_TAGS.contains(&key.as_ref()));
-        data.put_string("id", "minecraft:bee".to_string());
-        let has_nectar = data.get_bool("HasNectar").unwrap_or(false);
-        let mut occupant = NbtCompound::new();
-        occupant.put_compound("entity_data", data);
-        occupant.put_int("ticks_in_hive", 0);
-        occupant.put_int(
-            "min_ticks_in_hive",
-            if has_nectar {
-                MIN_OCCUPATION_TICKS_NECTAR
-            } else {
-                MIN_OCCUPATION_TICKS_NECTARLESS
-            },
-        );
+        let occupant = BeesImpl::bee_occupant(data, 0);
         let mut stored = self
             .bees
             .lock()
@@ -325,7 +316,7 @@ impl BeehiveBlockEntity {
         if stored.len() + self.releasing.load(Relaxed) >= MAX_OCCUPANTS {
             return;
         }
-        stored.push(NbtTag::Compound(occupant));
+        stored.push(occupant);
         drop(stored);
         if let Some(pos) = bee.saved_flower_pos() {
             let has_flower = self
@@ -450,7 +441,7 @@ impl BeehiveBlockEntity {
                     let minimum = occupant
                         .get_int("min_ticks_in_hive")
                         .or_else(|| occupant.get_int("MinOccupationTicks"))
-                        .unwrap_or(MIN_OCCUPATION_TICKS_NECTARLESS);
+                        .unwrap_or(BeesImpl::MIN_OCCUPATION_TICKS_NECTARLESS);
                     occupant.put_int("ticks_in_hive", old_ticks.saturating_add(1));
                     if old_ticks > minimum {
                         ready.push(entry.clone());
@@ -701,6 +692,7 @@ mod tests {
             .collect();
         saved.put_list("bees", entries.clone());
         let hive = BeehiveBlockEntity::from_nbt(&saved, BlockPos::new(0, 0, 0));
+        assert!(!hive.is_full());
         let index = hive.claim_occupant(&entries[1]).unwrap();
         hive.restore_claimed_occupant(index, entries[1].clone());
         let mut restored = NbtCompound::new();
@@ -764,7 +756,7 @@ mod tests {
         server
             .plugin_manager
             .register_blocking(cancel.clone(), EventPriority::Normal, None);
-        for _ in 0..MIN_OCCUPATION_TICKS_NECTAR + 3 {
+        for _ in 0..BeesImpl::MIN_OCCUPATION_TICKS_NECTAR + 3 {
             hive.tick(&world);
         }
         assert_eq!(hive.occupant_count(), 1);
@@ -978,6 +970,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_nest_preserves_initial_bee_timers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::world::generation_cache::WorldGenerationCache;
+        use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
+        use pumpkin_world::generation::feature::features::tree::decorator::beehive::BeehiveTreeDecorator;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let log = BlockPos::new(8, 64, 8);
+        world.level.loaded_chunks.insert(
+            log.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let mut cache = WorldGenerationCache::new(world.clone(), &log);
+        let mut decorations = Vec::new();
+        BeehiveTreeDecorator { probability: 1.0 }.generate(
+            &mut cache,
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(42)),
+            &[log, log.up()],
+            &[log.up().up()],
+            &mut decorations,
+        );
+        cache.apply();
+        let pos = decorations.first().ok_or("missing generated nest")?;
+        let nest = world.get_block_entity(pos).ok_or("missing hive entity")?;
+        let mut saved = NbtCompound::new();
+        nest.write_nbt(&mut saved);
+        let bees = saved.get_list("bees").ok_or("missing occupants")?;
+        assert_eq!(bees.len(), 2);
+        for (bee, ticks) in bees.iter().zip([364, 366]) {
+            let entry = bee.extract_compound().ok_or("missing occupant data")?;
+            assert_eq!(entry.get_int("ticks_in_hive"), Some(ticks));
+            assert_eq!(entry.get_int("min_ticks_in_hive"), Some(600));
+            assert_eq!(
+                entry
+                    .get_compound("entity_data")
+                    .and_then(|data| data.get_string("id")),
+                Some("minecraft:bee")
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn fire_neighbor_releases_occupants_immediately() -> Result<(), Box<dyn std::error::Error>>
     {
         use crate::block::{BlockBehaviour, GetStateForNeighborUpdateArgs};
@@ -1002,6 +1039,8 @@ mod tests {
         hive.add_occupant(&world, &bee);
         assert_eq!(hive.occupant_count(), 1);
 
+        let mut saved = NbtCompound::new();
+        hive.write_nbt(&mut saved);
         let neighbor = pos.north();
         BeehiveBlock.get_state_for_neighbor_update(GetStateForNeighborUpdateArgs {
             world: &world,
@@ -1013,6 +1052,20 @@ mod tests {
             neighbor_state_id: Block::FIRE.default_state.id,
         });
         assert!(hive.is_empty());
+
+        let diagonal = pos.north().east().up();
+        world.set_block_state(
+            &diagonal,
+            Block::FIRE.default_state.id,
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        assert_eq!(world.load_block_entity_nbt(pos, &saved), Some(true));
+        let reloaded = world
+            .get_block_entity(&pos)
+            .ok_or("missing reloaded hive")?;
+        let mut after = NbtCompound::new();
+        reloaded.write_nbt(&mut after);
+        assert_eq!(after.get_list("bees"), Some([].as_slice()));
 
         world.level.shutdown().await;
         Ok(())

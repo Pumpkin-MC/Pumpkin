@@ -7745,28 +7745,21 @@ impl World {
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
         let params =
             self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some());
-        let evacuating_player = cause.filter(|player| {
-            !player.is_creative()
-                && tool
-                    .as_ref()
-                    .is_some_and(|tool| BeehiveBlock::releases_bees_when_mined(broken_block, tool))
+        let player = cause.filter(|player| !player.is_creative());
+        let evacuating_player = player.filter(|_| {
+            tool.as_ref()
+                .is_some_and(|tool| BeehiveBlock::releases_bees_when_mined(broken_block, tool))
         });
-        if !BeehiveBlock::evacuate_for_drop(
-            self,
-            position,
-            state_id,
-            breaker.filter(|_| drops),
-            evacuating_player,
-        ) {
+        let source = breaker.filter(|_| drops);
+        if !BeehiveBlock::evacuate_for_drop(self, position, state_id, source, evacuating_player) {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
         let rolled = (infested && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
         let block_entity = cause
-            .filter(|_| broken_block != &Block::CREAKING_HEART)
-            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block.has_block_entity())
+            .filter(|player| !player.is_creative())
+            .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
             .and_then(|player| {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
@@ -7809,10 +7802,7 @@ impl World {
         let (broken_state_id, new_state_id) =
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
         if let Some(stack) = creative_beehive_drop {
-            // The stack already owns the outgoing hive's components.
-            for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
-                self.spawn_item_at(position.to_f64(), item);
-            }
+            self.drop_creative_hive(position, stack);
         }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
@@ -7825,6 +7815,13 @@ impl World {
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
+    }
+
+    fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {
+        // The stack already owns the outgoing hive's components.
+        for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
+            self.spawn_item_at(position.to_f64(), item);
+        }
     }
 
     fn break_loot_params<'a>(
@@ -9045,6 +9042,9 @@ impl World {
         self.add_block_entity_nbt(pos, &full_nbt);
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
+        if changed {
+            reloaded.set_changed(self);
+        }
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {

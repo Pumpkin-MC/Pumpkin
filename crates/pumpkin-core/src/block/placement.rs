@@ -377,6 +377,7 @@ impl BlockRegistry {
             }
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(held_stack);
+                block_entity.set_changed(&world);
             }
         }
 

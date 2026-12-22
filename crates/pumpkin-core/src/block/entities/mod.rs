@@ -182,6 +182,9 @@ pub trait BlockEntity: Any + Send + Sync {
 
     fn set_world(&self, _world: std::sync::Weak<World>) {}
 
+    /// Runs instance-specific `BlockEntity.setChanged` effects after a live edit.
+    fn set_changed(&self, _world: &Arc<World>) {}
+
     /// Runs post-load side effects matching vanilla `BlockEntity.loadAdditional` when NBT is
     /// applied to a live block entity in a world.
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
