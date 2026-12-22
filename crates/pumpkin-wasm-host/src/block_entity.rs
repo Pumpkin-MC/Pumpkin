@@ -916,9 +916,7 @@ impl HostBeehiveBlockEntity for PluginHostState {
             .get(&res)?
             .bees
             .try_lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|v| v.len() as u32))
-            .unwrap_or(0))
+            .map_or(0, |g| g.len() as u32))
     }
 
     fn drop(&mut self, rep: Resource<BeehiveBlockEntity>) -> wasmtime::Result<()> {

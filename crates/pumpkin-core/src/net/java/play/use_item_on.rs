@@ -116,7 +116,7 @@ impl JavaClient {
         let mut item = inventory.get_stack_in_hand(hand);
         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
         if !item.is_empty() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+            crate::item::record_item_use(player, item.item);
         }
         if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(());

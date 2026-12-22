@@ -78,49 +78,7 @@ pub fn is_too_deep(tag: &NbtTag, depth: usize) -> bool {
     false
 }
 
-/// Recursively compares whether `target` satisfies the `pattern`.
-pub fn compare_nbt(pattern: &NbtTag, target: &NbtTag) -> bool {
-    if pattern == target {
-        return true;
-    }
-    match (pattern, target) {
-        (NbtTag::Compound(pattern_compound), NbtTag::Compound(target_compound)) => {
-            for (key, pattern_value) in &pattern_compound.child_tags {
-                match target_compound.child_tags.get(key) {
-                    Some(target_value) => {
-                        if !compare_nbt(pattern_value, target_value) {
-                            return false;
-                        }
-                    }
-                    None => return false,
-                }
-            }
-            true
-        }
-        (NbtTag::List(pattern_list), NbtTag::List(target_list)) => {
-            if pattern_list.is_empty() {
-                return target_list.is_empty();
-            }
-            if target_list.len() < pattern_list.len() {
-                return false;
-            }
-            for pattern_elem in pattern_list {
-                let mut matched = false;
-                for target_elem in target_list {
-                    if compare_nbt(pattern_elem, target_elem) {
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return false;
-                }
-            }
-            true
-        }
-        _ => pattern == target,
-    }
-}
+pub use pumpkin_nbt::tag::compare_nbt;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NbtPathNode {
