@@ -98,13 +98,13 @@ const SERIAL_PROBE_INTERVAL: u8 = 20;
 const PARALLEL_SHARE_DIVISOR: usize = 4;
 
 #[derive(Default)]
-pub(super) struct Schedule {
+pub(in crate::world) struct Schedule {
     entity_count: usize,
     ticks_until_probe: u8,
 }
 
 impl Schedule {
-    pub(super) const fn should_plan(&mut self, entity_count: usize) -> bool {
+    pub(in crate::world) const fn should_plan(&mut self, entity_count: usize) -> bool {
         if self.entity_count != entity_count {
             self.entity_count = entity_count;
             self.ticks_until_probe = 0;
@@ -119,7 +119,7 @@ impl Schedule {
         true
     }
 
-    pub(super) const fn record_plan(&mut self, largest_island: usize) -> bool {
+    pub(in crate::world) const fn record_plan(&mut self, largest_island: usize) -> bool {
         // A dominant island leaves too little parallel work to pay for planning.
         let parallel =
             largest_island < self.entity_count - self.entity_count / PARALLEL_SHARE_DIVISOR;
@@ -137,7 +137,7 @@ impl Schedule {
 /// so the tick runs in list order.
 // TODO: more events fire during entity ticks, e.g. the damage and explosion events.
 #[must_use]
-pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
+pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
@@ -155,7 +155,7 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<VehicleEnterEvent>()
 }
 
-pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+pub(in crate::world) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<BlockPhysicsEvent>()
 }
 

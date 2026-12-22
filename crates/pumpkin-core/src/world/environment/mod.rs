@@ -10,6 +10,11 @@ use pumpkin_util::math::{lerp, position::BlockPos};
 
 use super::World;
 
+pub mod brightness;
+pub mod sleep_status;
+pub mod time;
+pub mod weather;
+
 /// Environment attribute accessor for a world, matching vanilla's `EnvironmentAttributeSystem`.
 pub struct EnvironmentAttributes<'a> {
     world: &'a World,

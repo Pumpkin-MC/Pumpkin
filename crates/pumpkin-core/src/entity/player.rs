@@ -2667,6 +2667,7 @@ impl Player {
                         .id
                         .to_block()
                         .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+                    || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
             })
         {
             (

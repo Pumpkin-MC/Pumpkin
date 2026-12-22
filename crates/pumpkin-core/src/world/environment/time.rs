@@ -3,7 +3,7 @@ use pumpkin_protocol::{bedrock::client::set_time::CSetTime, java::client::play::
 
 use pumpkin_world::world_info::LevelData;
 
-use super::World;
+use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClockInstance {

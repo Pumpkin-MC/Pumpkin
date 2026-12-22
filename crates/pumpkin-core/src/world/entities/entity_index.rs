@@ -411,7 +411,7 @@ impl EntityIndex {
             .chain(parts)
     }
 
-    pub(super) fn part_by_id(
+    pub(in crate::world) fn part_by_id(
         &self,
         registry: &Arc<Registry>,
         id: i32,
@@ -560,7 +560,7 @@ mod tests {
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
-    fn ids(world: &super::super::World, area: &BoundingBox) -> Vec<i32> {
+    fn ids(world: &crate::world::World, area: &BoundingBox) -> Vec<i32> {
         world
             .get_entities_at_box(area)
             .iter()

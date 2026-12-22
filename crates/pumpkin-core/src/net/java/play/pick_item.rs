@@ -39,6 +39,10 @@ impl JavaClient {
                 }
                 block_entity.collect_pick_item_components(&mut stack);
             }
+        } else if block.has_block_entity()
+            && let Some(entity) = world.get_block_entity(&pick_item.pos)
+        {
+            entity.collect_clone_item_components(&mut stack);
         }
 
         let slot_with_stack = player.inventory().get_slot_with_stack(&stack);

@@ -9,9 +9,11 @@ use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::generation::section_coords::section_to_block;
 use std::sync::{Arc, Weak, atomic::Ordering};
 
-pub use super::vibration::is_occluded as is_vibration_occluded;
+pub(crate) mod vibration;
+
 use super::{World, entity_islands};
 use crate::entity::EntityBase;
+pub use vibration::is_occluded as is_vibration_occluded;
 
 pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,

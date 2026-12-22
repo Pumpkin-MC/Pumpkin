@@ -173,10 +173,6 @@ pub fn get_list_hash(hashes: impl IntoIterator<Item = u32>) -> u32 {
     digest.finalize() as u32
 }
 
-pub fn get_bool_hash(val: bool) -> u32 {
-    crc32c::crc32c(&[13, u8::from(val)])
-}
-
 pub fn get_i32_hash(val: i32) -> u32 {
     let mut digest = Digest::new();
     digest.update(&[8u8]);

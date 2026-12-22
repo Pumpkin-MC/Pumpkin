@@ -379,8 +379,11 @@ fn sign_text_hash(
     color: crate::dye_color::DyeColor,
     glowing: bool,
 ) -> i32 {
-    use super::{get_bool_hash, get_i32_hash, get_list_hash, get_map_hash, get_str_hash};
+    use super::{get_i32_hash, get_list_hash, get_map_hash, get_str_hash};
     use serde_json::Value;
+    fn get_bool_hash(val: bool) -> u32 {
+        crc32c::crc32c(&[13, u8::from(val)])
+    }
     fn component_hash(value: &Value) -> u32 {
         match value {
             Value::String(s) => get_str_hash(s),
