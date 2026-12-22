@@ -7509,13 +7509,7 @@ impl Player {
         retained.push((level_arc, pos, level));
     }
 
-    pub(crate) fn release_retained_respawn_chunks(&self) {
-        let retained = std::mem::take(
-            &mut *self
-                .retained_respawn_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+    fn release_retained_chunk_tickets(retained: Vec<RetainedRespawnChunk>) {
         for (level, pos, ticket_level) in retained {
             let mut loading = level
                 .chunk_loading
@@ -7524,6 +7518,16 @@ impl Player {
             loading.remove_ticket(pos, ticket_level);
             loading.send_change();
         }
+    }
+
+    pub(crate) fn release_retained_respawn_chunks(&self) {
+        let retained = std::mem::take(
+            &mut *self
+                .retained_respawn_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        Self::release_retained_chunk_tickets(retained);
     }
 
     pub(crate) fn clear_respawn_recovery(&self) {
@@ -7545,30 +7549,39 @@ impl Player {
     }
 
     fn clear_respawn_recovery_if_checkpoint(&self, checkpoint_id: u64) -> bool {
-        let mut state = self
-            .respawn_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut checkpoint = self
-            .respawn_checkpoint
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if checkpoint
-            .as_ref()
-            .is_none_or(|checkpoint| checkpoint.id != checkpoint_id)
-        {
-            return false;
-        }
-        *checkpoint = None;
-        state.incomplete = false;
-        state.awaiting_center_chunk = None;
-        state.center_chunk_deliveries.clear();
-        state.track_center_chunk_deliveries = false;
-        state.recovery_teleport = None;
-        state.gated_center_chunk = None;
-        drop(checkpoint);
-        drop(state);
-        self.release_retained_respawn_chunks();
+        let retained = {
+            let mut state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut checkpoint = self
+                .respawn_checkpoint
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| checkpoint.id != checkpoint_id)
+            {
+                return false;
+            }
+            *checkpoint = None;
+            state.incomplete = false;
+            state.awaiting_center_chunk = None;
+            state.center_chunk_deliveries.clear();
+            state.track_center_chunk_deliveries = false;
+            state.recovery_teleport = None;
+            state.gated_center_chunk = None;
+            let retained = std::mem::take(
+                &mut *self
+                    .retained_respawn_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            drop(checkpoint);
+            drop(state);
+            retained
+        };
+        Self::release_retained_chunk_tickets(retained);
         true
     }
 
