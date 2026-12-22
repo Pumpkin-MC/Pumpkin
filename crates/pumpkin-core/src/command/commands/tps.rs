@@ -15,10 +15,10 @@ struct TpsExecutor;
 impl CommandExecutor for TpsExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
-        let tps = server.get_tps().min(server.basic_config.tps as f64);
+        let tps = server.get_tps();
         let mspt = server.get_mspt();
 
-        let max_tps = server.basic_config.tps as f64;
+        let max_tps = f64::from(server.tick_rate_manager.tickrate());
         let tps_color = if tps >= max_tps * 0.9 {
             NamedColor::Green
         } else if tps >= max_tps * 0.75 {
