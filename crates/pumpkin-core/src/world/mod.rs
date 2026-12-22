@@ -31,7 +31,6 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
-pub mod brightness;
 pub mod chunker;
 mod entity_index;
 pub(crate) use entity_index::EntityIndex;
@@ -47,14 +46,12 @@ pub mod portal;
 pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
-pub mod sleep_status;
 pub mod spawner;
 pub use spawner::{
     cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,
     wandering_trader_spawner,
 };
 pub mod stopwatches;
-pub mod time;
 pub(crate) mod vibration;
 
 use crate::block::RandomTickArgs;
@@ -199,9 +196,8 @@ pub mod environment;
 mod player_touch;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
-pub mod weather;
 
-pub use environment::EnvironmentAttributes;
+pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, weather};
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
