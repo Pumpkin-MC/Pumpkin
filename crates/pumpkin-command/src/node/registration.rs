@@ -107,6 +107,11 @@ impl Registration {
         }
     }
 
+    pub(super) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+            || self.scope.state.load(Ordering::Acquire) & CLOSED != 0
+    }
+
     pub(super) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
     }
@@ -204,7 +209,7 @@ fn unavailable<S: CommandSource>(
 mod tests {
     use super::*;
     use crate::argument_builder::{
-        ArgumentBuilder, CommandArgumentBuilder, RequiredArgumentBuilder,
+        ArgumentBuilder, CommandArgumentBuilder, RequiredArgumentBuilder, literal,
     };
     use crate::argument_types::core::integer::IntegerArgumentType;
     use crate::node::attached::AttachedNode;
@@ -275,11 +280,12 @@ mod tests {
                 counter.fetch_add(1, Ordering::Relaxed);
                 true
             })
+            .then(literal("mode"))
             .then(
                 RequiredArgumentBuilder::new("n", IntegerArgumentType::new(1, 10))
                     .executes(|_: &CommandContext| Ok(1)),
             );
-        old.register_owned(&scope, command.build(), &[], None)
+        old.register_owned(&scope, command.build(), &["f".into()], None)
             .unwrap();
         old.register_owned(
             &scope,
@@ -291,13 +297,16 @@ mod tests {
         )
         .unwrap();
         let pending = old.parse_input("first 3", &source);
+        let completion = old.parse_input("f ", &source);
         let mut next = old.clone();
         assert!(next.unregister_owned(owner, "first"));
         // A speculative removal has no effect until its publication succeeds.
         assert_eq!(old.execute_input("first 2", &source), Ok(1));
+        assert!(!old.suggest("f ", &source).is_empty());
         old.retire_removed(&next);
         let before = calls.load(Ordering::Relaxed);
         assert!(old.execute(pending).is_err());
+        assert!(old.get_completion_suggestions_at_end(completion).is_empty());
         assert!(old.execute_input("first 4", &source).is_err());
         assert_eq!(calls.load(Ordering::Relaxed), before);
         assert_eq!(old.execute_input("second", &source), Ok(2));

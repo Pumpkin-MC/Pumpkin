@@ -6,7 +6,7 @@ use crate::errors::error_types::{
     DISPATCHER_UNKNOWN_COMMAND, LiteralCommandErrorType,
 };
 use crate::node::Redirection;
-use crate::node::attached::{CommandNodeId, NodeId};
+use crate::node::attached::{AttachedNode, CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
 use crate::node::registration::{CommandFamily, CommandScope};
 use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
@@ -222,9 +222,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         };
         self.disabled.contains(name.trim_start_matches('/'))
             || self
-                .tree
-                .aliases
-                .get(name)
+                .alias_target(name)
                 .is_some_and(|primary| self.disabled.contains(primary.trim_start_matches('/')))
     }
 
@@ -246,11 +244,18 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .collect()
     }
 
+    /// Return the primary literal of a registered alias, using its exact tree spelling.
+    /// A redirect with its own definition is not an alias.
+    #[must_use]
+    pub fn alias_target(&self, literal: &str) -> Option<&str> {
+        self.tree.aliases.get(literal).map(String::as_str)
+    }
+
     /// Resolve an alias without following unrelated redirects.
     #[must_use]
     pub fn primary_command_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
-        self.tree.aliases.get(&name).cloned().unwrap_or(name)
+        self.alias_target(&name).map(str::to_owned).unwrap_or(name)
     }
 
     /// Extracts the command name (the first whitespace-separated token) from a
@@ -630,10 +635,33 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.get_completion_suggestions(parsing_result, length)
     }
 
-    /// Returns a new [`Suggestions`] structure
-    /// from the given parsing result, which was a command that was parsed.
-    ///
-    /// This is useful to tell the client on what suggestions are there next.
+    // Redirects start a new context. A retired prefix invalidates the entire
+    // completion, even if the last stage belongs to a different, live command.
+    fn has_retired_command(&self, context: &CommandContext<S>) -> bool {
+        if self.tree.owners.is_empty() {
+            return false;
+        }
+        std::iter::successors(Some(context), |stage| stage.child.as_deref()).any(|stage| {
+            let id = if stage.root == ROOT_NODE_ID {
+                let Some(first) = stage.nodes.first() else {
+                    return false;
+                };
+                first.node
+            } else {
+                stage.root
+            };
+            let AttachedNode::Command(command) = &self.tree[id] else {
+                return false;
+            };
+            let name = command.meta.literal.as_ref();
+            self.tree
+                .owners
+                .get(self.alias_target(name).unwrap_or(name))
+                .is_some_and(|family| family.registration.is_retired())
+        })
+    }
+
+    /// Complete an input parsed against this dispatcher at the given cursor.
     #[must_use]
     pub fn get_completion_suggestions(
         &self,
@@ -664,11 +692,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .redirect()
             .and_then(|redirect| self.tree.resolve(redirect))
             .unwrap_or(parent);
-        let children = self.tree.get_children(suggestion_parent);
         let context = context.build(truncated_input);
+        if self.has_retired_command(&context) {
+            return Suggestions::empty();
+        }
+        let children = self.tree[suggestion_parent].children_ref();
         let mut suggestions = Vec::with_capacity(children.len());
 
-        for child in children {
+        for &child in children.values() {
             if !self.tree.can_use(child, &context.source)
                 || (suggestion_parent == ROOT_NODE_ID
                     && !self.disabled.is_empty()
@@ -714,6 +745,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
             }
         }
 
+        // A provider can unregister its command while producing suggestions.
+        if self.has_retired_command(&context) {
+            return Suggestions::empty();
+        }
         Suggestions::merge(full_input, suggestions)
     }
 

@@ -276,7 +276,13 @@ fn bedrock_commands(
             enums: &mut enums,
         };
 
-        let overloads = build_overloads_from_attached_nodes(tree, id, is_executable, &mut ctx);
+        // Bedrock needs explicit overloads even for aliases. Keep the alias's
+        // own visibility and wire name, but read the primary's argument tree.
+        let parent = dispatcher
+            .alias_target(name)
+            .and_then(|primary| tree.get(primary))
+            .map_or(id, Into::into);
+        let overloads = build_overloads_from_attached_nodes(tree, parent, is_executable, &mut ctx);
 
         commands.push(CommandData {
             name: name.to_string(),
