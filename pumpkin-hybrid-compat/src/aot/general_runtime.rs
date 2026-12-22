@@ -846,6 +846,48 @@ pub fn long_array(elements: &[i64]) -> i64 {
     built(words)
 }
 
+/// An `int[]` for the module, alive until the outer call ends.
+pub fn int_array(elements: &[i32]) -> i64 {
+    let bytes: Vec<u8> = elements.iter().flat_map(|element| element.to_le_bytes()).collect();
+    packed(elements.len(), super::general::int_tag(), &bytes)
+}
+
+/// A `byte[]` for the module, alive until the outer call ends.
+pub fn byte_array(elements: &[u8]) -> i64 {
+    packed(elements.len(), super::general::byte_tag(), elements)
+}
+
+fn packed(length: usize, tag: i32, bytes: &[u8]) -> i64 {
+    let mut words = vec![length as u64 | ((tag as u64) << 32)];
+    words.extend(bytes.chunks(8).map(|chunk| {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        u64::from_le_bytes(word)
+    }));
+    built(words)
+}
+
+/// The elements of an `int[]` the module passed, `None` for `null` or another object.
+pub fn read_int_array(word: i64) -> Option<Vec<i32>> {
+    read_packed(word, super::general::int_tag())
+}
+
+/// The elements of a `byte[]` the module passed, `None` for `null` or another object.
+pub fn read_byte_array(word: i64) -> Option<Vec<u8>> {
+    read_packed(word, super::general::byte_tag())
+}
+
+fn read_packed<T: Copy>(word: i64, tag: i32) -> Option<Vec<T>> {
+    // SAFETY: the module passes its objects and arrays: an array's header is its length and
+    // its tag, and `length` elements of the tag's type follow it.
+    unsafe {
+        (word != 0 && (*(word as *const i64) >> 32) as i32 == tag).then(|| {
+            let length = *(word as *const i32) as usize;
+            std::slice::from_raw_parts((word + 8) as *const T, length).to_vec()
+        })
+    }
+}
+
 /// Zeroed `bytes` from the arena of the current call, where the module's own objects go, so
 /// that its code may store into what the server makes there; `None` outside a call or when
 /// the arena is full.
@@ -1003,6 +1045,52 @@ impl GeneralModule {
         // SAFETY: as in `in_permanent_arena`: `[next, end, ...]`.
         let (next, end) = unsafe { (word(header, 0), word(header, 1)) };
         (end != 0).then(|| super::general::PERMANENT_BYTES - (end - next))
+    }
+
+    /// What fills the permanent arena, for each quarter GiB: the classes with the most bytes. An
+    /// object is what some word of the arena points to and ends where the next one starts, so
+    /// what nothing points to counts with the object before it.
+    pub fn permanent_histogram(&self) -> Vec<String> {
+        const CHUNK: usize = 256 << 20;
+        let Some(used) = self.permanent_used() else { return Vec::new() };
+        let Ok(header) = self.permanent_header() else { return Vec::new() };
+        // SAFETY: the header is `[next, end, ...]` and the words up to `next` were allocated.
+        let words = unsafe {
+            let base = (word(header, 1) - super::general::PERMANENT_BYTES) as *const i64;
+            std::slice::from_raw_parts(base, used as usize / 8)
+        };
+        let base = words.as_ptr() as usize;
+        let mut starts = vec![0_u64; words.len() / 64 + 1];
+        for value in words {
+            let at = (*value as usize).wrapping_sub(base);
+            if at % 8 == 0 && at / 8 < words.len() {
+                starts[at / 512] |= 1 << (at / 8 % 64);
+            }
+        }
+        let mut lines = Vec::new();
+        for (index, chunk) in words.chunks(CHUNK / 8).enumerate() {
+            let first = index * CHUNK / 8;
+            let mut counts: std::collections::HashMap<i64, (usize, usize)> = std::collections::HashMap::new();
+            let mut current = None;
+            for (at, header) in chunk.iter().enumerate() {
+                if starts[(first + at) / 64] >> ((first + at) % 64) & 1 != 0 {
+                    // An array's kind is its tag, whatever its length.
+                    let kind = if *header >> 32 == 0 { *header } else { *header >> 32 << 32 };
+                    counts.entry(kind).or_default().0 += 1;
+                    current = Some(kind);
+                }
+                if let Some(kind) = current {
+                    counts.entry(kind).or_default().1 += 8;
+                }
+            }
+            let mut counts: Vec<_> = counts.into_iter().collect();
+            counts.sort_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
+            for (kind, (objects, bytes)) in counts.into_iter().take(12) {
+                let name = self.class_of((&raw const kind) as i64).map_or("?", |(name, _)| name);
+                lines.push(format!("{index}: {} KiB, {objects} of {kind:#x} {name}", bytes >> 10));
+            }
+        }
+        lines
     }
 
     /// Runs `calls` in the module's permanent arena, where `<clinit>` builds the statics: what

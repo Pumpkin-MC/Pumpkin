@@ -2,12 +2,14 @@
 //! the vanilla codecs it uses, and `Registry.register` on `BuiltInRegistries.DATA_COMPONENT_TYPE`,
 //! which gives the type a mod slot of Pumpkin's `DataComponent` (see `mod_component`).
 
+use super::engine_hooks::{object_of, tag_of};
 use super::{MODULE, Object, add, argument, constant, together};
 use pumpkin_data::{
     data_component::DataComponent,
-    mod_component::{ModCodec, ModValue, VALIDATOR, register},
+    mod_component::{ModCodec, ModValue, VALIDATOR, WIRE, register},
 };
-use pumpkin_hybrid_compat::aot::general_runtime::{double, integer, read_string};
+use pumpkin_hybrid_compat::aot::general_runtime::{double, integer, read_byte_array, read_string, retain};
+use pumpkin_nbt::tag::NbtTag;
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
@@ -22,6 +24,8 @@ pub(super) enum Codec {
     /// A codec the model does not read (a record's, an inert one): the type is the mod's,
     /// not persisted by the server.
     Opaque,
+    /// The module's own codec object, which the server runs (`pumpkin.codecs.Payloads`).
+    Own(i64),
 }
 
 /// A stream codec: `VAR_INT`, `DOUBLE`, `StreamCodec.unit`, a mod's `(encoder, decoder)`, or
@@ -33,6 +37,7 @@ pub(super) enum Stream {
     Unit,
     Mod(i64, i64),
     Opaque,
+    Own(i64),
 }
 
 /// A component type being built, then built: its codecs and, once registered, its slot.
@@ -51,6 +56,73 @@ static TYPES: Mutex<Vec<Type>> = Mutex::new(Vec::new());
 /// at a time, wherever the values are decoded.
 static VALIDATORS: Mutex<Option<HashMap<usize, i64>>> = Mutex::new(None);
 
+/// The codec and the stream codec of the registered components of the module's own codec, by
+/// slot index.
+static OWN: Mutex<Option<HashMap<usize, (i64, Option<i64>)>>> = Mutex::new(None);
+
+const PAYLOADS: &str = "pumpkin/codecs/Payloads";
+
+fn own(index: usize) -> Option<(i64, Option<i64>)> {
+    OWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(&index).copied()
+}
+
+/// Whether `slot`'s values are read and written by the module's own codec.
+pub(super) fn is_own(slot: DataComponent) -> bool {
+    slot.mod_index().and_then(own).is_some()
+}
+
+/// `Payloads.name(codec, value, registries)`.
+fn payload(name: &str, descriptor: &str, codec: i64, value: i64) -> Option<i64> {
+    let registries = constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess));
+    match MODULE.get()?.call(PAYLOADS, name, descriptor, &[codec, value, registries]) {
+        Ok((0, word)) => (word != 0).then_some(word),
+        Ok((status, _)) => {
+            super::warn(&format!("{PAYLOADS}.{name} terminó con el estado {status}"));
+            None
+        }
+        Err(error) => {
+            super::warn(&format!("{PAYLOADS}.{name}: {error}"));
+            None
+        }
+    }
+}
+
+/// The module's object of a component's data, as its codec reads it.
+pub(super) fn object(slot: DataComponent, data: &NbtTag) -> Option<i64> {
+    let (codec, _) = own(slot.mod_index()?)?;
+    payload(
+        "read",
+        "(Lcom/mojang/serialization/Codec;Lnet/minecraft/nbt/Tag;Lnet/minecraft/core/RegistryAccess;)Ljava/lang/Object;",
+        codec,
+        object_of(data)?,
+    )
+}
+
+/// The data of the module's object for a component, as its codec writes it.
+pub(super) fn data(slot: DataComponent, value: i64) -> Option<NbtTag> {
+    let (codec, _) = own(slot.mod_index()?)?;
+    tag_of(payload(
+        "write",
+        "(Lcom/mojang/serialization/Codec;Ljava/lang/Object;Lnet/minecraft/core/RegistryAccess;)Lnet/minecraft/nbt/Tag;",
+        codec,
+        value,
+    )?)
+}
+
+/// The bytes of a component's data on the wire, as its stream codec writes them.
+fn wire(index: usize, data: &NbtTag) -> Option<Vec<u8>> {
+    let stream = own(index)?.1?;
+    together(|| {
+        let value = object(DataComponent::mod_slot(index)?, data)?;
+        read_byte_array(payload(
+            "encode",
+            "(Lnet/minecraft/network/codec/StreamCodec;Ljava/lang/Object;Lnet/minecraft/core/RegistryAccess;)[B",
+            stream,
+            value,
+        )?)
+    })
+}
+
 /// Runs a component's validator on a decoded value, as `Codec.validate` does: the value is
 /// refused when the mod's function returns an error `DataResult`.
 fn validate(index: usize, value: ModValue) -> bool {
@@ -68,6 +140,8 @@ fn validate(index: usize, value: ModValue) -> bool {
             ModValue::Unit => constant(Object::UnitValue, |known| {
                 matches!(known, Object::UnitValue)
             }),
+            // Its own codec validates.
+            ModValue::Data(_) => return Some(true),
         };
         match module.run_lambda(validator, &[argument_word])? {
             Ok((0, result)) => match argument(result)? {
@@ -156,6 +230,15 @@ pub(super) fn serve(
                     with(index, |t| t.persistent = Some(Codec::Opaque))?;
                 }
                 ("networkSynchronized", Some(_)) => {}
+                // The module's own objects, which its static initializers keep.
+                ("persistent", None) if arguments[0] != 0 => {
+                    retain();
+                    with(index, |t| t.persistent = Some(Codec::Own(arguments[0])))?;
+                }
+                ("networkSynchronized", None) if arguments[0] != 0 => {
+                    retain();
+                    with(index, |t| t.stream = Some(Stream::Own(arguments[0])))?;
+                }
                 // The cache only saves encoding work.
                 ("cacheEncoding", _) => {}
                 ("build", _) => return Some(add(Object::ComponentType(index))),
@@ -270,9 +353,10 @@ pub(super) fn serve(
                 (Some(Codec::Int(min)), _) => ModCodec::Int { min },
                 (Some(Codec::Double), _) | (None, Some(Stream::Double)) => ModCodec::Double,
                 (Some(Codec::Unit), _) | (None, Some(Stream::Unit)) => ModCodec::Unit,
+                (Some(Codec::Own(_)), _) => ModCodec::Data,
                 (None, Some(Stream::VarInt)) => ModCodec::Int { min: i32::MIN },
                 (None, None)
-                | (None, Some(Stream::Mod(..) | Stream::Opaque))
+                | (None, Some(Stream::Mod(..) | Stream::Opaque | Stream::Own(_)))
                 | (Some(Codec::Opaque), _) => return None,
             };
             let slot = register(
@@ -282,6 +366,17 @@ pub(super) fn serve(
                 built.validator.is_some(),
             )?;
             with(index, |t| t.slot = Some(slot))?;
+            if let (Some(Codec::Own(codec)), Some(at)) = (built.persistent, slot.mod_index()) {
+                let stream = match built.stream {
+                    Some(Stream::Own(stream)) => Some(stream),
+                    _ => None,
+                };
+                OWN.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_with(HashMap::new)
+                    .insert(at, (codec, stream));
+                let _ = WIRE.set(Box::new(wire));
+            }
             if let (Some(validator), Some(at)) = (built.validator, slot.mod_index()) {
                 pumpkin_hybrid_compat::aot::general_runtime::retain();
                 VALIDATORS

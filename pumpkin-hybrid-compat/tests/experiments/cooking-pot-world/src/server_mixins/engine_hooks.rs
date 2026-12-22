@@ -377,7 +377,7 @@ fn entity_stack(entity: *const pumpkin_core::entity::item::ItemEntity) -> ItemSt
     unsafe { &*entity }.item_stack()
 }
 
-fn compound<R>(object: &Object, f: impl FnOnce(&mut NbtCompound) -> R) -> Option<R> {
+pub(super) fn compound<R>(object: &Object, f: impl FnOnce(&mut NbtCompound) -> R) -> Option<R> {
     match object {
         Object::Compound(tag) | Object::ChunkSave(tag) => Some(f(&mut tag.borrow_mut())),
         _ => None,
@@ -385,23 +385,23 @@ fn compound<R>(object: &Object, f: impl FnOnce(&mut NbtCompound) -> R) -> Option
 }
 
 /// The tag of an NBT object the module holds.
-fn tag_of(word: i64) -> Option<NbtTag> {
+pub(super) fn tag_of(word: i64) -> Option<NbtTag> {
     Some(match argument(word)? {
         Object::Compound(tag) => NbtTag::Compound(tag.borrow().clone()),
         Object::ListTag(list) => NbtTag::List(list.borrow().clone()),
         Object::LongArray(values) => NbtTag::LongArray(values.to_vec()),
+        Object::Nbt(tag) => tag,
         _ => return None,
     })
 }
 
 /// The object of an NBT tag for the module.
-// shortcut: compounds, lists and long arrays, the tags mods' data read yet.
-fn object_of(tag: &NbtTag) -> Option<i64> {
+pub(super) fn object_of(tag: &NbtTag) -> Option<i64> {
     Some(match tag {
         NbtTag::Compound(tag) => add(Object::Compound(Rc::new(RefCell::new(tag.clone())))),
         NbtTag::List(list) => add(Object::ListTag(Rc::new(RefCell::new(list.clone())))),
         NbtTag::LongArray(values) => add(Object::LongArray(values.as_slice().into())),
-        _ => return None,
+        other => add(Object::Nbt(other.clone())),
     })
 }
 

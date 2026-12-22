@@ -57,11 +57,13 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 34] = [
+const SERVER_FILES: [&str; 35] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     // What the library's models ask of the server's entities.
     "pumpkin/library/HostEntities",
+    // The server's side of its own objects' codecs.
+    "pumpkin/library/HostCodecs",
     // The server's clock (`System.currentTimeMillis` and `nanoTime`).
     "pumpkin/library/HostClock",
     // The lookup a Forge mod hands its bus group with a class to register: the server's, which

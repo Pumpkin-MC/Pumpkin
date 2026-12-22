@@ -18,6 +18,8 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::Result;
 
+pub mod official;
+
 /// Whether a JAR's manifest says Loom built it in the intermediary namespace.
 pub fn is_intermediary(archive: &mut ZipArchive<impl Read + Seek>) -> bool {
     let Ok(entry) = archive.by_name("META-INF/MANIFEST.MF") else {

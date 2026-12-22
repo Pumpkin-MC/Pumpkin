@@ -150,6 +150,18 @@ pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
 /// What mods registered into registries no model serves, by registry: optional key and word.
 static MOD_ENTRIES: Mutex<Vec<(String, Option<String>, i64)>> = Mutex::new(Vec::new());
 
+/// A registry's name for as long as the server runs: a mod makes a few of its own.
+fn registry_name(id: &str) -> &'static str {
+    static NAMES: Mutex<std::collections::BTreeSet<&'static str>> = Mutex::new(std::collections::BTreeSet::new());
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = names.get(id) {
+        return known;
+    }
+    let name: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    names.insert(name);
+    name
+}
+
 /// The open iterators over registries: their entries and the next position.
 static ITERATORS: Mutex<Vec<(Vec<i64>, usize)>> = Mutex::new(Vec::new());
 
@@ -260,7 +272,7 @@ fn item_id(object: &Object) -> Option<u16> {
 }
 
 /// What `f` reads of the stack an object stands for.
-fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) -> Option<R> {
+pub(super) fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) -> Option<R> {
     match object {
         Object::Stack(stack) => Some(f(&stack.borrow())),
         Object::HandStack(player, hand) => Some(f(&player.inventory().get_stack_in_hand(*hand))),
@@ -287,22 +299,38 @@ fn mod_value(stack: &ItemStack, slot: DataComponent) -> Option<ModValue> {
         .get_data_component_by_id(slot)?
         .as_any()
         .downcast_ref::<ModComponentImpl>()
-        .map(|component| component.value)
+        .map(|component| component.value.clone())
+}
+
+/// The items of a predicate's set, by id.
+fn set_items(spec: &ItemPredicateSpec) -> Vec<u16> {
+    let key = pumpkin_data::tag::RegistryKey::Item;
+    let mut ids: Vec<u16> = spec.items.iter().filter_map(|name| Some(Item::from_registry_key(name)?.id)).collect();
+    for tag in &spec.tags {
+        let tagged = pumpkin_data::dynamic_tag::with_ids(key, tag, <[u16]>::to_vec)
+            .or_else(|| pumpkin_data::tag::get_tag_ids(key, tag).map(<[u16]>::to_vec));
+        ids.extend(tagged.unwrap_or_default());
+    }
+    ids
 }
 
 /// The module's object for a component value.
-fn boxed(value: ModValue) -> Option<i64> {
+fn boxed(slot: DataComponent, value: ModValue) -> Option<i64> {
     Some(match value {
         ModValue::Int(n) => integer(n),
         ModValue::Double(d) => double(d)?,
         ModValue::Unit => constant(Object::UnitValue, |known| {
             matches!(known, Object::UnitValue)
         }),
+        ModValue::Data(data) => super::components::object(slot, &data)?,
     })
 }
 
 /// A value the module passes for a component of `slot`'s codec.
-fn unboxed(word: i64) -> Option<ModValue> {
+fn unboxed(slot: DataComponent, word: i64) -> Option<ModValue> {
+    if super::components::is_own(slot) {
+        return Some(ModValue::Data(super::components::data(slot, word)?.into()));
+    }
     if let Some(n) = read_integer(word) {
         return Some(ModValue::Int(n));
     }
@@ -320,9 +348,9 @@ fn set_component(stack: &mut ItemStack, slot: DataComponent, value: Option<ModVa
         .iter()
         .find(|(id, _)| *id == slot)
         .and_then(|(_, component)| component.as_any().downcast_ref::<ModComponentImpl>())
-        .map(|component| component.value);
+        .map(|component| component.value.clone());
     match value {
-        Some(value) if default == Some(value) => stack.patch.retain(|(id, _)| *id != slot),
+        Some(value) if default.as_ref() == Some(&value) => stack.patch.retain(|(id, _)| *id != slot),
         Some(value) => {
             let component = Some(Box::new(ModComponentImpl { slot, value }) as _);
             match stack.patch.iter_mut().find(|(id, _)| *id == slot) {
@@ -368,14 +396,7 @@ pub(super) struct ItemPredicateSpec {
     pub tags: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CodecDecoderKind {
-    ItemPredicate,
-    NbtPredicate,
-    Inert,
-}
-
-fn normalize_id(key: &str) -> String {
+pub(super) fn normalize_id(key: &str) -> String {
     if key.contains(':') {
         key.to_owned()
     } else {
@@ -582,7 +603,7 @@ pub(super) fn serve(
         ("HolderLookup$RegistryLookup" | "HolderGetter", "instanceof") => {
             Some(i64::from(matches!(this, Some(Object::BuiltInRegistry(_)))))
         }
-        ("RegistryAccess" | "RegistryAccess$Frozen", "registryOrThrow")
+        ("RegistryAccess" | "RegistryAccess$Frozen", "registryOrThrow" | "lookupOrThrow")
             if matches!(this, Some(Object::RegistryAccess)) =>
         {
             match first()? {
@@ -622,6 +643,31 @@ pub(super) fn serve(
             ) =>
         {
             Some(0)
+        }
+        // The biomes' holders, in id order, which a bridge makes a stream.
+        ("Registry", "holders") if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) => {
+            let holders: Vec<i64> = (0..=u8::MAX)
+                .filter(|&id| pumpkin_data::biome_registry::by_id(id).is_some())
+                .map(|id| add(Object::BiomeHolder(id)))
+                .collect();
+            Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&holders))
+        }
+        ("Holder" | "Holder$Reference", "unwrapKey" | "key" | "is") if matches!(this, Some(Object::BiomeHolder(_))) => {
+            let Some(Object::BiomeHolder(id)) = this else { return None };
+            let biome = pumpkin_data::biome_registry::by_id(id)?.registry_id;
+            let key = if biome.contains(':') { biome.to_owned() } else { format!("minecraft:{biome}") };
+            if name != "is" {
+                return Some(Some(add(Object::ResourceKey(key))));
+            }
+            match first()? {
+                Object::Tag(_, tag) => Some(
+                    pumpkin_data::biome_tags::get(&tag)
+                        .is_some_and(|found| found.ids.contains(&u16::from(id)))
+                        .into(),
+                ),
+                Object::Identifier(other) | Object::ResourceKey(other) => Some((other == key).into()),
+                _ => None,
+            }
         }
         // The biome registry's keys, in id order, as a list of the module's, which
         // `Holders.keySet` makes the registry's key set.
@@ -850,11 +896,11 @@ pub(super) fn serve(
             _ => None,
             }
         }
-        ("HolderSet" | "HolderSet$Named", "instanceof") => {
+        ("HolderSet" | "HolderSet$Named", "instanceof") if !matches!(this, Some(Object::ItemSet(_))) => {
             Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_) | Object::BiomeTag(_))).into())
         }
         ("Holder", "instanceof") => Some(
-            matches!(this, Some(Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
+            matches!(this, Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
                 .into(),
         ),
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
@@ -871,7 +917,10 @@ pub(super) fn serve(
             )),
             _ => None,
         },
-        ("Holder$Reference", "instanceof") => Some(matches!(this, Some(Object::Holder(_))).into()),
+        ("Holder$Reference", "instanceof") => Some(
+            matches!(this, Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
+                .into(),
+        ),
         // Iterating a registry: vanilla's entries, then what mods registered into it.
         ("Iterable", "iterator") if matches!(this, Some(Object::BuiltInRegistry(_))) => {
             let Some(Object::BuiltInRegistry(registry)) = this else { return None };
@@ -893,6 +942,22 @@ pub(super) fn serve(
             }
         }
         ("Registry", "instanceof") => Some(matches!(this, Some(Object::BuiltInRegistry(_))).into()),
+        // A registry of the mod's own: its key, then the registry, whose entries are `MOD_ENTRIES`.
+        ("ResourceKey", "createRegistryKey") => match first()? {
+            Object::Identifier(id) => {
+                let registry = registry_name(&id);
+                Some(constant(Object::RegistryKey(registry), |known| {
+                    matches!(known, Object::RegistryKey(other) if *other == registry)
+                }))
+            }
+            _ => None,
+        },
+        ("MappedRegistry", "<init>") => match first()? {
+            Object::RegistryKey(registry) => Some(constant(Object::BuiltInRegistry(registry), |known| {
+                matches!(known, Object::BuiltInRegistry(other) if *other == registry)
+            })),
+            _ => None,
+        },
         ("ResourceKey", "create") => match (first(), argument(arguments[1])) {
             (Some(Object::RegistryKey(_)), Some(Object::Identifier(id))) => {
                 Some(add(Object::ResourceKey(id)))
@@ -902,6 +967,7 @@ pub(super) fn serve(
         ("ResourceKey", "instanceof") => Some(matches!(this, Some(Object::ResourceKey(_) | Object::RegistryKey(_))).into()),
         ("ResourceKey", "identifier") => match this? {
             Object::ResourceKey(id) => Some(add(Object::Identifier(id))),
+            Object::RegistryKey(registry) => Some(add(Object::Identifier(registry.to_owned()))),
             _ => None,
         },
         ("Identifier", "instanceof") => Some(matches!(this, Some(Object::Identifier(_))).into()),
@@ -999,11 +1065,11 @@ pub(super) fn serve(
                 // The key is the one the item registers with.
                 "setId" => {}
                 _ => {
-                    // shortcut: a component Pumpkin has no slot for yet, or whose value is an
-                    // object (a record of the mod, as `PokemonItem`'s), is not a default of
-                    // the registered item; the module's stacks set it. Keep it once mod
-                    // components carry objects.
-                    if let (Some(slot), Some(value)) = (first().as_ref().and_then(super::components::slot), unboxed(arguments[1])) {
+                    // shortcut: a component Pumpkin has no slot for yet is not a default of
+                    // the registered item; the module's stacks set it.
+                    if let Some(slot) = first().as_ref().and_then(super::components::slot)
+                        && let Some(value) = unboxed(slot, arguments[1])
+                    {
                         properties.components.retain(|(other, _)| *other != slot);
                         properties.components.push((slot, value));
                     }
@@ -1138,10 +1204,10 @@ pub(super) fn serve(
                         .properties
                         .components
                         .iter()
-                        .map(|&(slot, value)| {
+                        .map(|(slot, value)| {
                             (
-                                slot,
-                                Box::new(ModComponentImpl { slot, value })
+                                *slot,
+                                Box::new(ModComponentImpl { slot: *slot, value: value.clone() })
                                     as Box<dyn DataComponentImpl>,
                             )
                         })
@@ -1201,6 +1267,16 @@ pub(super) fn serve(
                 Vec::new()
             };
             Some(add(Object::Text(super::collective::translate(&key, &values))))
+        }
+        ("Component", "translatableWithFallback") => {
+            let key = read_string(arguments[0])?;
+            let text = super::collective::translate(&key, &[]);
+            Some(add(Object::Text(if text == key { read_string(arguments[1])? } else { text })))
+        }
+        ("Language", "getInstance") => Some(add(Object::Inert)),
+        ("Language", "has") => {
+            let key = read_string(arguments[0])?;
+            Some((super::collective::translate(&key, &[]) != key).into())
         }
         // A text is its string here: its style, copies and appends.
         // shortcut: the style is not kept on the text (the client gets plain text); keep it
@@ -1314,8 +1390,27 @@ pub(super) fn serve(
         }
         ("Level", "isClientSide") => Some(0),
         ("Level", "getRandom") => Some(add(Object::LevelRandom)),
-        ("RandomSource", "nextFloat") if matches!(this, Some(Object::LevelRandom)) => {
-            Some(i64::from(rand::random::<f32>().to_bits()))
+        ("RandomSource", "create") if arguments.is_empty() => Some(add(Object::LevelRandom)),
+        ("RandomSource", _) if matches!(this, Some(Object::LevelRandom)) => {
+            use rand::RngExt;
+            let mut random = rand::rng();
+            match (name, arguments.len()) {
+                ("instanceof", _) => Some(1),
+                ("nextInt", 0) => Some(i64::from(random.random::<i32>())),
+                ("nextInt" | "nextIntBetweenInclusive", _) => {
+                    let (from, to) = match arguments {
+                        [to] => (0, *to as i32),
+                        _ => (arguments[0] as i32, arguments[1] as i32),
+                    };
+                    let to = i64::from(to) + i64::from(name == "nextIntBetweenInclusive");
+                    (i64::from(from) < to).then(|| random.random_range(i64::from(from)..to))
+                }
+                ("nextLong", _) => Some(random.random()),
+                ("nextFloat", _) => Some(i64::from(random.random::<f32>().to_bits())),
+                ("nextDouble", _) => Some(random.random::<f64>().to_bits() as i64),
+                ("nextBoolean", _) => Some(i64::from(random.random::<bool>())),
+                _ => None,
+            }
         }
         ("SoundEvents", "static.EXPERIENCE_ORB_PICKUP") => sound("entity.experience_orb.pickup"),
         ("SoundEvents", "static.PLAYER_LEVELUP") => sound("entity.player.levelup"),
@@ -1532,7 +1627,7 @@ pub(super) fn serve(
         ("ItemStack", "get") if matches!(first(), Some(Object::ComponentType(_))) => {
             let slot = super::components::slot(&first()?)?;
             match with_stack(&this?, |stack| mod_value(stack, slot))? {
-                Some(value) => boxed(value),
+                Some(value) => boxed(slot, value),
                 None => Some(0),
             }
         }
@@ -1543,7 +1638,7 @@ pub(super) fn serve(
         ("ItemStack", "getOrDefault") => {
             let slot = super::components::slot(&first()?)?;
             match with_stack(&this?, |stack| mod_value(stack, slot))? {
-                Some(value) => boxed(value),
+                Some(value) => boxed(slot, value),
                 None => Some(arguments[1]),
             }
         }
@@ -1552,7 +1647,7 @@ pub(super) fn serve(
             let value = if arguments[1] == 0 {
                 None
             } else {
-                Some(unboxed(arguments[1])?)
+                Some(unboxed(slot, arguments[1])?)
             };
             let previous = change_stack(&this?, |stack| {
                 let previous = mod_value(stack, slot);
@@ -1560,7 +1655,7 @@ pub(super) fn serve(
                 previous
             })?;
             match previous {
-                Some(value) => boxed(value),
+                Some(value) => boxed(slot, value),
                 None => Some(0),
             }
         }
@@ -1691,6 +1786,99 @@ pub(super) fn serve(
             this,
             Some(Object::ItemPredicate(_) | Object::Inert)
         ))),
+        // The module wraps it in an `Optional`, empty for any item.
+        ("ItemPredicate", "items") => match this? {
+            Object::ItemPredicate(spec) if spec.items.is_empty() && spec.tags.is_empty() => Some(0),
+            Object::ItemPredicate(spec) => Some(add(Object::ItemSet(spec))),
+            _ => None,
+        },
+        ("HolderSet", "size") if matches!(this, Some(Object::ItemSet(_))) => {
+            let Some(Object::ItemSet(spec)) = this else { return None };
+            Some(set_items(&spec).len() as i64)
+        }
+        ("Iterable" | "HolderSet", "iterator") if matches!(this, Some(Object::ItemSet(_))) => {
+            let Some(Object::ItemSet(spec)) = this else { return None };
+            let holders = set_items(&spec).into_iter().map(|id| add(Object::SetHolder(id))).collect();
+            let mut iterators = ITERATORS.lock().unwrap_or_else(PoisonError::into_inner);
+            iterators.push((holders, 0));
+            Some(add(Object::HostIterator(iterators.len() - 1)))
+        }
+        ("HolderSet", "get") if matches!(this, Some(Object::ItemSet(_))) => {
+            let Some(Object::ItemSet(spec)) = this else { return None };
+            let id = *set_items(&spec).get(usize::try_from(arguments[0]).ok()?)?;
+            Some(add(Object::SetHolder(id)))
+        }
+        // The item's name, by the translation key it has unless its class says otherwise.
+        ("Item", "getDescription" | "getDescriptionId") => {
+            let id = item_id(&this?)?;
+            let item = Item::from_id(id)?;
+            let (namespace, path) = item.registry_key.split_once(':').unwrap_or(("minecraft", item.registry_key));
+            let kind = if pumpkin_data::Block::from_item_id(id).is_some() { "block" } else { "item" };
+            let key = format!("{kind}.{namespace}.{}", path.replace('/', "."));
+            Some(if name == "getDescriptionId" { string(&key) } else { add(Object::Text(super::collective::translate(&key, &[]))) })
+        }
+        ("HolderSet", "unwrapKey") if matches!(this, Some(Object::ItemSet(_))) => {
+            let Some(Object::ItemSet(spec)) = this else { return None };
+            Some(spec.tags.first().map_or(0, |tag| add(Object::Tag("minecraft:item", tag.clone()))))
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$Direct", "instanceof") if matches!(this, Some(Object::ItemSet(_))) => {
+            let Some(Object::ItemSet(spec)) = this else { return None };
+            Some(i64::from(match class {
+                "HolderSet$Named" => !spec.tags.is_empty(),
+                "HolderSet$Direct" => spec.tags.is_empty(),
+                _ => true,
+            }))
+        }
+        ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::SetHolder(_))) => {
+            let Some(Object::SetHolder(id)) = this else { return None };
+            Some(item_object(Item::from_id(id)?))
+        }
+        ("Holder$Reference", "instanceof") if matches!(this, Some(Object::SetHolder(_))) => Some(1),
+        ("Ingredient", "static.EMPTY") => Some(constant(Object::Ingredient(ItemPredicateSpec::default()), |known| {
+            matches!(known, Object::Ingredient(spec) if spec.items.is_empty() && spec.tags.is_empty())
+        })),
+        ("Ingredient", "of") => {
+            let mut spec = ItemPredicateSpec::default();
+            if let Some(&word) = arguments.first() {
+                if let Some(Object::Tag("minecraft:item", tag)) = argument(word) {
+                    spec.tags.push(tag);
+                } else {
+                    for word in pumpkin_hybrid_compat::aot::general_runtime::read_array(word)? {
+                        let of = argument(word)?;
+                        let id = match &of {
+                            Object::Block(block) => Item::from_registry_key(block.name)?.id,
+                            Object::Stack(_) | Object::HandStack(..) => with_stack(&of, |stack| stack.item.id)?,
+                            _ => item_id(&of)?,
+                        };
+                        if id != Item::AIR.id {
+                            spec.items.push(Item::from_id(id)?.registry_key.to_owned());
+                        }
+                    }
+                }
+            }
+            Some(add(Object::Ingredient(spec)))
+        }
+        ("Ingredient", _) => {
+            let Object::Ingredient(spec) = this? else { return Some(None) };
+            match name {
+                "instanceof" => Some(1),
+                "isEmpty" => Some(set_items(&spec).is_empty().into()),
+                // `EMPTY` takes an empty stack only.
+                "test" => {
+                    let id = with_stack(&first()?, |stack| if stack.is_empty() { Item::AIR.id } else { stack.item.id })?;
+                    let items = set_items(&spec);
+                    Some(if items.is_empty() { id == Item::AIR.id } else { items.contains(&id) }.into())
+                }
+                "getItems" => {
+                    let stacks: Vec<i64> = set_items(&spec)
+                        .into_iter()
+                        .filter_map(|id| Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, Item::from_id(id)?)))))))
+                        .collect();
+                    Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&stacks))
+                }
+                _ => None,
+            }
+        }
         ("ItemPredicate", "test") if matches!(this, Some(Object::ItemPredicate(_))) => {
             let Some(Object::ItemPredicate(spec)) = this else {
                 return None;
@@ -1715,61 +1903,8 @@ pub(super) fn serve(
                 i64::from(in_tag)
             })
         }
-        ("ItemPredicate", "static.CODEC") => Some(constant(
-            Object::ItemPredicateCodec,
-            |known| matches!(known, Object::ItemPredicateCodec),
-        )),
-        ("NbtPredicate", "static.CODEC") => Some(constant(
-            Object::NbtPredicateCodec,
-            |known| matches!(known, Object::NbtPredicateCodec),
-        )),
         ("ItemSubPredicates", "static.CUSTOM_DATA") => Some(add(Object::Inert)),
         ("ItemCustomDataPredicate", "<init>") => Some(add(Object::Inert)),
-        ("RegistryOps", "create") => Some(add(Object::RegistryOps)),
-        ("RegistryOps" | "DynamicOps" | "DelegatingOps", "instanceof") => Some(i64::from(matches!(
-            this,
-            Some(Object::RegistryOps | Object::InertCodec | Object::Inert)
-        ))),
-        ("RegistryOps", "withDecoder") if matches!(this, Some(Object::RegistryOps)) => {
-            let kind = match first() {
-                Some(Object::ItemPredicateCodec) => CodecDecoderKind::ItemPredicate,
-                Some(Object::NbtPredicateCodec) => CodecDecoderKind::NbtPredicate,
-                _ => CodecDecoderKind::Inert,
-            };
-            Some(add(Object::CodecDecoder(kind)))
-        }
-        // shortcut: codec-backed JSON adapters yield a wildcard ItemPredicate or Inert object.
-        ("Function", "apply") if matches!(this, Some(Object::CodecDecoder(_))) => {
-            let Some(Object::CodecDecoder(kind)) = this else {
-                return None;
-            };
-            let decoded = match kind {
-                CodecDecoderKind::ItemPredicate => Object::ItemPredicate(ItemPredicateSpec::default()),
-                CodecDecoderKind::NbtPredicate | CodecDecoderKind::Inert => Object::Inert,
-            };
-            let decoded_word = add(decoded);
-            Some(add(Object::ModDataResult(Some(Box::new(Object::Pair(
-                decoded_word,
-                arguments.first().copied().unwrap_or(0),
-            ))))))
-        }
-        ("Function", "instanceof") if matches!(this, Some(Object::CodecDecoder(_))) => Some(1),
-        ("Codec" | "Decoder", "decode")
-            if matches!(
-                this,
-                Some(Object::ItemPredicateCodec | Object::NbtPredicateCodec | Object::InertCodec)
-            ) =>
-        {
-            let decoded = match this {
-                Some(Object::ItemPredicateCodec) => Object::ItemPredicate(ItemPredicateSpec::default()),
-                _ => Object::Inert,
-            };
-            let decoded_word = add(decoded);
-            Some(add(Object::ModDataResult(Some(Box::new(Object::Pair(
-                decoded_word,
-                arguments.get(1).copied().unwrap_or(0),
-            ))))))
-        }
         ("DataResult", "result") if this.is_some() => match this? {
             Object::ModDataResult(Some(value)) => Some(add(*value)),
             Object::ModDataResult(None) | Object::DataResult(false) => Some(0),

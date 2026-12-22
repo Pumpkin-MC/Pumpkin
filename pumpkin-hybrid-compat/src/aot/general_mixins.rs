@@ -2112,6 +2112,9 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                     let target = match (&*call.class_name, call.name_and_type.name.as_ref()) {
                         ("java/util/Set", "of") => "pumpkin/library/SetsOf",
                         ("java/util/Map", "of") => "pumpkin/library/MapsOf",
+                        ("java/util/Objects", "requireNonNullElse" | "requireNonNullElseGet") => {
+                            "pumpkin/library/ObjectsOf"
+                        }
                         ("java/lang/System", "getProperty" | "lineSeparator") => {
                             "pumpkin/library/SystemProperties"
                         }
@@ -3465,6 +3468,140 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The static fields and methods of Minecraft's classes that give codecs, in a group whose
+/// codec library is the version's own: those of `pumpkin.codecs`, each class by its simple name
+/// (`$` as `_`). A server class's codec field without one there is a `HostCodec` or
+/// `HostStreamCodec` of its name, which a static method made here gives.
+pub(super) fn minecraft_codecs(parsed: &mut [ClassFile<'_>]) {
+    const PACKAGE: &str = "pumpkin/codecs/";
+    const TYPES: [(&str, &str, &str, &str); 3] = [
+        ("Lcom/mojang/serialization/Codec;", "HostCodec", "of", "(Ljava/lang/String;)Lcom/mojang/serialization/Codec;"),
+        ("Lcom/mojang/serialization/MapCodec;", "HostCodec", "mapOf", "(Ljava/lang/String;)Lcom/mojang/serialization/MapCodec;"),
+        (
+            "Lnet/minecraft/network/codec/StreamCodec;",
+            "HostStreamCodec",
+            "of",
+            "(Ljava/lang/String;)Lnet/minecraft/network/codec/StreamCodec;",
+        ),
+    ];
+    let mut fields: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut methods: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for class in parsed.iter().filter(|class| class.this_class.starts_with(PACKAGE)) {
+        for field in &class.fields {
+            fields.insert((class.this_class.to_string(), field.name.to_string()));
+        }
+        for method in &class.methods {
+            if method.access_flags.contains(MethodAccessFlags::STATIC) {
+                methods
+                    .entry((class.this_class.to_string(), method.name.to_string()))
+                    .or_default()
+                    .push(method.descriptor.to_string());
+            }
+        }
+    }
+    if methods.is_empty() {
+        return;
+    }
+    let own: BTreeSet<String> = parsed.iter().map(|class| class.this_class.to_string()).collect();
+    let companion = |owner: &str| {
+        let simple = owner.rsplit('/').next().unwrap_or(owner).replace('$', "_");
+        format!("{PACKAGE}{simple}")
+    };
+    // The companion method of a call: the same parameters, after the receiver of a virtual one.
+    let method = |owner: &str, name: &str, descriptor: &str, is_static: bool| -> Option<(String, String)> {
+        let class = match name {
+            // Inherited by whatever class the call names.
+            "simpleCodec" | "propertiesCodec" => format!("{PACKAGE}Block"),
+            "byNameCodec" => format!("{PACKAGE}Registry"),
+            "createSerializationContext" => format!("{PACKAGE}HolderLookup_Provider"),
+            _ => companion(owner),
+        };
+        if !owner.starts_with("net/minecraft/") && !(is_static && class.ends_with("/Block")) {
+            return None;
+        }
+        let parameters = descriptor.strip_prefix('(')?.split_once(')')?.0;
+        let found = methods.get(&(class.clone(), name.to_owned()))?.iter().find(|own| {
+            let Some((theirs, _)) = own[1..].split_once(')') else { return false };
+            if is_static {
+                theirs == parameters
+            } else {
+                theirs.split_once(';').is_some_and(|(receiver, rest)| {
+                    receiver.starts_with('L') && rest == parameters
+                })
+            }
+        })?;
+        Some((class, found.clone()))
+    };
+    let mut made: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for class in parsed.iter_mut().filter(|class| !class.this_class.starts_with(PACKAGE)) {
+        for one in &mut class.methods {
+            let Some(code) = code_of(one) else { continue };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, op) in &mut bytecode.opcodes {
+                    let replacement = match &*op {
+                        Opcode::Getstatic(field) if field.class_name.starts_with("net/minecraft/") => {
+                            let (owner, name) = (&*field.class_name, &*field.name_and_type.name);
+                            let descriptor = &*field.name_and_type.descriptor;
+                            let class = companion(owner);
+                            if fields.contains(&(class.clone(), name.to_owned())) {
+                                Some(Opcode::Getstatic(member_ref(&class, name, descriptor)))
+                            } else if own.contains(owner) {
+                                None
+                            } else {
+                                TYPES.iter().position(|(wanted, ..)| *wanted == descriptor).map(|kind| {
+                                    let simple = owner.rsplit('/').next().unwrap_or(owner);
+                                    let maker = format!("codec${}${name}", simple.replace('$', "_"));
+                                    let call = Opcode::Invokestatic(member_ref(
+                                        &format!("{PACKAGE}{}", TYPES[kind].1),
+                                        &maker,
+                                        &format!("(){descriptor}"),
+                                    ));
+                                    made.insert(maker, (format!("{simple}.{name}"), kind));
+                                    call
+                                })
+                            }
+                        }
+                        Opcode::Invokestatic(call) => {
+                            let named = &call.name_and_type;
+                            method(&call.class_name, &named.name, &named.descriptor, true)
+                                .map(|(class, descriptor)| Opcode::Invokestatic(member_ref(&class, &named.name, &descriptor)))
+                        }
+                        Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) => {
+                            let named = &call.name_and_type;
+                            method(&call.class_name, &named.name, &named.descriptor, false)
+                                .map(|(class, descriptor)| Opcode::Invokestatic(member_ref(&class, &named.name, &descriptor)))
+                        }
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *op = replacement;
+                    }
+                }
+            }
+        }
+    }
+    for (maker, (name, kind)) in made {
+        let (result, owner, factory, descriptor) = TYPES[kind];
+        let owner = format!("{PACKAGE}{owner}");
+        let Some(signature) = method_descriptor(&format!("(){result}")) else { continue };
+        if let Some(class) = parsed.iter_mut().find(|class| *class.this_class == *owner) {
+            class.methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Owned(maker),
+                descriptor: signature,
+                attributes: vec![code_attribute(
+                    vec![
+                        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(Cow::Owned(name)))),
+                        Opcode::Invokestatic(member_ref(&owner, factory, descriptor)),
+                        Opcode::Areturn,
+                    ],
+                    0,
+                )],
+            });
         }
     }
 }
@@ -4849,8 +4986,10 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             (
                 false,
                 "java/util/stream/IntStream" | "java/util/stream/LongStream",
-                name @ ("of" | "range"),
-                descriptor @ ("([I)Ljava/util/stream/IntStream;"
+                name @ ("of" | "range" | "empty"),
+                descriptor @ ("()Ljava/util/stream/IntStream;"
+                | "()Ljava/util/stream/LongStream;"
+                | "([I)Ljava/util/stream/IntStream;"
                 | "(II)Ljava/util/stream/IntStream;"
                 | "([J)Ljava/util/stream/LongStream;"),
             ) => {
@@ -4863,6 +5002,10 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             }
             (false, "java/util/Arrays", "stream", "([J)Ljava/util/stream/LongStream;") => {
                 (LONG_STREAM, "of", format!("([J)L{LONG_STREAM};"))
+            }
+            // shortcut: only a `Stream`'s, not an `IntStream`'s.
+            (true, "java/util/stream/BaseStream", "iterator", descriptor) => {
+                return Some(Opcode::Invokevirtual(member_ref(STREAM, "iterator", descriptor)));
             }
             (false, "java/util/stream/Stream", "of" | "empty" | "concat", descriptor)
                 if matches!(opcode, Opcode::Invokestatic(_)) =>
@@ -7374,6 +7517,12 @@ pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, S
                 ));
             }
         }
+    }
+    // What turns the mod's values into data with its codecs.
+    for class in parsed.iter().filter(|class| &*class.this_class == "pumpkin/codecs/Payloads") {
+        exports.extend(class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC)).map(
+            |method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()),
+        ));
     }
     if parsed
         .iter()

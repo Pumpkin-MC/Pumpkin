@@ -347,6 +347,13 @@ pub fn general_cached_group(
     cache: &Path,
     fml: Option<general::Fml>,
 ) -> Result<(PathBuf, bool)> {
+    // An older version's own codecs and buffers join its Fabric mods (`remap::official`).
+    let library = std::env::var_os("PUMPKIN_HYBRID_LIBRARY").map(PathBuf::from);
+    let mut jars = jars.to_vec();
+    if fml.is_none() {
+        jars.extend(library.as_deref());
+    }
+    let jars = jars.as_slice();
     let mut options = general::LINK_OPTIONS.to_vec();
     options.push("group");
     match fml {

@@ -34,7 +34,7 @@ public final class Texts {
         return a.length() * 100 + b.hashCode();
     }
 
-    /** `Object.toString` holds the identity hash: the frontend reports it unsupported. */
+    /** `Object.toString` holds the identity hash: its text differs from the JVM's. */
     public static int objectText(int n) {
         return ("p" + new Plain(n)).length();
     }

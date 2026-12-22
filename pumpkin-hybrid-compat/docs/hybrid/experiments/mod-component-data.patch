@@ -1,0 +1,168 @@
+--- a/crates/pumpkin-data/src/mod_component.rs
++++ b/crates/pumpkin-data/src/mod_component.rs
+@@ -1,12 +1,13 @@
+ //! Data component types a mod defines at runtime, as XP Tome's `xpbook:stored_xp`: each takes
+ //! one of the `DataComponent::Mod0..` slots, with its name, whether it persists and its codec.
+ //! The values are the ones vanilla's codecs give: an `int` (with the lower bound of
+-//! `ExtraCodecs.NON_NEGATIVE_INT` or `POSITIVE_INT`), a `double` or `Unit`.
++//! `ExtraCodecs.NON_NEGATIVE_INT` or `POSITIVE_INT`), a `double` or `Unit`, or the data the
++//! mod's own codec writes.
+ 
+ use crate::data_component::DataComponent;
+ use crate::data_component_impl::{DataComponentImpl, Digest};
+ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+-use std::sync::{OnceLock, RwLock};
++use std::sync::{Arc, OnceLock, RwLock};
+ 
+ /// The slots `DataComponent` keeps for mod components, after the profile's own.
+ pub const MOD_COMPONENT_SLOTS: usize = 16;
+@@ -20,6 +21,8 @@
+     Double,
+     /// `Unit`: an empty compound, nothing on the wire.
+     Unit,
++    /// The mod's own codec: the NBT it writes, sent as the bytes `WIRE` makes of it.
++    Data,
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
+@@ -37,6 +40,12 @@
+ 
+ pub static VALIDATOR: OnceLock<Validator> = OnceLock::new();
+ 
++/// The bytes the mod's stream codec writes of the data of the component in mod slot `index`,
++/// which the server installs.
++pub type Wire = Box<dyn Fn(usize, &NbtTag) -> Option<Vec<u8>> + Send + Sync>;
++
++pub static WIRE: OnceLock<Wire> = OnceLock::new();
++
+ static COMPONENTS: RwLock<Vec<ModComponent>> = RwLock::new(Vec::new());
+ 
+ /// Takes the next slot for a mod's component type; `None` once they are all taken or for a
+@@ -105,15 +114,16 @@
+ }
+ 
+ /// A mod component's value.
+-#[derive(Clone, Copy, Debug, PartialEq)]
++#[derive(Clone, Debug, PartialEq)]
+ pub enum ModValue {
+     Int(i32),
+     Double(f64),
+     Unit,
++    Data(Arc<NbtTag>),
+ }
+ 
+ /// A mod component on an item stack.
+-#[derive(Clone, Copy, Debug, PartialEq)]
++#[derive(Clone, Debug, PartialEq)]
+ pub struct ModComponentImpl {
+     pub slot: DataComponent,
+     pub value: ModValue,
+@@ -145,12 +155,13 @@
+                 _ => return None,
+             }),
+             (ModCodec::Unit, NbtTag::Compound(_)) => ModValue::Unit,
++            (ModCodec::Data, tag) => ModValue::Data(Arc::new(tag.clone())),
+             _ => return None,
+         };
+         if registered.validated
+             && !VALIDATOR
+                 .get()
+-                .is_none_or(|validate| validate(index, value))
++                .is_none_or(|validate| validate(index, value.clone()))
+         {
+             return None;
+         }
+@@ -160,10 +171,11 @@
+ 
+ impl DataComponentImpl for ModComponentImpl {
+     fn write_data(&self) -> NbtTag {
+-        match self.value {
+-            ModValue::Int(n) => NbtTag::Int(n),
+-            ModValue::Double(d) => NbtTag::Double(d),
++        match &self.value {
++            ModValue::Int(n) => NbtTag::Int(*n),
++            ModValue::Double(d) => NbtTag::Double(*d),
+             ModValue::Unit => NbtTag::Compound(NbtCompound::new()),
++            ModValue::Data(tag) => NbtTag::clone(tag),
+         }
+     }
+ 
+@@ -171,7 +183,7 @@
+     /// `Unit` an empty map.
+     fn get_hash(&self) -> i32 {
+         let mut digest = Digest::new();
+-        match self.value {
++        match &self.value {
+             ModValue::Int(n) => {
+                 digest.update(&[8]);
+                 digest.update(&n.to_le_bytes());
+@@ -181,6 +193,9 @@
+                 digest.update(&d.to_bits().to_le_bytes());
+             }
+             ModValue::Unit => digest.update(&[2, 3]),
++            // shortcut: not `HashOps`' of the data, so a client that sends hashes gets the slot
++            // again; hash the tree when a mod for such a version has a component of its own.
++            ModValue::Data(_) => {}
+         }
+         digest.finalize() as i32
+     }
+@@ -209,7 +224,7 @@
+     }
+ 
+     fn clone_dyn(&self) -> Box<dyn DataComponentImpl> {
+-        Box::new(*self)
++        Box::new(self.clone())
+     }
+ 
+     fn as_any(&self) -> &dyn std::any::Any {
+@@ -235,5 +250,8 @@
+         assert_eq!(value.write_data(), NbtTag::Int(5));
+         assert!(ModComponentImpl::read(slot, &NbtTag::Int(-1)).is_none());
+         assert!(slot.is_persistent());
++        let own = register("probe:own", true, ModCodec::Data, false).unwrap();
++        let data = NbtTag::List(vec![NbtTag::Byte(1)]);
++        assert_eq!(ModComponentImpl::read(own, &data).unwrap().write_data(), data);
+     }
+ }
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -1067,6 +1067,11 @@
+                 ModCodec::Int { .. } => ModValue::Int(seq.get_var_int()?.0),
+                 ModCodec::Double => ModValue::Double(seq.get_f64_be()?),
+                 ModCodec::Unit => ModValue::Unit,
++                // shortcut: only the mod's stream codec knows where its data ends; read it
++                // through the mod when a client sends such a stack.
++                ModCodec::Data => {
++                    return Err(ReadingError::Message("Mod component of the mod's own codec".into()));
++                }
+             };
+             Ok(ModComponentImpl { slot: id, value }.to_dyn())
+         }
+@@ -1255,15 +1260,23 @@
+         | DataComponent::Mod13
+         | DataComponent::Mod14
+         | DataComponent::Mod15 => {
+-            use pumpkin_data::mod_component::{ModComponentImpl, ModValue};
++            use pumpkin_data::mod_component::{ModComponentImpl, ModValue, WIRE};
+             let value = value
+                 .as_any()
+                 .downcast_ref::<ModComponentImpl>()
+                 .ok_or_else(|| WritingError::Message("Mod component of another type".into()))?;
+-            match value.value {
+-                ModValue::Int(n) => seq.write_var_int(&VarInt(n)),
+-                ModValue::Double(d) => seq.write_f64_be(d),
++            match &value.value {
++                ModValue::Int(n) => seq.write_var_int(&VarInt(*n)),
++                ModValue::Double(d) => seq.write_f64_be(*d),
+                 ModValue::Unit => Ok(()),
++                ModValue::Data(tag) => {
++                    let bytes = value
++                        .slot
++                        .mod_index()
++                        .and_then(|index| WIRE.get()?(index, tag))
++                        .ok_or_else(|| WritingError::Message("Mod component without a stream codec".into()))?;
++                    seq.write_slice(&bytes)
++                }
+             }
+         }
+         DataComponent::CookingPotMeal => {

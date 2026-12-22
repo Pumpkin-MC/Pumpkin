@@ -227,6 +227,8 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-forgeendertech-
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-stop-destroy-after-abort.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/neoforge-entity-join-hook.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-player-equipment-nbt.patch"
+# A mod component of the mod's own codec, kept as the NBT it writes.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-data.patch"
 # Optional 32-bit BlockStateId storage gated by `pumpkin-data/wide-block-state-ids` (off by default);
 # updates block_state/block_registry/client_states/generated/block, chunk palette/format, protocol
 # block updates, and core world/player/entity raw state sites for upstream rebases.

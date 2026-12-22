@@ -16,6 +16,21 @@ public final class LongListStream {
         return new LongListStream(values);
     }
 
+    public static LongListStream empty() {
+        return new LongListStream(new long[0]);
+    }
+
+    public LongListStream limit(long most) {
+        if (most < 0) {
+            throw new IllegalArgumentException(Long.toString(most));
+        }
+        long[] kept = new long[most < values.length ? (int) most : values.length];
+        for (int i = 0; i < kept.length; i++) {
+            kept[i] = values[i];
+        }
+        return new LongListStream(kept);
+    }
+
     /** `LongStream.sum`: in `long`, overflowing as `Long::sum`. */
     public long sum() {
         long total = 0;

@@ -22,6 +22,25 @@ public class AtomicReference<V> {
         value = next;
     }
 
+    public final V getPlain() {
+        return value;
+    }
+
+    public final void setPlain(V next) {
+        value = next;
+    }
+
+    public final V updateAndGet(java.util.function.UnaryOperator<V> update) {
+        value = update.apply(value);
+        return value;
+    }
+
+    public final V getAndUpdate(java.util.function.UnaryOperator<V> update) {
+        V old = value;
+        value = update.apply(old);
+        return old;
+    }
+
     public final void lazySet(V next) {
         value = next;
     }

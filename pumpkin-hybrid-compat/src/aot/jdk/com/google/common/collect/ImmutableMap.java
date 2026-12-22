@@ -1,5 +1,5 @@
 /*
- * Guava's `ImmutableMap` for the general frontend: its `of` factories over a map in insertion
+ * Guava's `ImmutableMap` for the general frontend: its factories and builder over a map in insertion
  * order, with Guava's refusal of nulls, duplicate keys and every change. Compiled into
  * `library/` with the other Guava models.
  */
@@ -53,6 +53,55 @@ public final class ImmutableMap<K, V> implements Map<K, V> {
             pairs[at++] = entry.getValue();
         }
         return of(pairs);
+    }
+
+    public static <K, V> Builder<K, V> builder() { return new Builder<>(); }
+    public static <K, V> Builder<K, V> builderWithExpectedSize(int size) { return new Builder<>(); }
+
+    public static class Builder<K, V> {
+        private final java.util.ArrayList<Object> pairs = new java.util.ArrayList<>();
+
+        public Builder() {}
+
+        public Builder<K, V> put(K key, V value) {
+            if (key == null || value == null) {
+                throw new NullPointerException("null key or value");
+            }
+            pairs.add(key);
+            pairs.add(value);
+            return this;
+        }
+
+        public Builder<K, V> put(Map.Entry<? extends K, ? extends V> entry) {
+            return put(entry.getKey(), entry.getValue());
+        }
+
+        public Builder<K, V> putAll(Map<? extends K, ? extends V> source) {
+            for (Map.Entry<? extends K, ? extends V> entry : source.entrySet()) {
+                put(entry.getKey(), entry.getValue());
+            }
+            return this;
+        }
+
+        public ImmutableMap<K, V> build() { return buildOrThrow(); }
+
+        public ImmutableMap<K, V> buildOrThrow() {
+            Object[] all = new Object[pairs.size()];
+            for (int i = 0; i < all.length; i++) {
+                all[i] = pairs.get(i);
+            }
+            return of(all);
+        }
+
+        /** A repeated key keeps its first place and its last value. */
+        @SuppressWarnings("unchecked")
+        public ImmutableMap<K, V> buildKeepingLast() {
+            LinkedHashMap<K, V> map = new LinkedHashMap<>();
+            for (int i = 0; i < pairs.size(); i += 2) {
+                map.put((K) pairs.get(i), (V) pairs.get(i + 1));
+            }
+            return new ImmutableMap<>(map);
+        }
     }
 
     public int size() { return map.size(); }

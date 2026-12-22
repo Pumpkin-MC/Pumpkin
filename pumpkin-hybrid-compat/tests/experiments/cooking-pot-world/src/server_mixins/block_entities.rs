@@ -484,8 +484,6 @@ pub(super) fn serve(
             Some(
                 Object::ModCodec(_)
                     | Object::InertCodec
-                    | Object::ItemPredicateCodec
-                    | Object::NbtPredicateCodec
                     | Object::RecordCodec(_)
                     | Object::CompoundCodec
                     | Object::ValidatedCodec(..)

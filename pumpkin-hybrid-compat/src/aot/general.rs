@@ -1820,27 +1820,26 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
             }
         }
     }
-    let supers: HashMap<String, Option<String>> = parsed
-        .iter()
-        .map(|class| {
-            (
-                class.this_class.to_string(),
-                class.super_class.as_ref().map(ToString::to_string),
-            )
-        })
-        .collect();
-    for class in supers.keys() {
-        let mut current = Some(class.clone());
-        while let Some(ancestor) = current {
-            for (owner, name) in statics.fields.keys() {
-                if *owner == ancestor {
-                    statics
-                        .owners
-                        .entry((class.clone(), name.clone()))
-                        .or_insert_with(|| owner.clone());
-                }
+    let mut declared: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (owner, name) in statics.fields.keys() {
+        declared.entry(owner).or_default().push(name);
+    }
+    let by_name: HashMap<&str, &ClassFile<'_>> = parsed.iter().map(|class| (&*class.this_class, class)).collect();
+    // A field is looked up in the class, its superinterfaces and then its superclass (JVMS
+    // 5.4.3.2): Kotlin names the subclass for a constant of an interface.
+    for class in parsed {
+        let mut pending = vec![&*class.this_class];
+        while let Some(ancestor) = pending.pop() {
+            for name in declared.get(ancestor).into_iter().flatten() {
+                statics
+                    .owners
+                    .entry((class.this_class.to_string(), (*name).to_owned()))
+                    .or_insert_with(|| ancestor.to_owned());
             }
-            current = supers.get(&ancestor).cloned().flatten();
+            if let Some(ancestor) = by_name.get(ancestor) {
+                pending.extend(ancestor.super_class.as_deref());
+                pending.extend(ancestor.interfaces.iter().rev().map(|interface| &**interface));
+            }
         }
     }
     statics
@@ -3439,6 +3438,7 @@ fn reachable<'a, 'bytes>(
             .chain(class)
             .map(ToOwned::to_owned)
             .chain(plain.implements.get(class).into_iter().flatten().cloned())
+            .chain(plain.hosted_implements.get(class).into_iter().flatten().cloned())
             .collect::<Vec<_>>();
         for owner in owners {
             if live.insert(owner.clone()) {
@@ -3751,10 +3751,11 @@ const CLASS_CAST: i64 = 7;
 pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module. Its pages
 /// are zeroed as they are first touched, so its size costs what is used: a mod whose
-/// initializers, biome modifiers and listeners run there needs tens of megabytes.
+/// initializers, biome modifiers and listeners run there needs tens of megabytes, and the
+/// reload of Cobblemon's data a couple of gigabytes, nearly all of it garbage.
 // shortcut: nothing in it is ever freed; listeners that run every tick grow it until it is
 // full, when their calls report `ARENA_FULL`. Collect it when a mod runs long enough for that.
-pub(super) const PERMANENT_BYTES: i64 = 1536 << 20;
+pub(super) const PERMANENT_BYTES: i64 = 4096 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 /// The permanent arena's header has two words after an arena's: the mark of a reclaimable run
 /// (0 when none; see `GeneralModule::in_reclaimable_arena`) and whether the run's objects
@@ -3913,7 +3914,19 @@ fn array_test(
         b.switch_to_block(untyped_block);
         let reference = b.ins().icmp_imm_s(IntCC::Equal, tag, reference_tag);
         let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
-        let unknown = b.ins().bor(reference, opaque);
+        // The server's array, whose elements only the server can tell.
+        // shortcut: its cast never fails, as a host class's above.
+        let unknown = if is_cast {
+            let trusted = b.create_block();
+            let other = b.create_block();
+            b.ins().brif(opaque, trusted, &[], other, &[]);
+            b.switch_to_block(trusted);
+            b.ins().jump(done, &[object.into()]);
+            b.switch_to_block(other);
+            reference
+        } else {
+            b.ins().bor(reference, opaque)
+        };
         let refused = b.create_block();
         let primitive = b.create_block();
         b.ins().brif(unknown, refused, &[], primitive, &[]);
@@ -6321,6 +6334,7 @@ impl Emitter<'_> {
                         for (block, callee) in blocks {
                             b.switch_to_block(block);
                             let Some(&reference) = references.get(callee) else {
+                                self.mark_refusal(&mut b, &candidate, opcode)?;
                                 let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
                                 b.ins().store(MemFlagsData::new(), code, status, 0);
                                 let results: Vec<_> = (returned != Kind::Void)
@@ -7015,6 +7029,16 @@ pub fn long_tag() -> i32 {
     Element::Long as i32 + 1
 }
 
+/// The tag of an `int[]` header.
+pub fn int_tag() -> i32 {
+    Element::Int as i32 + 1
+}
+
+/// The tag of a `byte[]` header.
+pub fn byte_tag() -> i32 {
+    Element::Byte as i32 + 1
+}
+
 /// The tag of an array of server objects, which the server builds for the module.
 pub fn opaque_tag() -> i32 {
     OPAQUE_TAG as i32
@@ -7041,7 +7065,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 124] = [
+const LIBRARY_MODELS: [&[u8]; 134] = [
     // What DataFixerUpper's codecs use besides collections and Gson.
     include_bytes!("jdk/library/StreamBuilder.class"),
     include_bytes!("jdk/library/Object2IntMap.class"),
@@ -7050,6 +7074,13 @@ const LIBRARY_MODELS: [&[u8]; 124] = [
     include_bytes!("jdk/library/Int2ObjectArrayMap.class"),
     include_bytes!("jdk/library/BigDecimal.class"),
     include_bytes!("jdk/library/ByteBuffer.class"),
+    include_bytes!("jdk/library/ByteArrayList.class"),
+    include_bytes!("jdk/library/ByteConsumer.class"),
+    include_bytes!("jdk/library/IntArrayList.class"),
+    include_bytes!("jdk/library/IntConsumer.class"),
+    include_bytes!("jdk/library/LongArrayList.class"),
+    include_bytes!("jdk/library/LongConsumer.class"),
+    include_bytes!("jdk/library/ObjectsOf.class"),
     // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
     include_bytes!("jdk/library/CollectionsOf.class"),
     // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
@@ -7149,7 +7180,10 @@ const LIBRARY_MODELS: [&[u8]; 124] = [
     include_bytes!("jdk/library/ImmutableSet.class"),
     include_bytes!("jdk/library/ImmutableSet$Builder.class"),
     include_bytes!("jdk/library/ImmutableSet$Cursor.class"),
+    include_bytes!("jdk/library/Iterators.class"),
+    include_bytes!("jdk/library/Iterators$Transformed.class"),
     include_bytes!("jdk/library/ImmutableMap.class"),
+    include_bytes!("jdk/library/ImmutableMap$Builder.class"),
     include_bytes!("jdk/library/UnmodifiableIterator.class"),
     include_bytes!("jdk/library/BiMap.class"),
     include_bytes!("jdk/library/HashBiMap.class"),
@@ -7204,6 +7238,34 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
     include_bytes!("jdk/library/SavedDataType.class"),
     include_bytes!("jdk/library/SavedDataStore.class"),
 ];
+/// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
+/// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
+const CODEC_MODELS: [&[u8]; 23] = [
+    include_bytes!("jdk/codecs/Block.class"),
+    include_bytes!("jdk/codecs/BlockPos.class"),
+    include_bytes!("jdk/codecs/ByteBuf.class"),
+    include_bytes!("jdk/codecs/CompoundTag.class"),
+    include_bytes!("jdk/codecs/DyeColor.class"),
+    include_bytes!("jdk/codecs/ExtraCodecs$1.class"),
+    include_bytes!("jdk/codecs/ExtraCodecs.class"),
+    include_bytes!("jdk/codecs/FriendlyByteBuf.class"),
+    include_bytes!("jdk/codecs/HolderLookup_Provider.class"),
+    include_bytes!("jdk/codecs/HostCodec.class"),
+    include_bytes!("jdk/codecs/HostStreamCodec.class"),
+    include_bytes!("jdk/codecs/ListTag.class"),
+    include_bytes!("jdk/codecs/MinMaxBounds_Doubles.class"),
+    include_bytes!("jdk/codecs/NbtUtils.class"),
+    include_bytes!("jdk/codecs/NumericTag.class"),
+    include_bytes!("jdk/codecs/Payloads.class"),
+    include_bytes!("jdk/codecs/Registry.class"),
+    include_bytes!("jdk/codecs/ResourceLocation.class"),
+    include_bytes!("jdk/codecs/StringRepresentable.class"),
+    include_bytes!("jdk/codecs/TagKey.class"),
+    include_bytes!("jdk/codecs/Unpooled.class"),
+    include_bytes!("jdk/codecs/Utf8String.class"),
+    include_bytes!("jdk/codecs/Util.class"),
+];
+const CODEC_MARKER: &str = "net/minecraft/network/codec/StreamCodec";
 /// `Character.isWhitespace` and `String.join` (`mixins::char_calls`).
 const CHARS: &[u8] = include_bytes!("jdk/library/Chars.class");
 /// The boxes of parsed strings (`mixins::parsed_boxes`).
@@ -7375,6 +7437,7 @@ pub fn model_bytes() -> impl Iterator<Item = &'static [u8]> {
         .chain(LIBRARY_MODELS)
         .chain(STREAM_MODELS)
         .chain(SAVED_DATA_MODELS)
+        .chain(CODEC_MODELS)
         .chain(REGEX_MODELS)
         .chain(MINECRAFT_MODELS)
 }
@@ -7506,6 +7569,15 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
             );
         }
         mixin_classes.extend(configured);
+    }
+    if fml.is_none() && seen.contains(CODEC_MARKER) {
+        for bytes in CODEC_MODELS {
+            let name = cafebabe::parse_class(bytes)?.this_class.to_string();
+            if seen.insert(name.clone()) {
+                classes.push(bytes.to_vec());
+                mod_classes.push(name);
+            }
+        }
     }
     if libraries && !mod_classes.is_empty() {
         (classes, seen) = loaded_classes(classes, &mod_classes, None)?;
@@ -8068,6 +8140,7 @@ fn compile_woven(
     // A mod compiled against the server's classes gets the library models Minecraft's own
     // libraries would give it, unless the JAR brings the class itself.
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+        mixins::minecraft_codecs(&mut parsed);
         for bytes in LIBRARY_MODELS {
             let class = cafebabe::parse_class(bytes)?;
             if !parsed
@@ -8945,9 +9018,9 @@ mod tests {
         // `equals` through `Object`: an inherited override, identity without one.
         assert_eq!(call("objects", &[2, 3]), (0, 1 | 2 | 8 | 16));
         // `toString` of an inherited override and `String.valueOf(null)`, as the JVM printed;
-        // `Object.toString` holds the identity hash and is reported.
+        // `Object.toString` holds an identity hash, as arbitrary as the JVM's.
         assert_eq!(call("explicit", &[7]), (0, 0x1f8a_04f5));
-        assert_eq!(call("objectText", &[7]).0, 11, "Object.toString");
+        assert_eq!(call("objectText", &[7]).0, 0, "Object.toString");
         // A `synchronized` override runs: only a `null` monitor is observable.
         assert_eq!(call("locked", &[4]), (0, 1));
         // `HashMap` iterates in the JDK's order, values printed by the JVM: nine and ten

@@ -2,12 +2,12 @@
  * `java.math.BigDecimal` as the general frontend models it, for DataFixerUpper's `JsonOps`: it
  * tells whether a JSON number is a whole `long`. Compiled into `library/` by
  *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> <file>
- * shortcut: no arithmetic, and a decimal text keeps a `double`'s precision; add the digits when
+ * shortcut: not a `Number`, which the frontend keeps for the boxes; no arithmetic, and a decimal text keeps a `double`'s precision; add the digits when
  * a mod calculates with it.
  */
 package java.math;
 
-public final class BigDecimal extends Number {
+public final class BigDecimal {
     private final String text;
 
     public BigDecimal(String text) {
@@ -31,22 +31,18 @@ public final class BigDecimal extends Number {
         return whole;
     }
 
-    @Override
     public int intValue() {
         return (int) longValue();
     }
 
-    @Override
     public long longValue() {
         return (long) doubleValue();
     }
 
-    @Override
     public float floatValue() {
         return (float) doubleValue();
     }
 
-    @Override
     public double doubleValue() {
         return Double.parseDouble(text);
     }

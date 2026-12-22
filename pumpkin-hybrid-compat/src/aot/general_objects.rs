@@ -205,9 +205,9 @@ impl Emitter<'_> {
     /// `toString(this, status, arena)`, as the JDK writes it: a string is itself, a box its
     /// value, a builder its contents and a class of the JAR its compiled override. A list or
     /// a set is `[a, b]`, a map `{k=v}` and an entry `k=v`, each element through this same
-    /// function in iteration order, and an exception its class with `: message`. The identity
-    /// hash of `Object.toString` and the text of a JVM exception's message report `UNSUPPORTED`,
-    /// as an override that did not compile does, and so does a nesting deeper than
+    /// function in iteration order, and an exception its class with `: message`. An object
+    /// without one prints an identity hash; the text of a JVM exception's message reports
+    /// `UNSUPPORTED`, as an override that did not compile does, and so does a nesting deeper than
     /// `MAX_DEPTH`, which the JVM would end with a `StackOverflowError`.
     pub(super) fn define_string_helper(
         &mut self,
@@ -334,6 +334,21 @@ impl Emitter<'_> {
         // The JDK's other lists print as `ArrayList` does.
         for list in super::collections::OTHER_LISTS {
             switch.set_entry(plain.ids[list] as u128, list_block);
+        }
+        // `Object.toString` of a class of the JAR: an arbitrary hash in the JVM too. A library
+        // class the frontend models may have a text of its own there, so it stays reported.
+        // shortcut: prints `java.lang.Object`, not the class, and the hash in decimal; name the
+        // class when a mod shows or parses it.
+        let plain_block = b.create_block();
+        for (class, &class_id) in &plain.ids {
+            if plain.concrete.contains(class)
+                && class != super::host::FOREIGN
+                && !["java/", "com/google/", "it/unimi/", "pumpkin/library/"].iter().any(|library| class.starts_with(library))
+                && plain.resolve(class, TO_STRING.0, TO_STRING.1).is_none()
+                && !plain.is_a(class, "java/lang/Throwable")
+            {
+                switch.set_entry(class_id as u128, plain_block);
+            }
         }
         // Before the switch, in a block every case follows.
         let site = self.barrier_site(&mut b, -200101)?;
@@ -501,6 +516,11 @@ impl Emitter<'_> {
             )?;
             b.ins().return_(&[stack[0]]);
         }
+        b.switch_to_block(plain_block);
+        let mut stack = vec![identity_hash(&mut b, this)];
+        let name = "java.lang.Object@".encode_utf16().collect();
+        self.concat(&mut b, &[Piece::Text(name), Piece::Int], &mut stack, status, arena, Kind::Long)?;
+        b.ins().return_(&[stack[0]]);
         b.switch_to_block(fallback);
         unsupported(&mut b);
         b.seal_all_blocks();
@@ -971,10 +991,7 @@ impl Emitter<'_> {
             // component: an identity hash from its address, the same for the object while it
             // lives. The JVM's is arbitrary as well, so only a method that returns it differs.
             None => {
-                let shifted = b.ins().ushr_imm_u(this, 3);
-                let mixed = b.ins().imul_imm_s(shifted, 0x9E37_79B1);
-                let high = b.ins().ushr_imm_u(mixed, 33);
-                let hash = b.ins().ireduce(types::I32, high);
+                let hash = identity_hash(&mut b, this);
                 b.ins().return_(&[hash]);
             }
         }
@@ -1687,4 +1704,12 @@ impl Emitter<'_> {
         self.define(id, context)?;
         Ok(id)
     }
+}
+
+/// `Object.hashCode` of an object without its own: from its address.
+fn identity_hash(b: &mut FunctionBuilder<'_>, this: Value) -> Value {
+    let shifted = b.ins().ushr_imm_u(this, 3);
+    let mixed = b.ins().imul_imm_s(shifted, 0x9E37_79B1);
+    let high = b.ins().ushr_imm_u(mixed, 33);
+    b.ins().ireduce(types::I32, high)
 }

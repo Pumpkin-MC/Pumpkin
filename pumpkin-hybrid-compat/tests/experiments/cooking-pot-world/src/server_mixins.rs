@@ -86,6 +86,7 @@ mod adventure;
 mod polyglot;
 pub(super) mod bukkit;
 mod collective;
+mod codecs;
 mod components;
 mod end_city;
 mod engine_hooks;
@@ -467,6 +468,11 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
     {
         eprintln!("PERMANENT {used} bytes");
+        if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
+            for line in MODULE.get().map(|module| module.permanent_histogram()).unwrap_or_default() {
+                eprintln!("ARENA {line}");
+            }
+        }
         let (reclaimed, kept, bytes) = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
         eprintln!("RECLAIM {reclaimed} runs reclaimed, {kept} kept with {bytes} bytes");
         let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
@@ -653,6 +659,8 @@ enum Object {
     Compound(Rc<RefCell<pumpkin_nbt::compound::NbtCompound>>),
     /// A `ListTag` and a `LongArrayTag`.
     ListTag(Rc<RefCell<Vec<pumpkin_nbt::tag::NbtTag>>>),
+    /// Any other tag, which never changes.
+    Nbt(pumpkin_nbt::tag::NbtTag),
     LongArray(Rc<[i64]>),
     /// An iterator over a `ListTag`'s elements: the list's copy and the next index.
     TagIterator(Rc<RefCell<(Vec<pumpkin_nbt::tag::NbtTag>, usize)>>),
@@ -855,11 +863,12 @@ enum Object {
     BukkitPermissionDefault(pumpkin_hybrid_compat::aot::PermissionDefault),
     /// A `DataResult` / `Codec` / `ItemPredicate` bridge for 1.21.1 JSON adapters.
     ItemPredicate(items::ItemPredicateSpec),
+    /// A predicate's `HolderSet` of items, and one of its holders, by the item's id.
+    ItemSet(items::ItemPredicateSpec),
+    /// A recipe's `Ingredient`: items and tags, none for `EMPTY`.
+    Ingredient(items::ItemPredicateSpec),
+    SetHolder(u16),
     ItemPredicateBuilder(Rc<RefCell<items::ItemPredicateSpec>>),
-    ItemPredicateCodec,
-    NbtPredicateCodec,
-    RegistryOps,
-    CodecDecoder(items::CodecDecoderKind),
     /// A completed `CompletableFuture` and its value.
     BukkitFuture(i64),
     /// An Adventure component, colour, decoration, click event and serializer.
@@ -1115,6 +1124,9 @@ fn lasting(object: &Object) -> bool {
             | Object::Formatting(_)
             | Object::Stack(_)
             | Object::Compound(_)
+            | Object::ListTag(_)
+            | Object::LongArray(_)
+            | Object::Nbt(_)
             | Object::Charset(_)
             | Object::Sound(_)
             | Object::AxisDirection(_)
@@ -1160,11 +1172,10 @@ fn lasting(object: &Object) -> bool {
             | Object::ServerConstant(..)
             | Object::SoundEvent(_)
             | Object::ItemPredicate(_)
+            | Object::ItemSet(_)
+            | Object::Ingredient(_)
+            | Object::SetHolder(_)
             | Object::ItemPredicateBuilder(_)
-            | Object::ItemPredicateCodec
-            | Object::NbtPredicateCodec
-            | Object::RegistryOps
-            | Object::CodecDecoder(_)
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)
@@ -2240,6 +2251,7 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             let class = match get(receiver)? {
                 Object::Direction(_) => "net/minecraft/core/Direction".to_owned(),
                 Object::BuiltInRegistry(_) => "net/minecraft/core/Registry".to_owned(),
+                Object::ItemSet(_) => "net/minecraft/core/HolderSet".to_owned(),
                 Object::ServerConstant(class, _) => class,
                 _ => return None,
             };
@@ -2408,6 +2420,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(module) = MODULE.get()
         && let Some(answer) = saved_data::serve(module, class, name, this.as_ref(), arguments)
     {
+        return answer;
+    }
+    if let Some(answer) = codecs::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
     if let Some(answer) = engine_hooks::serve(class, name, this.clone(), arguments) {
@@ -2884,6 +2899,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("AABB", "<init>") if slot.descriptor.starts_with("(DDDDDD)") => {
             let at = |index: usize| f64::from_bits(arguments[index] as u64);
             add(Object::Aabb([at(0), at(1), at(2), at(3), at(4), at(5)]))
+        }
+        ("AABB", "instanceof") => matches!(this, Some(Object::Aabb(_))).into(),
+        ("AABB", "get.minX" | "get.minY" | "get.minZ" | "get.maxX" | "get.maxY" | "get.maxZ") => {
+            let Object::Aabb(corners) = this? else { return None };
+            let at = ["get.minX", "get.minY", "get.minZ", "get.maxX", "get.maxY", "get.maxZ"].iter().position(|field| *field == name)?;
+            corners[at].to_bits() as i64
         }
         ("Shapes", "block") => constant(Object::FullShape, |known| matches!(known, Object::FullShape)),
         ("VoxelShape", "bounds") => match this? {

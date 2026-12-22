@@ -1434,6 +1434,26 @@ pub(crate) fn minecraft_hierarchy(instance: &Path, release: &str) -> Result<Opti
     Ok(Some(path))
 }
 
+/// The older version's own codecs and network buffers (`remap::official`), from its official
+/// server, into `.aot-cache/minecraft/`: the compiler adds them to the mods' group. None for 26.3.
+// shortcut: 1.21.1 only, as `api_bridge`.
+pub(crate) fn minecraft_library(instance: &Path, release: &str) -> Result<Option<PathBuf>> {
+    use pumpkin_hybrid_compat::remap::official;
+    use sha2::Digest;
+
+    if release != "1.21.1" {
+        return Ok(None);
+    }
+    let selection = sha2::Sha256::digest(official::library_selection());
+    let hex: String = selection[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = instance.join(format!(".aot-cache/minecraft/library-1.21.1-{hex}.jar"));
+    if !path.is_file() {
+        let server = instance.join(".aot-cache/minecraft/server-1.21.1.jar");
+        official::library_jar(&server, &mapping(instance, "mojang-1.21.1")?, &path)?;
+    }
+    Ok(Some(path))
+}
+
 fn remapped(
     instance: &Path,
     path: &Path,

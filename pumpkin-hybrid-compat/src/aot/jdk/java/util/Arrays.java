@@ -171,6 +171,14 @@ public final class Arrays {
         return result;
     }
 
+    public static byte[] copyOf(byte[] original, int newLength) {
+        byte[] copy = new byte[newLength];
+        for (int i = 0; i < newLength && i < original.length; i++) {
+            copy[i] = original[i];
+        }
+        return copy;
+    }
+
     public static int[] copyOf(int[] original, int newLength) {
         if (newLength < 0) {
             throw new NegativeArraySizeException();

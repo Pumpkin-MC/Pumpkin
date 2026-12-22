@@ -239,6 +239,9 @@ fn execute() -> Result<()> {
             if let Some(hierarchy) = content_profile::minecraft_hierarchy(&instance, plan.minecraft)? {
                 process.env("PUMPKIN_HYBRID_HIERARCHY", hierarchy);
             }
+            if let Some(library) = content_profile::minecraft_library(&instance, plan.minecraft)? {
+                process.env("PUMPKIN_HYBRID_LIBRARY", library);
+            }
             process.current_dir(&instance).arg(
                 plan.pot
                     .as_deref()

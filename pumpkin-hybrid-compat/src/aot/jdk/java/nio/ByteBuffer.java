@@ -2,7 +2,7 @@
  * `java.nio.ByteBuffer` as the general frontend models it: a big-endian heap buffer, what
  * DataFixerUpper's byte lists use. Compiled into `library/` by
  *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> <file>
- * shortcut: no views, marks, byte order or bulk moves; add them when a mod needs them.
+ * shortcut: no views, marks, byte order; add them when a mod needs them.
  */
 package java.nio;
 
@@ -53,6 +53,27 @@ public final class ByteBuffer {
 
     public byte get() {
         return bytes[checked(position++)];
+    }
+
+    public ByteBuffer clear() {
+        position = 0;
+        limit = bytes.length;
+        return this;
+    }
+
+    /** The same bytes, with a position and limit of its own. */
+    public ByteBuffer duplicate() {
+        ByteBuffer copy = new ByteBuffer(bytes);
+        copy.position = position;
+        copy.limit = limit;
+        return copy;
+    }
+
+    public ByteBuffer get(int index, byte[] into, int from, int count) {
+        for (int i = 0; i < count; i++) {
+            into[from + i] = bytes[checked(index + i)];
+        }
+        return this;
     }
 
     public ByteBuffer put(int index, byte value) {

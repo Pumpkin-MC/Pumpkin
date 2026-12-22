@@ -24,6 +24,21 @@ public final class IntListStream {
         return new IntListStream(values);
     }
 
+    public static IntListStream empty() {
+        return new IntListStream(new int[0]);
+    }
+
+    public IntListStream limit(long most) {
+        if (most < 0) {
+            throw new IllegalArgumentException(Long.toString(most));
+        }
+        int[] kept = new int[most < values.length ? (int) most : values.length];
+        for (int i = 0; i < kept.length; i++) {
+            kept[i] = values[i];
+        }
+        return new IntListStream(kept);
+    }
+
     /** `IntStream.sum`: in `int`, overflowing as `Integer::sum`. */
     public int sum() {
         int total = 0;
