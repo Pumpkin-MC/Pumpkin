@@ -641,6 +641,11 @@ pub(crate) fn drop_rolled_loot(
         world.drop_stack(pos, stack);
     }
 
+    if experience && block == &Block::SPAWNER {
+        blocks::spawner::SpawnerBlock::spawn_after_break(world, pos);
+        return;
+    }
+
     let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
         pumpkin_data::Enchantment::from_name("silk_touch")
             .is_some_and(|e| tool.get_enchantment_level(e) > 0)
@@ -652,19 +657,21 @@ pub(crate) fn drop_rolled_loot(
     {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let amount = experience.experience.get(&mut random);
-        if amount > 0 {
-            let mut event = crate::plugin::block::block_exp::BlockExpEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                exp: amount,
-            };
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.exp > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
-            }
-        }
+        pop_experience(world, pos, pos.to_f64(), amount);
+    }
+}
+
+fn pop_experience(world: &Arc<World>, pos: &BlockPos, origin: Vector3<f64>, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut event =
+        crate::plugin::block::block_exp::BlockExpEvent::new(*pos, world.clone(), amount);
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, origin, event.exp as u32);
     }
 }
 
