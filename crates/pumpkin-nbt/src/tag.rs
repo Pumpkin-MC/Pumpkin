@@ -10,6 +10,34 @@ use crate::{
     LIST_ID, LONG_ARRAY_ID, LONG_ID, SHORT_ID, STRING_ID, compound, deserializer, serializer,
 };
 
+/// Tests a partial compound match using vanilla's unordered list comparison.
+#[must_use]
+pub fn compare_compound(pattern: &NbtCompound, target: &NbtCompound) -> bool {
+    pattern.child_tags.iter().all(|(key, expected)| {
+        target
+            .get(key)
+            .is_some_and(|actual| compare_nbt(expected, actual))
+    })
+}
+
+/// Recursively compares whether `target` satisfies the `pattern`.
+#[must_use]
+pub fn compare_nbt(pattern: &NbtTag, target: &NbtTag) -> bool {
+    match (pattern, target) {
+        (NbtTag::Compound(expected), NbtTag::Compound(actual)) => {
+            compare_compound(expected, actual)
+        }
+        (NbtTag::List(expected), NbtTag::List(actual)) => {
+            expected.is_empty() == actual.is_empty()
+                && expected.len() <= actual.len()
+                && expected
+                    .iter()
+                    .all(|entry| actual.iter().any(|value| compare_nbt(entry, value)))
+        }
+        _ => pattern == target,
+    }
+}
+
 /// A value represented by one of the tag types defined by the NBT format.
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]

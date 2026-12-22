@@ -16,7 +16,6 @@ use crate::block::entities::{BlockEntity, creaking_heart::CreakingHeartBlockEnti
 use crate::block::{
     BlockBehaviour, ExplodeArgs, ExplosionRemoval, GetComparatorOutputArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs,
-    PlacedArgs,
 };
 use crate::entity::{EntityBase, experience_orb::ExperienceOrbEntity, player::Player};
 use crate::world::{BlockEntityLookup, Explosion, World};
@@ -223,15 +222,6 @@ impl BlockBehaviour for CreakingHeartBlock {
         };
         Self::update_state(args.world, args.position, props)
             .unwrap_or_else(|| props.to_state_id(args.block))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        if args.world.get_block(args.position) == &Block::CREAKING_HEART
-            && args.world.get_block_entity(args.position).is_none()
-        {
-            args.world
-                .add_block_entity(Arc::new(CreakingHeartBlockEntity::new(*args.position)));
-        }
     }
 
     fn get_state_for_neighbor_update(

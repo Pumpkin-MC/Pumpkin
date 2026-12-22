@@ -43,12 +43,16 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
+
+/// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
+const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -355,6 +359,11 @@ impl TrackedEntity {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
+        if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
+            && let Some(frame) = self.entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        {
+            frame.send_map_data(world);
+        }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
@@ -537,8 +546,8 @@ impl TrackedEntity {
         }
         let power = CProjectilePower::new(VarInt(self.entity_id), power, 0.0, 0.0);
         let (Ok(motion), Ok(power)) = (
-            JavaClient::serialize_packet_for_version(motion, CURRENT_MC_VERSION),
-            JavaClient::serialize_packet_for_version(&power, CURRENT_MC_VERSION),
+            JavaClient::encode_packet(motion),
+            JavaClient::encode_packet(&power),
         ) else {
             return;
         };
@@ -989,9 +998,7 @@ impl TrackedEntity {
                 }
                 buf.put_u8(255);
                 let meta_packet = CSetEntityMetadata::new(target_id.into(), buf.into());
-                if let Ok(packet_data) =
-                    JavaClient::serialize_packet_for_version(&meta_packet, version)
-                {
+                if let Ok(packet_data) = client.serialize_packet(&meta_packet) {
                     enqueue(packet_data);
                 }
 
@@ -1043,19 +1050,16 @@ impl TrackedEntity {
             }
         }
 
-        if player.client.java().is_some() {
-            let version = CURRENT_MC_VERSION;
-            if let Some(non_default) = self
+        if let Some(client) = player.client.java()
+            && let Some(non_default) = self
                 .entity
                 .get_entity()
                 .synched_data
-                .get_non_default_values_for_version(&version)
-            {
-                let packet = CSetEntityMetadata::new(self.entity_id.into(), non_default);
-                if let Ok(packet_data) = JavaClient::serialize_packet_for_version(&packet, version)
-                {
-                    enqueue(packet_data);
-                }
+                .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        {
+            let packet = CSetEntityMetadata::new(self.entity_id.into(), non_default);
+            if let Ok(packet_data) = client.serialize_packet(&packet) {
+                enqueue(packet_data);
             }
         }
 
@@ -1516,11 +1520,7 @@ impl TrackedEntity {
         } else if ids.len() == count as usize {
             Some(data)
         } else {
-            JavaClient::serialize_packet_for_version(
-                &CRemoveEntities::new(&ids),
-                CURRENT_MC_VERSION,
-            )
-            .ok()
+            JavaClient::encode_packet(&CRemoveEntities::new(&ids)).ok()
         }
     }
 
@@ -2205,10 +2205,11 @@ mod tests {
     fn stale_tracking_drops_only_the_departing_actors_movement()
     -> Result<(), Box<dyn std::error::Error>> {
         let movement = |id| {
-            JavaClient::serialize_packet_for_version(
-                &CUpdateEntityPos::new(VarInt(id), Vector3::new(1, 0, 0), false),
-                CURRENT_MC_VERSION,
-            )
+            JavaClient::encode_packet(&CUpdateEntityPos::new(
+                VarInt(id),
+                Vector3::new(1, 0, 0),
+                false,
+            ))
         };
         let other = movement(301)?;
         assert!(TrackedEntity::filter_java_pairing_extra(300, movement(300)?).is_none());

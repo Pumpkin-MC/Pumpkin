@@ -709,6 +709,7 @@ pub mod book;
 pub mod combat;
 pub mod entity_variant;
 pub mod food;
+mod item_predicate;
 pub mod utility;
 
 // Re-export all component implementations
