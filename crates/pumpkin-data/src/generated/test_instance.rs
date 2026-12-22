@@ -33,6 +33,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:ban_ip_rejects_simulated_players" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ban_ip_rejects_simulated_players.json"
         )),
+        "pumpkin:banner_placement_and_drops" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/banner_placement_and_drops.json"
+        )),
         "pumpkin:barrel_and_trapped_chest_store_items" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/barrel_and_trapped_chest_store_items.json"
         )),
@@ -245,6 +248,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:end_portal_frame_and_respawn_anchor_comparators" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/end_portal_frame_and_respawn_anchor_comparators.json"
+        )),
+        "pumpkin:end_portal_frame_ring" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/end_portal_frame_ring.json"
         )),
         "pumpkin:falling_concrete_powder_and_anvil_land" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/falling_concrete_powder_and_anvil_land.json"
@@ -1006,6 +1012,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:auto_command_block_executes_without_redstone",
         "pumpkin:bamboo_crimson_warped_doors_redstone",
         "pumpkin:ban_ip_rejects_simulated_players",
+        "pumpkin:banner_placement_and_drops",
         "pumpkin:barrel_and_trapped_chest_store_items",
         "pumpkin:beacon_payment",
         "pumpkin:birch_and_jungle_doors_redstone",
@@ -1077,6 +1084,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:dropper_drops_bucket_as_item_entity",
         "pumpkin:dropper_transfers_into_hopper_and_barrel",
         "pumpkin:end_portal_frame_and_respawn_anchor_comparators",
+        "pumpkin:end_portal_frame_ring",
         "pumpkin:falling_concrete_powder_and_anvil_land",
         "pumpkin:falling_gravel_and_red_sand_land",
         "pumpkin:falling_sand_lands",

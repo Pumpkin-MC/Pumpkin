@@ -12,7 +12,7 @@ use pumpkin_data::{
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 
-use super::World;
+use crate::world::World;
 
 pub const PODIUM_RADIUS: i32 = 4;
 pub const PODIUM_PILLAR_HEIGHT: i32 = 4;
@@ -30,7 +30,7 @@ pub const fn get_location(offset: BlockPos) -> BlockPos {
     )
 }
 
-pub(super) fn is_active(world: &World, origin: BlockPos) -> bool {
+pub(in crate::world) fn is_active(world: &World, origin: BlockPos) -> bool {
     let radius = INTERIOR_RADIUS as i32;
     BlockPos::between_closed(
         origin.add(-radius, 0, -radius),

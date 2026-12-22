@@ -1,13 +1,18 @@
+use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
 use crate::entity::player::Player;
-use crate::world::World;
+use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
+use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl, MapIdImpl};
+use pumpkin_data::map_decoration::MapDecorationType;
 use pumpkin_data::{
     dimension::Dimension,
     map_color::MapColor,
     structures::{StructureKeys, StructurePlacementType, StructureSet},
     tag::{self, RegistryKey, WorldgenBiome},
 };
+use pumpkin_data::{item::Item, item_stack::ItemStack};
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
+use pumpkin_util::Hand;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::{
@@ -24,7 +29,7 @@ use pumpkin_world::{
     },
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -77,21 +82,14 @@ impl MapManager {
             return cached.value().clone();
         }
         let loaded = match read_map_data(&self.world_path, id) {
-            Ok(Some(saved)) => {
-                let Some(map_data) = MapData::from_saved_data(saved) else {
-                    self.maps.insert(id, None);
-                    return None;
-                };
-                Some(Arc::new(Mutex::new(map_data)))
-            }
+            Ok(Some(saved)) => MapData::from_saved_data(saved).map(|map| Arc::new(Mutex::new(map))),
             Ok(None) => None,
             Err(err) => {
                 warn!("Failed to load map {id}: {err}");
                 None
             }
         };
-        self.maps.insert(id, loaded.clone());
-        loaded
+        self.maps.entry(id).or_insert(loaded).value().clone()
     }
 
     #[must_use]
@@ -174,6 +172,45 @@ impl MapManager {
     }
 }
 
+#[derive(Clone)]
+struct MapBanner {
+    saved: MapBannerSaveData,
+    icon: Option<MapIcon>,
+}
+
+impl MapBanner {
+    fn from_world(world: &World, pos: BlockPos) -> Option<MapBannerSaveData> {
+        let BlockEntityLookup::Loaded(Some(entity)) = world.get_block_entity_if_chunk_loaded(&pos)
+        else {
+            return None;
+        };
+        if !entity.as_any().is::<BannerBlockEntity>() {
+            return None;
+        }
+        let color = banner_base_color(world.get_block(&pos))?;
+        Some(MapBannerSaveData {
+            pos: [pos.0.x, pos.0.y, pos.0.z],
+            color: color.name().to_owned(),
+            name: entity
+                .get_custom_name()
+                .map(|name| CustomNameImpl { name }.write_data()),
+        })
+    }
+}
+
+const MAP_HALF_SIZE: f32 = 63.0;
+const MAX_TRACKED_DECORATIONS: usize = 256;
+
+fn clamp_map_coordinate(delta: f32) -> i8 {
+    if delta <= -MAP_HALF_SIZE {
+        i8::MIN
+    } else if delta >= MAP_HALF_SIZE {
+        i8::MAX
+    } else {
+        (delta * 2.0 + 0.5) as i8
+    }
+}
+
 pub struct MapData {
     pub scale: i8,
     pub locked: bool,
@@ -184,7 +221,8 @@ pub struct MapData {
     pub center_z: i32,
     pub colors: Box<[u8; MAP_COLORS_LEN]>,
     pub decorations: Vec<MapDecoration>,
-    pub banners: Vec<MapBannerSaveData>,
+    banners: Vec<MapBanner>,
+    holder_steps: HashMap<i32, u8>,
     pub frames: Vec<MapFrameSaveData>,
     pub dirty: bool,
     pub save_dirty: bool,
@@ -206,6 +244,7 @@ impl MapData {
             colors: Box::new([0; MAP_COLORS_LEN]),
             decorations: Vec::new(),
             banners: Vec::new(),
+            holder_steps: HashMap::new(),
             frames: Vec::new(),
             dirty: true,
             save_dirty: true,
@@ -319,7 +358,7 @@ impl MapData {
     #[must_use]
     pub fn from_saved_data(saved: MapSavedData) -> Option<Self> {
         let dimension = Dimension::from_name(&saved.dimension)?.clone();
-        Some(Self {
+        let mut map = Self {
             scale: saved.scale.clamp(0, MAX_MAP_SCALE),
             locked: saved.locked,
             tracking_position: saved.tracking_position,
@@ -329,13 +368,24 @@ impl MapData {
             center_z: saved.center_z,
             colors: saved.colors,
             decorations: Vec::new(),
-            banners: saved.banners,
+            banners: Vec::new(),
+            holder_steps: HashMap::new(),
             frames: saved.frames,
             dirty: true,
             save_dirty: false,
             fully_updated: true,
             synced_players: HashSet::new(),
-        })
+        };
+        for mut saved in saved.banners {
+            saved.name = saved
+                .name
+                .as_ref()
+                .and_then(TextComponent::try_from_nbt)
+                .map(|name| CustomNameImpl { name }.write_data());
+            let icon = map.banner_icon(&saved, None);
+            map.banners.push(MapBanner { saved, icon });
+        }
+        Some(map)
     }
 
     #[must_use]
@@ -349,7 +399,11 @@ impl MapData {
             tracking_position: self.tracking_position,
             unlimited_tracking: self.unlimited_tracking,
             locked: self.locked,
-            banners: self.banners.clone(),
+            banners: self
+                .banners
+                .iter()
+                .map(|banner| banner.saved.clone())
+                .collect(),
             frames: self.frames.clone(),
         }
     }
@@ -365,16 +419,208 @@ impl MapData {
     }
 
     pub fn decoration_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
-        self.decorations.iter().map(|decoration| MapIcon {
-            icon_type: VarInt(decoration.icon_type),
-            x: decoration.x,
-            z: decoration.z,
-            direction: decoration.direction,
-            display_name: decoration
-                .display_name
-                .as_ref()
-                .map(|name| TextComponent::text(name.clone())),
-        })
+        self.decorations
+            .iter()
+            .map(|decoration| MapIcon {
+                icon_type: VarInt(decoration.icon_type),
+                x: decoration.x,
+                z: decoration.z,
+                direction: decoration.direction,
+                display_name: decoration
+                    .display_name
+                    .as_ref()
+                    .map(|name| TextComponent::text(name.clone())),
+            })
+            .chain(self.banners.iter().filter_map(|marker| marker.icon.clone()))
+    }
+
+    fn banner_icon(&self, banner: &MapBannerSaveData, world: Option<&World>) -> Option<MapIcon> {
+        // Saved decorations use block coordinates, newly placed ones use block centers.
+        let offset = if world.is_some() { 0.5 } else { 0.0 };
+        let scale = f64::from(1 << self.scale);
+        let x = ((f64::from(banner.pos[0]) + offset - f64::from(self.center_x)) / scale) as f32;
+        let z = ((f64::from(banner.pos[2]) + offset - f64::from(self.center_z)) / scale) as f32;
+        if (x.abs() > MAP_HALF_SIZE || z.abs() > MAP_HALF_SIZE)
+            && (world.is_some() || !self.unlimited_tracking)
+        {
+            return None;
+        }
+        let kind = MapDecorationType::from_name(&format!("banner_{}", banner.color))?;
+        let direction = if let Some(world) = world
+            && self.dimension == Dimension::THE_NETHER
+        {
+            let s = (world.get_world_age() / 10) as i32;
+            let noise = s
+                .wrapping_mul(s)
+                .wrapping_mul(34_187_121)
+                .wrapping_add(s.wrapping_mul(121));
+            ((noise >> 15) & 15) as i8
+        } else {
+            8
+        };
+        Some(MapIcon::new(
+            VarInt(kind.id as i32),
+            clamp_map_coordinate(x),
+            clamp_map_coordinate(z),
+            direction,
+            banner.name.as_ref().map(TextComponent::from_nbt),
+        ))
+    }
+
+    pub(crate) fn track_frame(&mut self, frame: MapFrameSaveData) {
+        if let Some(old) = self.frames.iter_mut().find(|old| old.pos == frame.pos) {
+            if *old == frame {
+                return;
+            }
+            *old = frame;
+        } else {
+            self.frames.push(frame);
+        }
+        self.save_dirty = true;
+    }
+
+    pub(crate) fn remove_frame(&mut self, pos: [i32; 3]) {
+        let before = self.frames.len();
+        self.frames.retain(|frame| frame.pos != pos);
+        self.save_dirty |= before != self.frames.len();
+    }
+
+    fn over_decoration_limit(&self, world: &World, map_id: i32) -> bool {
+        let scale = 1 << self.scale;
+        let mut count = self.banners.iter().filter(|b| b.icon.is_some()).count();
+        count += self
+            .frames
+            .iter()
+            .filter(|frame| {
+                self.unlimited_tracking
+                    || (frame.pos[0].abs_diff(self.center_x) <= 63 * scale
+                        && frame.pos[2].abs_diff(self.center_z) <= 63 * scale)
+            })
+            .count();
+        count += self
+            .decorations
+            .iter()
+            .filter(|d| {
+                MapDecorationType::from_id(d.icon_type as u32).is_some_and(|kind| kind.track_count)
+            })
+            .count();
+        let players = world.players.load();
+        if count + players.len() <= MAX_TRACKED_DECORATIONS {
+            return false;
+        }
+        if self.tracking_position && self.dimension == world.dimension {
+            let matches = |stack: &ItemStack| {
+                stack.item == &Item::FILLED_MAP
+                    && stack
+                        .get_data_component::<MapIdImpl>()
+                        .is_some_and(|id| id.id == map_id)
+            };
+            count += players
+                .iter()
+                .filter(|player| {
+                    let pos = player.position();
+                    let radius = 320.0 * f64::from(1 << self.scale);
+                    if !self.unlimited_tracking
+                        && ((pos.x - f64::from(self.center_x)).abs() >= radius
+                            || (pos.z - f64::from(self.center_z)).abs() >= radius)
+                    {
+                        return false;
+                    }
+                    let inventory = player.inventory();
+                    matches(&inventory.get_stack_in_hand(Hand::Left))
+                        || inventory
+                            .main_inventory
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .iter()
+                            .any(matches)
+                })
+                .count();
+        }
+        count > MAX_TRACKED_DECORATIONS
+    }
+
+    pub(crate) fn toggle_banner(&mut self, world: &World, pos: BlockPos, map_id: i32) -> bool {
+        let Some(saved) = MapBanner::from_world(world, pos) else {
+            return false;
+        };
+        let Some(icon) = self.banner_icon(&saved, Some(world)) else {
+            return false;
+        };
+        let index = self.banners.iter().position(|b| b.saved.pos == saved.pos);
+        if let Some(i) = index
+            && self.banners[i].saved == saved
+        {
+            self.banners.remove(i);
+        } else {
+            if self.over_decoration_limit(world, map_id) {
+                return false;
+            }
+            let marker = MapBanner {
+                saved,
+                icon: Some(icon),
+            };
+            if let Some(i) = index {
+                self.banners[i] = marker;
+            } else {
+                self.banners.push(marker);
+            }
+        }
+        self.mark_dirty();
+        true
+    }
+
+    fn check_banners(&mut self, world: &World, player: &Player, scale: i32, changed_columns: u128) {
+        let id = player.entity_id();
+        if !self.holder_steps.contains_key(&id) {
+            let players = world.players.load();
+            self.holder_steps
+                .retain(|key, _| players.iter().any(|p| p.entity_id() == *key));
+        }
+        let step = self.holder_steps.entry(id).or_default();
+        *step = (*step + 1) & 15;
+        if self.banners.is_empty() || world.dimension.has_ceiling {
+            return;
+        }
+        let player_pos = player.position();
+        let px = (player_pos.x - f64::from(self.center_x)).floor() as i32 / scale;
+        let pz = (player_pos.z - f64::from(self.center_z)).floor() as i32 / scale;
+        let radius = 128 / scale;
+        // MapItem.update continues into the next column while pixels keep changing.
+        let mut sampled = 0u128;
+        let mut consecutive = false;
+        for column in (px - radius + 1).max(-64)..(px + radius).min(64) {
+            if column & 15 == i32::from(*step) || consecutive {
+                let bit = 1u128 << (column + 64);
+                sampled |= bit;
+                consecutive = changed_columns & bit != 0;
+            }
+        }
+        let before = self.banners.len();
+        self.banners.retain(|marker| {
+            let [x, y, z] = marker.saved.pos;
+            let column = x.div_euclid(scale) - self.center_x / scale;
+            let row = z.div_euclid(scale) - self.center_z / scale;
+            if !(-64..64).contains(&column)
+                || sampled & (1u128 << (column + 64)) == 0
+                || !(-65..64).contains(&row)
+                || !(pz - radius - 1..pz + radius).contains(&row)
+            {
+                return true;
+            }
+            let pos = BlockPos::new(x, y, z);
+            MapBanner::from_world(world, pos).as_ref() == Some(&marker.saved)
+                || !world.is_loaded(&pos)
+        });
+        if self.banners.len() != before {
+            self.mark_dirty();
+        }
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.save_dirty = true;
+        self.synced_players.clear();
     }
 
     pub fn set_color(&mut self, x: usize, z: usize, color: u8) {
@@ -382,9 +628,7 @@ impl MapData {
             let idx = z * 128 + x;
             if self.colors[idx] != color {
                 self.colors[idx] = color;
-                self.dirty = true;
-                self.save_dirty = true;
-                self.synced_players.clear();
+                self.mark_dirty();
             }
         }
     }
@@ -395,6 +639,7 @@ impl MapData {
             return;
         }
         let scale = 1 << self.scale;
+        let mut changed_columns = 0u128;
         let center_x = self.center_x;
         let center_z = self.center_z;
 
@@ -446,9 +691,13 @@ impl MapData {
                 prev_y = top_y;
 
                 let color = color_base * 4 + brightness;
-                self.set_color(img_x, img_z, color);
+                if self.colors[img_z * 128 + img_x] != color {
+                    changed_columns |= 1u128 << img_x;
+                    self.set_color(img_x, img_z, color);
+                }
             }
         }
+        self.check_banners(&world, player, scale, changed_columns);
     }
 }
 
@@ -628,4 +877,189 @@ pub fn resolve_map_post_processing(
         .retain(|(id, _)| *id != DataComponent::MapPostProcessing);
     stack.set_data_component(MapIdImpl { id: new_id });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{block::registry::BlockActionResult, entity::ai::test_support};
+    use pumpkin_data::{Block, BlockDirection};
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    #[tokio::test]
+    async fn banner_marker_tracks_the_named_block_across_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Mapper")?;
+        let pos = BlockPos::new(3, 64, 5);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &pos,
+            Block::RED_BANNER.default_state.id,
+            BlockFlags::empty(),
+        );
+        let banner = world.get_block_entity(&pos).ok_or("missing banner")?;
+        let mut stack = ItemStack::new(1, &Item::RED_BANNER);
+        let name = TextComponent::text("Home").bold();
+        stack.set_data_component(CustomNameImpl { name: name.clone() });
+        banner.apply_item_components(&stack);
+
+        let id = server.next_map_id();
+        let map = server
+            .map_manager
+            .create_map(id, Dimension::OVERWORLD.clone(), 0, 0, 1);
+        let mut filled = ItemStack::new(1, &Item::FILLED_MAP);
+        filled.set_data_component(MapIdImpl { id });
+        let uses = || {
+            player.get_stat(
+                pumpkin_data::statistic::StatisticCategory::Used,
+                i32::from(Item::FILLED_MAP.id),
+            )
+        };
+        let mut use_map = |location| {
+            crate::item::record_item_use(&player, filled.item);
+            server.item_registry.use_on_block(
+                &mut filled,
+                &player,
+                location,
+                BlockDirection::Up,
+                Vector3::default(),
+                &Block::RED_BANNER,
+                &server,
+            )
+        };
+        assert!(use_map(pos) == BlockActionResult::Success);
+        assert_eq!(uses(), 1);
+        assert!(use_map(pos.up()) == BlockActionResult::Fail);
+        assert_eq!(uses(), 1);
+        let saved = {
+            let map = map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let icon = map.decoration_icons().next().ok_or("missing marker")?;
+            assert_eq!(
+                icon,
+                MapIcon::new(
+                    VarInt(MapDecorationType::BANNER_RED.id as i32),
+                    4,
+                    6,
+                    8,
+                    Some(name)
+                )
+            );
+            map.to_saved_data()
+        };
+        assert!(use_map(pos) == BlockActionResult::Success);
+        assert!(
+            map.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .decoration_icons()
+                .next()
+                .is_none()
+        );
+        let mut restored = MapData::from_saved_data(saved).ok_or("missing map")?;
+        assert_eq!(restored.decoration_icons().count(), 1);
+        banner.apply_item_components(&ItemStack::new(1, &Item::RED_BANNER));
+        for _ in 0..16 {
+            restored.update(&player);
+        }
+        assert!(restored.to_saved_data().banners.is_empty());
+        assert!(restored.save_dirty);
+
+        // The limit check is strict, and removing an existing marker is always allowed.
+        for entity_id in 0..=256 {
+            restored.track_frame(MapFrameSaveData {
+                pos: [entity_id % 16, 64, entity_id / 16],
+                rotation: 0,
+                entity_id,
+            });
+        }
+        assert!(!restored.toggle_banner(&world, pos, id));
+        restored.remove_frame([0, 64, 16]);
+        assert!(restored.toggle_banner(&world, pos, id));
+        assert!(restored.toggle_banner(&world, pos, id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn banner_limit_tracks_live_frames_across_moves_and_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, RemovalReason, decoration::item_frame::ItemFrameEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_nbt::compound::NbtCompound;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let id = server.next_map_id();
+        let map = server
+            .map_manager
+            .create_map(id, Dimension::OVERWORLD.clone(), 0, 0, 1);
+        let mut filled = ItemStack::new(1, &Item::FILLED_MAP);
+        filled.set_data_component(MapIdImpl { id });
+        let frame = Arc::new(ItemFrameEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.5, 1.5),
+            &EntityType::ITEM_FRAME,
+        )));
+        assert!(world.add_entity_silent(frame.clone()));
+        let markers = || {
+            map.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .frames
+                .clone()
+        };
+        frame.set_item(filled.clone(), false);
+        frame.send_map_data(&world);
+        frame
+            .teleport_with_cause(
+                Vector3::new(5.5, 64.5, 1.5),
+                None,
+                None,
+                world.clone(),
+                crate::plugin::api::events::player::player_teleport::TeleportCause::Command,
+            )
+            .ok_or("frame teleport failed")?;
+        // Inspect the saved markers before the next periodic send.
+        assert_eq!(markers().len(), 1);
+        assert_eq!(markers()[0].pos, [5, 64, 1]);
+        let mut tag = NbtCompound::new();
+        tag.put_compound(
+            "Item",
+            ItemStack::new(1, &Item::STONE)
+                .to_nbt()
+                .ok_or("missing item")?,
+        );
+        frame.read_custom_nbt(&tag);
+        assert!(markers().is_empty());
+        frame.set_item(filled, false);
+        frame.send_map_data(&world);
+        frame.on_remove(RemovalReason::UnloadedToChunk);
+        assert_eq!(markers().len(), 1);
+        frame.set_fixed(true);
+        // An unloaded frame may still have the same numeric ID from an earlier session.
+        map.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .track_frame(MapFrameSaveData {
+                pos: [8, 64, 1],
+                rotation: 0,
+                entity_id: frame.get_entity().entity_id,
+            });
+        frame.kill(frame.as_ref());
+        assert_eq!(markers().len(), 1);
+        assert_eq!(markers()[0].pos, [8, 64, 1]);
+        Ok(())
+    }
 }
