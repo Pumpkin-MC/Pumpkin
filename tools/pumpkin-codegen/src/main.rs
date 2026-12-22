@@ -140,11 +140,34 @@ pub fn main() {
     std::env::set_current_dir(manifest_dir).expect("Failed to set current dir to manifest dir");
 
     let datapack_dir = std::path::Path::new("../../assets/datapack");
+    let lock_cache = || {
+        fs::create_dir_all(datapack_dir).expect("Failed to create datapack cache directory");
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(datapack_dir.join(".pumpkin-vanilla-cache.lock"))
+            .expect("Failed to open datapack cache lock");
+        lock.lock().expect("Failed to lock datapack cache");
+        lock
+    };
+    let mut cache_lock = lock_cache();
     if !vanilla_cache::is_valid(datapack_dir) {
+        // The build script takes the same lock while refreshing the cache.
+        drop(cache_lock);
         println!(
             "Vanilla datapack cache invalid. Triggering pumpkin-data to verify and refresh it..."
         );
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let cleaned = Command::new(&cargo)
+            .args(["clean", "-p", "pumpkin-data"])
+            .status()
+            .expect("Failed to invalidate pumpkin-data build artifacts");
+        assert!(
+            cleaned.success(),
+            "Failed to invalidate pumpkin-data build artifacts"
+        );
         let status = Command::new(cargo)
             .args(["check", "-p", "pumpkin-data"])
             .status()
@@ -153,11 +176,13 @@ pub fn main() {
             status.success(),
             "Failed to download and extract vanilla datapack"
         );
+        cache_lock = lock_cache();
         assert!(
             vanilla_cache::is_valid(datapack_dir),
             "Vanilla datapack cache is invalid"
         );
     }
+    let _cache_lock = cache_lock;
 
     type BuilderFn = fn() -> TokenStream;
 

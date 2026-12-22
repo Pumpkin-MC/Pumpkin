@@ -118,7 +118,7 @@ impl ResourceKeyArgument {
             .get(&resource_key.identifier)
             .ok_or_else(|| {
                 ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
-                    resource_key.identifier.path().to_string(),
+                    resource_key.identifier.to_string(),
                 ))
             })
     }

@@ -84,7 +84,7 @@ impl CriterionConditions {
                     true
                 }
                 ("minecraft:recipe_crafted" | "minecraft:recipe_unlocked", "recipes") => {
-                    resolved_ids(value) && !value.as_array().is_some_and(Vec::is_empty)
+                    loot_table_holders(value)
                 }
                 ("minecraft:recipe_crafted", "ingredients") => {
                     value.as_array().is_some_and(Vec::is_empty)
@@ -354,8 +354,17 @@ impl CriterionConditions {
             "minecraft:recipe_crafted" | "minecraft:crafter_recipe_crafted" => {
                 let recipes = fields
                     .get("recipes")
-                    .filter(|value| resolved_ids(value))
-                    .and_then(super::TagOrIdMatcher::from_value);
+                    .filter(|value| loot_table_holders(value))
+                    .and_then(|value| {
+                        if value.is_object() {
+                            Some(super::TagOrIdMatcher {
+                                patterns: Vec::new(),
+                                match_none: true,
+                            })
+                        } else {
+                            super::TagOrIdMatcher::from_value(value)
+                        }
+                    });
                 let ingredients = fields
                     .get("ingredients")
                     .filter(|value| !value.is_null())

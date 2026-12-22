@@ -52,6 +52,130 @@ const REPLACEMENT: &str = r#"{"criteria":{"b":{"trigger":"minecraft:tick"}}}"#;
 const META: &str = r#"{"pack":{"description":"test","min_format":[129,0],"max_format":[129,0]}}"#;
 
 #[test]
+fn malformed_archive_metadata_does_not_discard_valid_packs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let world = tempfile::tempdir()?;
+    pack(world.path(), "broken.zip", "{", &[])?;
+    pack(
+        world.path(),
+        "valid.zip",
+        META,
+        &[("data/example/advancement/kept.json", DEFINITION)],
+    )?;
+    let snapshot = prepare(
+        world.path(),
+        &["file/broken.zip".to_owned(), "file/valid.zip".to_owned()],
+    )?;
+    assert!(
+        snapshot
+            .definitions
+            .contains_key(&Identifier::parse("example:kept")?)
+    );
+    Ok(())
+}
+
+#[test]
+fn resource_extensions_and_function_aliases() -> Result<(), Box<dyn std::error::Error>> {
+    for name in ["resources", "resources.zip"] {
+        let world = tempfile::tempdir()?;
+        pack(
+            world.path(),
+            name,
+            META,
+            &[
+                ("data/example/functions/run.mcfunction", "say alias"),
+                ("data/example/function/ignored.json", "invalid"),
+                ("data/example/recipe/ignored.mcfunction", "invalid"),
+                ("data/example/tags/function/ignored.mcfunction", "invalid"),
+            ],
+        )?;
+        pack(
+            world.path(),
+            "override",
+            META,
+            &[("data/example/function/run.mcfunction", "say winner")],
+        )?;
+        let snapshot = prepare(
+            world.path(),
+            &[format!("file/{name}"), "file/override".to_owned()],
+        )?;
+        assert!(snapshot.functions.contains_key("example:run"));
+        assert!(!snapshot.functions.contains_key("example:ignored"));
+        assert_eq!(
+            snapshot
+                .pack_counts
+                .get(&format!("file/{name}"))
+                .map_or(0, |count| count.1),
+            0
+        );
+    }
+    let world = tempfile::tempdir()?;
+    pack(
+        world.path(),
+        "unused",
+        META,
+        &[("data/example/notes.json", "notes")],
+    )?;
+    fs::write(
+        world
+            .path()
+            .join("datapacks/unused/data/example/notes.json"),
+        [0xff],
+    )?;
+    prepare(world.path(), &["file/unused".to_owned()])?;
+    Ok(())
+}
+
+#[test]
+fn malformed_tags_do_not_create_empty_definitions() -> Result<(), Box<dyn std::error::Error>> {
+    for name in ["tags", "tags.zip"] {
+        let world = tempfile::tempdir()?;
+        pack(
+            world.path(),
+            name,
+            META,
+            &[
+                (
+                    "data/example/tags/item/broken.json",
+                    r#"{"replace":true,"values":false}"#,
+                ),
+                ("data/example/tags/item/empty.json", r#"{"values":[]}"#),
+                (
+                    "data/example/tags/item/retained.json",
+                    r#"{"values":["minecraft:stone"]}"#,
+                ),
+            ],
+        )?;
+        pack(
+            world.path(),
+            "override",
+            META,
+            &[(
+                "data/example/tags/item/retained.json",
+                r#"{"replace":true,"values":[false]}"#,
+            )],
+        )?;
+        let snapshot = prepare(
+            world.path(),
+            &[format!("file/{name}"), "file/override".to_owned()],
+        )?;
+        let key = |id| {
+            Ok::<_, Box<dyn std::error::Error>>((
+                "minecraft:item".to_owned(),
+                Identifier::parse(id)?,
+            ))
+        };
+        assert!(!snapshot.tags.contains_key(&key("example:broken")?));
+        assert!(snapshot.tags[&key("example:empty")?].is_empty());
+        assert_eq!(
+            snapshot.tags[&key("example:retained")?],
+            [Identifier::parse("minecraft:stone")?]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn optional_tag_dependencies_and_empty_tags_use_their_own_generation()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::player::advancement::predicate::CriterionConditions;

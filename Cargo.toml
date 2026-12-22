@@ -194,7 +194,7 @@ serde = { version = "1.0", default-features = false, features = [
     "std",
 ] }
 serde_repr = { version = "0.1", default-features = false }
-serde_json = { version = "1.0", default-features = false, features = ["std"] }
+serde_json = { version = "1.0", default-features = false, features = ["std", "arbitrary_precision"] }
 
 tempfile = { version = "3.27.0", default-features = false }
 proc-macro-error2 = { version = "2", default-features = false }

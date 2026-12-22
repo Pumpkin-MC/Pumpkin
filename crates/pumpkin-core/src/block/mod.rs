@@ -572,7 +572,7 @@ pub(crate) fn roll_loot(
 
 pub(crate) fn finish_loot(
     world: &Arc<World>,
-    block: &Block,
+    _block: &Block,
     pos: &BlockPos,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
@@ -594,16 +594,7 @@ pub(crate) fn finish_loot(
         return Vec::new();
     }
 
-    let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
-        for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
-            }
-        }
-    }
-    items
+    event.items
 }
 
 pub fn drop_loot(

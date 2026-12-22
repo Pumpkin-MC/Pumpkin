@@ -4,16 +4,19 @@
 )]
 
 pub(crate) use crate::entity::predicate::execution::{
-    matches_block, matches_block_properties, matches_distance, matches_entity, matches_location,
+    matches_block, matches_block_properties, matches_distance, matches_location,
     matches_loot_context,
 };
+
+#[cfg(test)]
+use crate::entity::predicate::execution::matches_entity;
 
 use pumpkin_data::{
     BlockStateId,
     advancement_condition::{ContextPredicate, CriterionConditions},
     item_stack::ItemStack,
 };
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
     entity::{EntityBase, player::Player},
@@ -49,13 +52,24 @@ pub(crate) fn matches_event_entity(
     player: &Player,
     subject: &dyn EntityBase,
 ) -> bool {
+    matches_event_entity_at(predicate, player, subject, player.position(), None)
+}
+
+pub(crate) fn matches_event_entity_at(
+    predicate: &ContextPredicate,
+    player: &Player,
+    subject: &dyn EntityBase,
+    origin: Vector3<f64>,
+    snapshot: Option<&crate::world::loot::EntityPredicateSnapshot>,
+) -> bool {
     let world = player.world();
     matches_loot_context(
         predicate,
         &LootContextParameters {
             world: Some(&world),
             this_entity: Some(subject),
-            position: Some(player.position()),
+            position: Some(origin),
+            entity_snapshot: snapshot,
             ..Default::default()
         },
     )

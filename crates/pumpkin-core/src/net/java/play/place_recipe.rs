@@ -95,19 +95,39 @@ impl JavaClient {
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
 
         if is_cooking_window {
-            if target_id < crafting_display_count
-                || target_id >= crafting_display_count + cooking_display_count
-            {
-                return;
+            if target_id >= crafting_display_count + cooking_display_count {
+                use pumpkin_protocol::codec::recipe::OwnedCookingRecipeType;
+                let dynamic_id = target_id - crafting_display_count - cooking_display_count;
+                let Some(DynamicRecipe::Cooking(recipe)) =
+                    pumpkin_protocol::java::client::play::displayable_dynamic_recipes(
+                        &dynamic_recipes,
+                    )
+                    .nth(dynamic_id)
+                else {
+                    return;
+                };
+                let ingredient = match (window_type, recipe) {
+                    (Some(WindowType::Furnace), OwnedCookingRecipeType::Smelting(r))
+                    | (Some(WindowType::BlastFurnace), OwnedCookingRecipeType::Blasting(r))
+                    | (Some(WindowType::Smoker), OwnedCookingRecipeType::Smoking(r)) => {
+                        &r.ingredient
+                    }
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Dynamic(ingredient));
+            } else {
+                let Some(index) = target_id.checked_sub(crafting_display_count) else {
+                    return;
+                };
+                let cooking_recipe = &RECIPES_COOKING[index];
+                let ingredient = match (window_type, cooking_recipe) {
+                    (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
+                    | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
+                    | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
             }
-            let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-            let ingredient = match (window_type, cooking_recipe) {
-                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
-                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
-                _ => return,
-            };
-            ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
         } else if target_id < crafting_display_count {
             // Crafting recipe
             let mut counter = 0usize;
@@ -166,7 +186,10 @@ impl JavaClient {
                 return;
             }
             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
+            let Some(DynamicRecipe::Crafting(crafting)) =
+                pumpkin_protocol::java::client::play::displayable_dynamic_recipes(&dynamic_recipes)
+                    .nth(dynamic_id)
+            else {
                 return;
             };
 

@@ -6995,6 +6995,42 @@ impl Entity {
             .collect();
         drop(passengers);
 
+        position_rider(vehicle.as_ref(), passenger.as_ref());
+
+        if let Some(player) = passenger.get_player() {
+            let seat_pos = passenger_entity.pos.load();
+            let id = player.start_teleport(seat_pos);
+            player.send_teleport_packet(&CPlayerPosition::new(
+                id.into(),
+                seat_pos,
+                Vector3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                vec![PositionFlag::YRot, PositionFlag::XRot],
+            ));
+        }
+
+        let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+                ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
+                rider_unique_id: VarLong(i64::from(passenger_entity_id)),
+                link_type,
+                immediate: true,
+                rider_initiated: true,
+                vehicle_angular_velocity: 0.0,
+            },
+        };
+
+        let world = vehicle_entity.world.load();
+        let chunk_pos = vehicle_entity.chunk_pos.load();
+        world.broadcast_to_chunk_editioned(
+            chunk_pos,
+            &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
+            &be_link,
+        );
+
+        vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+
         let mut riders = Vec::new();
         riders.extend(
             vehicle_entity
@@ -7041,42 +7077,6 @@ impl Entity {
                     .cloned(),
             );
         }
-
-        position_rider(vehicle.as_ref(), passenger.as_ref());
-
-        if let Some(player) = passenger.get_player() {
-            let seat_pos = passenger_entity.pos.load();
-            let id = player.start_teleport(seat_pos);
-            player.send_teleport_packet(&CPlayerPosition::new(
-                id.into(),
-                seat_pos,
-                Vector3::new(0.0, 0.0, 0.0),
-                0.0,
-                0.0,
-                vec![PositionFlag::YRot, PositionFlag::XRot],
-            ));
-        }
-
-        let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::client::common::ActorLink {
-                ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
-                rider_unique_id: VarLong(i64::from(passenger_entity_id)),
-                link_type,
-                immediate: true,
-                rider_initiated: true,
-                vehicle_angular_velocity: 0.0,
-            },
-        };
-
-        let world = vehicle_entity.world.load();
-        let chunk_pos = vehicle_entity.chunk_pos.load();
-        world.broadcast_to_chunk_editioned(
-            chunk_pos,
-            &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
-            &be_link,
-        );
-
-        vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
 
         true
     }

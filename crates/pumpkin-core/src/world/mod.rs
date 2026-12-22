@@ -7697,6 +7697,10 @@ impl World {
         Some(broken_block_state)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Preserves block break event, removal, and loot ordering"
+    )]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -7740,7 +7744,9 @@ impl World {
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
+        let block_entity = self.get_block_entity(position);
         let params = loot::LootContextParameters {
+            block_entity: block_entity.as_deref(),
             world: Some(self),
             tool: tool.clone().filter(|item| !item.is_empty()),
             block_state: Some(broken_block_state),

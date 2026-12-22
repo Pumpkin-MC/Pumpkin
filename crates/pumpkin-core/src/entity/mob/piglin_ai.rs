@@ -484,7 +484,13 @@ impl PiglinAi {
             item,
             planned,
             |ground| ground.split(planned),
-            |taken, _| taken,
+            |taken, original| {
+                piglin
+                    .mob_entity
+                    .living_entity
+                    .on_item_pickup(item, original);
+                taken
+            },
         ) else {
             return;
         };

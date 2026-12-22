@@ -188,14 +188,69 @@ fn collect_resources(world: &Path, enabled: &[String]) -> Result<Resources, Stri
                 tracing::warn!("Missing data pack {pack}");
                 continue;
             }
-            let metadata =
-                read_metadata(&path).map_err(|error| format!("{pack}: pack.mcmeta: {error}"))?;
-            let files = read_pack(&path).map_err(|error| format!("{pack}: {error}"))?;
+            let contents = read_metadata(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|metadata| {
+                    serde_json::from_str::<Value>(metadata.trim_start_matches('\u{feff}'))
+                        .map_err(|error| format!("pack.mcmeta: {error}"))?;
+                    Ok(metadata)
+                })
+                .and_then(|metadata| read_pack(&path).map(|files| (metadata, files)));
+            let (metadata, files) = match contents {
+                Ok(contents) => contents,
+                Err(error) if path.is_file() => {
+                    tracing::warn!("Skipping unreadable data pack {pack}: {error}");
+                    continue;
+                }
+                Err(error) => return Err(format!("{pack}: {error}")),
+            };
             apply_pack(pack, &metadata, &files, &mut resources)?;
         }
     }
+    freeze_resources(&mut resources)?;
+    Ok(resources)
+}
+
+fn freeze_resources(resources: &mut Resources) -> Result<(), String> {
     let mut frozen_bytes = 0;
-    for (path, stack) in &mut resources {
+    for (path, stack) in resources.iter_mut() {
+        if path.path().starts_with("tags/") {
+            stack.retain_mut(
+                |resource| match read_resource(path, resource, &mut frozen_bytes) {
+                    Ok(text) => {
+                        resource.content = ResourceContent::Text(text.into());
+                        true
+                    }
+                    Err(error) => {
+                        tracing::error!("Couldn't read tag {path} from {}: {error}", resource.pack);
+                        false
+                    }
+                },
+            );
+            continue;
+        }
+        if !path.path().starts_with("tags/") {
+            let Some((registry, _)) = resource_identity(path)? else {
+                continue;
+            };
+            if !matches!(
+                registry.as_str(),
+                "minecraft:advancement"
+                    | "minecraft:function"
+                    | "minecraft:recipe"
+                    | "minecraft:predicate"
+                    | "minecraft:loot_table"
+                    | "minecraft:item_modifier"
+                    | "minecraft:slot_source"
+                    | "minecraft:context_int_provider"
+                    | "minecraft:context_float_provider"
+            ) && !super::dynamic_registry_loader::DYNAMIC_REGISTRIES
+                .iter()
+                .any(|(kind, _)| *kind == registry)
+            {
+                continue;
+            }
+        }
         let count = if path.path().starts_with("tags/") {
             stack.len()
         } else {
@@ -206,7 +261,7 @@ fn collect_resources(world: &Path, enabled: &[String]) -> Result<Resources, Stri
             resource.content = ResourceContent::Text(text.into());
         }
     }
-    Ok(resources)
+    Ok(())
 }
 
 fn decode_advancements(
@@ -319,12 +374,8 @@ fn compile_resources(
     let mut loot_tables = std::collections::HashMap::new();
     for ((registry, id), value) in &json {
         if registry == "minecraft:loot_table" {
-            let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
+            let table = pumpkin_util::loot_table::parser::parse_loot_table_with_references(
                 &value.to_string(),
-                &|name| {
-                    let id = Identifier::parse(name).ok()?;
-                    json.get(&("minecraft:predicate".to_owned(), id)).cloned()
-                },
             )
             .ok_or_else(|| format!("{id}: loot table cannot be represented at runtime"))?;
             loot_tables.insert(id.to_string(), Arc::new(table));
@@ -495,11 +546,23 @@ fn read_pack(path: &Path) -> Result<BTreeMap<String, ResourceContent>, String> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for index in 0..guard.len() {
-            let file = guard.by_index(index).map_err(|e| e.to_string())?;
+            let file = match guard.by_index(index) {
+                Ok(file) => file,
+                Err(error) => {
+                    tracing::warn!("Skipping ZIP entry {index} in {}: {error}", path.display());
+                    continue;
+                }
+            };
             if file.is_dir() {
                 continue;
             }
-            let name = file.name().map_err(|e| e.to_string())?.into_owned();
+            let name = match file.name() {
+                Ok(name) => name.into_owned(),
+                Err(error) => {
+                    tracing::warn!("Skipping ZIP entry {index} in {}: {error}", path.display());
+                    continue;
+                }
+            };
             if name == "pack.mcmeta" || (name.ends_with(".json") || name.ends_with(".mcfunction")) {
                 result.insert(
                     name,
@@ -540,10 +603,6 @@ pub(super) fn read_metadata(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-#[expect(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "Vanilla resource extensions are case sensitive"
-)]
 fn apply_pack(
     pack: &str,
     metadata: &str,
@@ -583,28 +642,7 @@ fn apply_pack(
             !(namespace_matches && path_matches)
         });
     }
-    let mut prefixes = vec!["data/".to_owned()];
-    if let Some(overlays) = metadata
-        .pointer("/overlays/entries")
-        .and_then(Value::as_array)
-    {
-        for overlay in overlays {
-            if overlay_applies(overlay)? {
-                let directory = overlay
-                    .get("directory")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| format!("{pack}: overlay.directory: expected a string"))?;
-                if directory.is_empty()
-                    || !directory
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-                {
-                    return Err(format!("{pack}: invalid overlay directory {directory}"));
-                }
-                prefixes.push(format!("{directory}/data/"));
-            }
-        }
-    }
+    let prefixes = resource_prefixes(&metadata)?;
     let mut winning = BTreeMap::new();
     for prefix in prefixes {
         for (name, content) in files {
@@ -614,10 +652,14 @@ fn apply_pack(
             let Some((namespace, path)) = name.split_once('/') else {
                 continue;
             };
-            if !path.ends_with(".json") && !path.ends_with(".mcfunction") {
+            let function = path.starts_with("function/") || path.starts_with("functions/");
+            if !path.ends_with(if function { ".mcfunction" } else { ".json" }) {
                 continue;
             }
-            let id = match Identifier::new(namespace.to_owned(), path.to_owned()) {
+            let path = path
+                .strip_prefix("functions/")
+                .map_or_else(|| path.to_owned(), |name| format!("function/{name}"));
+            let id = match Identifier::new(namespace.to_owned(), path) {
                 Ok(id) => id,
                 Err(error) => {
                     tracing::warn!("Invalid resource path {name} in {pack}: {error}");
@@ -637,6 +679,33 @@ fn apply_pack(
         resources.entry(id).or_default().push(resource);
     }
     Ok(())
+}
+
+pub(super) fn resource_prefixes(metadata: &Value) -> Result<Vec<String>, String> {
+    let mut prefixes = vec!["data/".to_owned()];
+    if let Some(overlays) = metadata
+        .pointer("/overlays/entries")
+        .and_then(Value::as_array)
+    {
+        for overlay in overlays {
+            if overlay_applies(overlay)? {
+                let directory = overlay
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "overlay.directory: expected a string".to_owned())?;
+                if directory.is_empty()
+                    || matches!(directory, "." | "..")
+                    || !directory
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                {
+                    return Err(format!("invalid overlay directory {directory}"));
+                }
+                prefixes.push(format!("{directory}/data/"));
+            }
+        }
+    }
+    Ok(prefixes)
 }
 
 fn overlay_applies(value: &Value) -> Result<bool, String> {

@@ -9,6 +9,13 @@ use super::{
 
 const MAX_PREDICATE_DEPTH: usize = 128;
 
+fn holder_names(value: &Value) -> Option<Vec<std::borrow::Cow<'static, str>>> {
+    many(value)
+        .iter()
+        .map(|value| Some(value.as_str()?.to_owned().into()))
+        .collect()
+}
+
 /// Parses loot tables while preserving composite entries and nested table references.
 #[must_use]
 pub fn parse_loot_table(json: &str) -> Option<Table> {
@@ -21,7 +28,11 @@ pub fn parse_condition_with_predicates(
     value: &Value,
     predicates: &impl Fn(&str) -> Option<Value>,
 ) -> Option<Condition> {
-    Parser { predicates }.condition(value, 0)
+    Parser {
+        predicates,
+        preserve_references: false,
+    }
+    .condition(value, 0)
 }
 
 /// Parses a condition without predicate resolution.
@@ -35,11 +46,26 @@ pub fn parse_loot_table_with_predicates(
     json: &str,
     predicates: &impl Fn(&str) -> Option<Value>,
 ) -> Option<Table> {
-    Parser { predicates }.table(&serde_json::from_str::<Value>(json).ok()?)
+    Parser {
+        predicates,
+        preserve_references: false,
+    }
+    .table(&serde_json::from_str::<Value>(json).ok()?)
+}
+
+/// Parses a table whose named predicates will be resolved from its runtime snapshot.
+#[must_use]
+pub fn parse_loot_table_with_references(json: &str) -> Option<Table> {
+    Parser {
+        predicates: &|_: &str| None,
+        preserve_references: true,
+    }
+    .table(&serde_json::from_str::<Value>(json).ok()?)
 }
 
 struct Parser<'a, R> {
     predicates: &'a R,
+    preserve_references: bool,
 }
 
 fn kind(value: &Value) -> &str {
@@ -107,8 +133,7 @@ fn constant_scalar(value: &Value, integral: bool) -> Option<f64> {
 }
 
 fn constant_range(value: &Value, integral: bool) -> Option<()> {
-    if value.is_number() {
-        constant_scalar(value, integral)?;
+    if constant_scalar(value, integral).is_some() {
         return Some(());
     }
     let fields = value.as_object()?;
@@ -173,7 +198,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
         };
         Some(Table {
             pools,
-            functions: self.functions(value),
+            functions: self.functions(value)?,
         })
     }
 
@@ -195,7 +220,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             rolls,
             bonus_rolls,
             condition: self.conditions(value),
-            functions: self.functions(value),
+            functions: self.functions(value)?,
         })
     }
 
@@ -261,7 +286,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                 .and_then(|value| i32::try_from(value).ok())
                 .unwrap_or(0),
             condition: self.conditions(value),
-            functions: self.functions(value),
+            functions: self.functions(value)?,
         })
     }
 
@@ -280,7 +305,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             return None;
         }
         if let Some(key) = value.as_str() {
-            return (self.predicates)(key).map(|_| Condition::Reference(key.to_owned()));
+            if self.preserve_references {
+                return Some(Condition::Reference(key.to_owned()));
+            }
+            return self.condition(&(self.predicates)(key)?, depth + 1);
         }
         if let Some(conditions) = value.as_array() {
             return Some(all(conditions
@@ -428,8 +456,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             }
             "reference" => {
                 let name = value.get("name").and_then(Value::as_str)?;
-                (self.predicates)(name)?;
-                Condition::Reference(name.to_owned())
+                if self.preserve_references {
+                    return Some(Condition::Reference(name.to_owned()));
+                }
+                self.condition(&(self.predicates)(name)?, depth + 1)?
             }
             _ => return None,
         })
@@ -555,14 +585,57 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn functions(&self, value: &Value) -> Vec<Function> {
-        let Some(functions) = value.get("modifier").or_else(|| value.get("functions")) else {
-            return Vec::new();
+    fn functions(&self, value: &Value) -> Option<Vec<Function>> {
+        let Some(functions) = value
+            .get("modifier")
+            .or_else(|| value.get("functions"))
+            .filter(|value| !value.is_null())
+        else {
+            return Some(Vec::new());
         };
         many(functions)
             .iter()
-            .filter_map(|function| {
+            .map(|function| {
                 let kind = match kind(function) {
+                    "discard" => LootFunctionKind::Discard,
+                    "copy_components" => {
+                        if function.get("source")?.as_str()? != "block_entity" {
+                            return None;
+                        }
+                        let components = |name| -> Option<Vec<std::borrow::Cow<'static, str>>> {
+                            function
+                                .get(name)
+                                .filter(|value| !value.is_null())
+                                .map_or_else(
+                                    || Some(Vec::new()),
+                                    |value| {
+                                        value
+                                            .as_array()?
+                                            .iter()
+                                            .map(|value| Some(value.as_str()?.to_owned().into()))
+                                            .collect()
+                                    },
+                                )
+                        };
+                        LootFunctionKind::CopyComponents {
+                            include: if function
+                                .get("include")
+                                .is_some_and(|value| !value.is_null())
+                            {
+                                Some(components("include")?.into())
+                            } else {
+                                None
+                            },
+                            exclude: components("exclude")?.into(),
+                        }
+                    }
+                    "set_components" => LootFunctionKind::SetComponents(
+                        function
+                            .get("components")?
+                            .as_object()
+                            .map(|_| function["components"].to_string())?
+                            .into(),
+                    ),
                     "set_count" => {
                         let count = provider(function.get("count")?)?;
                         LootFunctionKind::SetCount {
@@ -634,10 +707,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                     }
                     "exploration_map" => {
-                        let destination = function
-                            .get("destination")
-                            .and_then(Value::as_str)?
-                            .to_owned();
+                        let destination = holder_names(function.get("destination")?)?;
                         let decoration = function
                             .get("decoration")
                             .and_then(Value::as_str)
@@ -663,12 +733,32 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         }
                     }
                     "filtered" => {
+                        if function
+                            .get("on_pass")
+                            .is_some_and(|value| !value.is_null())
+                            || function
+                                .get("item_filter")
+                                .and_then(Value::as_object)
+                                .is_none_or(|filter| filter.keys().any(|key| key != "predicates"))
+                            || function
+                                .get("on_fail")
+                                .and_then(Value::as_object)
+                                .is_none_or(|fail| {
+                                    fail.keys().any(|key| key != "type" && key != "function")
+                                })
+                        {
+                            return None;
+                        }
                         let checks_map_id = function
                             .pointer("/item_filter/predicates")
                             .and_then(Value::as_object)
                             .is_some_and(|predicates| {
-                                predicates.contains_key("minecraft:map_id")
-                                    || predicates.contains_key("map_id")
+                                predicates.len() == 1
+                                    && predicates
+                                        .get("minecraft:map_id")
+                                        .or_else(|| predicates.get("map_id"))
+                                        .and_then(Value::as_object)
+                                        .is_some_and(serde_json::Map::is_empty)
                             });
                         let discards_on_fail = function
                             .get("on_fail")
@@ -696,7 +786,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         LootFunctionKind::SetOminousBottleAmplifier(amplifier)
                     }
                     "set_instrument" => {
-                        let options = function.get("options").and_then(Value::as_str)?.to_owned();
+                        let options = holder_names(function.get("options")?)?;
                         LootFunctionKind::SetInstrument(options.into())
                     }
                     "set_name" => {

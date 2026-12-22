@@ -91,6 +91,13 @@ pub trait BlockEntity: Any + Send + Sync {
     // crafters and decorated pots hold loot tables too. Only chests implement this.
     fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
 
+    fn try_unpack_loot_table_with(
+        &self,
+        generate: &mut dyn FnMut(String, i64) -> Option<Vec<ItemStack>>,
+    ) {
+        self.unpack_loot_table_with(&mut |key, seed| generate(key, seed).unwrap_or_default());
+    }
+
     /// Returns `true` if this block entity has a pending deferred loot table that has
     /// not yet been unpacked. Does not consume the loot table.
     fn has_loot_table(&self) -> bool {

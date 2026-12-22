@@ -2,7 +2,7 @@ mod context;
 pub use context::MatchesPlayerCondition;
 pub(crate) use context::{
     DamageEventContext, matches_block, matches_block_location, matches_block_properties,
-    matches_distance, matches_event_entity, matches_location,
+    matches_distance, matches_event_entity, matches_event_entity_at, matches_location,
 };
 
 use std::sync::Arc;
@@ -17,13 +17,29 @@ use crate::entity::{EntityBase, living::LivingEntity, player::Player};
 
 pub use pumpkin_data::advancement_condition::*;
 
+#[cfg(test)]
 pub(crate) fn matches_entity_predicate(
     predicate: &ContextEntity,
     player: &Player,
     subject: &dyn EntityBase,
 ) -> bool {
+    matches_entity_predicate_at(predicate, subject, player.position(), None)
+}
+
+pub(crate) fn matches_entity_predicate_at(
+    predicate: &ContextEntity,
+    subject: &dyn EntityBase,
+    origin: Vector3<f64>,
+    snapshot: Option<&crate::world::loot::EntityPredicateSnapshot>,
+) -> bool {
     let world = subject.get_entity().world.load();
-    context::matches_entity(predicate, subject, &world, player.position())
+    crate::entity::predicate::execution::matches_entity_with_snapshot(
+        predicate,
+        subject,
+        &world,
+        Some(origin),
+        snapshot,
+    )
 }
 
 pub trait LiveEntityPredicate {

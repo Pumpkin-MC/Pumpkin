@@ -3,6 +3,10 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
+#[path = "build/definition_resources.rs"]
+mod definition_resources;
+use definition_resources::{collect, collect_resources};
+
 #[path = "build/vanilla_cache.rs"]
 mod vanilla_cache;
 use vanilla_cache::MC_VERSION;
@@ -18,9 +22,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Failed to resolve repository root directory")?;
     let assets_dir = repo_root.join("assets");
     let datapack_dir = assets_dir.join("datapack");
+    fs::create_dir_all(&datapack_dir)?;
+    let cache_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(datapack_dir.join(".pumpkin-vanilla-cache.lock"))?;
+    cache_lock.lock()?;
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    println!("cargo:rerun-if-changed={}", mc_data_dir.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        datapack_dir.join("data").display()
+    );
     println!(
         "cargo:rerun-if-changed={}",
         datapack_dir.join(".pumpkin-vanilla-cache.json").display()
@@ -55,28 +70,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn collect(
-    namespace: &str,
-    base: &Path,
-    dir: &Path,
-    entries: &mut Vec<(String, PathBuf)>,
-) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(namespace, base, &path, entries)?;
-        } else if path.extension().is_some_and(|ext| ext == "json") {
-            let relative = path.strip_prefix(base).map_err(io::Error::other)?;
-            let name = relative
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/");
-            entries.push((format!("{namespace}:{name}"), path));
-        }
-    }
-    Ok(())
-}
-
 fn embed_advancements(datapack_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let registry_path = datapack_dir
         .parent()
@@ -105,18 +98,7 @@ fn embed_advancements(datapack_dir: &Path) -> Result<(), Box<dyn std::error::Err
         out.join("builtin_definition_registry_entries.rs"),
         builtin_index,
     )?;
-    let mut resources = Vec::new();
-    for namespace in fs::read_dir(datapack_dir.join("data"))? {
-        let namespace = namespace?;
-        if !namespace.file_type()?.is_dir() {
-            continue;
-        }
-        let name = namespace.file_name();
-        let name = name.to_str().ok_or("Non-UTF-8 data namespace")?;
-        let root = namespace.path();
-        collect(name, &root, &root, &mut resources)?;
-    }
-    resources.sort_by(|a, b| a.0.cmp(&b.0));
+    let resources = collect_resources(datapack_dir)?;
     let mut resource_index = String::from("&[\n");
     for (name, path) in resources {
         let (namespace, name) = name.split_once(':').ok_or("Invalid resource name")?;
@@ -148,11 +130,9 @@ fn embed_advancements(datapack_dir: &Path) -> Result<(), Box<dyn std::error::Err
                 | "minecraft:slot_source"
                 | "minecraft:tags"
         ) {
-            let path = path.to_str().ok_or("Non-UTF-8 vanilla asset path")?;
-            writeln!(
-                resource_index,
-                "({kind:?}, {id:?}, include_str!({path:?})),"
-            )?;
+            // Read under the cache lock; rustc must not reopen the shared cache later.
+            let json = fs::read_to_string(path)?;
+            writeln!(resource_index, "({kind:?}, {id:?}, {json:?}),")?;
         }
     }
     registry_index.push_str("]\n");
@@ -165,8 +145,8 @@ fn embed_advancements(datapack_dir: &Path) -> Result<(), Box<dyn std::error::Err
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut index = String::from("&[\n");
     for (id, path) in entries {
-        let path = path.to_str().ok_or("Non-UTF-8 vanilla asset path")?;
-        writeln!(index, "({id:?}, include_str!({path:?})),")?;
+        let json = fs::read_to_string(path)?;
+        writeln!(index, "({id:?}, {json:?}),")?;
     }
     index.push_str("]\n");
     let output = PathBuf::from(std::env::var("OUT_DIR")?).join("advancement_json.rs");
@@ -221,12 +201,21 @@ fn ensure_datapack(assets_dir: &Path, version: &str) -> Result<(), Box<dyn std::
     }
 
     println!("cargo:warning=Extracting datapack from server jar...");
-    let staging = datapack_dir.join(format!(".staging-{}", std::process::id()));
+    let staging = (0u64..)
+        .find_map(|attempt| {
+            let path = datapack_dir.join(format!(".staging-{}-{attempt}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => Some(Ok(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(error)),
+            }
+        })
+        .ok_or("No staging directory available")??;
     extract_datapack(&jar_bytes, version, &staging)?;
     vanilla_cache::write_manifest(&staging)?;
     // Keep the previous cache for recovery rather than deleting local files.
     let data = datapack_dir.join("data");
-    let previous = staging.join("previous-data");
+    let previous = staging.with_extension("previous-data");
     if data.exists() {
         fs::rename(&data, &previous)?;
     }
@@ -236,10 +225,19 @@ fn ensure_datapack(assets_dir: &Path, version: &str) -> Result<(), Box<dyn std::
         }
         return Err(error.into());
     }
-    fs::rename(
+    if let Err(error) = fs::rename(
         staging.join(".pumpkin-vanilla-cache.json"),
         datapack_dir.join(".pumpkin-vanilla-cache.json"),
-    )?;
+    ) {
+        if previous.exists() {
+            let rollback =
+                fs::rename(&data, staging.join("data")).and_then(|()| fs::rename(&previous, &data));
+            if let Err(rollback) = rollback {
+                return Err(format!("Failed to publish cache manifest: {error}; rollback failed: {rollback}; backup: {}", previous.display()).into());
+            }
+        }
+        return Err(error.into());
+    }
     copy_conventional_tags(assets_dir, &datapack_dir);
     println!("cargo:warning=Datapack extraction complete.");
     Ok(())

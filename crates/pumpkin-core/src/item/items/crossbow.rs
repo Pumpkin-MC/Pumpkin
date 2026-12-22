@@ -725,8 +725,7 @@ impl CrossbowItem {
                     EquipmentSlot::MAIN_HAND
                 };
                 player.damage_item_in_slot(&slot, durability_use);
-                let fired = player.inventory().get_stack_in_hand(hand);
-                player.trigger_stack_event("minecraft:shot_crossbow", &fired);
+                player.trigger_stack_event("minecraft:shot_crossbow", &held);
                 player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
             }
         }

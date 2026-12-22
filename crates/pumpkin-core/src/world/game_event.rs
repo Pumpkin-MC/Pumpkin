@@ -17,6 +17,7 @@ pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,
     pub affected_state: Option<&'a BlockState>,
     pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
+    pub(crate) sculk_catalyst_handled: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> GameEventContext<'a> {
@@ -38,6 +39,7 @@ impl<'a> GameEventContext<'a> {
             source_entity,
             affected_state,
             captured_source,
+            sculk_catalyst_handled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -49,11 +51,15 @@ impl<'a> GameEventContext<'a> {
             source_entity: source.map(AsRef::as_ref),
             affected_state,
             captured_source: source.cloned(),
+            sculk_catalyst_handled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
 
 pub trait GameEventListener {
+    fn listens_by_distance(&self) -> bool {
+        false
+    }
     fn listener_position(&self) -> Vector3<f64>;
 
     fn listener_radius(&self) -> i32;
@@ -144,6 +150,7 @@ impl World {
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
         let area = notified_area(position, radius);
+        let mut by_distance = Vec::new();
         for x in section_min.x..=section_max.x {
             for z in section_min.z..=section_max.z {
                 let chunk = Vector2::new(x, z);
@@ -170,7 +177,14 @@ impl World {
                         && section.y <= section_max.y
                         && block.squared_distance(&center) <= listener.listener_radius().pow(2)
                     {
-                        listener.handle_game_event(self, event, context, position);
+                        if listener.listens_by_distance() {
+                            let distance = listener
+                                .listener_position()
+                                .squared_distance_to_vec(&position);
+                            by_distance.push((distance, entity.clone()));
+                        } else {
+                            listener.handle_game_event(self, event, context, position);
+                        }
                     }
                 }
             }
@@ -202,6 +216,12 @@ impl World {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 listener.handle_game_event(self, event, context, position);
             });
+        }
+        by_distance.sort_by(|(left, _), (right, _)| left.total_cmp(right));
+        for (_, entity) in by_distance {
+            if let Some(listener) = entity.game_event_listener() {
+                listener.handle_game_event(self, event, context, position);
+            }
         }
     }
 }

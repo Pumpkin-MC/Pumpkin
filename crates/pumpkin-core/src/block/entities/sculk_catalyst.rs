@@ -74,13 +74,22 @@ impl SculkCatalystBlockEntity {
 
     fn bloom(&self, world: &Arc<World>) {
         let state = world.get_block_state(&self.position);
+        if state.id.to_block() != &Block::SCULK_CATALYST {
+            return;
+        }
         let mut properties = SculkCatalystLikeProperties::from_state_id(state.id);
         properties.bloom = true;
-        world.set_block_state(
-            &self.position,
-            properties.to_state_id(&Block::SCULK_CATALYST),
-            BlockFlags::NOTIFY_ALL,
-        );
+        if world
+            .set_block_state_if(
+                &self.position,
+                properties.to_state_id(&Block::SCULK_CATALYST),
+                BlockFlags::NOTIFY_ALL,
+                |id| Block::from_state_id(id) == &Block::SCULK_CATALYST,
+            )
+            .is_none()
+        {
+            return;
+        }
         world.schedule_block_tick(
             &Block::SCULK_CATALYST,
             self.position,
@@ -116,6 +125,9 @@ impl SculkCatalystBlockEntity {
 }
 
 impl GameEventListener for SculkCatalystBlockEntity {
+    fn listens_by_distance(&self) -> bool {
+        true
+    }
     fn listener_position(&self) -> Vector3<f64> {
         self.position.to_centered_f64()
     }
@@ -143,6 +155,13 @@ impl GameEventListener for SculkCatalystBlockEntity {
         if mob.was_experience_consumed() {
             return true;
         }
+        // Claim the death event without consuming XP until sculk charges are supported.
+        if context
+            .sculk_catalyst_handled
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return true;
+        }
 
         let killer = mob
             .get_last_damage_source()
@@ -154,8 +173,61 @@ impl GameEventListener for SculkCatalystBlockEntity {
                 player.trigger_kill_mob_near_sculk_catalyst(source);
             }
         }
-        mob.skip_drop_experience();
         self.bloom(&source.get_entity().world.load_full());
         true
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_the_nearest_catalyst_blooms_without_consuming_uncharged_experience()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{ai::test_support, r#type::from_type};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let positions = [BlockPos::new(1, 64, 1), BlockPos::new(6, 64, 1)];
+    world
+        .level
+        .loaded_chunks
+        .insert(positions[0].chunk_position(), ChunkData::empty_sync(0, 0));
+    let victim = from_type(
+        &EntityType::PIG,
+        Vector3::new(2.5, 64.5, 1.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    for (source_x, nearest) in [(2.5, 0), (5.5, 1)] {
+        for position in positions {
+            world.set_block_state(
+                &position,
+                Block::SCULK_CATALYST.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+        }
+        let source = Vector3::new(source_x, 64.5, 1.5);
+        victim.get_entity().set_pos(source);
+        world.emit_game_event_with_context(
+            GameEvent::EntityDie.name(),
+            source,
+            &GameEventContext::new(Some(victim.as_ref()), None),
+        );
+        for (index, position) in positions.iter().enumerate() {
+            assert_eq!(
+                SculkCatalystLikeProperties::from_state_id(world.get_block_state_id(position))
+                    .bloom,
+                index == nearest
+            );
+        }
+        assert!(
+            !victim
+                .get_living_entity()
+                .ok_or("Missing living entity")?
+                .was_experience_consumed()
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
 }

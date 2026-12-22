@@ -108,6 +108,12 @@ pub struct LootStewEffect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LootFunctionKind {
+    Discard,
+    CopyComponents {
+        include: Option<Cow<'static, [Cow<'static, str>]>>,
+        exclude: Cow<'static, [Cow<'static, str>]>,
+    },
+    SetComponents(Cow<'static, str>),
     SetCount {
         count: LootNumberProvider,
         add: bool,
@@ -125,7 +131,7 @@ pub enum LootFunctionKind {
     FurnaceSmelt,
     SetStewEffect(Cow<'static, [LootStewEffect]>),
     ExplorationMap {
-        destination: Cow<'static, str>,
+        destination: Cow<'static, [Cow<'static, str>]>,
         decoration: Cow<'static, str>,
         zoom: i8,
         search_radius: i32,
@@ -138,7 +144,7 @@ pub enum LootFunctionKind {
         add: bool,
     },
     SetOminousBottleAmplifier(LootNumberProvider),
-    SetInstrument(Cow<'static, str>),
+    SetInstrument(Cow<'static, [Cow<'static, str>]>),
     SetName {
         name: Cow<'static, str>,
         is_translate: bool,

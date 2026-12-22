@@ -17,8 +17,37 @@ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
 mod generation;
 mod predicates;
 
+#[derive(Clone)]
+pub struct EntityPredicateSnapshot {
+    pub entity_id: i32,
+    pub position: pumpkin_util::math::vector3::Vector3<f64>,
+    pub equipment: pumpkin_inventory::entity_equipment::EntityEquipment,
+}
+
+impl EntityPredicateSnapshot {
+    pub(crate) fn capture(entity: &dyn EntityBase) -> Option<Self> {
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+
+        let living = entity.get_living_entity()?;
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        equipment.put(&EquipmentSlot::MAIN_HAND, living.held_item(entity));
+        equipment.put(&EquipmentSlot::OFF_HAND, living.off_hand_item(entity));
+        Some(Self {
+            entity_id: entity.get_entity().entity_id,
+            position: entity.get_entity().pos.load(),
+            equipment,
+        })
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
+    pub block_entity: Option<&'a dyn crate::block::entities::BlockEntity>,
+    pub entity_snapshot: Option<&'a EntityPredicateSnapshot>,
     pub world: Option<&'a World>,
     pub predicates: Option<
         &'a std::collections::HashMap<
@@ -151,11 +180,9 @@ fn weather_matches(
 }
 
 pub(crate) fn context_world_time(params: &LootContextParameters<'_>) -> Option<u64> {
-    params.world_time.or_else(|| {
-        params
-            .world
-            .map(|world| world.level_info.load().day_time as u64)
-    })
+    params
+        .world_time
+        .or_else(|| params.world.map(|world| world.get_time_of_day() as u64))
 }
 
 #[expect(
@@ -648,7 +675,7 @@ pub fn generate_loot_from_handle(
         } => {
             let bound = LootContextParameters {
                 loot_tables: Some(tables),
-                predicates: Some(predicates),
+                predicates: params.predicates.or(Some(predicates)),
                 ..params.clone()
             };
             generate_dynamic_loot_with_context(table, seed, &bound)
@@ -675,11 +702,11 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
 /// chest lock held, then places into still-empty slots so concurrent inserts stay.
 // TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
 // not a fresh generator from the same seed.
-pub fn unpack_loot_into_slots<const N: usize>(
+pub fn unpack_loot_into_slots<const N: usize, T: Into<Option<Vec<ItemStack>>>>(
     loot_table: &std::sync::Mutex<Option<String>>,
     seed: i64,
     items: &std::sync::RwLock<[ItemStack; N]>,
-    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
+    generate: impl FnOnce(String, i64) -> T,
 ) -> Option<String> {
     let key = {
         let mut loot = loot_table
@@ -687,7 +714,15 @@ pub fn unpack_loot_into_slots<const N: usize>(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loot.take()?
     };
-    let generated = generate(key.clone(), seed);
+    let Some(generated) = generate(key.clone(), seed).into() else {
+        let mut loot = loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loot.is_none() {
+            *loot = Some(key);
+        }
+        return None;
+    };
     let mut slots = items
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

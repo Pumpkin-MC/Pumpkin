@@ -70,10 +70,14 @@ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
             // A resolved named tag may be empty; the codec rejects literal empty ingredients.
             let ids = arr
                 .iter()
-                .map(|item| {
-                    item.as_str()
-                        .or_else(|| item.get("item").and_then(Value::as_str))
-                        .map(normalize_id)
+                .map(|item| match item {
+                    Value::String(id) => Some(normalize_id(id)),
+                    Value::Object(map) => map
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(|tag| format!("#{}", normalize_id(tag)))
+                        .or_else(|| map.get("item").and_then(Value::as_str).map(normalize_id)),
+                    _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(OwnedRecipeIngredient::OneOf(ids))
@@ -95,9 +99,9 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
                 .and_then(Value::as_str)?;
             let count = map
                 .get("count")
-                .and_then(Value::as_u64)
-                .unwrap_or(1)
-                .min(99) as u8;
+                .map_or(Ok(1), pumpkin_util::json::deserialize_java_int)
+                .ok()?;
+            let count = u8::try_from(count.min(99)).ok()?;
             Some(OwnedRecipeResult {
                 item_id: normalize_id(id),
                 count,
@@ -251,14 +255,14 @@ fn parse_cooking(
 
 fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe> {
     let input = value.get("input")?;
-    let input_item = normalize_id(input.get("item")?.as_str()?);
+    let input_item = parse_ingredient(input.get("item")?)?;
     let input_potion = input
         .get("potion_contents")
         .and_then(|pc| pc.get("potions").or_else(|| pc.get("potion")))
         .and_then(Value::as_str)
         .map(normalize_id);
 
-    let reagent = normalize_id(value.get("reagent")?.get("item")?.as_str()?);
+    let reagent = parse_ingredient(value.get("reagent")?.get("item")?)?;
 
     let output = value.get("output")?;
     let output_item = normalize_id(output.get("id").or_else(|| output.get("item"))?.as_str()?);
@@ -409,6 +413,17 @@ fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithing
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn result_count_preserves_decimal_json_numbers() {
+        let value: Value =
+            serde_json::from_str(r#"{"id":"minecraft:diamond","count":2.0}"#).unwrap();
+        assert_eq!(parse_result(&value).unwrap().count, 2);
+        assert!(
+            parse_result(&serde_json::json!({"id":"minecraft:diamond","count":false})).is_none()
+        );
+    }
 
     #[test]
     fn parse_shaped_recipe() {
@@ -552,13 +567,31 @@ mod tests {
                 brewing.recipe_id,
                 "minecraft:brewing/potion_water_nether_wart"
             );
-            assert_eq!(brewing.input_item, "minecraft:potion");
+            assert!(brewing.input_item.match_item(&Item::POTION));
             assert_eq!(brewing.input_potion.as_deref(), Some("minecraft:water"));
-            assert_eq!(brewing.reagent, "minecraft:nether_wart");
+            assert!(brewing.reagent.match_item(&Item::NETHER_WART));
             assert_eq!(brewing.output_item, "minecraft:potion");
             assert_eq!(brewing.output_potion.as_deref(), Some("minecraft:awkward"));
         } else {
             panic!("Expected brewing recipe");
         }
+    }
+
+    #[test]
+    fn parse_brewing_recipe_accepts_ingredient_lists_and_tags() {
+        let json = r#"{
+            "type": "minecraft:brewing",
+            "input": {"item": ["minecraft:potion", {"item": "minecraft:splash_potion"}]},
+            "output": {"id": "minecraft:potion"},
+            "reagent": {"item": [{"tag": "minecraft:wart_blocks"}, "minecraft:nether_wart"]}
+        }"#;
+
+        let parsed = parse_recipe("minecraft", "brewing/test", json);
+        let Some(DynamicRecipe::Brewing(brewing)) = parsed else {
+            panic!("Expected brewing recipe");
+        };
+        assert!(brewing.input_item.match_item(&Item::POTION));
+        assert!(brewing.input_item.match_item(&Item::SPLASH_POTION));
+        assert!(brewing.reagent.match_item(&Item::NETHER_WART));
     }
 }

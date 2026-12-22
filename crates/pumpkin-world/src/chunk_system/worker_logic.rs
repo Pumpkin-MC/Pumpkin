@@ -122,6 +122,10 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Chunk loading includes saved structure reference resolution"
+)]
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -174,6 +178,9 @@ pub async fn io_read_work(
 
             match data {
                 Loaded(chunk) => {
+                    if chunk.status == ChunkStatus::Full {
+                        level.prepare_saved_structure_pieces(&chunk).await;
+                    }
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
                     let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;

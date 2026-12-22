@@ -24,6 +24,7 @@ use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 pub struct StonecutterRecipeChoice {
+    pub recipe_id: String,
     pub result_id: String,
     pub count: u8,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
@@ -60,6 +61,7 @@ pub fn get_stonecutter_recipes(
     for r in RECIPES_STONECUTTING {
         if r.ingredient.match_item(item) {
             results.push(StonecutterRecipeChoice {
+                recipe_id: r.recipe_id.to_owned(),
                 result_id: r.result.id.to_string(),
                 count: r.result.count,
                 components: r.result.components,
@@ -72,6 +74,7 @@ pub fn get_stonecutter_recipes(
                 && r.ingredient.match_item(item)
             {
                 results.push(StonecutterRecipeChoice {
+                    recipe_id: r.recipe_id,
                     result_id: r.result.item_id,
                     count: r.result.count,
                     components: &[],
@@ -83,6 +86,7 @@ pub fn get_stonecutter_recipes(
 }
 
 pub struct StonecutterState {
+    recipe_id: std::sync::Mutex<Option<String>>,
     pub input_inventory: Arc<SimpleInventory>,
     pub output_inventory: Arc<SimpleInventory>,
     pub selected_recipe_index: AtomicI32,
@@ -108,19 +112,29 @@ impl StonecutterState {
         let input_item = if input.is_empty() { 0 } else { input.item.id };
         if self.input_item.swap(input_item, Ordering::Relaxed) != input_item {
             self.selected_recipe_index.store(-1, Ordering::Relaxed);
+            *self
+                .recipe_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
         }
     }
 
     pub fn setup_result_slot(&self, index: i32) {
         let recipes = self.recipes_for_input();
+        let mut recipe_id = None;
         let result = if index >= 0
             && let Some(recipe) = recipes.get(index as usize)
         {
+            recipe_id = Some(recipe.recipe_id.clone());
             recipe.assemble()
         } else {
             ItemStack::EMPTY.clone()
         };
+        *self
+            .recipe_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe_id;
         self.output_inventory.set_stack(0, result);
     }
 }
@@ -169,6 +183,7 @@ impl StonecutterScreenHandler {
         let input_inventory = Arc::new(SimpleInventory::new(1));
         let output_inventory = Arc::new(SimpleInventory::new(1));
         let state = Arc::new(StonecutterState {
+            recipe_id: std::sync::Mutex::new(None),
             input_inventory: input_inventory.clone(),
             output_inventory: output_inventory.clone(),
             selected_recipe_index: AtomicI32::new(-1),
@@ -391,7 +406,21 @@ impl Slot for StonecutterOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
+        let recipe_id = self
+            .state
+            .recipe_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(recipe_id) = recipe_id {
+            player.on_matched_recipe_crafted(
+                &recipe_id,
+                &[self.state.input_inventory.get_stack(0)],
+                stack,
+            );
+        } else {
+            player.on_recipe_crafted(stack);
+        }
         let remaining = self.state.input_inventory.remove_stack_specific(0, 1);
         if !remaining.is_empty() {
             self.state

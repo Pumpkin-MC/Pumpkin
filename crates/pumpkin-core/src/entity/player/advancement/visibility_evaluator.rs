@@ -33,8 +33,9 @@ fn walk(
     let definition = &definitions.definitions[id];
     let done = state
         .progress
-        .get_mut_or_start_progress(definition)
-        .is_done();
+        .map
+        .get(id)
+        .is_some_and(super::AdvancementProgress::is_done);
     let rule = definition
         .display
         .as_ref()

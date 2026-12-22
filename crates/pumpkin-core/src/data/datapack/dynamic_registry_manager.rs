@@ -118,6 +118,12 @@ pub enum RegisterEntryError {
     RawIdLimit,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RegistryReloadError {
+    RawIdLimit,
+    FrozenDuringPreparation,
+}
+
 impl Default for DynamicRegistryManager {
     fn default() -> Self {
         Self::new(CURRENT_MC_VERSION)
@@ -163,8 +169,9 @@ impl DynamicRegistryManager {
     pub(super) fn apply_custom_registries(
         &self,
         custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        prepared_frozen: bool,
         publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
-    ) -> Result<(), RegisterEntryError> {
+    ) -> Result<(), RegistryReloadError> {
         let mut reg_guard = self
             .registries
             .write()
@@ -172,7 +179,11 @@ impl DynamicRegistryManager {
         if self.sent_to_client.load(Ordering::SeqCst)
             || self.has_runtime_entries.load(Ordering::Relaxed)
         {
-            return Ok(());
+            return if prepared_frozen {
+                Ok(())
+            } else {
+                Err(RegistryReloadError::FrozenDuringPreparation)
+            };
         }
 
         let mut order_guard = self
@@ -213,7 +224,7 @@ impl DynamicRegistryManager {
 
         if let Some(biomes) = merged_registries.get("minecraft:worldgen/biome") {
             if biomes.len() > usize::from(u8::MAX) + 1 {
-                return Err(RegisterEntryError::RawIdLimit);
+                return Err(RegistryReloadError::RawIdLimit);
             }
             pumpkin_world::biome::custom::replace(biomes.entries.iter().enumerate().filter_map(
                 |(index, entry)| {
@@ -508,11 +519,14 @@ mod tests {
             })
             .collect();
         let mut published = false;
-        let result =
-            manager.apply_custom_registries(HashMap::from([(registry.into(), entries)]), |_| {
+        let result = manager.apply_custom_registries(
+            HashMap::from([(registry.into(), entries)]),
+            false,
+            |_| {
                 published = true;
-            });
-        assert_eq!(result, Err(RegisterEntryError::RawIdLimit));
+            },
+        );
+        assert_eq!(result, Err(RegistryReloadError::RawIdLimit));
         assert!(!published);
         assert_eq!(manager.get_registry_entries(registry).len(), initial);
     }
@@ -535,7 +549,11 @@ mod tests {
             )]),
         )]);
         assert_eq!(
-            manager.apply_custom_registries(custom, |_| published = true),
+            manager.apply_custom_registries(custom.clone(), false, |_| published = true),
+            Err(RegistryReloadError::FrozenDuringPreparation)
+        );
+        assert_eq!(
+            manager.apply_custom_registries(custom, true, |_| published = true),
             Ok(())
         );
 
@@ -577,7 +595,10 @@ mod tests {
         );
         custom.insert("minecraft:painting_variant".to_string(), custom_paintings);
 
-        assert_eq!(manager.apply_custom_registries(custom, |_| {}), Ok(()));
+        assert_eq!(
+            manager.apply_custom_registries(custom, false, |_| {}),
+            Ok(())
+        );
 
         let new_entries = manager.get_registry_entries("minecraft:painting_variant");
         assert_eq!(new_entries.len(), base_count + 1);
@@ -607,7 +628,10 @@ mod tests {
         );
         custom.insert("custom:spells".to_string(), custom_magic);
 
-        assert_eq!(manager.apply_custom_registries(custom, |_| {}), Ok(()));
+        assert_eq!(
+            manager.apply_custom_registries(custom, false, |_| {}),
+            Ok(())
+        );
 
         let spell_id = manager.get_raw_id("custom:spells", "custom:fire_spell");
         assert_eq!(spell_id, Some(0));

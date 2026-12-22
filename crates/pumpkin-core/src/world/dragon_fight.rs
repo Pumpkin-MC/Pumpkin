@@ -986,13 +986,14 @@ impl DragonFight {
             return false;
         }
         let players = lock().bossbar_players.clone();
+        let dragon = world.get_entity_by_uuid(uuid);
         for player in world
             .players
             .load()
             .iter()
             .filter(|p| players.contains(&p.gameprofile.id))
         {
-            if let Some(dragon) = world.get_entity_by_uuid(uuid) {
+            if let Some(dragon) = &dragon {
                 player.trigger_summoned_entity(dragon.as_ref());
             }
         }

@@ -4,6 +4,7 @@
 )]
 
 use crate::{
+    data::datapack::resource_snapshot::ResourceSnapshot,
     entity::{
         EntityBase,
         player::{
@@ -31,6 +32,25 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
     random::RandomImpl,
 };
+use std::{cell::RefCell, sync::Arc};
+
+thread_local! {
+    static PREDICATE_SNAPSHOT: RefCell<Option<Arc<ResourceSnapshot>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct PredicateSnapshotGuard(Option<Arc<ResourceSnapshot>>);
+
+impl PredicateSnapshotGuard {
+    pub(crate) fn enter(snapshot: Arc<ResourceSnapshot>) -> Self {
+        Self(PREDICATE_SNAPSHOT.with(|current| current.replace(Some(snapshot))))
+    }
+}
+
+impl Drop for PredicateSnapshotGuard {
+    fn drop(&mut self) {
+        PREDICATE_SNAPSHOT.with(|current| current.replace(self.0.take()));
+    }
+}
 
 #[expect(
     clippy::option_if_let_else,
@@ -40,6 +60,16 @@ pub(crate) fn matches_loot_context(
     predicate: &ContextPredicate,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    let snapshot = params
+        .predicates
+        .is_none()
+        .then(|| PREDICATE_SNAPSHOT.with(|current| current.borrow().clone()))
+        .flatten();
+    let bound = snapshot.as_ref().map(|snapshot| LootContextParameters {
+        predicates: Some(&snapshot.predicates),
+        ..params.clone()
+    });
+    let params = bound.as_ref().unwrap_or(params);
     if let Some(world) = params.world {
         let mut rng = world
             .random
@@ -148,7 +178,13 @@ pub(crate) fn matches_loot_context_with_rng(
                 let (Some(subject), Some(world)) = (subject, params.world) else {
                     return false;
                 };
-                matches_optional_entity(predicate, subject, world, params.position)
+                matches_entity_with_snapshot(
+                    predicate,
+                    subject,
+                    world,
+                    params.position,
+                    params.entity_snapshot,
+                )
             })
         }
         ContextPredicate::Location { offset, predicate } => params.position.is_some_and(|pos| {
@@ -213,16 +249,27 @@ pub(crate) fn matches_entity(
     matches_optional_entity(predicate, entity, world, Some(origin))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "centralized entity predicate dispatch keeps every part in one place"
-)]
 pub(crate) fn matches_optional_entity(
     predicate: &ContextEntity,
     entity: &dyn EntityBase,
     world: &World,
     origin: Option<Vector3<f64>>,
 ) -> bool {
+    matches_entity_with_snapshot(predicate, entity, world, origin, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "centralized entity predicate dispatch keeps every part in one place"
+)]
+pub(crate) fn matches_entity_with_snapshot(
+    predicate: &ContextEntity,
+    entity: &dyn EntityBase,
+    world: &World,
+    origin: Option<Vector3<f64>>,
+    snapshot: Option<&crate::world::loot::EntityPredicateSnapshot>,
+) -> bool {
+    let snapshot = snapshot.filter(|snapshot| snapshot.entity_id == entity.get_entity().entity_id);
     predicate.0.iter().all(|part| match part {
         EntityPart::Types(types) => types.matches(
             RegistryKey::EntityType,
@@ -239,7 +286,10 @@ pub(crate) fn matches_optional_entity(
             })
         }
         EntityPart::Location(location) => {
-            let pos = entity.get_entity().pos.load();
+            let pos = snapshot.map_or_else(
+                || entity.get_entity().pos.load(),
+                |snapshot| snapshot.position,
+            );
             matches_location(location, world, [pos.x, pos.y, pos.z])
         }
         EntityPart::SteppingOn(location) => {
@@ -389,7 +439,10 @@ pub(crate) fn matches_optional_entity(
             matches_flag(flag, entity).is_none_or(|actual| actual == *expected)
         }),
         EntityPart::Distance(bounds) => {
-            let pos = entity.get_entity().pos.load();
+            let pos = snapshot.map_or_else(
+                || entity.get_entity().pos.load(),
+                |snapshot| snapshot.position,
+            );
             origin.is_some_and(|origin| {
                 matches_distance(
                     bounds,
@@ -399,13 +452,18 @@ pub(crate) fn matches_optional_entity(
         }
         EntityPart::Slots(requirements) => requirements.iter().all(|requirement| {
             requirement.slots.iter().any(|slot| {
-                slot_stack(entity, *slot).is_some_and(|stack| requirement.predicate.matches(&stack))
+                slot_stack(entity, *slot, snapshot)
+                    .is_some_and(|stack| requirement.predicate.matches(&stack))
             })
         }),
         EntityPart::Equipment(slots) => {
             entity.get_living_entity().is_some()
                 && slots.iter().all(|requirement| {
-                    equipment_stack(entity, &requirement.slot)
+                    snapshot
+                        .map_or_else(
+                            || equipment_stack(entity, &requirement.slot),
+                            |snapshot| Some(snapshot.equipment.get(&requirement.slot)),
+                        )
                         .is_some_and(|stack| requirement.predicate.matches(&stack))
                 })
         }
@@ -430,7 +488,11 @@ fn equipment_stack(
     })
 }
 
-fn slot_stack(entity: &dyn EntityBase, slot: usize) -> Option<pumpkin_data::item_stack::ItemStack> {
+fn slot_stack(
+    entity: &dyn EntityBase,
+    slot: usize,
+    snapshot: Option<&crate::world::loot::EntityPredicateSnapshot>,
+) -> Option<pumpkin_data::item_stack::ItemStack> {
     use pumpkin_data::slot_ranges::get_slot_range;
     use pumpkin_inventory::{
         inventory::Inventory, player::player_inventory::PlayerInventory,
@@ -484,7 +546,10 @@ fn slot_stack(entity: &dyn EntityBase, slot: usize) -> Option<pumpkin_data::item
         ("saddle", EquipmentSlot::SADDLE),
     ] {
         if get_slot_range(name)?.contains(&slot) {
-            return equipment_stack(entity, &equipment);
+            return snapshot.map_or_else(
+                || equipment_stack(entity, &equipment),
+                |snapshot| Some(snapshot.equipment.get(&equipment)),
+            );
         }
     }
     None

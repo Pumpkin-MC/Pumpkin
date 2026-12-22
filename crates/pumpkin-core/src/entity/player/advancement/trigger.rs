@@ -18,12 +18,14 @@ pub(crate) enum InventoryAdvancementEvent {
 #[derive(Clone)]
 pub enum AdvancementTrigger {
     PlayerKilledEntity {
+        origin: pumpkin_util::math::vector3::Vector3<f64>,
         entity_type_resource: String,
         horizontal_distance: f64,
         absolute_distance: f64,
         damage_type: DamageType,
         direct_entity_type: Option<&'static str>,
         victim: Option<std::sync::Arc<dyn EntityBase>>,
+        victim_snapshot: Option<std::sync::Arc<crate::world::loot::EntityPredicateSnapshot>>,
         direct_entity: Option<std::sync::Arc<dyn EntityBase>>,
         cause_entity: Option<std::sync::Arc<dyn EntityBase>>,
     },
@@ -843,6 +845,8 @@ impl Player {
         let definitions = adv.definitions.clone();
         drop(adv);
 
+        let snapshot =
+            crate::entity::predicate::execution::PredicateSnapshotGuard::enter(definitions.clone());
         let matched: Vec<_> = listeners
             .iter()
             .filter(|listener| {
@@ -852,23 +856,29 @@ impl Player {
             })
             .cloned()
             .collect();
+        drop(snapshot);
         drop(listeners);
         if matched.is_empty() {
             return;
         }
 
-        for listener in matched {
-            let award = {
-                let mut adv = player
-                    .advancements
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A completion can reload the datapacks before the next listener runs.
-                if !std::sync::Arc::ptr_eq(&adv.definitions, &definitions) {
-                    break;
-                }
-                adv.award_definition(&listener.advancement, &listener.criterion)
-            };
+        let awards: Vec<_> = {
+            let mut adv = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !std::sync::Arc::ptr_eq(&adv.definitions, &definitions) {
+                return;
+            }
+            matched
+                .into_iter()
+                .map(|listener| {
+                    let award = adv.award_definition(&listener.advancement, &listener.criterion);
+                    (listener, award)
+                })
+                .collect()
+        };
+        for (listener, award) in awards {
             PlayerAdvancement::finish_definition_award(&player, &listener.advancement, &award);
         }
     }
@@ -913,11 +923,22 @@ impl Player {
     pub(in crate::entity) fn credit_kill(
         &self,
         pending: &crate::entity::player::PendingKills,
-        trigger: AdvancementTrigger,
+        mut trigger: AdvancementTrigger,
     ) {
         if let Some(adv) = self.try_kill_advancements() {
             self.award_kill(adv, trigger);
         } else {
+            if let AdvancementTrigger::PlayerKilledEntity {
+                victim: Some(victim),
+                victim_snapshot,
+                ..
+            } = &mut trigger
+                && victim_snapshot.is_none()
+            {
+                *victim_snapshot =
+                    crate::world::loot::EntityPredicateSnapshot::capture(victim.as_ref())
+                        .map(std::sync::Arc::new);
+            }
             pending.push(trigger);
         }
     }
@@ -957,17 +978,18 @@ impl Player {
             }
 
             AdvancementTrigger::PlayerKilledEntity {
+                origin,
                 entity_type_resource,
                 horizontal_distance,
                 absolute_distance,
                 damage_type,
                 direct_entity_type,
                 victim,
+                victim_snapshot,
                 direct_entity,
                 cause_entity,
             } => {
                 let world = self.world();
-                let origin = self.position();
                 let event = predicate::DamageEventContext {
                     kind: damage_type,
                     direct: direct_entity.as_deref(),
@@ -983,7 +1005,13 @@ impl Player {
                     } => {
                         entity.as_ref().is_none_or(|entity| {
                             victim.as_ref().is_some_and(|victim| {
-                                predicate::matches_event_entity(entity, self, victim.as_ref())
+                                predicate::matches_event_entity_at(
+                                    entity,
+                                    self,
+                                    victim.as_ref(),
+                                    origin,
+                                    victim_snapshot.as_deref(),
+                                )
                             })
                         }) && killing_blow
                             .as_ref()
@@ -1002,10 +1030,11 @@ impl Player {
                                     )
                                 },
                                 |victim| {
-                                    predicate::matches_entity_predicate(
+                                    predicate::matches_entity_predicate_at(
                                         entity,
-                                        self,
                                         victim.as_ref(),
+                                        origin,
+                                        victim_snapshot.as_deref(),
                                     )
                                 },
                             )
@@ -1654,12 +1683,14 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             adv.set_player(&player);
             player.trigger_advancement(AdvancementTrigger::PlayerKilledEntity {
+                origin,
                 entity_type_resource: "minecraft:breeze".into(),
                 horizontal_distance: 3.0,
                 absolute_distance: 3.0,
                 damage_type: DamageType::WIND_CHARGE,
                 direct_entity_type: Some("breeze_wind_charge"),
                 victim: Some(victim),
+                victim_snapshot: None,
                 direct_entity: Some(direct),
                 cause_entity: Some(
                     std::sync::Arc::clone(&player) as std::sync::Arc<dyn EntityBase>
@@ -1692,6 +1723,67 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
             pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
         );
     }
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn listener_predicates_use_the_players_bound_reload_generation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{data::datapack::resource_snapshot::ResourceSnapshot, entity::ai::test_support};
+    use pumpkin_data::{
+        advancement_definition::{AdvancementDefinition, AdvancementDefinitions},
+        dimension::Dimension,
+    };
+    use pumpkin_util::identifier::Identifier;
+    use std::sync::Arc;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) =
+        test_support::java_sound_recipient(&server, &world, "PredicateGeneration")?;
+    let id = Identifier::parse("test:bound_predicate")?;
+    let definition = Arc::new(AdvancementDefinition::decode(
+        id.clone(),
+        r#"{"criteria":{"tick":{"trigger":"tick","conditions":{"player":{"type":"reference","name":"test:enabled"}}}}}"#,
+    )?);
+    let mut snapshot = ResourceSnapshot::from(AdvancementDefinitions::new(
+        [(id.clone(), definition)].into(),
+    ));
+    Arc::make_mut(&mut snapshot.predicates).insert(
+        "test:enabled".to_owned(),
+        pumpkin_data::advancement_condition::ContextPredicate::Constant(true),
+    );
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(snapshot.clone()));
+    };
+    Arc::make_mut(&mut snapshot.predicates).insert(
+        "test:enabled".to_owned(),
+        pumpkin_data::advancement_condition::ContextPredicate::Constant(false),
+    );
+    // Reload publishes the resource snapshot before reconciling individual players.
+    server
+        .advancement_manager
+        .definitions
+        .store(Arc::new(snapshot));
+    player.trigger_advancement(AdvancementTrigger::Tick);
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map[&id]
+            .is_done()
+    );
     server.stop();
     server.shutdown().await;
     Ok(())

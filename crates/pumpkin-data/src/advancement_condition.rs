@@ -175,10 +175,10 @@ impl TagOrIdMatcher {
                 let patterns = arr
                     .iter()
                     .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect();
+                    .collect::<Vec<_>>();
                 Some(Self {
+                    match_none: patterns.is_empty(),
                     patterns,
-                    match_none: arr.is_empty(),
                 })
             }
             _ => None,
@@ -1469,13 +1469,14 @@ impl BredAnimalsPredicate {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RecipePredicate {
     pub recipes: Vec<String>,
+    pub match_none: bool,
 }
 
 impl RecipePredicate {
     #[must_use]
     pub fn matches(&self, recipe_id: &str) -> bool {
         if self.recipes.is_empty() {
-            return true;
+            return !self.match_none;
         }
         self.recipes.iter().any(|r| matches_id(r, recipe_id))
     }
@@ -1499,7 +1500,11 @@ impl RecipePredicate {
                 _ => {}
             }
         }
-        Self { recipes }
+        Self {
+            match_none: recipes.is_empty()
+                && (map.contains_key("recipes") || map.contains_key("recipe")),
+            recipes,
+        }
     }
 }
 
@@ -1760,9 +1765,11 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
             }
             AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
                 recipes: vec![r.to_string()],
+                match_none: false,
             }),
             AC::RecipeCrafted(r) => Self::RecipeCrafted(RecipePredicate {
                 recipes: vec![r.to_string()],
+                match_none: false,
             }),
             AC::PlayerGeneratesContainerLoot(lt) => {
                 Self::PlayerGeneratesContainerLoot(TagOrIdMatcher {
@@ -1963,7 +1970,31 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                     patterns: vec![f.to_string()],
                 }),
             }),
-            AC::KilledByArrow { .. } => Self::KilledByArrow,
+            AC::KilledByArrow {
+                victims,
+                unique_entity_types_min,
+                unique_entity_types_max,
+                fired_from_weapon,
+            } => Self::ArrowKills {
+                victims: victims
+                    .iter()
+                    .map(|victim| ContextPredicate::Entity {
+                        target: "this".to_owned(),
+                        predicate: Some(context_entity_from_condition(victim)),
+                    })
+                    .collect(),
+                unique_types: (unique_entity_types_min.is_some()
+                    || unique_entity_types_max.is_some())
+                .then_some(IntBounds {
+                    min: unique_entity_types_min,
+                    max: unique_entity_types_max,
+                }),
+                weapon: fired_from_weapon.as_ref().map(|item| {
+                    Box::new(context::StackPredicate::from_item(from_item_condition(
+                        item,
+                    )))
+                }),
+            },
             AC::SleptInBed => Self::SleptInBed,
             AC::EntityKilledPlayer => Self::EntityKilledPlayer,
             AC::UsedEnderEye => Self::UsedEnderEye,
@@ -2872,6 +2903,32 @@ pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recipe_holder_sets_keep_named_alternatives_without_matching_empty_sets() {
+        for trigger in [
+            "minecraft:recipe_crafted",
+            "minecraft:crafter_recipe_crafted",
+            "minecraft:recipe_unlocked",
+        ] {
+            for (holders, expected) in [
+                (json!(["test:recipe", {"type":"crafting_shapeless"}]), true),
+                (json!([{"type":"crafting_shapeless"}]), false),
+                (json!([]), false),
+            ] {
+                let compiled = CriterionConditions::compile(trigger, &json!({"recipes": holders}));
+                assert!(compiled.is_supported(), "{trigger}: {compiled:?}");
+                let matched = match compiled {
+                    CriterionConditions::RecipeCraft { recipes, .. } => {
+                        recipes.matches_identifier("test:recipe")
+                    }
+                    CriterionConditions::RecipeUnlocked(recipe) => recipe.matches("test:recipe"),
+                    other => panic!("Unexpected recipe matcher: {other:?}"),
+                };
+                assert_eq!(matched, expected, "{trigger}");
+            }
+        }
+    }
 
     #[test]
     fn single_inventory_predicate_uses_only_changed_stack() {

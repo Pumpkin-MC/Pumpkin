@@ -1,6 +1,102 @@
 use super::*;
 
 #[test]
+fn runtime_codec_preserves_counts_and_brewing_sets() -> Result<(), String> {
+    let context = DefinitionCodecContext::new()?;
+    let mut recipe = serde_json::json!({"type":"minecraft:crafting_shapeless", "ingredients":["minecraft:stone"], "result":{"id":"minecraft:diamond", "count":2.0}});
+    context.definition("minecraft:recipe", &mut recipe)?;
+    assert_eq!(recipe["result"]["count"].as_u64(), Some(2));
+    for field in ["input", "reagent"] {
+        let mut recipe = serde_json::json!({"type":"minecraft:brewing", "input":{"item":"minecraft:potion"}, "reagent":{"item":"minecraft:stone"}, "output":{"id":"minecraft:potion"}});
+        context.definition("minecraft:recipe", &mut recipe)?;
+        recipe[field]["item"] = serde_json::json!(["minecraft:stone", "minecraft:diamond"]);
+        context.definition("minecraft:recipe", &mut recipe)?;
+        let parsed =
+            super::super::recipe_loader::parse_recipe("test", "brewing", &recipe.to_string())
+                .ok_or("Brewing recipe lost during runtime conversion")?;
+        let pumpkin_protocol::codec::recipe::DynamicRecipe::Brewing(parsed) = parsed else {
+            return Err("Expected brewing recipe".to_owned());
+        };
+        let ingredient = if field == "input" {
+            parsed.input_item
+        } else {
+            parsed.reagent
+        };
+        assert!(ingredient.match_item(&pumpkin_data::item::Item::STONE));
+        assert!(ingredient.match_item(&pumpkin_data::item::Item::DIAMOND));
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_provider_errors_are_not_empty_ranges() -> Result<(), String> {
+    let context = DefinitionCodecContext::new()?;
+    assert!(
+        context
+            .provider_range(
+                &mut serde_json::json!({"type":"minecraft:constant", "value":false}),
+                true
+            )
+            .is_err()
+    );
+    context.provider_range(
+        &mut serde_json::json!({"type":"minecraft:constant", "value":1}),
+        true,
+    )?;
+    context.provider_range(&mut serde_json::json!({"min":1,"max":2}), true)?;
+    Ok(())
+}
+
+#[test]
+fn instrument_modifiers_keep_resolved_custom_tags_at_runtime() -> Result<(), String> {
+    let mut context = DefinitionCodecContext::new()?;
+    context.insert(
+        "minecraft:instrument",
+        Identifier::vanilla_static("ponder_goat_horn"),
+    );
+    context.insert_tag(
+        "minecraft:instrument".to_owned(),
+        Identifier::parse("test:horns").map_err(|error| error.to_string())?,
+        vec![Identifier::vanilla_static("ponder_goat_horn")],
+    );
+    let mut value = serde_json::json!({"pools":[{"rolls":1,"entries":[{"type":"item","name":"goat_horn","modifier":{"type":"set_instrument","options":"#test:horns"}}]}]});
+    context.definition("minecraft:loot_table", &mut value)?;
+    let table =
+        pumpkin_util::loot_table::parser::parse_loot_table_with_references(&value.to_string())
+            .ok_or("Instrument modifier lost at runtime")?;
+    let drops = crate::world::loot::generate_dynamic_loot(&table, 0);
+    let instrument = drops
+        .first()
+        .and_then(|stack| {
+            stack.get_data_component::<pumpkin_data::data_component_impl::InstrumentImpl>()
+        })
+        .ok_or("Missing instrument")?;
+    assert_eq!(instrument.instrument.as_ref(), "minecraft:ponder_goat_horn");
+    Ok(())
+}
+
+#[test]
+fn time_check_period_preserves_java_long_conversion() -> Result<(), String> {
+    let mut context = DefinitionCodecContext::new()?;
+    context.insert(
+        "minecraft:world_clock",
+        Identifier::vanilla_static("overworld"),
+    );
+    for (number, expected) in [
+        ("9007199254740993.0", 9_007_199_254_740_993i64),
+        ("18446744073709551615.0", -1),
+    ] {
+        let mut value: Value = serde_json::from_str(&format!(
+            r#"{{"type":"time_check","clock":"overworld","period":{number},"value":0}}"#
+        ))
+        .map_err(|error| error.to_string())?;
+        context.definition("minecraft:predicate", &mut value)?;
+        assert_eq!(value["period"].as_i64(), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
 fn advancement_codec_matches_26_4_probe() -> Result<(), String> {
     // Results from Advancement.CODEC.parse(JsonOps.INSTANCE, json), official 26.4 server.
     let cases = [

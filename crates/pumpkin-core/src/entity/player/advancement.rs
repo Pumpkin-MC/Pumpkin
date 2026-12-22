@@ -13,6 +13,7 @@ use pumpkin_data::advancement_data::{
     AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
 };
 use pumpkin_data::advancement_definition::{AdvancementDefinition, AdvancementReference};
+use pumpkin_data::game_version::WORLD_VERSION;
 use pumpkin_data::{Advancement, translation};
 use pumpkin_protocol::bedrock::server::text::SText;
 use pumpkin_protocol::java::client::play::{
@@ -211,7 +212,6 @@ impl<'de> Deserialize<'de> for AdvancementProgress {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct VanillaProgress {
-            #[serde(default)]
             criteria: HashMap<Arc<str>, String>,
             #[serde(default, rename = "done")]
             _done: Option<bool>,
@@ -319,7 +319,6 @@ impl std::fmt::Debug for ActiveCriterionListener {
 ///
 /// This handles saving, loading, and tracking the state of granted / revoked advancements.
 pub struct PlayerAdvancement {
-    data_version: Option<i32>,
     load_failed: bool,
     unloaded_progress: HashMap<String, disk::Progress>,
     pub progress: AdvancementProgressMap,
@@ -376,6 +375,8 @@ pub enum AdvancementDataError {
     Io(std::io::Error),
     #[error("JSON error: {0}")]
     Json(serde_json::Error),
+    #[error("Unsupported advancement data version: {0}")]
+    Version(i32),
 }
 
 impl PlayerAdvancement {
@@ -383,7 +384,6 @@ impl PlayerAdvancement {
     #[must_use]
     pub fn new(manager: Arc<AdvancementManager>, uuid: Uuid) -> Self {
         let mut pa = Self {
-            data_version: Some(pumpkin_data::game_version::WORLD_VERSION),
             load_failed: false,
             unloaded_progress: HashMap::new(),
             progress: AdvancementProgressMap::default(),
@@ -515,7 +515,13 @@ impl PlayerAdvancement {
 
     /// Saves the player's advancement progress to disk as JSON.
     pub(crate) fn save(&self) -> Result<(), AdvancementDataError> {
-        if !self.is_save_enabled() || self.load_failed {
+        if !self.is_save_enabled()
+            || self.load_failed
+            || self
+                .player
+                .upgrade()
+                .is_some_and(|player| !player.client.should_persist_player_data())
+        {
             return Ok(());
         }
         let json = to_string_pretty(self).map_err(AdvancementDataError::Json)?;
@@ -570,7 +576,11 @@ impl PlayerAdvancement {
         let loaded_data: SavedAdvancements =
             serde_json::from_value(saved.clone()).map_err(AdvancementDataError::Json)?;
 
-        self.data_version = loaded_data.data_version;
+        if let Some(version) = loaded_data.data_version
+            && version > WORLD_VERSION
+        {
+            return Err(AdvancementDataError::Version(version));
+        }
         let records = loaded_data
             .progress
             .into_iter()
@@ -674,12 +684,11 @@ impl PlayerAdvancement {
 
     /// Flushes any pending advancement state down to the client.
     pub fn flush_dirty(player: &Player, show_advancement: bool) {
-        let packet = player
+        let mut advancements = player
             .advancements
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take_dirty_packet(show_advancement);
-        if let Some(packet) = packet {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(packet) = advancements.take_dirty_packet(show_advancement) {
             player.try_send_client_packet(&packet);
         }
     }
@@ -767,6 +776,13 @@ impl PlayerAdvancement {
         if !self.manager.enabled {
             return result;
         }
+        let Some(current) = self.definitions.definitions.get(&advancement.id).cloned() else {
+            return result;
+        };
+        let advancement = current.as_ref();
+        if !advancement.criteria.contains_key(criterion) {
+            return result;
+        }
         let (granted, now_done) = {
             let progress = self.progress.get_mut_or_start_progress(advancement);
             let was_done = progress.is_done();
@@ -814,6 +830,9 @@ impl PlayerAdvancement {
         result: &AdvancementAward,
     ) {
         let Some(resources) = &result.resources else {
+            return;
+        };
+        let Some(advancement) = resources.definitions.get(&advancement.id) else {
             return;
         };
 
@@ -890,6 +909,13 @@ impl PlayerAdvancement {
         advancement: &AdvancementDefinition,
         criterion: &str,
     ) -> bool {
+        let Some(current) = self.definitions.definitions.get(&advancement.id).cloned() else {
+            return false;
+        };
+        let advancement = current.as_ref();
+        if !advancement.criteria.contains_key(criterion) {
+            return false;
+        }
         let mut result = false;
         let (revoked, became_incomplete) = {
             let progress = self.progress.get_mut_or_start_progress(advancement);
@@ -940,12 +966,8 @@ impl Serialize for PlayerAdvancement {
         S: Serializer,
     {
         let records = self.saved_progress();
-        let mut map = serializer.serialize_map(Some(
-            records.len() + usize::from(self.data_version.is_some()),
-        ))?;
-        if let Some(data_version) = self.data_version {
-            map.serialize_entry("DataVersion", &data_version)?;
-        }
+        let mut map = serializer.serialize_map(Some(records.len() + 1))?;
+        map.serialize_entry("DataVersion", &WORLD_VERSION)?;
         for (id, record) in records {
             map.serialize_entry(&id, &record)?;
         }
@@ -1025,7 +1047,7 @@ mod tests {
         assert!(!progress.criteria.contains_key("removed"));
         assert!(!progress.is_done());
         let saved = serde_json::to_value(&player)?;
-        assert_eq!(saved["DataVersion"], 5136);
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
         assert_eq!(
             saved["custom:progress"]["criteria"]["a"],
             "2026-01-02 03:04:05 +0000"
@@ -1147,7 +1169,25 @@ mod tests {
     }
 
     #[test]
-    fn legacy_file_load_keeps_timestamps_without_relabelling_the_version()
+    fn future_version_load_preserves_live_progress_and_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let advancement = Advancement::STORY_ROOT;
+        assert!(player.award(advancement, "crafting_table").completed());
+        let future = serde_json::json!({"DataVersion": WORLD_VERSION + 1});
+        let original = serde_json::to_vec(&future)?;
+        std::fs::write(&player.path, &original)?;
+        assert!(player.reload().is_err());
+        assert!(player.progress.map[&Identifier::parse("minecraft:story/root")?].is_done());
+        player.save()?;
+        assert_eq!(std::fs::read(&player.path)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_file_load_keeps_timestamps_and_updates_the_version()
     -> Result<(), Box<dyn std::error::Error>> {
         let world = tempdir()?;
         let manager = Arc::new(AdvancementManager::new(world.path(), true, true)?);
@@ -1166,7 +1206,7 @@ mod tests {
             Some(timestamp)
         );
         assert!(player.progress.map[&id].is_done());
-        assert!(serde_json::to_value(&player)?.get("DataVersion").is_none());
+        assert_eq!(serde_json::to_value(&player)?["DataVersion"], WORLD_VERSION);
 
         std::fs::write(
             &player.path,
@@ -1177,7 +1217,12 @@ mod tests {
         player.load()?;
         assert!(player.progress.map[&id].is_done());
         let saved = serde_json::to_value(&player)?;
-        assert_eq!(saved["DataVersion"], 5135);
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
+        player.save()?;
+        player.reload()?;
+        assert!(player.progress.map[&id].is_done());
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&player.path)?)?;
+        assert_eq!(saved["DataVersion"], WORLD_VERSION);
         assert_eq!(saved["minecraft:story/root"]["done"], true);
         Ok(())
     }
@@ -1251,6 +1296,8 @@ mod tests {
         let progress: AdvancementProgress =
             serde_json::from_str(r#"{"old":{"secs_since_epoch":100,"nanos_since_epoch":0}}"#)?;
         assert!(progress.is_criterion_done("old"));
+        assert!(serde_json::from_str::<AdvancementProgress>(r#"{"crafting_table":true}"#).is_err());
+        assert!(serde_json::from_str::<AdvancementProgress>(r#"{"done":true}"#).is_err());
         assert!(
             serde_json::from_str::<AdvancementProgress>(
                 r#"{"old":{"secs_since_epoch":"invalid"}}"#
@@ -1263,6 +1310,44 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retired_definitions_cannot_mutate_rebound_progress() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let world = tempdir()?;
+        let manager = Arc::new(AdvancementManager::new(world.path(), true, false)?);
+        let mut player = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let definition = player.definitions.definitions[&Advancement::STORY_ROOT.id].clone();
+        let replacement = Arc::new(AdvancementDefinition::decode(
+            definition.id.clone(),
+            r#"{"criteria":{"new":{"trigger":"tick"}}}"#,
+        )?);
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::iter::once((replacement.id.clone(), replacement.clone())).collect(),
+            )
+            .into(),
+        ));
+        assert!(
+            !player
+                .award_definition(&definition, "crafting_table")
+                .awarded
+        );
+        assert!(!player.revoke_definition(&definition, "crafting_table"));
+        assert!(!player.progress.map.contains_key(&definition.id));
+        assert!(player.award_definition(&replacement, "new").completed());
+        assert!(player.progress.map[&replacement.id].is_done());
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(
+                std::collections::BTreeMap::default(),
+            )
+            .into(),
+        ));
+        assert!(!player.award_definition(&replacement, "new").awarded());
+        assert!(!player.revoke_definition(&replacement, "new"));
+        assert!(!player.progress.map.contains_key(&replacement.id));
         Ok(())
     }
 
@@ -1779,10 +1864,7 @@ mod tests {
         // Verify both were saved
         let content = std::fs::read_to_string(&pa.path).unwrap();
         let saved_data: SavedAdvancements = serde_json::from_str(&content).unwrap();
-        assert_eq!(
-            saved_data.data_version,
-            Some(pumpkin_data::game_version::WORLD_VERSION)
-        );
+        assert_eq!(saved_data.data_version, Some(WORLD_VERSION));
         assert_eq!(
             saved_data.progress.len(),
             2,

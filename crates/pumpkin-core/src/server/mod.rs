@@ -142,6 +142,7 @@ pub struct Server {
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
+    datapack_reload: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -402,6 +403,7 @@ impl Server {
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
+            datapack_reload: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -1015,23 +1017,51 @@ impl Server {
     }
 
     pub fn reload_datapacks(&self, server: &Arc<Self>) -> Result<(), String> {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager)?;
+        self.update_datapacks(server, |_| Ok(()))
+    }
+
+    pub(crate) fn update_datapacks(
+        &self,
+        server: &Arc<Self>,
+        edit: impl FnOnce(&mut pumpkin_world::world_info::DataPacks) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let reload = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut candidate = self.level_info.load().data_packs.clone();
+            edit(&mut candidate)?;
+            let _save = self
+                .metadata_save
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.datapack_manager.load_all(
+                &self.basic_config.get_world_path(),
+                &candidate.enabled,
+                &self.recipe_manager,
+            )?;
+            self.level_info.rcu(|info| {
+                let mut info = (**info).clone();
+                info.data_packs = candidate.clone();
+                info
+            })
+        };
+        if let Err(error) = self.save_world_info() {
+            error!("Failed to save world info: {error}");
+        }
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
-            let packet = {
+        for player in self.player_list() {
+            {
                 let mut advancements = player
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 advancements.rebind(self.advancement_manager.definitions.load_full());
-                advancements.take_dirty_packet(true)
-            };
-            if let Some(packet) = packet {
-                player.try_send_client_packet(&packet);
+                if let Some(packet) = advancements.take_dirty_packet(true) {
+                    player.try_send_client_packet(&packet);
+                }
             }
             if self.advanced_config.recipe.send_recipes
                 && let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
@@ -1047,6 +1077,7 @@ impl Server {
                 }
             }
         }
+        drop(reload);
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
@@ -1444,6 +1475,20 @@ impl Server {
 
     /// Adds the player to `world` unless shutdown already closed admission.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+        let _reload = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let definitions = self.advancement_manager.definitions.load_full();
+            if !Arc::ptr_eq(&advancements.definitions, &definitions) {
+                advancements.rebind(definitions);
+            }
+        }
         let closed = self
             .admission_closed
             .read()

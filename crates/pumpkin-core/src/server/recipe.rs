@@ -16,6 +16,34 @@ impl Default for RecipeManager {
     }
 }
 
+fn canonicalize_recipe_ids(recipes: &mut [DynamicRecipe]) {
+    use pumpkin_protocol::codec::recipe::{OwnedCookingRecipeType, OwnedCraftingRecipe};
+    for recipe in recipes {
+        let id = match recipe {
+            DynamicRecipe::Crafting(
+                OwnedCraftingRecipe::Shaped { recipe_id, .. }
+                | OwnedCraftingRecipe::Shapeless { recipe_id, .. },
+            ) => recipe_id.as_mut(),
+            DynamicRecipe::Cooking(
+                OwnedCookingRecipeType::Blasting(recipe)
+                | OwnedCookingRecipeType::Smelting(recipe)
+                | OwnedCookingRecipeType::Smoking(recipe)
+                | OwnedCookingRecipeType::CampfireCooking(recipe),
+            ) => Some(&mut recipe.recipe_id),
+            DynamicRecipe::Brewing(recipe) => Some(&mut recipe.recipe_id),
+            DynamicRecipe::Stonecutting(recipe) => Some(&mut recipe.recipe_id),
+            DynamicRecipe::SmithingTransform(recipe) => Some(&mut recipe.recipe_id),
+            DynamicRecipe::SmithingTrim(recipe) => Some(&mut recipe.recipe_id),
+            DynamicRecipe::SpecialCrafting(recipe) => Some(&mut recipe.recipe_id),
+        };
+        if let Some(id) = id
+            && !id.contains(':')
+        {
+            id.insert_str(0, "minecraft:");
+        }
+    }
+}
+
 impl RecipeManager {
     #[must_use]
     pub const fn new() -> Self {
@@ -43,6 +71,7 @@ impl RecipeManager {
                 let mut next = (**old).clone();
                 let mut recipes = next.recipes.to_vec();
                 update(&mut recipes);
+                canonicalize_recipe_ids(&mut recipes);
                 next.recipes = recipes.into();
                 let ids: std::collections::BTreeSet<_> = next
                     .recipes
@@ -66,12 +95,12 @@ impl RecipeManager {
                 next
             });
         } else {
-            update(
-                &mut self
-                    .dynamic_recipes
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            let mut recipes = self
+                .dynamic_recipes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            update(&mut recipes);
+            canonicalize_recipe_ids(&mut recipes);
         }
     }
 

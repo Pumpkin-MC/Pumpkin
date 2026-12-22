@@ -547,8 +547,10 @@ impl ProtoChunk {
                 .put_string("PumpkinTerrainStage", stage.into());
         }
         if self.stage >= StagedChunkEnum::StructureReferences
-            && self.preserved_tags.get("structures").is_none()
-            && self.preserved_tags.get("PumpkinStructurePieces").is_none()
+            && (!self.structure_starts.is_empty()
+                || !self.structure_references.is_empty()
+                || self.preserved_tags.get("structures").is_none()
+                    && self.preserved_tags.get("PumpkinStructurePieces").is_none())
         {
             self.store_advancement_structure_pieces();
         }

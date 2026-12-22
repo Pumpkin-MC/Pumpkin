@@ -256,6 +256,16 @@ impl Generator {
                         let min = optional_number_tokens(min); let max = optional_number_tokens(max);
                         quote! {LootFunctionKind::LimitCount {min: #min, max: #max}}
                     }
+                    LootFunctionKind::Discard => quote! {LootFunctionKind::Discard},
+                    LootFunctionKind::CopyComponents { ref include, ref exclude } => {
+                        let include = include.as_ref().map_or_else(|| quote! { None }, |include| {
+                            let values = include.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
+                            quote! { Some(std::borrow::Cow::Borrowed(&[#(#values),*])) }
+                        });
+                        let exclude: Vec<_> = exclude.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) }).collect();
+                        quote! { LootFunctionKind::CopyComponents { include: #include, exclude: std::borrow::Cow::Borrowed(&[#(#exclude),*]) } }
+                    }
+                    LootFunctionKind::SetComponents(ref components) => quote! { LootFunctionKind::SetComponents(std::borrow::Cow::Borrowed(#components)) },
                     LootFunctionKind::ExplosionDecay => quote! {LootFunctionKind::ExplosionDecay},
                     LootFunctionKind::ApplyBonus(formula) => {
                         let formula = bonus_tokens(formula);
@@ -277,11 +287,11 @@ impl Generator {
                         search_radius,
                         skip_existing_chunks,
                     } => {
-                        let destination = destination.as_ref();
+                        let destination = destination.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
                         let decoration = decoration.as_ref();
                         quote! {
                             LootFunctionKind::ExplorationMap {
-                                destination: std::borrow::Cow::Borrowed(#destination),
+                                destination: std::borrow::Cow::Borrowed(&[#(#destination),*]),
                                 decoration: std::borrow::Cow::Borrowed(#decoration),
                                 zoom: #zoom,
                                 search_radius: #search_radius,
@@ -305,8 +315,8 @@ impl Generator {
                         quote! { LootFunctionKind::SetOminousBottleAmplifier(#amplifier) }
                     }
                     LootFunctionKind::SetInstrument(ref options) => {
-                        let options = options.as_ref();
-                        quote! { LootFunctionKind::SetInstrument(std::borrow::Cow::Borrowed(#options)) }
+                        let options = options.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
+                        quote! { LootFunctionKind::SetInstrument(std::borrow::Cow::Borrowed(&[#(#options),*])) }
                     }
                     LootFunctionKind::SetName {
                         ref name,

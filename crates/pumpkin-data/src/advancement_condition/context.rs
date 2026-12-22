@@ -152,6 +152,13 @@ impl PartialEq for ExactComponent {
 }
 
 impl StackPredicate {
+    pub(super) const fn from_item(item: ItemPredicate) -> Self {
+        Self {
+            item,
+            components: Vec::new(),
+            partial: Vec::new(),
+        }
+    }
     pub(super) const fn from_items(items: TagOrIdMatcher) -> Self {
         Self {
             item: ItemPredicate {
@@ -536,28 +543,42 @@ impl ContextPredicate {
             predicate: &ContextPredicate,
             lookup: &impl Fn(&Identifier) -> Option<std::borrow::Cow<'a, ContextPredicate>>,
             active: &mut Vec<Identifier>,
-        ) -> bool {
+            validated: &mut std::collections::HashMap<Identifier, usize>,
+        ) -> Option<usize> {
             match predicate {
                 ContextPredicate::Reference(id) => {
                     if active.len() >= 64 || active.contains(id) {
-                        return false;
+                        return None;
                     }
-                    let Some(predicate) = lookup(id) else {
-                        return false;
-                    };
+                    if let Some(&height) = validated.get(id) {
+                        return (active.len() + height <= 64).then_some(height);
+                    }
+                    let predicate = lookup(id)?;
                     active.push(id.clone());
-                    let valid = visit(predicate.as_ref(), lookup, active);
+                    let height = visit(predicate.as_ref(), lookup, active, validated);
                     active.pop();
-                    valid
+                    let height = height? + 1;
+                    validated.insert(id.clone(), height);
+                    Some(height)
                 }
                 ContextPredicate::AllOf(terms) | ContextPredicate::AnyOf(terms) => {
-                    terms.iter().all(|term| visit(term, lookup, active))
+                    let mut height = 0;
+                    for term in terms {
+                        height = height.max(visit(term, lookup, active, validated)?);
+                    }
+                    Some(height)
                 }
-                ContextPredicate::Inverted(term) => visit(term, lookup, active),
-                _ => true,
+                ContextPredicate::Inverted(term) => visit(term, lookup, active, validated),
+                _ => Some(0),
             }
         }
-        visit(self, lookup, &mut Vec::new())
+        visit(
+            self,
+            lookup,
+            &mut Vec::new(),
+            &mut std::collections::HashMap::new(),
+        )
+        .is_some()
     }
 
     #[must_use]
@@ -1002,8 +1023,8 @@ fn codec_float(value: f64) -> f64 {
 }
 
 fn constant_bounds(value: &Value) -> Option<Value> {
-    if value.is_number() {
-        return Some(value.clone());
+    if let Some(number) = constant_number(value) {
+        return Some(number.clone());
     }
     validate_keys(value, &["min", "max"])?;
     let mut result = serde_json::Map::new();
@@ -1405,6 +1426,49 @@ mod shared_condition_tests {
                 "unexpected": true
             }))
             .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn shared_predicate_graph_is_validated_once_and_cycles_fail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut graph = std::collections::BTreeMap::new();
+        for index in 0..20 {
+            let id = Identifier::parse(&format!("test:p{index}"))?;
+            let predicate = if index == 19 {
+                ContextPredicate::Constant(true)
+            } else {
+                let next = ContextPredicate::Reference(Identifier::parse(&format!(
+                    "test:p{}",
+                    index + 1
+                ))?);
+                ContextPredicate::AllOf(vec![next.clone(), next])
+            };
+            graph.insert(id, predicate);
+        }
+        let root = ContextPredicate::Reference(Identifier::parse("test:p0")?);
+        let reads = std::cell::Cell::new(0);
+        assert!(root.validate_references(&|id| {
+            reads.set(reads.get() + 1);
+            graph.get(id).map(std::borrow::Cow::Borrowed)
+        }));
+        assert_eq!(reads.get(), 20);
+        graph.insert(Identifier::parse("test:p19")?, root.clone());
+        assert!(!root.validate_references(&|id| graph.get(id).map(std::borrow::Cow::Borrowed)));
+        Ok(())
+    }
+
+    #[test]
+    fn exact_constant_provider_is_a_range() {
+        let value = serde_json::json!({"type":"minecraft:int_value_check", "value":1, "test":{"type":"minecraft:constant", "value":1}});
+        assert_eq!(
+            ContextPredicate::compile(&value),
+            Some(ContextPredicate::Constant(true))
         );
     }
 }

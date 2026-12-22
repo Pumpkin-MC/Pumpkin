@@ -50,7 +50,6 @@ impl ItemBehaviour for AxeItem {
         let current_state_id = world.get_block_state_id(&location);
 
         if let Some(result) = transformer.transform(block, current_state_id, face, &get_block) {
-            player.trigger_block_location("minecraft:item_used_on_block", location, item);
             if let Some(sound) = result.entry.sound {
                 world.play_block_sound_expect(player, sound, SoundCategory::Blocks, location);
             }
@@ -103,6 +102,7 @@ impl ItemBehaviour for AxeItem {
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
+            player.trigger_block_location("minecraft:item_used_on_block", location, item);
             world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
 
             let _ = player.damage_item_stack(item, i32::from(result.entry.item_damage_per_use));

@@ -8,7 +8,7 @@ use crate::world::loot::{
 use pumpkin_data::advancement_definition::{AdvancementDefinition, LootRewards};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::identifier::Identifier;
-use pumpkin_util::loot_table::parser::parse_loot_table_with_predicates;
+use pumpkin_util::loot_table::parser::parse_loot_table_with_references;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ pub(super) fn grant(
     let params = LootContextParameters {
         world: Some(&world),
         loot_tables: Some(&resources.loot_tables),
+        predicates: Some(&resources.predicates),
         this_entity: Some(player.as_ref()),
         position: Some(origin),
         ..Default::default()
@@ -38,10 +39,8 @@ pub(super) fn grant(
             .next_i64();
         let loot = table.as_str().map_or_else(
             || {
-                parse_loot_table_with_predicates(&table.to_string(), &|name| {
-                    resources.json("minecraft:predicate", name).cloned()
-                })
-                .map(|table| generate_dynamic_loot_with_context(&table, seed, &params))
+                parse_loot_table_with_references(&table.to_string())
+                    .map(|table| generate_dynamic_loot_with_context(&table, seed, &params))
             },
             |key| {
                 let key =
@@ -93,7 +92,7 @@ pub(super) fn grant(
         player.sync_inventory_to_client();
     }
     if !rewards.recipes.is_empty() {
-        player.award_recipes(rewards.recipes.iter().cloned());
+        player.award_recipes_in_snapshot(rewards.recipes.iter().cloned(), resources);
     }
     if let Some(function) = &rewards.function
         && let Some(server) = world.server.upgrade()
@@ -110,6 +109,88 @@ pub(super) fn grant(
             resources,
         );
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn smithing_and_stonecutting_report_selected_recipe_and_original_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{
+        advancement_definition::AdvancementDefinitions, dimension::Dimension, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::{
+        inventory::Inventory, screen_handler::ScreenHandler,
+        smithing_table_screen_handler::SmithingTableScreenHandler,
+        stonecutter_screen_handler::StonecutterScreenHandler,
+    };
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "RecipeInputs")?;
+    let id = Identifier::parse("test:recipe_inputs")?;
+    let definition = Arc::new(AdvancementDefinition::decode(
+        id.clone(),
+        r#"{"criteria":{
+        "smithing":{"trigger":"recipe_crafted","conditions":{"recipes":"netherite_sword_smithing","ingredients":[{"items":"diamond_sword"}]}},
+        "stonecutting":{"trigger":"recipe_crafted","conditions":{"recipes":"stone_bricks_from_stone_stonecutting","ingredients":[{"items":"stone"}]}}
+    }}"#,
+    )?);
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
+        ));
+    };
+    let smithing = SmithingTableScreenHandler::new(1, &player.inventory, None);
+    for (slot, item) in [
+        &Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE,
+        &Item::DIAMOND_SWORD,
+        &Item::NETHERITE_INGOT,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        smithing
+            .input_inventory
+            .set_stack(slot, ItemStack::new(1, item));
+    }
+    smithing.update_output();
+    let result = smithing.output_inventory.get_stack(0);
+    assert_eq!(result.item, &Item::NETHERITE_SWORD);
+    smithing.get_behaviour().slots[3].on_take_item(player.as_ref(), &result);
+    player.check_inventory_advancements();
+    let stonecutter = StonecutterScreenHandler::new(2, &player.inventory, None);
+    let input = ItemStack::new(1, &Item::STONE);
+    stonecutter.input_inventory.set_stack(0, input.clone());
+    let index = stonecutter
+        .get_available_recipes(&input)
+        .iter()
+        .position(|recipe| recipe.recipe_id == "minecraft:stone_bricks_from_stone_stonecutting")
+        .ok_or("Missing stonecutting recipe")?;
+    stonecutter.set_selected_recipe(u8::try_from(index)?);
+    let result = stonecutter.output_inventory.get_stack(0);
+    assert_eq!(result.item, &Item::STONE_BRICKS);
+    stonecutter.get_behaviour().slots[1].on_take_item(player.as_ref(), &result);
+    player.check_inventory_advancements();
+    assert!(
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map[&id]
+            .is_done()
+    );
+    server.stop();
+    server.shutdown().await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -163,6 +244,7 @@ async fn inventory_and_consumption_complete_advancement_and_reward_once()
             ]
             .into(),
         ));
+        snapshot.insert_runtime_entry("minecraft:recipe", Identifier::vanilla_static("stick"));
         Arc::make_mut(&mut snapshot.functions).insert(
             "example:award".to_owned(),
             Arc::from(["experience add @s 2 points".to_owned()]),

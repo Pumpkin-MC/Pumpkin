@@ -79,8 +79,7 @@ impl<'a> CRecipeBookAdd<'a> {
     }
 
     fn includes(&self, key: Option<&str>) -> bool {
-        self.keys
-            .is_none_or(|keys| key.is_some_and(|key| keys.contains(key)))
+        key.is_some_and(|key| self.keys.is_none_or(|keys| keys.contains(key)))
     }
 }
 
@@ -98,6 +97,12 @@ const fn displayable_dynamic(recipe: &DynamicRecipe) -> bool {
     )
 }
 
+pub fn displayable_dynamic_recipes(
+    recipes: &[DynamicRecipe],
+) -> impl Iterator<Item = &DynamicRecipe> {
+    recipes.iter().filter(|recipe| displayable_dynamic(recipe))
+}
+
 const fn cooking_key(recipe: &CookingRecipeType) -> &'static str {
     match recipe {
         CookingRecipeType::Smelting(recipe)
@@ -111,21 +116,22 @@ const fn cooking_key(recipe: &CookingRecipeType) -> &'static str {
 pub fn display_recipe_keys(
     dynamic_recipes: &[DynamicRecipe],
 ) -> impl Iterator<Item = Option<&str>> {
+    let overrides: BTreeSet<_> = dynamic_recipes
+        .iter()
+        .filter_map(DynamicRecipe::recipe_id)
+        .collect();
+    let crafting_overrides = overrides.clone();
     RECIPES_CRAFTING
         .iter()
         .zip(CRAFTING_RECIPE_IDS)
-        .filter_map(|(recipe, key)| displayable_crafting(recipe).then_some(Some(*key)))
-        .chain(
-            RECIPES_COOKING
-                .iter()
-                .map(|recipe| Some(cooking_key(recipe))),
-        )
-        .chain(
-            dynamic_recipes
-                .iter()
-                .filter(|recipe| displayable_dynamic(recipe))
-                .map(DynamicRecipe::recipe_id),
-        )
+        .filter_map(move |(recipe, key)| {
+            displayable_crafting(recipe)
+                .then_some((!crafting_overrides.contains(key)).then_some(*key))
+        })
+        .chain(RECIPES_COOKING.iter().map(move |recipe| {
+            (!overrides.contains(cooking_key(recipe))).then_some(cooking_key(recipe))
+        }))
+        .chain(displayable_dynamic_recipes(dynamic_recipes).map(DynamicRecipe::recipe_id))
 }
 
 fn write_item_slot_display(
@@ -567,6 +573,11 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         let total = display_recipe_keys(self.dynamic_recipes)
             .filter(|key| self.includes(*key))
             .count();
+        let overrides: BTreeSet<_> = self
+            .dynamic_recipes
+            .iter()
+            .filter_map(DynamicRecipe::recipe_id)
+            .collect();
 
         // Entry count (VarInt)
         write.write_var_int(&VarInt(total as i32))?;
@@ -595,7 +606,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                 | CraftingRecipeTypes::CraftingSpecial(_) => (None, true),
             };
             let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
-            if !self.includes(Some(key)) {
+            if overrides.contains(key) || !self.includes(Some(key)) {
                 display_id += 1;
                 continue;
             }
@@ -645,7 +656,8 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                 &mut next_group_id,
                 group.map(Cow::Borrowed),
             );
-            if !self.includes(Some(cooking_key(recipe))) {
+            if overrides.contains(cooking_key(recipe)) || !self.includes(Some(cooking_key(recipe)))
+            {
                 display_id += 1;
                 continue;
             }
@@ -1029,6 +1041,49 @@ fn write_dynamic_cooking_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_override_has_one_display_and_dynamic_indexes_skip_specials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::codec::recipe::{
+            OwnedCraftingRecipe, OwnedRecipeResult, OwnedSpecialCraftingRecipe,
+        };
+        let recipes = [
+            DynamicRecipe::SpecialCrafting(OwnedSpecialCraftingRecipe {
+                recipe_id: "test:special".to_owned(),
+                category: RecipeCategoryTypes::Misc,
+            }),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("minecraft:stick".to_owned()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: Vec::new(),
+                result: OwnedRecipeResult {
+                    item_id: "minecraft:diamond".to_owned(),
+                    count: 1,
+                },
+            }),
+        ];
+        assert_eq!(
+            display_recipe_keys(&recipes)
+                .flatten()
+                .filter(|key| *key == "minecraft:stick")
+                .count(),
+            1
+        );
+        assert_eq!(
+            displayable_dynamic_recipes(&recipes)
+                .next()
+                .and_then(DynamicRecipe::recipe_id),
+            Some("minecraft:stick")
+        );
+        let keys = BTreeSet::from(["minecraft:stick".to_owned()]);
+        let mut bytes = Vec::new();
+        CRecipeBookAdd::for_keys(false, &recipes, &keys)
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)?;
+        assert_eq!(VarInt::decode(&mut bytes.as_slice())?.0, 1);
+        Ok(())
+    }
 
     #[test]
     fn air_result_writes_the_empty_slot_display() {

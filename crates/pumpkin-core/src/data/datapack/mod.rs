@@ -17,7 +17,7 @@ pub mod tag_loader;
 pub mod test_loader;
 pub mod trade_loader;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
@@ -113,6 +113,7 @@ pub const MAX_FUNCTION_CHAIN_DEPTH: usize = 256;
 pub const MAX_FUNCTION_CHAIN_COMMANDS: usize = 65536;
 
 thread_local! {
+    static FUNCTION_CHAIN_SNAPSHOT: RefCell<Option<Arc<resource_snapshot::ResourceSnapshot>>> = const { RefCell::new(None) };
     /// How many functions the current thread is currently executing, nested.
     static FUNCTION_CHAIN_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// How many command lines the current chain has dispatched so far.
@@ -152,6 +153,14 @@ impl fmt::Display for FunctionRunError {
 
 /// Counts nested function entries on this thread; the guard releases its level on drop.
 struct FunctionChainGuard;
+
+struct FunctionSnapshotGuard(Option<Arc<resource_snapshot::ResourceSnapshot>>);
+
+impl Drop for FunctionSnapshotGuard {
+    fn drop(&mut self) {
+        FUNCTION_CHAIN_SNAPSHOT.with(|snapshot| snapshot.replace(self.0.take()));
+    }
+}
 
 impl FunctionChainGuard {
     fn enter() -> Result<Self, FunctionRunError> {
@@ -245,13 +254,14 @@ impl DatapackManager {
         recipe_manager: &RecipeManager,
         mut dimension_definitions: Option<&mut HashMap<String, serde_json::Value>>,
     ) -> Result<(), String> {
+        let prepared_frozen = self.dynamic_registry_manager.is_frozen();
         let advancements = advancement_resources::prepare_for_runtime(
             world_path,
             enabled_packs,
             &self.dynamic_registry_manager,
         )?;
         let datapacks_dir = world_path.join("datapacks");
-        structure_loader::clear_dynamic_worldgen_data();
+        let mut worldgen = WorldgenPaths::default();
         let mut loaded_packs_vec = Vec::new();
         let mut all_test_instances: TestInstanceRegistry = HashMap::new();
         let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
@@ -279,6 +289,7 @@ impl DatapackManager {
             dynamic_registries: &mut all_dynamic_registries,
             dimension_definitions: dimension_definitions.as_deref_mut(),
             trade_registry: &mut all_trade_registry,
+            worldgen: &mut worldgen,
         };
 
         load_enabled_packs(
@@ -302,7 +313,11 @@ impl DatapackManager {
             advancements.loot_tables.len()
         );
 
-        all_dynamic_registries.clear();
+        all_dynamic_registries.retain(|registry, _| {
+            !dynamic_registry_loader::DYNAMIC_REGISTRIES
+                .iter()
+                .any(|(kind, _)| *kind == registry)
+        });
         test_loader::load_test_environments(
             all_dynamic_registries
                 .entry("minecraft:test_environment".to_owned())
@@ -347,7 +362,7 @@ impl DatapackManager {
                 .insert(id.clone(), entry.to_registry_entry());
         }
         self.dynamic_registry_manager
-            .apply_custom_registries(all_dynamic_registries, |registries| {
+            .apply_custom_registries(all_dynamic_registries, prepared_frozen, |registries| {
                 register_command_damage_types(&damage_type_registry);
                 *self
                     .damage_types
@@ -359,6 +374,17 @@ impl DatapackManager {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = registries;
             })
             .map_err(|error| format!("Failed to load dynamic registries: {error:?}"))?;
+        structure_loader::clear_dynamic_worldgen_data();
+        for (namespace, path) in worldgen.structures {
+            let _ = structure_loader::load_structures_from_dir(&namespace, &path);
+        }
+        for (namespace, path) in worldgen.pools {
+            let _ = structure_loader::load_template_pools_from_dir(&namespace, &path);
+        }
+        for (namespace, path) in worldgen.processors {
+            let _ = structure_loader::load_processor_lists_from_dir(&namespace, &path);
+        }
+
         *self
             .loaded_packs
             .write()
@@ -1200,22 +1226,27 @@ impl DatapackManager {
             }
             // Runtime datapacks override embedded resources.
             for root in pack_roots {
-                for structure_dir in ["structure", "structures"] {
-                    let candidate = root
-                        .join("data")
-                        .join(&namespace)
-                        .join(structure_dir)
-                        .join(format!("{path}.nbt"));
-
-                    if candidate.is_file() {
-                        let display_path = candidate.display();
-                        let file = fs::File::open(&candidate).map_err(|error| {
-                            format!("Failed to open structure '{display_path}': {error}")
-                        })?;
-
-                        return read_gzip_compound_tag(file).map_err(|error| {
-                            format!("Failed to parse structure '{display_path}': {error}")
-                        });
+                let prefixes = advancement_resources::read_metadata(&root).ok()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .and_then(|metadata| advancement_resources::resource_prefixes(&metadata).ok())
+                    .unwrap_or_else(|| vec!["data/".to_owned()]);
+                for prefix in prefixes.iter().rev() {
+                    for structure_dir in ["structure", "structures"] {
+                        let name = format!("{prefix}{namespace}/{structure_dir}/{path}.nbt");
+                        if root.is_file() {
+                            use std::io::Read as _;
+                            let mut archive = zip::ZipArchive::new(fs::File::open(&root).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+                            let Ok(entry) = archive.by_name(&name) else { continue };
+                            let mut bytes = Vec::new();
+                            entry.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+                            if bytes.len() > 32 * 1024 * 1024 { return Err("Structure template exceeds size limit".to_owned()); }
+                            return read_gzip_compound_tag(std::io::Cursor::new(bytes)).map_err(|error| format!("Failed to parse structure {resource_location}: {error}"));
+                        }
+                        let candidate = root.join(name);
+                        if candidate.is_file() {
+                            let file = fs::File::open(&candidate).map_err(|error| format!("Failed to open structure {}: {error}", candidate.display()))?;
+                            return read_gzip_compound_tag(file).map_err(|error| format!("Failed to parse structure {}: {error}", candidate.display()));
+                        }
                     }
                 }
             }
@@ -1283,7 +1314,9 @@ impl DatapackManager {
         source: &CommandSource,
         name: &str,
     ) -> Result<usize, FunctionRunError> {
-        let snapshot = self.advancement_definitions.load_full();
+        let snapshot = FUNCTION_CHAIN_SNAPSHOT
+            .with(|snapshot| snapshot.borrow().clone())
+            .unwrap_or_else(|| self.advancement_definitions.load_full());
         Self::execute_function_in_snapshot(server, source, name, &snapshot)
     }
 
@@ -1296,6 +1329,10 @@ impl DatapackManager {
         let Ok(_guard) = FunctionChainGuard::enter() else {
             return Err(FunctionRunError::ChainLimitExceeded);
         };
+        let _snapshot = FunctionSnapshotGuard(
+            FUNCTION_CHAIN_SNAPSHOT
+                .with(|current| current.replace(Some(Arc::new(snapshot.clone())))),
+        );
 
         Self::visit_function_lines_in_snapshot(name, snapshot, |line| {
             server
@@ -1557,6 +1594,10 @@ impl DatapackManager {
         Self::get_enabled_packs(server).contains(&resolved)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Preserve the owned position in the public datapack API"
+    )]
     pub fn enable_pack(
         server: &Arc<Server>,
         name: &str,
@@ -1566,100 +1607,40 @@ impl DatapackManager {
             return Err(format!("Unknown datapack '{name}'"));
         };
 
-        let enabled = Self::get_enabled_packs(server);
-        if enabled.contains(&resolved_name) {
-            return Err(format!("Datapack '{resolved_name}' is already enabled"));
-        }
         let Some(missing) = Self::missing_features(server, &resolved_name) else {
             return Err(format!("Unknown datapack '{resolved_name}'"));
         };
         if !missing.is_empty() {
             return Err(no_flags_error(&resolved_name, &missing));
         }
-
-        let previous_packs = server.level_info.load().data_packs.clone();
-        let target = resolved_name;
-        match position {
-            DatapackEnablePosition::First => {
-                server.level_info.rcu(|level_info| {
-                    let mut new_info = (**level_info).clone();
-                    new_info.data_packs.disabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.insert(0, target.clone());
-                    new_info
-                });
+        let existing = match &position {
+            DatapackEnablePosition::Before(name) | DatapackEnablePosition::After(name) => Some(
+                Self::find_pack_name(server, name)
+                    .ok_or_else(|| format!("Unknown existing datapack '{name}'"))?,
+            ),
+            _ => None,
+        };
+        server.update_datapacks(server, |packs| {
+            if packs.enabled.contains(&resolved_name) {
+                return Err(format!("Datapack '{resolved_name}' is already enabled"));
             }
-            DatapackEnablePosition::Last => {
-                server.level_info.rcu(|level_info| {
-                    let mut new_info = (**level_info).clone();
-                    new_info.data_packs.disabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.push(target.clone());
-                    new_info
-                });
-            }
-            DatapackEnablePosition::Before(existing_name) => {
-                let Some(existing_pack) = Self::find_pack_name(server, &existing_name) else {
-                    return Err(format!("Unknown existing datapack '{existing_name}'"));
-                };
-                if !enabled.contains(&existing_pack) {
-                    return Err(format!("Datapack '{existing_pack}' is not enabled"));
-                }
-                server.level_info.rcu(|level_info| {
-                    let mut new_info = (**level_info).clone();
-                    new_info.data_packs.disabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.retain(|p| p != &target);
-                    if let Some(idx) = new_info
-                        .data_packs
+            let index = match position {
+                DatapackEnablePosition::First => 0,
+                DatapackEnablePosition::Last => packs.enabled.len(),
+                DatapackEnablePosition::Before(_) | DatapackEnablePosition::After(_) => {
+                    let existing = existing.as_ref().ok_or("Missing existing datapack")?;
+                    let index = packs
                         .enabled
                         .iter()
-                        .position(|p| p == &existing_pack)
-                    {
-                        new_info.data_packs.enabled.insert(idx, target.clone());
-                    } else {
-                        new_info.data_packs.enabled.push(target.clone());
-                    }
-                    new_info
-                });
-            }
-            DatapackEnablePosition::After(existing_name) => {
-                let Some(existing_pack) = Self::find_pack_name(server, &existing_name) else {
-                    return Err(format!("Unknown existing datapack '{existing_name}'"));
-                };
-                if !enabled.contains(&existing_pack) {
-                    return Err(format!("Datapack '{existing_pack}' is not enabled"));
+                        .position(|pack| pack == existing)
+                        .ok_or_else(|| format!("Datapack '{existing}' is not enabled"))?;
+                    index + usize::from(matches!(position, DatapackEnablePosition::After(_)))
                 }
-                server.level_info.rcu(|level_info| {
-                    let mut new_info = (**level_info).clone();
-                    new_info.data_packs.disabled.retain(|p| p != &target);
-                    new_info.data_packs.enabled.retain(|p| p != &target);
-                    if let Some(idx) = new_info
-                        .data_packs
-                        .enabled
-                        .iter()
-                        .position(|p| p == &existing_pack)
-                    {
-                        new_info.data_packs.enabled.insert(idx + 1, target.clone());
-                    } else {
-                        new_info.data_packs.enabled.push(target.clone());
-                    }
-                    new_info
-                });
-            }
-        }
-
-        if let Err(error) = server.reload_datapacks(server) {
-            server.level_info.rcu(|level_info| {
-                let mut new_info = (**level_info).clone();
-                new_info.data_packs = previous_packs.clone();
-                new_info
-            });
-            return Err(error);
-        }
-        if let Err(err) = server.save_world_info() {
-            tracing::error!("Failed to save world info: {err}");
-        }
-        Ok(())
+            };
+            packs.disabled.retain(|pack| pack != &resolved_name);
+            packs.enabled.insert(index, resolved_name);
+            Ok(())
+        })
     }
 
     pub fn disable_pack(server: &Arc<Server>, name: &str) -> Result<(), String> {
@@ -1689,29 +1670,16 @@ impl DatapackManager {
             return Err(no_flags_error(&target_pack, &missing));
         }
 
-        let previous_packs = server.level_info.load().data_packs.clone();
-        let target = target_pack;
-        server.level_info.rcu(|level_info| {
-            let mut new_info = (**level_info).clone();
-            new_info.data_packs.enabled.retain(|p| p != &target);
-            if !new_info.data_packs.disabled.contains(&target) {
-                new_info.data_packs.disabled.push(target.clone());
+        server.update_datapacks(server, |packs| {
+            if !packs.enabled.contains(&target_pack) {
+                return Err(format!("Datapack '{target_pack}' is not enabled"));
             }
-            new_info
-        });
-
-        if let Err(error) = server.reload_datapacks(server) {
-            server.level_info.rcu(|level_info| {
-                let mut new_info = (**level_info).clone();
-                new_info.data_packs = previous_packs.clone();
-                new_info
-            });
-            return Err(error);
-        }
-        if let Err(err) = server.save_world_info() {
-            tracing::error!("Failed to save world info: {err}");
-        }
-        Ok(())
+            packs.enabled.retain(|pack| pack != &target_pack);
+            if !packs.disabled.contains(&target_pack) {
+                packs.disabled.push(target_pack);
+            }
+            Ok(())
+        })
     }
 
     pub fn reload(server: &Arc<Server>) -> Result<(), String> {
@@ -1823,7 +1791,16 @@ fn register_command_damage_types(registry: &DamageTypeRegistry) {
     );
 }
 
+#[derive(Default)]
+struct WorldgenPaths {
+    archives: Vec<tempfile::TempDir>,
+    structures: Vec<(String, PathBuf)>,
+    pools: Vec<(String, PathBuf)>,
+    processors: Vec<(String, PathBuf)>,
+}
+
 struct PackContentAccumulators<'a> {
+    worldgen: &'a mut WorldgenPaths,
     test_instances: &'a mut TestInstanceRegistry,
     damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
@@ -1954,12 +1931,160 @@ fn load_enabled_packs(
     }
 }
 
-/// Loads the remaining directory-based startup resources and their per-pack counts.
+fn select_archive_resources(
+    archive: &mut zip::ZipArchive<fs::File>,
+    prefixes: &[String],
+    path: &Path,
+) -> std::collections::BTreeMap<PathBuf, (usize, usize)> {
+    let mut selected = std::collections::BTreeMap::new();
+    for index in 0..archive.len() {
+        let entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(error) => {
+                warn!("Skipping ZIP entry {index} in {}: {error}", path.display());
+                continue;
+            }
+        };
+        let Some(name) = entry.enclosed_name().and_then(|name| {
+            name.to_str()
+                .map(|name| name.replace(std::path::MAIN_SEPARATOR, "/"))
+        }) else {
+            warn!("Skipping invalid ZIP entry {index} in {}", path.display());
+            continue;
+        };
+        let Some((priority, relative)) =
+            prefixes
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(priority, prefix)| {
+                    name.strip_prefix(prefix)
+                        .map(|name| (priority, PathBuf::from("data").join(name)))
+                })
+        else {
+            continue;
+        };
+        let winner = selected.entry(relative).or_insert((priority, index));
+        if priority >= winner.0 {
+            *winner = (priority, index);
+        }
+    }
+    selected
+}
+
+fn stage_archive_resources(path: &Path) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    use std::io::Read as _;
+
+    const MAX_RESOURCE_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_PACK_BYTES: u64 = 128 * 1024 * 1024;
+    let directory = tempfile::tempdir()?;
+    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let prefixes = advancement_resources::read_metadata(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .map(|metadata| advancement_resources::resource_prefixes(&metadata))
+        .transpose()?
+        .unwrap_or_else(|| vec!["data/".to_owned()]);
+    let selected = select_archive_resources(&mut archive, &prefixes, path);
+    let mut total = 0;
+    for (relative, (_, index)) in selected {
+        let mut entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(error) => {
+                warn!("Skipping ZIP entry {index} in {}: {error}", path.display());
+                continue;
+            }
+        };
+        if entry.is_dir()
+            || !relative.starts_with("data")
+            || !relative
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "nbt")
+        {
+            continue;
+        }
+        let mut components = relative.components().skip(2);
+        let (Some(kind), Some(_)) = (components.next(), components.next()) else {
+            continue;
+        };
+        if matches!(
+            kind.as_os_str().to_str(),
+            Some(
+                "advancement"
+                    | "function"
+                    | "functions"
+                    | "recipe"
+                    | "loot_table"
+                    | "predicate"
+                    | "item_modifier"
+                    | "slot_source"
+                    | "context_int_provider"
+                    | "context_float_provider"
+            )
+        ) {
+            continue;
+        }
+        if entry.size() > MAX_RESOURCE_BYTES || entry.size() > MAX_PACK_BYTES - total {
+            warn!(
+                "Skipping oversized ZIP resource {} in {}",
+                relative.display(),
+                path.display()
+            );
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if let Err(error) = entry
+            .by_ref()
+            .take(MAX_RESOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)
+        {
+            warn!(
+                "Skipping unreadable ZIP resource {} in {}: {error}",
+                relative.display(),
+                path.display()
+            );
+            continue;
+        }
+        if bytes.len() as u64 > MAX_RESOURCE_BYTES || bytes.len() as u64 > MAX_PACK_BYTES - total {
+            warn!(
+                "Skipping oversized ZIP resource {} in {}",
+                relative.display(),
+                path.display()
+            );
+            continue;
+        }
+        total += bytes.len() as u64;
+        let destination = directory.path().join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(destination, bytes)?;
+    }
+    Ok(directory)
+}
+
+/// Loads startup resources from directories or staged archive contents.
 #[allow(clippy::too_many_lines)]
 fn load_pack_contents(
     pack_path: &Path,
     acc: &mut PackContentAccumulators<'_>,
 ) -> PackContentCounts {
+    if pack_path.is_file() {
+        return match stage_archive_resources(pack_path) {
+            Ok(directory) => {
+                let counts = load_pack_contents(directory.path(), acc);
+                acc.worldgen.archives.push(directory);
+                counts
+            }
+            Err(error) => {
+                warn!(
+                    "Skipping unreadable data pack {}: {error}",
+                    pack_path.display()
+                );
+                PackContentCounts::default()
+            }
+        };
+    }
     let data_dir = pack_path.join("data");
     let mut counts = PackContentCounts::default();
 
@@ -1999,8 +2124,7 @@ fn load_pack_contents(
             for st_sub in ["structure", "structures"] {
                 let st_dir = ns_path.join(st_sub);
                 if st_dir.is_dir() {
-                    counts.structures +=
-                        structure_loader::load_structures_from_dir(&namespace, &st_dir);
+                    acc.worldgen.structures.push((namespace.clone(), st_dir));
                 }
             }
 
@@ -2009,13 +2133,11 @@ fn load_pack_contents(
             if worldgen_dir.is_dir() {
                 let pool_dir = worldgen_dir.join("template_pool");
                 if pool_dir.is_dir() {
-                    counts.template_pools +=
-                        structure_loader::load_template_pools_from_dir(&namespace, &pool_dir);
+                    acc.worldgen.pools.push((namespace.clone(), pool_dir));
                 }
                 let proc_dir = worldgen_dir.join("processor_list");
                 if proc_dir.is_dir() {
-                    counts.processor_lists +=
-                        structure_loader::load_processor_lists_from_dir(&namespace, &proc_dir);
+                    acc.worldgen.processors.push((namespace.clone(), proc_dir));
                 }
             }
 
@@ -2334,7 +2456,10 @@ fn available_packs(world_path: &Path, warn_unreadable: bool) -> Vec<AvailablePac
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             // `PackDetector`: a folder is a pack only with a `pack.mcmeta`.
-            if name.starts_with('.') || !path.join("pack.mcmeta").is_file() {
+            if name.starts_with('.')
+                || !(path.join("pack.mcmeta").is_file()
+                    || path.is_file() && path.extension().is_some_and(|ext| ext == "zip"))
+            {
                 continue;
             }
             let id = format!("file/{name}");
@@ -3168,6 +3293,7 @@ mod tests {
             dynamic_registries: &mut dynamic_registries,
             dimension_definitions: Some(&mut dimensions),
             trade_registry: &mut trade_registry,
+            worldgen: &mut super::WorldgenPaths::default(),
         };
         let mut loaded = Vec::new();
         let enabled = ["file/b".to_owned(), "file/a".to_owned()];
@@ -3181,6 +3307,68 @@ mod tests {
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
             Some(true)
         );
+    }
+
+    #[test]
+    fn archive_startup_resources_are_loaded_and_worldgen_is_staged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+
+        let world = tempfile::tempdir()?;
+        let path = world.path().join("resources.zip");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path)?);
+        for (name, contents) in [
+            (
+                "data/test/damage_type/hit.json",
+                r#"{"message_id":"hit","scaling":"never","exhaustion":0.0}"#,
+            ),
+            ("data/test/structure/room.nbt", "staged template"),
+            (
+                "data/test/worldgen/template_pool/room.json",
+                r#"{"name":"test:room","fallback":"minecraft:empty","elements":[]}"#,
+            ),
+            (
+                "data/test/worldgen/processor_list/room.json",
+                r#"{"processors":[]}"#,
+            ),
+            (
+                "data/test/trade_set/empty.json",
+                r#"{"trades":[],"amount":0}"#,
+            ),
+        ] {
+            archive.start_file(name, zip::write::SimpleFileOptions::default())?;
+            archive.write_all(contents.as_bytes())?;
+        }
+        archive.finish()?;
+        let mut tests = std::collections::HashMap::new();
+        let mut damage = std::collections::HashMap::new();
+        let mut registries = std::collections::HashMap::new();
+        let mut trades = super::TradeRegistry::new();
+        let mut worldgen = super::WorldgenPaths::default();
+        let counts = super::load_pack_contents(
+            &path,
+            &mut super::PackContentAccumulators {
+                worldgen: &mut worldgen,
+                test_instances: &mut tests,
+                damage_types: &mut damage,
+                dynamic_registries: &mut registries,
+                dimension_definitions: None,
+                trade_registry: &mut trades,
+            },
+        );
+        assert_eq!(counts.damage_types, 1);
+        assert!(damage.contains_key("test:hit"));
+        assert!(counts.trade_sets > 0);
+        assert!(trades.trade_sets.contains_key("test:empty"));
+        assert_eq!(worldgen.structures.len(), 1);
+        assert_eq!(worldgen.pools.len(), 1);
+        assert_eq!(worldgen.processors.len(), 1);
+        assert_eq!(
+            std::fs::read(worldgen.structures[0].1.join("room.nbt"))?,
+            b"staged template"
+        );
+        assert!(!path.join("data").exists());
+        Ok(())
     }
 
     #[test]
@@ -3218,6 +3406,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Checks all supported vanilla resource types"
+    )]
     fn vanilla_datapack_coverage_test() {
         let datapack_path = std::env::current_exe()
             .unwrap()
@@ -3242,9 +3434,34 @@ mod tests {
             dynamic_registries: &mut dynamic_registries,
             dimension_definitions: None,
             trade_registry: &mut trade_registry,
+            worldgen: &mut super::WorldgenPaths::default(),
         };
 
-        let counts = super::load_pack_contents(&datapack_path, &mut acc);
+        let mut counts = super::load_pack_contents(&datapack_path, &mut acc);
+        counts.structures = acc
+            .worldgen
+            .structures
+            .iter()
+            .map(|(namespace, path)| {
+                super::structure_loader::load_structures_from_dir(namespace, path)
+            })
+            .sum();
+        counts.template_pools = acc
+            .worldgen
+            .pools
+            .iter()
+            .map(|(namespace, path)| {
+                super::structure_loader::load_template_pools_from_dir(namespace, path)
+            })
+            .sum();
+        counts.processor_lists = acc
+            .worldgen
+            .processors
+            .iter()
+            .map(|(namespace, path)| {
+                super::structure_loader::load_processor_lists_from_dir(namespace, path)
+            })
+            .sum();
         let advancements = super::advancement_resources::prepare(
             std::path::Path::new("."),
             &["vanilla".to_owned()],
@@ -3324,6 +3541,7 @@ mod tests {
                 dynamic_registries: &mut dynamic_registries,
                 dimension_definitions: None,
                 trade_registry: &mut trade_registry,
+                worldgen: &mut super::WorldgenPaths::default(),
             };
 
             let counts = super::load_pack_contents(&pack_path, &mut acc);

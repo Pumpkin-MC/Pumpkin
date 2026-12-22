@@ -226,15 +226,15 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
     });
     let mut unpacked = None;
-    entity.unpack_loot_table_with(&mut |loot_key, seed| {
+    entity.try_unpack_loot_table_with(&mut |loot_key, seed| {
         // The cancel only covers the key the event saw.
         let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
             Vec::new()
         } else {
-            generate_chest_loot(world, entity, player, &loot_key, seed)
+            generate_chest_loot(world, entity, player, &loot_key, seed)?
         };
         unpacked = Some(loot_key);
-        items
+        Some(items)
     });
     // Outside the loot lock: advancement handlers must not run while it is held.
     // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
@@ -253,11 +253,8 @@ fn generate_chest_loot(
     player: Option<&Player>,
     loot_key: &str,
     seed: i64,
-) -> Vec<ItemStack> {
-    // Vanilla resolves an unknown key to `LootTable.EMPTY`: the key is cleared, nothing is placed.
-    let Some(table) = world.get_loot_table(loot_key) else {
-        return Vec::new();
-    };
+) -> Option<Vec<ItemStack>> {
+    let table = world.get_loot_table(loot_key)?;
     let params = LootContextParameters {
         world: Some(world),
         // Vanilla `ORIGIN` is `Vec3.atCenterOf` of the half being unpacked.
@@ -270,7 +267,7 @@ fn generate_chest_loot(
         }),
         ..Default::default()
     };
-    generate_loot_from_handle(&table, seed, &params)
+    Some(generate_loot_from_handle(&table, seed, &params))
 }
 
 /// Vanilla `ChestBlock.getContainer` with `ignoreBeingBlocked = true`: a double chest is one container.

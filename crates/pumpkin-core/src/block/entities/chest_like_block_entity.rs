@@ -148,6 +148,13 @@ macro_rules! impl_block_entity_for_chest {
                 &self,
                 generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
             ) {
+                self.try_unpack_loot_table_with(&mut |key, seed| Some(generate(key, seed)));
+            }
+
+            fn try_unpack_loot_table_with(
+                &self,
+                generate: &mut dyn FnMut(String, i64) -> Option<Vec<ItemStack>>,
+            ) {
                 if $crate::world::loot::unpack_loot_into_slots(
                     &self.loot_table,
                     self.loot_table_seed,

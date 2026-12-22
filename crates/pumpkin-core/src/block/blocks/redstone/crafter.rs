@@ -170,14 +170,23 @@ impl CrafterBlock {
                 }
                 result_stack = event.result;
             }
-            Self::dispense_item(
-                world,
-                pos,
-                crafter,
-                &mut result_stack,
-                props.orientation,
-                recipe_id.as_deref(),
-            );
+            Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
+
+            if let Some(recipe_id) = recipe_id.as_deref() {
+                let center = pos.to_centered_f64();
+                let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(center, center)
+                    .expand_all(8.5);
+                let ingredients: Vec<_> = (0..CrafterBlockEntity::INVENTORY_SIZE)
+                    .map(|index| crafter.get_stack(index))
+                    .collect();
+                for player in world.get_players_at_box(&bounds) {
+                    player.trigger_recipe_craft(
+                        "minecraft:crafter_recipe_crafted",
+                        recipe_id,
+                        &ingredients,
+                    );
+                }
+            }
 
             for i in 0..CrafterBlockEntity::INVENTORY_SIZE {
                 let stack = crafter.get_stack(i);
@@ -191,7 +200,6 @@ impl CrafterBlock {
                         crafter,
                         &mut remainder_stack,
                         props.orientation,
-                        recipe_id.as_deref(),
                     );
                 }
             }
@@ -215,7 +223,6 @@ impl CrafterBlock {
         crafter: &CrafterBlockEntity,
         stack: &mut ItemStack,
         orientation: Orientation,
-        recipe_id: Option<&str>,
     ) {
         let direction = orientation_to_front(orientation);
         let opposite_dir = direction.opposite();
@@ -279,22 +286,6 @@ impl CrafterBlock {
                 entity, drop_stack, velocity, 40,
             ));
             world.spawn_entity(item_entity);
-
-            if let Some(recipe_id) = recipe_id {
-                let center = pos.to_centered_f64();
-                let bounds = pumpkin_util::math::boundingbox::BoundingBox::new(center, center)
-                    .expand_all(8.5);
-                let ingredients: Vec<_> = (0..CrafterBlockEntity::INVENTORY_SIZE)
-                    .map(|index| crafter.get_stack(index))
-                    .collect();
-                for player in world.get_players_at_box(&bounds) {
-                    player.trigger_recipe_craft(
-                        "minecraft:crafter_recipe_crafted",
-                        recipe_id,
-                        &ingredients,
-                    );
-                }
-            }
 
             world.sync_world_event(WorldEvent::SoundCrafterCraft, *pos, 0);
             world.sync_world_event(

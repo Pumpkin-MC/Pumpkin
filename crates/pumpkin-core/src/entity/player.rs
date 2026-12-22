@@ -4170,6 +4170,14 @@ impl Player {
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
         );
+        if self.levitation_start.load().is_none()
+            && self.living_entity.has_effect(&StatusEffect::LEVITATION)
+        {
+            self.levitation_start.store(Some((
+                self.position(),
+                self.get_entity().tick_count.load(Ordering::Relaxed),
+            )));
+        }
         if let Some((start, tick)) = self.levitation_start.load() {
             let elapsed = self
                 .get_entity()
@@ -11319,6 +11327,49 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn tnt_impact_retains_the_removed_explosion_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "TntSource")?;
+        let position = Vector3::new(4.5, 65.0, 4.5);
+        world.level.loaded_chunks.insert(
+            BlockPos::floored_v(position).chunk_position(),
+            ChunkData::empty_sync(0, 0),
+        );
+        player.get_entity().set_pos(position);
+        let tnt = from_type(
+            &EntityType::TNT,
+            position + Vector3::new(1.0, 0.0, 0.0),
+            &world,
+            Uuid::new_v4(),
+        );
+        let mut nbt = NbtCompound::new();
+        nbt.put_short("fuse", 1);
+        nbt.put_float("explosion_power", 1.0);
+        tnt.read_custom_nbt(&nbt);
+        assert!(world.add_entity_silent(tnt.clone()));
+        tnt.tick(tnt.as_ref(), &server);
+        assert!(tnt.get_entity().is_removed());
+        let source = player
+            .explosion_impact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|impact| impact.source.clone())
+            .ok_or("Missing explosion source")?;
+        assert!(Arc::ptr_eq(&source, &tnt));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

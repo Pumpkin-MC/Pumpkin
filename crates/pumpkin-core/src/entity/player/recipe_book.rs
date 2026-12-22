@@ -29,6 +29,17 @@ impl Player {
             return 0;
         };
         let resources = server.advancement_manager.definitions.load_full();
+        self.award_recipes_in_snapshot(recipes, &resources)
+    }
+
+    pub(crate) fn award_recipes_in_snapshot(
+        &self,
+        recipes: impl IntoIterator<Item = Identifier>,
+        resources: &crate::data::datapack::resource_snapshot::ResourceSnapshot,
+    ) -> usize {
+        let Some(server) = self.world().server.upgrade() else {
+            return 0;
+        };
         let mut learned = Vec::new();
         {
             let mut known = self
@@ -42,22 +53,26 @@ impl Player {
                 {
                     continue;
                 }
-                let is_special =
-                    CRAFTING_RECIPE_IDS
-                        .iter()
-                        .zip(RECIPES_CRAFTING)
-                        .any(|(id, recipe)| {
-                            *id == key
-                                && matches!(
-                                    recipe,
-                                    CraftingRecipeTypes::CraftingSpecial(_)
-                                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                                )
-                        })
-                        || resources.recipes.iter().any(|recipe| {
-                            recipe.recipe_id() == Some(key.as_str())
-                                && matches!(recipe, DynamicRecipe::SpecialCrafting(_))
-                        });
+                let is_special = resources
+                    .recipes
+                    .iter()
+                    .find(|recipe| recipe.recipe_id() == Some(key.as_str()))
+                    .map_or_else(
+                        || {
+                            CRAFTING_RECIPE_IDS
+                                .iter()
+                                .zip(RECIPES_CRAFTING)
+                                .any(|(id, recipe)| {
+                                    *id == key
+                                        && matches!(
+                                            recipe,
+                                            CraftingRecipeTypes::CraftingSpecial(_)
+                                                | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                                        )
+                                })
+                        },
+                        |recipe| matches!(recipe, DynamicRecipe::SpecialCrafting(_)),
+                    );
                 if !is_special {
                     known.insert(key.clone());
                     learned.push(key);
@@ -69,6 +84,7 @@ impl Player {
         }
         let count = learned.len();
         if !learned.is_empty() && server.advanced_config.recipe.send_recipes {
+            let resources = server.advancement_manager.definitions.load_full();
             let known = self.known_recipes();
             let learned = learned
                 .into_iter()

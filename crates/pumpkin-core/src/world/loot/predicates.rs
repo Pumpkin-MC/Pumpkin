@@ -49,11 +49,12 @@ fn entity_matches(
 ) -> bool {
     if let Some(compiled) = ContextEntity::compile(predicate) {
         let world = entity.get_entity().world.load();
-        return execution::matches_optional_entity(
+        return execution::matches_entity_with_snapshot(
             &compiled,
             entity,
             params.world.unwrap_or(&world),
             params.position,
+            params.entity_snapshot,
         );
     }
     let Some(properties) = predicate.as_object() else {
@@ -145,7 +146,7 @@ fn entity_matches(
                                     .get_player()
                                     .is_some_and(crate::entity::player::Player::is_flying)
                         }
-                        _ => false,
+                        _ => return false,
                     };
                     actual == expected_val
                 })
@@ -327,12 +328,12 @@ fn match_type_specific(
             else {
                 return false;
             };
-            let expected = |name: &str| {
+            let matches = |name: &str, actual| {
                 obj.get(name)
                     .filter(|value| !value.is_null())
-                    .map_or(Some(false), Value::as_bool)
+                    .is_none_or(|value| value.as_bool() == Some(actual))
             };
-            expected("has_raid") == Some(has_raid) && expected("is_captain") == Some(is_captain)
+            matches("has_raid", has_raid) && matches("is_captain", is_captain)
         }
         "fishing_hook" => {
             only_keys(&["in_open_water"])

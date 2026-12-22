@@ -3364,7 +3364,13 @@ impl LivingEntity {
             let kill_credit = self.get_kill_credit();
             let killer = cause.or(source);
 
-            self.update_death_stats(&dyn_self, kill_credit.as_deref(), damage_type, source);
+            self.update_death_stats(
+                &dyn_self,
+                kill_credit.as_deref(),
+                damage_type,
+                source,
+                cause,
+            );
 
             if play_death_sound {
                 self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
@@ -3428,7 +3434,7 @@ impl LivingEntity {
                 killer_entity: killer,
                 direct_killer_entity: source,
                 position: Some(self.entity.pos.load()),
-                world_time: Some(world.level_info.load().day_time as u64),
+                world_time: Some(world.get_time_of_day() as u64),
                 damage_type: Some(damage_type),
                 tool,
                 is_raining: Some(is_raining),
@@ -3644,6 +3650,7 @@ impl LivingEntity {
         cause: Option<&dyn EntityBase>,
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
+        killing_blow: Option<&dyn EntityBase>,
     ) {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
 
@@ -3672,6 +3679,13 @@ impl LivingEntity {
         if let Some(killer_player) = cause.and_then(|c| c.get_player())
             && let Some(pending) = killer_player.begin_kill_credit()
         {
+            let remote = !Arc::ptr_eq(&killer_player.world(), &self.entity.world.load());
+            let victim_snapshot = remote
+                .then(|| crate::world::loot::EntityPredicateSnapshot::capture(dyn_self.as_ref()))
+                .flatten()
+                .map(Arc::new);
+            let origin = killer_player.position();
+            let distance = origin - self.entity.pos.load();
             killer_player.increment_stat(
                 StatisticCategory::Killed,
                 self.entity.entity_type.id as i32,
@@ -3686,14 +3700,13 @@ impl LivingEntity {
 
             // Worlds tick concurrently. Apply remote rewards on the player's own tick.
             let credit = |trigger| {
-                if Arc::ptr_eq(&killer_player.world(), &self.entity.world.load()) {
-                    killer_player.credit_kill(&pending, trigger);
-                } else {
+                if remote {
                     pending.push(trigger);
+                } else {
+                    killer_player.credit_kill(&pending, trigger);
                 }
             };
             let resource_name = self.entity.entity_type.resource_name;
-            let distance = killer_player.position() - self.entity.pos.load();
             let lookup = |entity: Option<&dyn EntityBase>| {
                 entity.and_then(|entity| {
                     entity
@@ -3704,6 +3717,7 @@ impl LivingEntity {
                 })
             };
             credit(AdvancementTrigger::PlayerKilledEntity {
+                origin,
                 entity_type_resource: format!("minecraft:{resource_name}"),
                 horizontal_distance: distance.horizontal_length(),
                 absolute_distance: distance.length(),
@@ -3711,8 +3725,9 @@ impl LivingEntity {
                 direct_entity_type: source
                     .map(|entity| entity.get_entity().entity_type.resource_name),
                 victim: Some(Arc::clone(dyn_self)),
+                victim_snapshot,
                 direct_entity: lookup(source),
-                cause_entity: lookup(cause),
+                cause_entity: lookup(killing_blow),
             });
         }
     }
@@ -5046,7 +5061,7 @@ impl LivingEntity {
         let config = &server.advanced_config.pvp;
 
         // Vanilla flashes only for a full hit, not the rest landing within the cooldown
-        if config.hurt_animation && took_full_damage && !was_blocked {
+        if config.hurt_animation && took_full_damage && (!was_blocked || amount > 0.0) {
             let entity_id = self.entity.entity_id;
             let hurt_yaw = source.map_or(0.0, |source| {
                 let src = source.get_entity().pos.load();
@@ -5067,7 +5082,7 @@ impl LivingEntity {
             );
         }
 
-        if took_full_damage && !was_blocked {
+        if took_full_damage && (!was_blocked || amount > 0.0) {
             world.broadcast_damage_event(
                 &self.entity,
                 i32::from(damage_type.id),
@@ -6520,6 +6535,36 @@ mod tests {
         };
         let breeze = spawn(&EntityType::BREEZE);
         let charge = spawn(&EntityType::BREEZE_WIND_CHARGE);
+        let captured_id = pumpkin_util::identifier::Identifier::parse("test:captured_kill")?;
+        let captured = Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinition::decode(
+                captured_id.clone(),
+                r#"{"criteria":{"kill":{"trigger":"player_killed_entity","conditions":{"entity":{"type":"entity_properties","entity":"this","predicate":{"equipment":{"head":{"items":"diamond_helmet"}},"slots":{"armor.head":{"items":"diamond_helmet"}},"distance":{"absolute":{"max":1}}}}}}}}"#,
+            )?,
+        );
+        {
+            let mut state = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut definitions = state.definitions.definitions.clone();
+            definitions.insert(captured_id.clone(), captured);
+            state.rebind(Arc::new(
+                pumpkin_data::advancement_definition::AdvancementDefinitions::new(definitions)
+                    .into(),
+            ));
+        };
+        player.get_entity().set_pos(breeze.get_entity().pos.load());
+        breeze
+            .get_living_entity()
+            .ok_or("missing Breeze")?
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(
+                &EquipmentSlot::HEAD,
+                ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_HELMET),
+            );
         assert!(remote.add_entity_silent(charge.clone()));
         breeze
             .get_living_entity()
@@ -6529,12 +6574,33 @@ mod tests {
                 Some(player.as_ref()),
                 DamageType::WIND_CHARGE,
                 Some(charge.as_ref()),
+                Some(player.as_ref()),
             );
+        breeze
+            .get_living_entity()
+            .ok_or("missing Breeze")?
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&EquipmentSlot::HEAD, ItemStack::EMPTY.clone());
+        breeze
+            .get_entity()
+            .set_pos(Vector3::new(100.0, 64.0, 100.0));
         let blowback = Advancement::ADVENTURE_BLOWBACK;
         assert!(!player.has_advancement(blowback));
         player.add_experience_points(3);
         player.tick(&server);
         assert!(player.has_advancement(blowback));
+        assert!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map
+                .get(&captured_id)
+                .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
+        );
         assert_eq!(
             (player.get_experience_level(), player.get_total_experience()),
             pumpkin_util::math::experience::total_to_level_and_points(

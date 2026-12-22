@@ -112,6 +112,7 @@ fn load_entries(resources: &Resources) -> Result<BTreeMap<TagKey, Vec<TagValue>>
             continue;
         };
         let mut entries = Vec::new();
+        let mut valid = false;
         for resource in stack {
             let json = read_resource(path, resource, &mut total_bytes)?;
             let parsed = (|| -> Result<(), String> {
@@ -161,9 +162,13 @@ fn load_entries(resources: &Resources) -> Result<BTreeMap<TagKey, Vec<TagValue>>
             })();
             if let Err(error) = parsed {
                 tracing::error!("Couldn't read tag {path} from {}: {error}", resource.pack);
+            } else {
+                valid = true;
             }
         }
-        pending.insert(key, entries);
+        if valid {
+            pending.insert(key, entries);
+        }
     }
     Ok(pending)
 }

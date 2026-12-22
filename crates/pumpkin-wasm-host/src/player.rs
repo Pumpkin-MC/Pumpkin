@@ -2776,12 +2776,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(false);
         };
         let mut guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned() else {
+            return Ok(false);
+        };
         let revoked = guard.revoke_definition(&advancement, &criterion);
         drop(guard);
         if revoked {
@@ -2796,12 +2798,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(false);
         };
         let mut guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned() else {
+            return Ok(false);
+        };
         let any_revoked = guard.revoke_advancement_definition(&advancement);
         drop(guard);
         if any_revoked {
@@ -3954,16 +3958,20 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(&player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(false);
         };
 
         run_blocking(accessor, move || {
-            let result = {
+            let (advancement, result) = {
                 let mut guard = player.advancements.lock_ignore_poison();
-                guard.award_definition(&advancement, &criterion)
+                let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned()
+                else {
+                    return false;
+                };
+                let result = guard.award_definition(&advancement, &criterion);
+                (advancement, result)
             };
 
             PlayerAdvancement::finish_definition_award(&player, &advancement, &result);
@@ -3981,15 +3989,18 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(&player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(false);
         };
 
         run_blocking(accessor, move || {
-            let result = {
+            let (advancement, result) = {
                 let mut guard = player.advancements.lock_ignore_poison();
+                let Some(advancement) = guard.definitions.definitions.get(&advancement_id).cloned()
+                else {
+                    return false;
+                };
                 let progress = guard.progress.get_mut_or_start_progress(&advancement);
                 if progress.is_done() {
                     return false;
@@ -3999,7 +4010,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
                 for criterion in remaining {
                     result = result.combine(guard.award_definition(&advancement, &criterion));
                 }
-                result
+                (advancement, result)
             };
 
             PlayerAdvancement::finish_definition_award(&player, &advancement, &result);

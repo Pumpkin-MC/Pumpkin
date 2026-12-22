@@ -729,6 +729,29 @@ mod tests {
     }
 
     #[test]
+    fn custom_model_data_icon_keeps_numeric_fields() -> Result<(), String> {
+        use crate::data_component_impl::CustomModelDataImpl;
+
+        let definition = decode(
+            r#"{
+            "criteria":{"a":{"trigger":"impossible"}},
+            "display":{
+                "icon":{"id":"diamond","components":{"minecraft:custom_model_data":{"floats":[1.5],"colors":[1]}}},
+                "title":"T","description":"D","background":"minecraft:gui/advancements/backgrounds/stone"
+            }
+        }"#,
+        )?;
+        let display = definition.display.ok_or("missing display")?;
+        let stack = display.icon.to_item_stack()?;
+        let custom = stack
+            .get_data_component::<CustomModelDataImpl>()
+            .ok_or("missing custom model data")?;
+        assert_eq!(custom.floats, vec![1.5]);
+        assert_eq!(custom.colors, vec![1]);
+        Ok(())
+    }
+
+    #[test]
     fn optional_nulls_and_java_integer_conversion_match_vanilla() -> Result<(), String> {
         // Checked with Advancement.CODEC from the official 26.4 server.
         let definition = decode(

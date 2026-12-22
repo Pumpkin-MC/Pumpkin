@@ -103,7 +103,12 @@ impl DefinitionCodecContext {
                 field(value, "clock", true, |value| {
                     self.reference("minecraft:world_clock", value)
                 })?;
-                field(value, "period", false, |value| float(value).map(|_| ()))?;
+                field(value, "period", false, |value| {
+                    let period = pumpkin_util::json::deserialize_java_long(&*value)
+                        .map_err(|error| error.to_string())?;
+                    *value = Value::from(period);
+                    Ok(())
+                })?;
                 field(value, "value", true, |value| {
                     self.provider_range(value, true)
                 })
@@ -258,6 +263,9 @@ impl DefinitionCodecContext {
             serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
         if !(1..=99).contains(&template.count()) {
             return Err("Item count must be between 1 and 99".to_owned());
+        }
+        if value.is_object() {
+            value["count"] = Value::from(template.count());
         }
         template.to_item_stack().map(|_| ())
     }
@@ -461,12 +469,14 @@ impl DefinitionCodecContext {
 
     fn provider_range(&self, value: &mut Value, integral: bool) -> DecodeResult {
         // IntRangePredicate and FloatRangePredicate try a provider before their range record.
-        self.number_provider(value, integral).or_else(|_| {
+        if !value.is_object() || value.get("type").is_some() {
+            self.number_provider(value, integral)
+        } else {
             record(value)?;
             fields(value, &["min", "max"], |value| {
                 self.number_provider(value, integral)
             })
-        })
+        }
     }
 
     #[expect(

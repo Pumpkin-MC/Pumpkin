@@ -10,6 +10,7 @@ use super::{
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_util::identifier::Identifier;
 
 #[derive(Clone, Copy)]
 pub(super) enum Table<'a> {
@@ -237,6 +238,7 @@ pub(super) fn generate(
         .map(|server| server.datapack_manager.advancement_definitions.load_full());
     let bound = snapshot.as_ref().map(|snapshot| LootContextParameters {
         loot_tables: Some(&snapshot.loot_tables),
+        predicates: params.predicates.or(Some(&snapshot.predicates)),
         ..params.clone()
     });
     let params = bound.as_ref().unwrap_or(params);
@@ -552,7 +554,10 @@ impl Generator<'_, '_> {
     }
     fn named_table(&mut self, key: &str, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
         if let Some(tables) = self.params.loot_tables {
-            if let Some(table) = tables.get(key) {
+            if let Some(table) = Identifier::parse(key)
+                .ok()
+                .and_then(|id| tables.get(&id.to_string()))
+            {
                 self.table(Table::Dynamic(table), functions, output);
             } else {
                 tracing::warn!("Unknown loot table {key}");
@@ -688,16 +693,25 @@ impl Generator<'_, '_> {
                             continue;
                         };
                         let origin = BlockPos::floored_v(position);
-                        let Some(target) =
-                            crate::world::map::find_nearest_structure_for_destination(
-                                world,
-                                origin,
-                                &destination,
-                                search_radius.max(0),
-                            )
+                        let Some(target) = destination
+                            .iter()
+                            .filter_map(|destination| {
+                                crate::world::map::find_nearest_structure_for_destination(
+                                    world,
+                                    origin,
+                                    destination,
+                                    search_radius.max(0),
+                                )
+                            })
+                            .min_by_key(|target| {
+                                let dx = i64::from(target.0.x) - i64::from(origin.0.x);
+                                let dz = i64::from(target.0.z) - i64::from(origin.0.z);
+                                dx * dx + dz * dz
+                            })
                         else {
                             continue;
                         };
+
                         let decoration_key =
                             decoration.strip_prefix("minecraft:").unwrap_or(&decoration);
                         let decoration_id = MapDecorationType::from_name(decoration_key)
@@ -714,6 +728,54 @@ impl Generator<'_, '_> {
                                 DataComponent::MapId,
                                 Some(MapIdImpl { id: map_id }.to_dyn()),
                             ));
+                        }
+                    }
+                    LootFunctionKind::Discard => return,
+                    LootFunctionKind::CopyComponents { include, exclude } => {
+                        let live =
+                            self.params
+                                .world
+                                .zip(self.params.position)
+                                .and_then(|(world, pos)| {
+                                    world.get_block_entity(
+                                        &pumpkin_util::math::position::BlockPos::floored_v(pos),
+                                    )
+                                });
+                        if let Some(entity) = self.params.block_entity.or_else(|| live.as_deref()) {
+                            let mut source =
+                                pumpkin_data::item_stack::ItemStack::new(1, stack.item);
+                            entity.collect_pick_item_components(&mut source);
+                            for (id, value) in source.patch {
+                                if include.as_ref().is_none_or(|include| {
+                                    include.iter().any(|name| name.as_ref() == id.to_name())
+                                }) && !exclude.iter().any(|name| name.as_ref() == id.to_name())
+                                    && let Some(value) = value
+                                {
+                                    set_patch_component(&mut stack.patch, id, value);
+                                }
+                            }
+                        }
+                    }
+                    LootFunctionKind::SetComponents(components) => {
+                        let template = format!(
+                            "{{\"id\":\"minecraft:{}\",\"components\":{components}}}",
+                            stack.item.registry_key
+                        );
+                        match serde_json::from_str::<
+                            pumpkin_data::advancement_definition::ItemStackTemplate,
+                        >(&template)
+                        .map_err(|error| error.to_string())
+                        .and_then(|template| template.to_item_stack())
+                        {
+                            Ok(source) => {
+                                for (id, value) in source.patch {
+                                    stack.patch.retain(|(existing, _)| *existing != id);
+                                    stack.patch.push((id, value));
+                                }
+                            }
+                            Err(error) => {
+                                tracing::error!("Couldn't apply loot components: {error}");
+                            }
                         }
                     }
                     LootFunctionKind::DiscardWithoutMapId => {
@@ -793,29 +855,37 @@ impl Generator<'_, '_> {
                         };
                         use pumpkin_data::tag::{self, RegistryKey};
 
-                        let chosen = options.strip_prefix('#').map_or_else(
-                            || Some(options.as_ref().to_string()),
-                            |raw_tag| {
-                                let tag_key = if raw_tag.contains(':') {
-                                    raw_tag.to_string()
+                        let mut instruments = Vec::new();
+                        for option in options.iter() {
+                            if let Some(raw_tag) = option.strip_prefix('#') {
+                                let tag = if raw_tag.contains(':') {
+                                    raw_tag.to_owned()
                                 } else {
                                     format!("minecraft:{raw_tag}")
                                 };
-                                tag::get_tag_values(RegistryKey::Instrument, &tag_key)
-                                    .filter(|vals| !vals.is_empty())
-                                    .map(|vals| {
-                                        let idx =
-                                            self.rng.next_bounded_i32(vals.len() as i32) as usize;
-                                        let name = vals[idx];
+                                if let Some(values) =
+                                    tag::get_tag_values(RegistryKey::Instrument, &tag)
+                                {
+                                    instruments.extend(values.iter().map(|name| {
                                         if name.contains(':') {
-                                            name.to_string()
+                                            (*name).to_owned()
                                         } else {
                                             format!("minecraft:{name}")
                                         }
-                                    })
-                            },
-                        );
-                        if let Some(instrument) = chosen {
+                                    }));
+                                }
+                            } else {
+                                instruments.push(if option.contains(':') {
+                                    option.to_string()
+                                } else {
+                                    format!("minecraft:{option}")
+                                });
+                            }
+                        }
+                        if !instruments.is_empty() {
+                            let instrument = instruments.swap_remove(
+                                self.rng.next_bounded_i32(instruments.len() as i32) as usize,
+                            );
                             set_patch_component(
                                 &mut stack.patch,
                                 DataComponent::Instrument,

@@ -100,21 +100,26 @@ impl Action {
         guard: &mut PlayerAdvancement,
         advancement: &Arc<Advancement>,
     ) -> (bool, AdvancementAward) {
+        let Some(advancement) = guard.definitions.definitions.get(&advancement.id).cloned() else {
+            return (false, AdvancementAward::default());
+        };
         match self {
             Self::Grant => {
-                let progress = guard.progress.get_mut_or_start_progress(advancement);
+                let progress = guard
+                    .progress
+                    .get_mut_or_start_progress(advancement.as_ref());
                 if progress.is_done() {
                     return (false, AdvancementAward::default());
                 }
                 let criteria: Vec<Arc<str>> = progress.get_remaining_criteria().collect();
                 let mut result = AdvancementAward::default();
                 for criterion in criteria {
-                    result = result.combine(guard.award_definition(advancement, &criterion));
+                    result = result.combine(guard.award_definition(&advancement, &criterion));
                 }
                 (result.awarded(), result)
             }
             Self::Revoke => {
-                let revoked = guard.revoke_advancement_definition(advancement);
+                let revoked = guard.revoke_advancement_definition(&advancement);
                 (revoked, AdvancementAward::default())
             }
         }
