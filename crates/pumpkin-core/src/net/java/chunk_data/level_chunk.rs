@@ -141,6 +141,7 @@ impl ClientPacket for CChunkData<'_> {
                     "z",
                     "LootTable",
                     "LootTableSeed",
+                    "SpawnPotentials",
                     "PumpkinCustomData",
                     "BukkitValues",
                 ] {
