@@ -89,6 +89,7 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
@@ -398,6 +399,7 @@ impl Level {
             entity_saver,
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
+            io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -721,8 +723,8 @@ impl Level {
                 let section_count = chunk.section.count;
 
                 // Use the bitmask to skip sections
-                let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
-                if mask != 0 {
+                let mask = chunk.section.randomly_ticking_mask.load();
+                if mask.iter().any(|&word| word != 0) {
                     let sections = chunk
                         .section
                         .block_sections
@@ -730,10 +732,9 @@ impl Level {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let min_y = chunk.section.min_y;
 
-                    for i in 0..section_count {
-                        if (mask & (1 << i)) == 0 {
-                            continue;
-                        }
+                    for i in crate::chunk::iter_random_tick_sections(mask)
+                        .take_while(|&i| i < section_count.min(sections.len()))
+                    {
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
                             let r = rand::random::<u32>();
@@ -1109,6 +1110,53 @@ impl Level {
         .unwrap_or(Block::VOID_AIR.default_state.id)
     }
 
+    /// Persist loaded terrain and entity records before publishing dependent dimension data.
+    pub async fn save_chunk_snapshot(
+        &self,
+        positions: &[Vector2<i32>],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let hook = self.chunk_save_hook();
+        let mut terrain = Vec::new();
+        let mut entities = Vec::new();
+        for &pos in positions {
+            if let Some(chunk) = self
+                .loaded_chunks
+                .get(&pos)
+                .map(|entry| entry.value().clone())
+            {
+                if let Some(hook) = &hook {
+                    hook.before_chunk_save(&chunk, false);
+                }
+                terrain.push((pos, chunk));
+            } else if self
+                .io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&pos)
+            {
+                // The unload hook or writer still owns the only copy. A later save can retry.
+                return Err(crate::chunk::ChunkWritingError::IoError(
+                    std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "Arena chunk is being saved",
+                    ),
+                ));
+            }
+            if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
+                entities.push((pos, chunk));
+            }
+        }
+        self.chunk_saver
+            .save_chunks(&self.level_folder, terrain)
+            .await?;
+        self.chunk_saver.sync_regions(positions).await?;
+        self.entity_saver
+            .save_chunks(&self.level_folder, entities)
+            .await?;
+        self.entity_saver.sync_regions(positions).await
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
@@ -1384,11 +1432,22 @@ impl Level {
 
     #[must_use]
     pub fn live_entity_chunk_positions(&self) -> Vec<Vector2<i32>> {
-        self.loaded_entity_chunks
-            .iter()
-            .filter(|entry| entry.value().live.load(Ordering::Relaxed))
-            .map(|entry| *entry.key())
-            .collect()
+        let mut live = Vec::new();
+        let mut dormant = Vec::new();
+        for entry in self.loaded_entity_chunks.iter() {
+            if entry.live.load(Ordering::Acquire) {
+                live.push(*entry.key());
+            } else {
+                dormant.push((*entry.key(), entry.value().clone()));
+            }
+        }
+        // Never wait on activation while holding a map shard.
+        for (pos, chunk) in dormant {
+            if chunk.is_live_for_save() {
+                live.push(pos);
+            }
+        }
+        live
     }
 
     pub async fn get_or_fetch_entity_chunk<R, F: Fn(&SyncEntityChunk) -> R>(

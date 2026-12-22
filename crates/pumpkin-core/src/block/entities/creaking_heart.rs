@@ -191,6 +191,10 @@ impl BlockEntity for CreakingHeartBlockEntity {
             .store(previous.is_comparator_dirty(), Relaxed);
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let Some(state_id) = world.get_block_state_id_if_loaded(&self.position) else {
             return;
@@ -743,7 +747,7 @@ impl CreakingHeartBlockEntity {
             } else {
                 (creaking, heart)
             };
-            world.spawn_trail_particle(source, target, color, rng.random_range(10..50));
+            world.spawn_trail_particle(source, target, color, rng.random_range(10..50), true);
         }
     }
 

@@ -15,7 +15,7 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::owner::ProjectileOwner;
 use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_self};
-use crate::entity::{Entity, EntityBase};
+use crate::entity::{Entity, EntityBase, MoverType};
 use crate::server::Server;
 
 /// How long an arrow lies in the ground before it despawns.
@@ -87,24 +87,22 @@ impl ArrowFlight {
         nbt.put_bool("inGround", self.is_in_ground());
     }
 
-    pub fn read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(life) = nbt
-            .get_short("life")
-            .map(i32::from)
-            .or_else(|| nbt.get_int("life"))
-        {
-            self.life.store(life.max(0) as u32, Ordering::Relaxed);
-        }
+    /// Reads the shared flight fields from `nbt` and returns `inGround` so callers
+    /// can update synced metadata through their `set_in_ground` implementation.
+    pub fn read_nbt(&self, nbt: &NbtCompound) -> bool {
+        self.life.store(
+            nbt.get_numeric_short("life").unwrap_or(0).max(0) as u32,
+            Ordering::Relaxed,
+        );
         self.last_state.store(
             nbt.get_compound("inBlockState")
                 .and_then(BlockStateCodec::state_from_nbt),
         );
-        if let Some(shake) = nbt.get_byte("shake") {
-            self.shake_time.store(shake.max(0) as u8, Ordering::Relaxed);
-        }
-        if let Some(in_ground) = nbt.get_bool("inGround") {
-            self.in_ground.store(in_ground, Ordering::Relaxed);
-        }
+        self.shake_time.store(
+            nbt.get_numeric_byte("shake").unwrap_or(0) as u8,
+            Ordering::Relaxed,
+        );
+        nbt.get_bool("inGround").unwrap_or(false)
     }
 }
 
@@ -371,6 +369,20 @@ fn start_falling<A: AbstractArrow + ?Sized>(arrow: &A) {
         velocity.z * f64::from(rand::random::<f32>() * 0.2),
     ));
     arrow.flight().life.store(0, Ordering::Relaxed);
+}
+
+/// Vanilla `AbstractArrow.move`: external movers (pistons, shulkers) dislodge an in-ground arrow
+/// once the supporting block clears its bounding box.
+pub fn move_by<A: AbstractArrow + ?Sized>(
+    arrow: &A,
+    caller: &dyn EntityBase,
+    mover: MoverType,
+    motion: Vector3<f64>,
+) {
+    arrow.get_entity().move_by(caller, mover, motion);
+    if mover != MoverType::SelfMove && should_fall(arrow) {
+        start_falling(arrow);
+    }
 }
 
 /// Every entity on the segment from `from` to `to`, hit directly or within the growing margin

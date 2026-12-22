@@ -1,6 +1,11 @@
 //! Storage and convenience methods for NBT compound tags.
 
-use std::collections::HashMap;
+#[cfg(not(feature = "btreemap"))]
+pub use std::collections::hash_map::{self as internal_map, HashMap as InternalMap};
+
+#[cfg(feature = "btreemap")]
+pub use std::collections::btree_map::{self as internal_map, BTreeMap as InternalMap};
+
 use std::fmt::{Display, Formatter};
 use uuid::Uuid;
 
@@ -8,7 +13,7 @@ use crate::deserializer::NbtReadHelper;
 use crate::serializer::NbtWriteHelper;
 use crate::tag::NbtTag;
 use crate::{END_ID, Error, Nbt};
-use std::collections::hash_map::IntoIter;
+
 use std::io::ErrorKind;
 
 #[macro_export]
@@ -31,21 +36,29 @@ macro_rules! nbt_compound_tag {
 
 /// Represents a Compound NBT tag, effectively a hash map.
 ///
-/// Internally, this uses a `HashMap<String, NbtTag>`, which does not preserve insertion order,
+/// At runtime, this uses a `HashMap<String, NbtTag>`, which does not preserve insertion order,
 /// just like Minecraft: Java Edition, but it does mean lookups are O(1).
 ///
+/// With the `btreemap` feature (used for codegen), a `BTreeMap` is used,
+/// so keys are sorted at insert and serialization is deterministic.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NbtCompound {
-    /// Tags in the compound, indexed by their names.
-    pub child_tags: HashMap<Box<str>, NbtTag>,
+    pub child_tags: InternalMap<Box<str>, NbtTag>,
 }
 
 impl NbtCompound {
     /// Creates an empty compound.
     #[must_use]
+    #[cfg_attr(
+        feature = "btreemap",
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "`HashMap` may be used for `InternalMap`, which isn't `const` `new`"
+        )
+    )]
     pub fn new() -> Self {
         Self {
-            child_tags: HashMap::new(),
+            child_tags: InternalMap::new(),
         }
     }
 
@@ -373,7 +386,7 @@ impl FromIterator<(Box<str>, NbtTag)> for NbtCompound {
 
 impl IntoIterator for NbtCompound {
     type Item = (Box<str>, NbtTag);
-    type IntoIter = IntoIter<Box<str>, NbtTag>;
+    type IntoIter = internal_map::IntoIter<Box<str>, NbtTag>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.child_tags.into_iter()
@@ -481,6 +494,18 @@ impl Display for NbtTag {
 mod tests {
     use super::NbtCompound;
     use uuid::Uuid;
+
+    #[test]
+    fn numeric_short_saturates_floating_point_tags() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_float("high", 32_768.0);
+        nbt.put_double("low", -32_768.5);
+        nbt.put_int("integer", 32_768);
+
+        assert_eq!(nbt.get_numeric_short("high"), Some(i16::MAX));
+        assert_eq!(nbt.get_numeric_short("low"), Some(i16::MIN));
+        assert_eq!(nbt.get_numeric_short("integer"), Some(i16::MIN));
+    }
 
     #[test]
     fn uuid_int_array_round_trip() {

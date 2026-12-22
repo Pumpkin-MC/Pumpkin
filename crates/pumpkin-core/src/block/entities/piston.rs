@@ -431,6 +431,10 @@ impl BlockEntity for PistonBlockEntity {
         self.position
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.last_ticked
             .store(world.get_world_age(), Ordering::Relaxed);
@@ -490,6 +494,16 @@ impl BlockEntity for PistonBlockEntity {
         let mut nbt = NbtCompound::new();
         self.data().write(&mut nbt);
         Some(nbt)
+    }
+
+    /// The client animates moving blocks from the piston block event, and an update packet
+    /// would restart that animation.
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.progress_changed(saved)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

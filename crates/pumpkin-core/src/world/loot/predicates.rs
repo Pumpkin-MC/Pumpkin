@@ -13,6 +13,7 @@ use pumpkin_data::{
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::loot_table::LootNumberProvider;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
@@ -94,7 +95,7 @@ fn entity_matches(
                 })
             }
             "movement" => {
-                let vel = entity.get_entity().velocity.load();
+                let vel = entity.known_movement() * 20.0;
                 let horiz = vel.x.hypot(vel.z);
                 let vert = vel.y.abs();
                 let fall = entity.get_entity().fall_distance.load();
@@ -105,13 +106,19 @@ fn entity_matches(
                             "x" => float_matches(vel.x, v),
                             "y" => float_matches(vel.y, v),
                             "z" => float_matches(vel.z, v),
-                            "horizontal" => float_matches(horiz, v),
-                            "vertical" => float_matches(vert, v),
+                            "speed" => float_matches(vel.length(), v),
+                            "horizontal_speed" => float_matches(horiz, v),
+                            "vertical_speed" => float_matches(vert, v),
                             "fall_distance" => float_matches(fall, v),
                             _ => false,
                         })
                 })
             }
+            "periodic_tick" => expected.as_i64().is_some_and(|period| {
+                period > 0
+                    && i64::from(entity.get_entity().tick_count.load(Ordering::Relaxed)) % period
+                        == 0
+            }),
             "flags" => expected.as_object().is_some_and(|flags| {
                 flags.iter().all(|(flag, expected_val)| {
                     let Some(expected_val) = expected_val.as_bool() else {
@@ -130,6 +137,7 @@ fn entity_matches(
                                 })
                         }
                         "is_on_ground" => entity.get_entity().on_ground.load(Ordering::Relaxed),
+                        "is_fall_flying" => entity.get_entity().is_fall_flying(),
                         "is_in_water" => entity.get_entity().is_in_water(),
                         "is_flying" => {
                             entity.get_entity().is_fall_flying()
@@ -184,6 +192,26 @@ fn entity_matches(
                     expected,
                     &LootContextParameters {
                         position: Some(stepping_pos),
+                        world: Some(world),
+                        ..params.clone()
+                    },
+                )
+            }
+            "movement_affected_by" => {
+                let below = entity
+                    .get_entity()
+                    .get_block_pos_below_that_affects_my_movement();
+                let world_arc = entity.get_entity().world.load();
+                let world = params.world.unwrap_or(&world_arc);
+                matches_location(
+                    [0, 0, 0],
+                    expected,
+                    &LootContextParameters {
+                        position: Some(Vector3::new(
+                            f64::from(below.0.x) + 0.5,
+                            f64::from(below.0.y) + 0.5,
+                            f64::from(below.0.z) + 0.5,
+                        )),
                         world: Some(world),
                         ..params.clone()
                     },

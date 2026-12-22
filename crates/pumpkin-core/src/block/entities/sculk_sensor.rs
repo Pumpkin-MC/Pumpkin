@@ -192,6 +192,10 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
         );
         Some(nbt)
     }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -269,6 +273,38 @@ mod tests {
         nbt.get_compound("listener")?
             .get_compound("selector")?
             .get_compound("event")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn both_sensors_ignore_carpet_placement_but_hear_stone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let pos = BlockPos::new(8, 64, 8);
+        for block in [&Block::SCULK_SENSOR, &Block::CALIBRATED_SCULK_SENSOR] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+            for (placed, heard) in [(&Block::WHITE_CARPET, false), (&Block::STONE, true)] {
+                world.emit_game_event_with_context(
+                    GameEvent::BlockPlace.name(),
+                    pos.up().to_centered_f64(),
+                    &GameEventContext::new(None, Some(placed.default_state)),
+                );
+                let saved = world.get_block_entity_nbt(&pos).ok_or("missing sensor")?;
+                assert_eq!(selected_event(&saved).is_some(), heard);
+            }
+            world.tick(&server);
+            let state = world.get_block_state_id(&pos);
+            let phase = if block.id == BlockId::SCULK_SENSOR {
+                SculkSensorLikeProperties::from_state_id(state).sculk_sensor_phase
+            } else {
+                CalibratedSculkSensorLikeProperties::from_state_id(state).sculk_sensor_phase
+            };
+            assert_eq!(phase, SculkSensorPhase::Active);
+        }
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1247,8 +1283,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_only_hears_successful_placement() -> Result<(), Box<dyn std::error::Error>>
     {
+        use crate::block::BlockPlaceContext;
         use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -1272,14 +1308,10 @@ mod tests {
         server
             .plugin_manager
             .register_blocking::<GenericGameEvent, _>(probe.clone(), EventPriority::Normal, None);
-        let packet = SUseItemOn {
-            hand: VarInt(0),
-            position: support,
-            face: VarInt(1),
+        let place_context = BlockPlaceContext {
+            clicked_pos: support,
+            clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(0),
         };
         let target = support.up();
         let mut observations = Vec::new();
@@ -1299,9 +1331,7 @@ mod tests {
                     &player,
                     &Block::STONE,
                     &server,
-                    &packet,
-                    support,
-                    BlockDirection::Up,
+                    &place_context,
                     &ItemStack::new(1, &Item::STONE),
                 )
                 .map_err(|_| "placement rejected before write")?;

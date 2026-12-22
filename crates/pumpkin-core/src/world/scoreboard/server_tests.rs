@@ -8,7 +8,9 @@ use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::{ConnectionState, RawPacket, java::packet_decoder::TCPNetworkDecoder};
 use pumpkin_util::GameMode;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::chunk::ChunkData;
 use rustc_hash::FxHashSet;
 use tokio::io::DuplexStream;
 use uuid::Uuid;
@@ -148,7 +150,8 @@ impl Client {
     /// The packets queued for the client since the last call.
     async fn received(&mut self) -> Result<Vec<RawPacket>, Box<dyn std::error::Error>> {
         let java = self.player.client.java().ok_or("a Java client")?;
-        java.try_enqueue_raw_packet_direct(MARKER, &[]);
+        assert!(java.try_enqueue_raw_packet_direct(MARKER, &[]));
+        java.flush_channel();
         let mut packets = Vec::new();
         loop {
             let next = self.packets.get_raw_packet();
@@ -277,17 +280,27 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         ]
     );
 
-    let position = Vector3::new(0.5, 100.0, 0.5);
-    let player = &traveller.player;
-    player
-        .teleport_world(nether.clone(), position, None, None)
-        .await;
-    let team = player
+    travel_to_nether(&traveller.player, nether).await;
+    let team = traveller
+        .player
         .get_team()
         .ok_or("player1 has no team in the nether")?;
     assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
     shutdown(&server).await;
     Ok(())
+}
+
+async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
+    let position = Vector3::new(0.5, 100.0, 0.5);
+    let chunk = BlockPos::floored_v(position).chunk_position();
+    nether
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    player
+        .teleport_world(nether.clone(), position, None, None)
+        .await;
+    assert!(Arc::ptr_eq(&player.world(), nether));
 }
 
 #[tokio::test]
@@ -305,11 +318,7 @@ async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResu
     let mut client = ClientScoreboard::default();
     client.apply(&traveller.received().await?)?;
 
-    let position = Vector3::new(0.5, 100.0, 0.5);
-    let player = &traveller.player;
-    player
-        .teleport_world(nether.clone(), position, None, None)
-        .await;
+    travel_to_nether(&traveller.player, nether).await;
     // As in vanilla, a change of world sends no scoreboard packet.
     let ids = [
         CUpdateObjectives::to_id(CURRENT_MC_VERSION),

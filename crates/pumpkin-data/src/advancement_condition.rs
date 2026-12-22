@@ -1963,7 +1963,7 @@ impl From<crate::advancement_data::AdvancementCondition> for CriterionConditions
                     patterns: vec![f.to_string()],
                 }),
             }),
-            AC::KilledByArrow => Self::KilledByArrow,
+            AC::KilledByArrow { .. } => Self::KilledByArrow,
             AC::SleptInBed => Self::SleptInBed,
             AC::EntityKilledPlayer => Self::EntityKilledPlayer,
             AC::UsedEnderEye => Self::UsedEnderEye,

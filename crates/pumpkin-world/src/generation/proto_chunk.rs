@@ -156,6 +156,7 @@ pub struct ProtoChunk {
     pub x: i32,
     pub z: i32,
     pub default_block: &'static BlockState,
+    pub(crate) world_seed: u64,
     biome_mixer_seed: i64,
     pub(crate) flat_block_map: Vec<BlockStateId>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
@@ -487,6 +488,7 @@ impl ProtoChunk {
             x,
             z,
             default_block,
+            world_seed: generator.seed(),
             biome_mixer_seed,
             flat_block_map: Vec::new(),
             emitter_sections: SectionMask::default(),

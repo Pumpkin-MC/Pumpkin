@@ -134,6 +134,10 @@ impl BlockEntity for BeehiveBlockEntity {
         Some(nbt)
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let emergency = self.fire_release_pending.swap(false, Relaxed);
         if self.is_empty() {

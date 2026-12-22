@@ -4,9 +4,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path};
 
-pub const MC_VERSION: &str = "26.4";
+pub const MC_VERSION: &str = "26.4.1";
 // Mojang's downloads.server.sha1 for the exact target release.
-pub const SERVER_SHA1: &str = "61082a6d523bb729ae1e775a0c3c74bdee576c27";
+pub const SERVER_SHA1: &str = "20079a472e74225dc17f924ae69eb7710b372f58";
 const MANIFEST: &str = ".pumpkin-vanilla-cache.json";
 
 pub fn digest(bytes: &[u8]) -> String {

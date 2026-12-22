@@ -1,3 +1,4 @@
+mod disk;
 pub mod predicate;
 mod rewards;
 pub mod trigger;
@@ -19,6 +20,7 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::translation::Locale;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::to_string_pretty;
@@ -318,6 +320,7 @@ impl std::fmt::Debug for ActiveCriterionListener {
 pub struct PlayerAdvancement {
     data_version: Option<i32>,
     load_failed: bool,
+    unloaded_progress: HashMap<String, disk::Progress>,
     pub progress: AdvancementProgressMap,
     pub is_first_packet: bool,
     pub roots_to_update: HashSet<Identifier>,
@@ -381,6 +384,7 @@ impl PlayerAdvancement {
         let mut pa = Self {
             data_version: Some(pumpkin_data::game_version::WORLD_VERSION),
             load_failed: false,
+            unloaded_progress: HashMap::new(),
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
             definitions: manager.definitions.load_full(),
@@ -479,16 +483,9 @@ impl PlayerAdvancement {
             error!("Couldn't save player advancements before reload: {error}");
         }
         // Reconcile live state even if saving failed; disk is not the reload source of truth.
+        let records = self.saved_progress();
         self.definitions = definitions;
-        self.progress.map.retain(|id, progress| {
-            self.definitions
-                .definitions
-                .get(id)
-                .is_some_and(|definition| {
-                    progress.update(definition.requirements.clone());
-                    true
-                })
-        });
+        self.apply_progress(records);
         self.visible.clear();
         self.roots_to_update = self.definitions.roots.iter().cloned().collect();
         self.progress_changed = self.progress.map.keys().cloned().collect();
@@ -562,30 +559,83 @@ impl PlayerAdvancement {
             Ok(json) => json,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.progress.clear();
+                self.unloaded_progress.clear();
                 return Ok(());
             }
             Err(error) => return Err(AdvancementDataError::Io(error)),
         };
 
-        let loaded_data: SavedAdvancements =
+        let saved: serde_json::Value =
             serde_json::from_slice(&json).map_err(AdvancementDataError::Json)?;
+        let loaded_data: SavedAdvancements =
+            serde_json::from_value(saved.clone()).map_err(AdvancementDataError::Json)?;
 
         self.data_version = loaded_data.data_version;
+        let records = loaded_data
+            .progress
+            .into_iter()
+            .map(|(id, progress)| {
+                let done = saved[&id]
+                    .get("done")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let criteria = progress
+                    .criteria
+                    .into_iter()
+                    .filter_map(|(name, progress)| progress.0.map(|date| (name, disk::Date(date))))
+                    .collect();
+                (id, disk::Progress { criteria, done })
+            })
+            .collect();
+        self.apply_progress(records);
+        Ok(())
+    }
+
+    fn saved_progress(&self) -> HashMap<String, disk::Progress> {
+        let mut records = self.unloaded_progress.clone();
+        for (id, progress) in &self.progress.map {
+            if !progress.has_progress() && !records.contains_key(&id.to_string()) {
+                continue;
+            }
+            let record = records.entry(id.to_string()).or_default();
+            record
+                .criteria
+                .extend(progress.criteria.iter().filter_map(|(name, progress)| {
+                    progress.0.map(|date| (name.clone(), disk::Date(date)))
+                }));
+            record.done = progress.is_done();
+        }
+        records
+    }
+
+    fn apply_progress(&mut self, records: HashMap<String, disk::Progress>) {
         self.progress.clear();
-        for (advancement_id, mut progress) in loaded_data.progress {
-            let advancement = Identifier::parse(&advancement_id)
+        self.unloaded_progress.clear();
+        for (id, mut record) in records {
+            let advancement = Identifier::parse(&id)
                 .ok()
                 .and_then(|id| self.definitions.definitions.get(&id).cloned());
             if let Some(advancement) = advancement {
+                let mut progress = AdvancementProgress::default();
                 progress.update(advancement.requirements.clone());
+                record.criteria.retain(|name, date| {
+                    if let Some(criterion) = progress.criteria.get_mut(name) {
+                        criterion.0 = Some(date.0);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !record.criteria.is_empty() {
+                    self.unloaded_progress.insert(id, record);
+                }
                 self.progress.insert(&advancement, progress);
                 self.progress_changed.insert(advancement.id.clone());
                 self.mark_for_visibility_update(&advancement);
             } else {
-                warn!("The Advancement name {} is invalid", advancement_id);
+                self.unloaded_progress.insert(id, record);
             }
         }
-        Ok(())
     }
 
     fn mark_for_visibility_update(&mut self, advancement: &AdvancementDefinition) {
@@ -796,7 +846,7 @@ impl PlayerAdvancement {
                 translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
                 vec![
                     player_name.0.to_bedrock_string(),
-                    display.title.0.to_bedrock_string(),
+                    format!("{}§r", display.title.0.to_bedrock_legacy(Locale::EnUs)),
                 ],
             );
 
@@ -889,21 +939,15 @@ impl Serialize for PlayerAdvancement {
     where
         S: Serializer,
     {
-        let filtered_map: HashMap<&Identifier, &AdvancementProgress> = self
-            .progress
-            .map
-            .iter()
-            .filter(|(_key, value)| value.has_progress())
-            .collect();
+        let records = self.saved_progress();
         let mut map = serializer.serialize_map(Some(
-            filtered_map.len() + usize::from(self.data_version.is_some()),
+            records.len() + usize::from(self.data_version.is_some()),
         ))?;
         if let Some(data_version) = self.data_version {
             map.serialize_entry("DataVersion", &data_version)?;
         }
-
-        for (advancement, progress) in &filtered_map {
-            map.serialize_entry(advancement, progress)?;
+        for (id, record) in records {
+            map.serialize_entry(&id, &record)?;
         }
         map.end()
     }
@@ -985,6 +1029,15 @@ mod tests {
             "2026-01-02 03:04:05 +0000"
         );
         assert_eq!(saved["custom:progress"]["done"], false);
+        assert_eq!(
+            saved["custom:progress"]["criteria"]["removed"],
+            "2026-01-01 00:00:00 +0000"
+        );
+        assert_eq!(
+            saved["custom:unknown"]["criteria"]["old"],
+            "2026-01-01 00:00:00 +0000"
+        );
+        assert_eq!(saved["custom:unknown"]["done"], true);
         Ok(())
     }
 
@@ -1170,6 +1223,20 @@ mod tests {
         assert_eq!(progress.criteria["desert_pyramid"].0, timestamp);
         assert!(progress.is_criterion_incomplete("has_sherd"));
         assert!(player.award(advancement, "has_sherd").completed());
+        player.rebind(Arc::new(
+            pumpkin_data::advancement_definition::AdvancementDefinitions::new(Default::default())
+                .into(),
+        ));
+        assert!(player.progress.is_empty());
+        player.rebind(manager.definitions.load_full());
+        assert!(player.progress.map[&advancement.id].is_done());
+        assert_eq!(
+            player.progress.map[&advancement.id].criteria["desert_pyramid"].0,
+            timestamp
+        );
+        assert!(player.revoke(advancement, "has_sherd"));
+        player.rebind(manager.definitions.load_full());
+        assert!(player.progress.map[&advancement.id].is_criterion_incomplete("has_sherd"));
         Ok(())
     }
 

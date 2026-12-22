@@ -190,6 +190,9 @@ pub(crate) fn check_dynamic_condition(
             raining,
             thundering,
         } => weather_matches(params, *raining, *thundering),
+        DynamicLootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(*active)
+        }
         DynamicLootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(*target, predicate, params)
         }
@@ -305,6 +308,9 @@ fn check_condition(
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
+        LootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(active)
+        }
         LootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(target, predicate, params)
         }
