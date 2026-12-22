@@ -9,6 +9,7 @@ pub const WASM_SIGNATURE_SECTION: &str = "wasm_signature";
 pub const PUMPKIN_METADATA_SECTION: &str = "pumpkin.metadata";
 pub const PUMPKIN_MARKET_PUBLIC_KEY_URL: &str =
     "https://market.pumpkinmc.org/api/v1/rest/public-key";
+pub const MARKET_PUBLIC_KEY_ALGORITHM: &str = "Ed25519";
 
 static MARKET_PUBLIC_KEY_CACHE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -272,7 +273,7 @@ fn parse_market_public_key(body: &str) -> Result<String, String> {
         .get("algorithm")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "Public key response is missing algorithm".to_string())?;
-    if algorithm != "Ed25519" {
+    if algorithm != MARKET_PUBLIC_KEY_ALGORITHM {
         return Err(format!("Unsupported public key algorithm: {algorithm}"));
     }
     let key = map
