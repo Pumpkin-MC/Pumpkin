@@ -14,7 +14,6 @@ use crate::{
         node::{dispatcher::CommandOwner, registration::CommandScope},
     },
     entity::player::Player,
-    net::ClientPlatform,
     plugin::{
         DynEventHandler, EventRoHandler, EventRwHandler, PluginManager, PluginMetadata,
         TypedEventRoHandler, TypedEventRwHandler,
@@ -413,20 +412,7 @@ impl Context {
     /// # Arguments
     /// - `player`: The player for which the commands will be reloaded.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
-        let mut snapshot = self.server.command_dispatcher.load();
-        loop {
-            if let ClientPlatform::Bedrock(_) = player.client.as_ref() {
-                client_suggestions::send_bedrock_commands_packet(player, &self.server, &snapshot);
-            } else {
-                client_suggestions::send_c_commands_packet(player, &self.server, &snapshot);
-            }
-            // A command send handler can publish and send a newer tree before this one.
-            let current = self.server.command_dispatcher.load();
-            if Arc::ptr_eq(&snapshot, &current) {
-                return;
-            }
-            snapshot = current;
-        }
+        client_suggestions::send_commands(player, &self.server, None);
     }
 
     /// Register a permission for this plugin

@@ -782,6 +782,7 @@ pub struct Player {
     pub last_food_saturation: AtomicBool,
     /// The player's permission level.
     pub permission_lvl: AtomicCell<PermissionLvl>,
+    pub(crate) command_list_revision: Mutex<u64>,
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
@@ -1141,6 +1142,7 @@ impl Player {
             using_hand: AtomicCell::new(None),
             // Minecraft has no way to change the default permission level of new players.
             // Minecraft's default permission level is 0.
+            command_list_revision: Mutex::new(0),
             permission_lvl: server
                 .data
                 .operator_config

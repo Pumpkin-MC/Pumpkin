@@ -15,6 +15,7 @@ use crate::command::node::{
     tree::{ROOT_NODE_ID, Tree},
 };
 use crate::entity::player::Player;
+use crate::net::ClientPlatform;
 use crate::plugin::player::player_command_send::PlayerCommandSendEvent;
 use crate::server::Server;
 use pumpkin_protocol::bedrock::client::available_commands::{
@@ -55,12 +56,79 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn send_c_commands_packet(
     player: &Arc<Player>,
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
+    if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+        send_commands(player, server, Some(dispatcher));
+    }
+}
+
+pub fn send_bedrock_commands_packet(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &CommandDispatcher,
+) {
+    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
+        send_commands(player, server, Some(dispatcher));
+    }
+}
+
+pub(crate) fn send_commands(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: Option<&CommandDispatcher>,
+) {
+    // Filters can trigger another refresh. Never hold this lock through a callback.
+    let lock = || {
+        player
+            .command_list_revision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let revision = {
+        let mut current = lock();
+        *current = current.wrapping_add(1);
+        *current
+    };
+    let if_current = || {
+        let current = lock();
+        (*current == revision).then_some(current)
+    };
+    let snapshot;
+    let dispatcher = if let Some(dispatcher) = dispatcher {
+        dispatcher
+    } else {
+        snapshot = server.command_dispatcher.load();
+        &snapshot
+    };
+    match player.client.as_ref() {
+        ClientPlatform::Java(client) => {
+            if let Some(packet) = java_commands(player, server, dispatcher)
+                && let Ok(data) = client.serialize_packet(&packet)
+                && let Some(_guard) = if_current()
+            {
+                client.try_enqueue_packet(data);
+            }
+        }
+        ClientPlatform::Bedrock(client) => {
+            let packet = bedrock_commands(player, server, dispatcher);
+            if let Ok(data) = client.serialize_packet(&packet) {
+                client.try_enqueue_packet_data_filtering(data, |_| if_current(), |_| None);
+            }
+        }
+        ClientPlatform::SimulatedPlayer(_) => {}
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn java_commands<'a>(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &'a CommandDispatcher,
+) -> Option<CCommands<'a>> {
     let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
     let source = &super::CommandSender::Player(player.clone()).into_source(server);
     for node in &dispatcher.tree {
@@ -158,10 +226,7 @@ pub fn send_c_commands_packet(
                 proto_nodes.push(node);
             }
             AttachedNode::Argument(argument_attached_node) => {
-                let Some(callbacks) = argument_attached_node.meta.callbacks() else {
-                    // A newer snapshot is being sent. Do not send a partial graph.
-                    return;
-                };
+                let callbacks = argument_attached_node.meta.callbacks()?;
 
                 let node = ProtoNode {
                     children,
@@ -184,27 +249,16 @@ pub fn send_c_commands_packet(
     }
 
     let root_node_index = ROOT_NODE_ID.0.get() - 1;
-    let packet = CCommands::new(proto_nodes.into(), VarInt(root_node_index as i32));
-    player.try_send_client_packet(&packet);
+    Some(CCommands::new(
+        proto_nodes.into(),
+        VarInt(root_node_index as i32),
+    ))
 }
 
 struct BuilderContext<'a> {
     source: &'a super::CommandSource,
     enum_values: &'a mut Vec<String>,
     enums: &'a mut Vec<EnumData>,
-}
-
-pub fn send_bedrock_commands_packet(
-    player: &Arc<Player>,
-    server: &Arc<Server>,
-    dispatcher: &CommandDispatcher,
-) {
-    let packet = bedrock_commands(player, server, dispatcher);
-    if let crate::net::ClientPlatform::Bedrock(bedrock_client) = player.client.as_ref()
-        && let Ok(data) = bedrock_client.serialize_packet(&packet)
-    {
-        bedrock_client.try_enqueue_packet(data);
-    }
 }
 
 fn bedrock_commands(
