@@ -9,8 +9,8 @@ use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::chunk::{ChunkData, ChunkHeightmaps};
 use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
+use pumpkin_world::chunk::{ChunkData, ChunkHeightmaps};
 use std::io::Write;
 
 /// Sent by the server to provide the client with the full data for a chunk.
