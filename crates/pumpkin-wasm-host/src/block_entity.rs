@@ -1308,12 +1308,7 @@ impl HostSkullBlockEntity for PluginHostState {
         &mut self,
         res: Resource<SkullBlockEntity>,
     ) -> wasmtime::Result<Option<String>> {
-        Ok(self
-            .get(&res)?
-            .note_block_sound
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+        Ok(self.get(&res)?.note_block_sound())
     }
 
     fn drop(&mut self, rep: Resource<SkullBlockEntity>) -> wasmtime::Result<()> {

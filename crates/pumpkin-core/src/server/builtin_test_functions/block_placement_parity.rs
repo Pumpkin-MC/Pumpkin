@@ -530,3 +530,62 @@ pub(super) async fn test_end_portal_frame_ring(test: GameTestContext) -> GameTes
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_skull_placement_and_power(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::EntityBase;
+    use pumpkin_data::block_properties::{
+        SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties,
+    };
+    use pumpkin_world::world::BlockFlags;
+
+    test.set_dimensions(7, 4, 7).await?;
+    test.build_floor(7, 7, &Block::STONE).await?;
+    let placer = Placer::spawn(&test).await?;
+    let world = server_world(&test)?;
+    let center = BlockPos::new(3, 1, 3);
+    let pos = test.absolute_pos(&center);
+    let player = placer.player.get_entity();
+    for rotation in 0..16 {
+        player.set_rotation(f32::from(rotation) * 22.5, 0.0);
+        placer.place(&test, &Block::DRAGON_HEAD, center.down(), Face::Up, 1.0)?;
+        let state = world.get_block_state_id(&pos);
+        test.assert_true(
+            state.to_block() == &Block::DRAGON_HEAD
+                && SkeletonSkullLikeProperties::from_state_id(state).rotation == rotation,
+            format!("Wrong dragon head rotation at segment {rotation}"),
+        )?;
+        test.set_block_default(&center, &Block::AIR).await?;
+    }
+
+    // Looking south and down, a later horizontal support still beats the floor.
+    player.set_rotation(0.0, 25.0);
+    let support = pos.add(1, 0, 0);
+    world.set_block_state(
+        &support,
+        Block::REDSTONE_BLOCK.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    test.set_block_default(&center, &Block::SHORT_GRASS).await?;
+    placer.place(&test, &Block::PIGLIN_HEAD, center, Face::Up, 0.5)?;
+    let state = world.get_block_state_id(&pos);
+    test.assert_true(
+        state.to_block() == &Block::PIGLIN_WALL_HEAD
+            && SkeletonWallSkullLikeProperties::from_state_id(state).facing
+                == HorizontalFacing::West
+            && SkeletonWallSkullLikeProperties::from_state_id(state).powered,
+        "Piglin head did not attach to the powered support",
+    )?;
+    world.set_block_state(
+        &support,
+        Block::AIR.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let state = world.get_block_state_id(&pos);
+    test.assert_true(
+        state.to_block() == &Block::PIGLIN_WALL_HEAD
+            && !SkeletonWallSkullLikeProperties::from_state_id(state).powered,
+        "Wall head must survive support removal and lose power",
+    )?;
+    test.succeed();
+    Ok(())
+}

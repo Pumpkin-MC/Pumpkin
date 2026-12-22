@@ -573,6 +573,12 @@ pub(crate) fn roll_loot(
     crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
 }
 
+pub(crate) fn is_loot_item(block: &Block, stack: &ItemStack) -> bool {
+    // Wall skulls drop the standing item. Other wall variants have separate loot rules.
+    Block::from_item_id(stack.item.id) == Some(block)
+        || (stack.item.id == block.item_id && stack.item.has_tag(&tag::Item::MINECRAFT_SKULLS))
+}
+
 pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
@@ -588,7 +594,7 @@ pub(crate) fn finish_loot(
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
+            if is_loot_item(block, stack) {
                 block_entity.collect_loot_components(stack, tool);
             }
         }
