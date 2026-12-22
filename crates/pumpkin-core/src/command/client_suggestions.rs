@@ -168,11 +168,11 @@ pub fn send_c_commands_packet(
                     node_type: ProtoNodeType::Argument {
                         name: &argument_attached_node.meta.name,
                         is_executable: argument_attached_node.owned.command.is_some(),
-                        parser: callbacks.parser.client_side_parser(),
-                        override_suggestion_type: if callbacks.provider.is_some() {
+                        parser: callbacks.parser().client_side_parser(),
+                        override_suggestion_type: if callbacks.provider().is_some() {
                             Some(SuggestionProviders::AskServer)
                         } else {
-                            callbacks.parser.override_suggestion_providers()
+                            callbacks.parser().override_suggestion_providers()
                         },
                         redirect_target,
                         restricted: !satisfies_requirements,
@@ -366,7 +366,7 @@ fn collect_overloads_from_attached(
                 let Some(callbacks) = arg.meta.callbacks() else {
                     continue;
                 };
-                let parser = callbacks.parser.client_side_parser();
+                let parser = callbacks.parser().client_side_parser();
                 drop(callbacks);
                 let mut params = current_params.to_vec();
                 params.push(ParamData {

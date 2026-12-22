@@ -279,15 +279,25 @@ impl Context {
             })));
 
         let dispatcher = &self.server.command_dispatcher;
-        if let Err(target) = dispatcher.load().tree.stabilize_redirects(&mut node) {
-            tracing::warn!(plugin = %self.metadata.name, ?target, "Invalid local command redirect");
-            return;
-        }
+        let targets = match dispatcher.load().tree.stabilize_redirects(&mut node) {
+            Ok(targets) => targets,
+            Err(target) => {
+                tracing::warn!(plugin = %self.metadata.name, ?target, "Invalid local command redirect");
+                return;
+            }
+        };
         loop {
             if self.is_closed() || self.is_sealed() {
                 return;
             }
             let current = dispatcher.load_full();
+            if targets
+                .iter()
+                .any(|id| current.tree.resolve((*id).into()).is_none())
+            {
+                tracing::warn!(plugin = %self.metadata.name, "Command redirect target was removed");
+                return;
+            }
             let mut next = (*current).clone();
             let conflicts = match next.register_owned(&self.command_scope, node.clone(), aliases) {
                 Ok(conflicts) => conflicts,
@@ -322,10 +332,12 @@ impl Context {
 
     /// Remove this load's command and aliases. Foreign names are ignored.
     pub fn unregister_command(&self, name: &str) {
-        self.remove_commands(Some(name));
+        if self.remove_commands(Some(name)) {
+            self.reload_commands_for_everyone();
+        }
     }
 
-    fn remove_commands(&self, name: Option<&str>) {
+    fn remove_commands(&self, name: Option<&str>) -> bool {
         let dispatcher = &self.server.command_dispatcher;
         let owner = self.command_owner();
         loop {
@@ -336,24 +348,22 @@ impl Context {
                 None => next.unregister_owner(owner),
             };
             if !changed {
-                return;
+                return false;
             }
             let next = Arc::new(next);
             let previous = dispatcher.compare_and_swap(&current, next.clone());
             if Arc::ptr_eq(&previous, &current) {
                 current.retire_removed(&next);
-                break;
+                return true;
             }
         }
-        self.reload_commands_for_everyone();
     }
 
-    /// Called after close on both successful unload and failed initialization.
-    pub(crate) async fn retire_commands(&self) -> bool {
-        if !self.has_commands() {
-            return true;
-        }
-        self.remove_commands(None);
+    pub(crate) fn retire_commands(&self) -> bool {
+        self.has_commands() && self.remove_commands(None)
+    }
+
+    pub(crate) async fn drain_commands(&self) -> bool {
         tokio::time::timeout(crate::plugin::HANDLER_DRAIN_TIMEOUT, async {
             while !self.command_scope.is_drained() {
                 tokio::time::sleep(crate::plugin::HANDLER_DRAIN_POLL).await;
@@ -403,15 +413,19 @@ impl Context {
     /// # Arguments
     /// - `player`: The player for which the commands will be reloaded.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
-        let command_dispatcher = self.server.command_dispatcher.load();
-        if let ClientPlatform::Bedrock(_) = player.client.as_ref() {
-            client_suggestions::send_bedrock_commands_packet(
-                player,
-                &self.server,
-                &command_dispatcher,
-            );
-        } else {
-            client_suggestions::send_c_commands_packet(player, &self.server, &command_dispatcher);
+        let mut snapshot = self.server.command_dispatcher.load();
+        loop {
+            if let ClientPlatform::Bedrock(_) = player.client.as_ref() {
+                client_suggestions::send_bedrock_commands_packet(player, &self.server, &snapshot);
+            } else {
+                client_suggestions::send_c_commands_packet(player, &self.server, &snapshot);
+            }
+            // A command send handler can publish and send a newer tree before this one.
+            let current = self.server.command_dispatcher.load();
+            if Arc::ptr_eq(&snapshot, &current) {
+                return;
+            }
+            snapshot = current;
         }
     }
 

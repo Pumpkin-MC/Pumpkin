@@ -368,12 +368,17 @@ mod override_tests {
         // `tp` is an alias of `teleport`; disabling it should take the whole
         // command down, including the primary name.
         disabled(&mut commands, "tp");
+        disabled(&mut commands, "tell");
+        disabled(&mut commands, "teammsg");
 
         let manager = PermissionManager::new();
         let dispatcher = default_dispatcher(&manager, &commands);
 
         assert!(dispatcher.is_disabled("tp"));
         assert!(dispatcher.is_disabled("teleport"));
+        assert!(dispatcher.is_disabled("msg"));
+        assert!(dispatcher.is_disabled("w"));
+        assert!(dispatcher.is_disabled("tm"));
     }
 
     #[test]

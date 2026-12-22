@@ -321,11 +321,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let merging = self.has_command(&name);
         let id = self.tree.add_child_to_root(node);
         if merging {
-            // Merging another definition may have replaced the root executor.
+            // Aliases share the merged executor and all its access checks.
             for alias in self.tree_alias_names(&name) {
                 if let Some(alias_id) = self.tree.get(&alias) {
                     let command = self.tree[id].owned.command.clone();
+                    let requirements = self.tree[id].owned.requirements.clone();
                     self.tree[alias_id].owned.command = command;
+                    self.tree[alias_id].owned.requirements = requirements;
                 }
             }
         }
@@ -701,10 +703,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     let Some(callbacks) = node.meta.callbacks() else {
                         continue;
                     };
-                    if let Some(provider) = callbacks.provider {
+                    if let Some(provider) = callbacks.provider() {
                         suggestions.push(provider.suggest(&context, builder));
                     } else {
-                        suggestions.push(callbacks.parser.list_suggestions(&context, builder));
+                        suggestions.push(callbacks.parser().list_suggestions(&context, builder));
                     }
                 }
             }
@@ -840,6 +842,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
         source: &S,
         command: &str,
     ) -> Option<(&str, Box<str>)> {
+        if self.is_disabled(command) {
+            return None;
+        }
         let command_node_id = self.tree.get(command)?;
 
         // This propagates `None` to the function result if permissions are insufficient.

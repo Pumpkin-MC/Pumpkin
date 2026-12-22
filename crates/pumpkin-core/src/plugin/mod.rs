@@ -1206,7 +1206,8 @@ impl PluginManager {
                     // failing partway through, leaving them would block every future load.
                     // Closed first: it can't add a loader the children snapshot misses
                     context.close();
-                    let commands_drained = context.retire_commands().await;
+                    let commands_removed = context.retire_commands();
+                    let commands_drained = context.drain_commands().await;
                     let children_unloading =
                         !self_ref_clone.unload_children(&plugin_name).await;
                     let owner = self_ref_clone.loader_owner(&loader_clone).await;
@@ -1234,6 +1235,9 @@ impl PluginManager {
                     context.seal();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
+                    if commands_removed || registrations.removed_command_filter {
+                        context.reload_commands_for_everyone();
+                    }
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -2258,16 +2262,26 @@ impl PluginManager {
     }
 
     /// Takes a plugin's handlers off the map and returns them.
-    pub(crate) fn unregister_handlers(&self, source: &str) -> Vec<Arc<dyn DynEventHandler>> {
+    pub(crate) fn unregister_handlers(
+        &self,
+        source: &str,
+    ) -> (Vec<Arc<dyn DynEventHandler>>, bool) {
+        let command_filters = [
+            player::player_command_send::PlayerCommandSendEvent::get_name_static(),
+            server::packet::PacketSentEvent::get_name_static(),
+        ];
+        let mut removed_command_filter = false;
         let mut removed = Vec::new();
         self.handlers.rcu(|handlers| {
             // rcu retries on a concurrent change, only the last attempt counts
             removed.clear();
+            removed_command_filter = false;
             let mut new_handlers = (**handlers).clone();
-            new_handlers.retain(|_, handlers| {
+            new_handlers.retain(|event, handlers| {
                 handlers.retain(|handler| {
                     let keep = handler.source() != Some(source);
                     if !keep {
+                        removed_command_filter |= command_filters.contains(event);
                         removed.push(Arc::clone(handler));
                     }
                     keep
@@ -2276,7 +2290,7 @@ impl PluginManager {
             });
             Arc::new(new_handlers)
         });
-        removed
+        (removed, removed_command_filter)
     }
 
     /// Get all plugins that are currently loading

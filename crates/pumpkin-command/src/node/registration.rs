@@ -81,7 +81,7 @@ impl Registration {
 
     pub(super) fn bind<S: CommandSource>(self: &Arc<Self>, node: &mut CommandDetachedNode<S>) {
         node.meta.description.to_mut();
-        self.bind_owned(&mut node.owned);
+        self.bind_owned(&mut node.owned, node.redirect.is_some());
         if node.owned.requirements.0.is_empty() {
             let registration = self.clone();
             node.owned
@@ -101,13 +101,13 @@ impl Registration {
             DetachedNode::Command(command) => return self.bind(command),
             DetachedNode::Literal(literal) => {
                 literal.meta.literal.to_mut();
-                self.bind_owned(&mut literal.owned);
+                self.bind_owned(&mut literal.owned, literal.redirect.is_some());
                 &mut literal.children
             }
             DetachedNode::Argument(arg) => {
                 arg.meta.name.to_mut();
                 arg.meta.registration = Some(self.clone());
-                self.bind_owned(&mut arg.owned);
+                self.bind_owned(&mut arg.owned, arg.redirect.is_some());
                 &mut arg.children
             }
         };
@@ -118,7 +118,11 @@ impl Registration {
 
     // Command contexts copy these trait objects out of the tree. Guard the
     // objects themselves so parsing before unload cannot bypass retirement.
-    fn bind_owned<S: CommandSource>(self: &Arc<Self>, data: &mut OwnedNodeData<S>) {
+    fn bind_owned<S: CommandSource>(
+        self: &Arc<Self>,
+        data: &mut OwnedNodeData<S>,
+        redirects: bool,
+    ) {
         if let Some(command) = data.command.take() {
             let registration = self.clone();
             data.command = Some(Arc::new(move |ctx: &CommandContext<S>| {
@@ -126,13 +130,14 @@ impl Registration {
                 command.execute(ctx)
             }));
         }
-        if let RedirectModifier::Custom(modifier) = &mut data.modifier {
+        // A parsed redirect can reach a different owner's live executor.
+        if redirects {
             let registration = self.clone();
-            let original = modifier.clone();
-            *modifier = Arc::new(move |ctx| {
+            let original = data.modifier.clone();
+            data.modifier = RedirectModifier::Custom(Arc::new(move |ctx| {
                 let _permit = registration.enter().ok_or_else(|| unavailable(ctx))?;
-                original(ctx)
-            });
+                original.sources(ctx)
+            }));
         }
         for predicate in &mut data.requirements.0 {
             let registration = self.clone();
@@ -151,6 +156,7 @@ fn unavailable<S: CommandSource>(
 ) -> crate::errors::command_syntax_error::CommandSyntaxError {
     DISPATCHER_UNKNOWN_COMMAND.create_without_context(TextComponent::text(ctx.input.clone()))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -128,7 +128,7 @@ fn declared_parser(context: &CommandContext, name: &str) -> Option<JavaClientArg
         .iter()
         .find_map(|parsed| match &context.tree[parsed.node] {
             AttachedNode::Argument(argument) if argument.meta.name == name => {
-                Some(argument.meta.callbacks()?.parser.client_side_parser())
+                Some(argument.meta.callbacks()?.parser().client_side_parser())
             }
             _ => None,
         })

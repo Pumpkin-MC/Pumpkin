@@ -140,7 +140,8 @@ impl<S: CommandSource> Tree<S> {
                 let id = NodeId(NonZero::new(fixed + offset + 1).expect("valid node index"));
                 if let Some(target) = self.resolve(redirect) {
                     incoming.entry(target).or_default().push(id);
-                } else {
+                } else if matches!(redirect, Redirection::Local(_)) {
+                    // An unresolved global ID can be a forward reference.
                     pending.push(id);
                 }
             }
@@ -233,23 +234,31 @@ impl<S: CommandSource> Tree<S> {
 
     // Merge before allocating an ID. Attaching first leaves an orphan for
     // every repeated definition, including a copy of its executor.
-    fn attach(&mut self, node: DetachedNode<S>, existing: Option<NodeId>) -> NodeId {
+    fn attach(&mut self, node: DetachedNode<S>, existing: Option<NodeId>, owned: bool) -> NodeId {
         let node = node.decompose();
         if let Some(id) = existing {
             self.ids_map.insert(node.owned.global_id, id);
+            // An extension must not bypass either definition's permissions.
+            if owned {
+                self[id]
+                    .owned_node_data_mut_ref()
+                    .requirements
+                    .0
+                    .extend(node.owned.requirements.0);
+            }
             if node.owned.command.is_some() {
                 self[id].set_command(node.owned.command);
             }
             for (name, child) in node.children {
                 let previous = self[id].children_ref().get(&name).copied();
-                let child_id = self.attach(child, previous);
+                let child_id = self.attach(child, previous, owned);
                 self[id].children_mut_ref().insert(name, child_id);
             }
             return id;
         }
         let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
         for (name, child) in node.children {
-            children.insert(name, self.attach(child, None));
+            children.insert(name, self.attach(child, None, owned));
         }
         self.add(AttachedNode::from_parts(
             node.owned,
@@ -293,13 +302,10 @@ impl<S: CommandSource> Tree<S> {
             "Cannot add a CommandDetachedNode as a child of a non-root node"
         );
 
-        let name = match &node {
-            DetachedNode::Command(node) => node.meta.literal.to_string(),
-            DetachedNode::Literal(node) => node.meta.literal.to_string(),
-            DetachedNode::Argument(node) => node.meta.name.to_string(),
-        };
+        let name = node.name();
         let existing = self[parent].children_ref().get(&name).copied();
-        let child = self.attach(node, existing);
+        let owned = parent == ROOT_NODE_ID && self.owners.contains_key(&name);
+        let child = self.attach(node, existing, owned);
         self[parent].children_mut_ref().insert(name, child);
         child
     }
@@ -432,7 +438,7 @@ impl<S: CommandSource> Tree<S> {
                         crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND
                             .create(reader, TextComponent::text(node.meta.name.to_string()))
                     })?
-                    .parser
+                    .parser()
                     .parse_with_source(reader, &command_context_builder.source)?;
                 let range = StringRange::between(start, reader.cursor());
                 let parsed = ParsedArgument::new(range, result);
@@ -446,20 +452,28 @@ impl<S: CommandSource> Tree<S> {
     /// Capture local targets before publishing a command through a retrying
     /// update. A concurrent removal can reuse the same local ID for another
     /// command. Global targets remain stable across compaction.
-    pub fn stabilize_redirects(&self, node: &mut CommandDetachedNode<S>) -> Result<(), NodeId> {
-        self.stabilize_branch(&mut node.redirect, &mut node.children)
+    pub fn stabilize_redirects(
+        &self,
+        node: &mut CommandDetachedNode<S>,
+    ) -> Result<Vec<GlobalNodeId>, NodeId> {
+        let mut targets = Vec::new();
+        self.stabilize_branch(&mut node.redirect, &mut node.children, &mut targets)?;
+        Ok(targets)
     }
 
     fn stabilize_branch(
         &self,
         redirect: &mut Option<Redirection>,
         children: &mut FxHashMap<String, DetachedNode<S>>,
+        targets: &mut Vec<GlobalNodeId>,
     ) -> Result<(), NodeId> {
         if let Some(Redirection::Local(id)) = *redirect {
             if id.0.get() > self.len() {
                 return Err(id);
             }
-            *redirect = Some(Redirection::Global(self[id].global_id()));
+            let target = self[id].global_id();
+            targets.push(target);
+            *redirect = Some(Redirection::Global(target));
         }
         for child in children.values_mut() {
             let (redirect, children) = match child {
@@ -467,7 +481,7 @@ impl<S: CommandSource> Tree<S> {
                 DetachedNode::Literal(n) => (&mut n.redirect, &mut n.children),
                 DetachedNode::Argument(n) => (&mut n.redirect, &mut n.children),
             };
-            self.stabilize_branch(redirect, children)?;
+            self.stabilize_branch(redirect, children, targets)?;
         }
         Ok(())
     }

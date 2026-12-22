@@ -217,8 +217,19 @@ pub struct ArgumentNodeMetadata<S: CommandSource = DummySource> {
 /// Borrowed access to plugin callbacks for a single invocation.
 pub struct ArgumentCallbacks<'a, S: CommandSource> {
     _permit: Option<registration::Permit<'a>>,
-    pub parser: &'a dyn AnyArgumentType<S>,
-    pub provider: Option<&'a dyn SuggestionProvider<S>>,
+    meta: &'a ArgumentNodeMetadata<S>,
+}
+
+impl<S: CommandSource> ArgumentCallbacks<'_, S> {
+    #[must_use]
+    pub fn parser(&self) -> &dyn AnyArgumentType<S> {
+        self.meta.argument_type.as_ref()
+    }
+
+    #[must_use]
+    pub fn provider(&self) -> Option<&dyn SuggestionProvider<S>> {
+        self.meta.suggestion_provider.as_deref()
+    }
 }
 
 impl<S: CommandSource> ArgumentNodeMetadata<S> {
@@ -231,8 +242,7 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
         };
         Some(ArgumentCallbacks {
             _permit: permit,
-            parser: self.argument_type.as_ref(),
-            provider: self.suggestion_provider.as_deref(),
+            meta: self,
         })
     }
 

@@ -259,7 +259,7 @@ impl ResourceArgument {
             .callbacks()
             .ok_or_else(|| invalid_argument.clone())?;
         let result_argument = callbacks
-            .parser
+            .parser()
             .as_any()
             .downcast_ref::<Self>()
             .ok_or(invalid_argument)?;

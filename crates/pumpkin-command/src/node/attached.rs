@@ -357,7 +357,7 @@ impl<S: CommandSource> AttachedNode<S> {
                 let Some(callbacks) = node.meta.callbacks() else {
                     return false;
                 };
-                let parsed = callbacks.parser.parse(&mut reader);
+                let parsed = callbacks.parser().parse(&mut reader);
                 if parsed.is_ok() {
                     matches!(reader.peek(), Some(' ') | None)
                 } else {
@@ -411,7 +411,7 @@ impl<S: CommandSource> AttachedNode<S> {
             Self::Argument(node) => node
                 .meta
                 .callbacks()
-                .map_or_else(Vec::new, |cb| cb.parser.examples()),
+                .map_or_else(Vec::new, |cb| cb.parser().examples()),
         }
     }
 }
