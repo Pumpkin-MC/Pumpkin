@@ -317,7 +317,7 @@ impl PumpkinError for GetBlockError {
 struct PendingPortalTeleport {
     entity_id: i32,
     cause: TeleportCause,
-    transition: portal::TeleportTransition,
+    transition: portal::PortalDestination,
 }
 
 /// Pumpkin's own world data, empty when missing or unreadable.
@@ -429,6 +429,7 @@ pub struct World {
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
+    portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
     pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
@@ -664,6 +665,7 @@ impl World {
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
+            portal_tickets: std::sync::Mutex::default(),
             pending_mounts: crossbeam::queue::SegQueue::new(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
@@ -980,6 +982,7 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        self.collect_portal_chunks(&mut forced_chunks);
         forced_chunks.extend(
             self.game_test_forced_chunks
                 .lock()
@@ -1136,6 +1139,7 @@ impl World {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .contains_key(&pos)
+                        || world.has_portal_ticket(pos)
                         || world.dragon_fight.as_ref().is_some_and(|fight| {
                             let fight = fight
                                 .lock()
@@ -1289,11 +1293,73 @@ impl World {
         self.level.shutdown().await;
     }
 
+    // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
+    const PORTAL_TICKET_TIMEOUT: i64 = 300;
+    const PORTAL_TICKET_LEVEL: i8 =
+        pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(1);
+
+    pub(crate) fn place_portal_ticket(&self, pos: BlockPos) {
+        let center = pos.chunk_position();
+        let expires = self
+            .get_world_age()
+            .saturating_add(Self::PORTAL_TICKET_TIMEOUT);
+        let mut tickets = self
+            .portal_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tickets.insert(center, expires).is_none() {
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.add_ticket(center, Self::PORTAL_TICKET_LEVEL);
+            loading.send_change();
+        }
+    }
+
+    fn portal_chunks(center: Vector2<i32>) -> impl Iterator<Item = Vector2<i32>> {
+        pumpkin_data::chunk_view_lut::get_chebyshev_square(1)
+            .iter()
+            .map(move |&(x, z)| center.add_raw(i32::from(x), i32::from(z)))
+    }
+
+    fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
+        let now = self.get_world_age();
+        let tickets = self
+            .portal_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::portal_chunks(pos)
+            .any(|center| tickets.get(&center).is_some_and(|expires| *expires > now))
+    }
+
+    fn collect_portal_chunks(&self, active: &mut FxHashSet<Vector2<i32>>) {
+        let now = self.get_world_age();
+        self.portal_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|center, expires| {
+                if now >= *expires {
+                    let mut loading = self
+                        .level
+                        .chunk_loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    loading.remove_ticket(*center, Self::PORTAL_TICKET_LEVEL);
+                    loading.send_change();
+                    return false;
+                }
+                active.extend(Self::portal_chunks(*center));
+                true
+            });
+    }
+
     pub(crate) fn queue_portal_teleport(
         &self,
         entity_id: i32,
         cause: TeleportCause,
-        transition: portal::TeleportTransition,
+        transition: portal::PortalDestination,
     ) {
         self.pending_portal_teleports.push(PendingPortalTeleport {
             entity_id,
@@ -1311,7 +1377,34 @@ impl World {
             let Some(entity_arc) = self.get_entity_by_id(pending.entity_id) else {
                 continue;
             };
-            Entity::complete_portal_teleport(self, &entity_arc, pending.cause, pending.transition);
+            let transition = match pending.transition {
+                portal::PortalDestination::Ready(transition) => transition,
+                portal::PortalDestination::Gateway(request, exit) => {
+                    let entity = entity_arc.get_entity();
+                    let accepted = entity
+                        .portal_manager
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take_if(|portal| {
+                            portal
+                                .gateway_request
+                                .as_ref()
+                                .is_some_and(|active| Arc::ptr_eq(active, &request))
+                        });
+                    if accepted.is_none() {
+                        continue;
+                    }
+                    if !entity_arc.can_use_portal() {
+                        continue;
+                    }
+                    let Some(position) = exit.and_then(|prepared| prepared.resolve(self)) else {
+                        continue;
+                    };
+                    let angle = (entity.entity_type == &EntityType::ENDER_PEARL).then_some(0.0);
+                    portal::TeleportTransition::absolute(self.clone(), position, angle, angle)
+                }
+            };
+            Entity::complete_portal_teleport(self, &entity_arc, pending.cause, transition);
         }
         while let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() {
             let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
@@ -10916,6 +11009,95 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn gateway_result_only_completes_the_original_use()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            block::entities::end_gateway::EndGatewayBlockEntity,
+            entity::{EntityBase, ai::test_support, r#type::from_type},
+            world::portal::PortalType,
+        };
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_world::chunk::ChunkData;
+        use std::sync::atomic::Ordering;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let entry = BlockPos::new(2, 64, 2);
+        let exit = entry.add(6, 0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(entry.chunk_position(), ChunkData::empty_sync(0, 0));
+        let gateway = Arc::new(EndGatewayBlockEntity::new(entry));
+        gateway.set_exit_position(exit, true);
+        world.add_block_entity(gateway);
+        let cow = from_type(&EntityType::COW, entry.to_f64(), &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(cow.clone()));
+        let entity = cow.get_entity();
+        let enter = |caller: &dyn EntityBase| {
+            let entity = caller.get_entity();
+            entity.portal_cooldown.store(0, Ordering::Relaxed);
+            assert!(entity.try_use_portal(caller, world.clone(), entry, PortalType::EndGateway));
+            entity.base_tick(caller);
+        };
+        let wait_for_exit = async || {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while world.pending_portal_teleports.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+        };
+        enter(cow.as_ref());
+        wait_for_exit().await?;
+        entity.base_tick(cow.as_ref());
+        world.drain_pending_portal_teleports();
+        assert_eq!(entity.pos.load(), exit.to_f64());
+
+        cow.teleport(entry.to_f64(), None, None, world.clone());
+        enter(cow.as_ref());
+        wait_for_exit().await?;
+        let other = entry.add(0, 0, 5).to_f64();
+        cow.teleport(other, None, None, world.clone());
+        world.drain_pending_portal_teleports();
+        assert_eq!(entity.pos.load(), other);
+
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gateway")?;
+        player.get_entity().set_pos(entry.to_f64());
+        enter(player.as_ref());
+        wait_for_exit().await?;
+        player.request_teleport(other, 0.0, 0.0);
+        world.drain_pending_portal_teleports();
+        assert_eq!(player.position(), other);
+
+        // An old pearl result must not release a newer use of the same gateway.
+        let pearl = from_type(
+            &EntityType::ENDER_PEARL,
+            entry.to_f64(),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.add_entity_silent(pearl.clone()));
+        enter(pearl.as_ref());
+        wait_for_exit().await?;
+        let stale = world.pending_portal_teleports.pop().ok_or("missing exit")?;
+        enter(pearl.as_ref());
+        wait_for_exit().await?;
+        let latest = world
+            .pending_portal_teleports
+            .pop()
+            .ok_or("missing second exit")?;
+        world.pending_portal_teleports.push(stale);
+        world.drain_pending_portal_teleports();
+        assert_eq!(pearl.get_entity().pos.load(), entry.to_f64());
+        world.pending_portal_teleports.push(latest);
+        world.drain_pending_portal_teleports();
+        assert_eq!(pearl.get_entity().pos.load(), exit.to_f64());
+        Ok(())
+    }
+
     #[test]
     fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
         // Vanilla `willTickThisTick`: ticks of this tick that haven't run, not the ones that
