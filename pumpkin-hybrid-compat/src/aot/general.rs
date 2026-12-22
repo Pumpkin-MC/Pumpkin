@@ -10206,6 +10206,12 @@ public class PolyRawBoxAdapter implements JsonDeserializer<PolyRawBox<?>> {
 import com.google.gson.*;
 import java.util.UUID;
 import net.minecraft.util.LowerCaseEnumTypeAdapterFactory;
+class PolyPassed { java.util.Map<Integer, PolyKind> kinds; }
+enum PolyKind { LOW, HIGH }
+class PolyHelper {
+    static <T> T read(String json, Class<T> type) { return new Gson().fromJson(json, type); }
+    static int load() { return read("{\"kinds\":{\"-9\":\"LOW\",\"8\":\"HIGH\"}}", PolyPassed.class).kinds.get(-9) == PolyKind.LOW ? 1 : 0; }
+}
 class PolyMade {
     int num = 1;
     String name = "x", none = null;
@@ -10232,6 +10238,7 @@ public class PolyGsonTest {
         PolyBase p2 = gson.fromJson("{\"kind\":\"sub2\",\"tag\":\"t2\",\"count\":9,\"extra\":\"ok\"}", PolyBase.class);
         if (!(p2 instanceof PolySub2 s2) || !"t2".equals(s2.tag) || s2.count != 9 || !"ok".equals(s2.extra)) return 11;
         if (!PolyMade.json().equals("{\"num\":1,\"name\":\"x\",\"types\":[\"a\"],\"stats\":{\"hp\":45},\"height\":0.7,\"max\":3}")) return 81;
+        if (PolyHelper.load() != 1) return 82;
         String dumped = gson.toJson(s2);
         PolySub2 roundtrip = gson.fromJson(dumped, PolySub2.class);
         if (!"t2".equals(roundtrip.tag) || roundtrip.count != 9 || !"ok".equals(roundtrip.extra)) return 12;

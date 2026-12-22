@@ -745,7 +745,7 @@ pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
 /// Gson's reflective binding of the JAR's classes, written at compile time: what the model's
 /// `pumpkin/library/GsonBindings` does in place of reflection (see `com.google.gson.Gson`).
 ///
-/// The bound classes are those a class literal names in a method that uses Gson, those made in
+/// The bound classes are those a class literal names in a class that uses Gson, those made in
 /// a method that serializes an object, those whose
 /// fields carry Gson's annotations and the type arguments of the JAR's `TypeToken` subclasses;
 /// then, until nothing changes, the classes of their fields (generic arguments included) and
@@ -834,7 +834,7 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
             }
         }
     }
-    // Roots: class literals in methods that call Gson, annotated classes, `TypeToken` arguments.
+    // Roots: class literals in classes that call Gson, annotated classes, `TypeToken` arguments.
     let mut pending: Vec<String> = Vec::new();
     let mut tokens: Vec<(usize, String)> = Vec::new();
     let mut gson_literals: BTreeSet<String> = BTreeSet::new();
@@ -855,19 +855,23 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
         }) {
             pending.push(name.clone());
         }
-        for method in &class.methods {
-            let Some(ops) = method.attributes.iter().find_map(|attribute| match &attribute.data {
-                AttributeData::Code(code) => code.bytecode.as_ref(),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let uses_gson = ops.opcodes.iter().any(|(_, opcode)| match opcode {
-                Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) | Opcode::Invokestatic(call) => {
-                    call.class_name.starts_with("com/google/gson/")
-                }
-                _ => false,
-            });
+        let codes = || {
+            class.methods.iter().filter_map(|method| {
+                method.attributes.iter().find_map(|attribute| match &attribute.data {
+                    AttributeData::Code(code) => code.bytecode.as_ref(),
+                    _ => None,
+                })
+            })
+        };
+        // The whole class, since a method may pass the class it reads to a helper of its own, as
+        // Cobblemon's mechanics do.
+        let uses_gson = codes().flat_map(|ops| &ops.opcodes).any(|(_, opcode)| match opcode {
+            Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) | Opcode::Invokestatic(call) => {
+                call.class_name.starts_with("com/google/gson/")
+            }
+            _ => false,
+        });
+        for ops in codes() {
             // What a method makes and serializes by its own class, as Cobblemon's species for
             // Showdown: no literal names it.
             let serializes = ops.opcodes.iter().any(|(_, opcode)| {
