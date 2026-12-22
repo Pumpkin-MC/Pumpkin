@@ -308,6 +308,7 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
+use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -812,6 +813,7 @@ pub struct Player {
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
+    pending_beacon_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
@@ -1171,6 +1173,7 @@ impl Player {
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
+            pending_beacon_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
@@ -4150,6 +4153,14 @@ impl Player {
         self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
+            if !self.living_entity.is_dead_or_dying()
+                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+            {
+                pending.retain_mut(|stack| {
+                    self.inventory.insert_stack_anywhere(stack);
+                    !stack.is_empty()
+                });
+            }
             self.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::Location,
             );
@@ -7518,6 +7529,11 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+        let item = self.create_dropped_item(item_stack);
+        self.world().spawn_entity(Arc::new(item));
+    }
+
+    fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
         let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
@@ -7539,10 +7555,28 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(
-            entity, item_stack, velocity, 40,
-        ));
-        self.world().spawn_entity(item_entity);
+        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
+    }
+
+    fn refund_beacon_payment(&self, mut payment: ItemStack) {
+        let item = self.create_dropped_item(payment.clone());
+        let world = self.world();
+        if world.fire_item_spawn_event(item.get_entity(), &payment)
+            && world.spawn_entity(Arc::new(item))
+        {
+            return;
+        }
+
+        // Respawn can clear the inventory again before restoring health.
+        if !self.living_entity.is_dead_or_dying() {
+            self.inventory.insert_stack_anywhere(&mut payment);
+        }
+        if !payment.is_empty() {
+            self.pending_beacon_refunds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(payment);
+        }
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
@@ -8209,13 +8243,18 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let window_type = {
+        let (window_type, payment) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
             handler.on_closed(self);
-            wt
+            let payment = handler
+                .as_any()
+                .downcast_ref::<BeaconScreenHandler>()
+                .map(BeaconScreenHandler::take_payment)
+                .filter(|stack| !stack.is_empty());
+            (wt, payment)
         };
 
         let world = self.living_entity.entity.world.load();
@@ -8248,6 +8287,11 @@ impl Player {
             self.player_screen_handler.clone();
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+
+        // Spawn callbacks can close the player's current menu.
+        if let Some(payment) = payment {
+            self.refund_beacon_payment(payment);
+        }
     }
 
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
@@ -8306,7 +8350,7 @@ impl Player {
             && let Some(be) = self.world().get_block_entity(&pos)
             && let Some(lock) = be.get_lock()
             && self.gamemode.load() != GameMode::Spectator
-            && !lock.unlocks_with(&self.inventory.held_item())
+            && !crate::block::entities::can_unlock(&lock, self.inventory.held_item())
         {
             self.send_system_message_raw(
                 &TextComponent::translate("container.isLocked", [display_name]),
@@ -9675,7 +9719,24 @@ impl EntityBase for Player {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
+        let refunds = self
+            .pending_beacon_refunds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.inventory.write_nbt(nbt);
+        if !refunds.is_empty() {
+            nbt.put(
+                "PumpkinBeaconRefunds",
+                NbtTag::List(
+                    refunds
+                        .iter()
+                        .filter_map(ItemStack::to_nbt)
+                        .map(NbtTag::Compound)
+                        .collect(),
+                ),
+            );
+        }
+        drop(refunds);
         self.ender_chest_inventory.write_nbt(nbt);
 
         self.abilities
@@ -9799,6 +9860,16 @@ impl EntityBase for Player {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.read_shoulders(nbt);
         self.inventory.read_nbt_non_mut(nbt);
+        *self
+            .pending_beacon_refunds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_list("PumpkinBeaconRefunds")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .filter_map(ItemStack::read_item_stack)
+            .collect();
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
             .apply_current_equipment_attribute_modifiers();
