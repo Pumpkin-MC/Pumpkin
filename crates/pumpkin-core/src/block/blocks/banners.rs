@@ -1,134 +1,103 @@
 use crate::block::{
-    BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    PlacedArgs,
+    BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
+    blocks::vine::get_nearest_looking_directions,
 };
 use crate::entity::EntityBase;
-use pumpkin_data::block_properties::{Facing, WallTorchLikeProperties, WhiteBannerLikeProperties};
-use pumpkin_data::{Block, BlockDirection, BlockStateId, FacingExt, HorizontalFacingExt};
+use pumpkin_data::block_properties::{
+    BannerProperties, BlockProperties, WhiteWallBannerProperties,
+};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, HorizontalFacingExt, tag};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockAccessor;
 
-use crate::block::entities::banner::BannerBlockEntity;
-use std::sync::Arc;
-
 #[pumpkin_block_from_tag("minecraft:banners")]
 pub struct BannerBlock;
 
-fn is_wall_banner(block: &Block) -> bool {
-    block.name.ends_with("_wall_banner")
+fn support_direction(block: &Block, state: BlockStateId) -> BlockDirection {
+    if BannerProperties::handles_block_id(block.id) {
+        BlockDirection::Down
+    } else {
+        WhiteWallBannerProperties::from_state_id(state)
+            .facing
+            .to_block_direction()
+            .opposite()
+    }
 }
 
-fn get_wall_banner_block(standing_block: &Block) -> Option<&Block> {
-    if is_wall_banner(standing_block) {
-        return Some(standing_block);
-    }
-    let color = standing_block.name.strip_suffix("_banner")?;
-    Block::from_name(&format!("{color}_wall_banner"))
+fn supported(world: &dyn BlockAccessor, pos: &BlockPos, direction: BlockDirection) -> bool {
+    world
+        .get_block_state(&pos.offset(direction.to_offset()))
+        .is_solid()
 }
 
 impl BlockBehaviour for BannerBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = BannerBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        if args.direction == BlockDirection::Down && can_place_standing(args.world, args.position) {
-            let mut props = WhiteBannerLikeProperties::default(args.block);
-            props.rotation = args.player.get_entity().get_flipped_rotation_16();
-            return props.to_state_id(args.block);
-        }
-
-        let mut directions = args.player.get_entity().get_entity_facing_order();
-        if args.replacing == BlockIsReplacing::None {
-            let face = args.direction.to_facing();
-            let mut i = 0;
-            while i < directions.len() && directions[i] != face {
-                i += 1;
+        let directions = get_nearest_looking_directions(
+            args.player,
+            *args.position == args.place_context.clicked_pos,
+            args.place_context.clicked_face,
+        );
+        // StandingAndWallBlockItem tries the same wall state at every horizontal slot.
+        let wall = directions.iter().find_map(|direction| {
+            let facing = direction.opposite().to_horizontal_facing()?;
+            if !supported(args.world, args.position, *direction) {
+                return None;
             }
-            if i > 0 {
-                directions.copy_within(0..i, 1);
-                directions[0] = face;
-            }
-        }
-
-        for dir in directions {
-            if dir == Facing::Down {
-                if can_place_standing(args.world, args.position) {
-                    let mut props = WhiteBannerLikeProperties::default(args.block);
-                    props.rotation = args.player.get_entity().get_flipped_rotation_16();
-                    return props.to_state_id(args.block);
+            let block = tag::Block::MINECRAFT_BANNERS
+                .1
+                .iter()
+                .filter_map(|&id| BlockId::new(id))
+                .map(BlockId::to_block)
+                .find(|block| {
+                    block.item_id == args.block.item_id
+                        && !BannerProperties::handles_block_id(block.id)
+                })?;
+            Some(WhiteWallBannerProperties { facing }.to_state_id(block))
+        });
+        for direction in directions {
+            match direction {
+                BlockDirection::Up => {}
+                BlockDirection::Down => {
+                    if supported(args.world, args.position, direction) {
+                        let yaw = args.player.get_entity().yaw.load() + 180.0;
+                        let rotation =
+                            ((f64::from(yaw * (16.0 / 360.0)) + 0.5).floor() as i32 & 15) as u8;
+                        return BannerProperties { rotation }.to_state_id(args.block);
+                    }
                 }
-            } else if dir != Facing::Up
-                && can_place_wall(args.world, args.position, dir.to_block_direction())
-                && let Some(wall_block) = get_wall_banner_block(args.block)
-                && let Some(facing) = dir.opposite().to_horizontal_facing()
-            {
-                let mut props = WallTorchLikeProperties::default(wall_block);
-                props.facing = facing;
-                return props.to_state_id(wall_block);
+                _ => {
+                    if let Some(state) = wall {
+                        return state;
+                    }
+                }
             }
         }
-
         Block::AIR.default_state.id
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        if args.player.is_none() {
-            if is_wall_banner(args.block) {
-                let props = WallTorchLikeProperties::from_state_id(args.state.id);
-                return can_place_wall(
-                    args.block_accessor,
-                    args.position,
-                    props.facing.to_block_direction().opposite(),
-                );
-            }
-            return can_place_standing(args.block_accessor, args.position);
+        // Player placement checks the standing item's default state before on_place.
+        if args.player.is_some() {
+            return BlockDirection::all().into_iter().any(|dir| {
+                dir != BlockDirection::Up && supported(args.block_accessor, args.position, dir)
+            });
         }
-
-        if can_place_standing(args.block_accessor, args.position) {
-            return true;
-        }
-        for dir in BlockDirection::horizontal() {
-            if can_place_wall(args.block_accessor, args.position, dir.to_block_direction()) {
-                return true;
-            }
-        }
-        false
+        supported(
+            args.block_accessor,
+            args.position,
+            support_direction(args.block, args.state.id),
+        )
     }
 
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        if is_wall_banner(args.block) {
-            let props = WallTorchLikeProperties::from_state_id(args.state_id);
-            let support_dir = props.facing.to_block_direction().opposite();
-            if args.direction == support_dir
-                && !can_place_wall(args.world, args.position, support_dir)
-            {
-                return Block::AIR.default_state.id;
-            }
-        } else if args.direction == BlockDirection::Down
-            && !can_place_standing(args.world, args.position)
-        {
+        let direction = support_direction(args.block, args.state_id);
+        if args.direction == direction && !supported(args.world, args.position, direction) {
             return Block::AIR.default_state.id;
         }
         args.state_id
     }
-}
-
-fn can_place_standing(world: &dyn BlockAccessor, position: &BlockPos) -> bool {
-    world.get_block_state(&position.down()).is_solid()
-}
-
-fn can_place_wall(
-    world: &dyn BlockAccessor,
-    position: &BlockPos,
-    support_dir: BlockDirection,
-) -> bool {
-    world
-        .get_block_state(&position.offset(support_dir.to_offset()))
-        .is_solid()
 }

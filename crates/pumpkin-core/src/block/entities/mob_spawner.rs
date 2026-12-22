@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::{entity::EntityType, world::WorldEvent};
+use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use rand::RngExt;
@@ -376,9 +376,13 @@ impl BlockEntity for MobSpawnerBlockEntity {
         self.position
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_spawner(world, self.position, &self.delay, &self.params(), || {
-            world.add_synced_block_event(self.position, 1, 0);
+            world.add_synced_block_event(self.position, &Block::SPAWNER, 1, 0);
         });
     }
 
@@ -434,6 +438,10 @@ impl BlockEntity for MobSpawnerBlockEntity {
                 .put_float("DisplayEntityScale", 1.0)
                 .finish(),
         )
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.delay_changed(saved)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

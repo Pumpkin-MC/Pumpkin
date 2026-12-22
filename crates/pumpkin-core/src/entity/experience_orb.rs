@@ -54,6 +54,20 @@ impl ExperienceOrbEntity {
         Self::spawn_with_direction(world, position, Vector3::new(0.0, 0.0, 0.0), amount);
     }
 
+    /// Spawns a single orb with `amount`, like vanilla `new ExperienceOrb(level, pos, Vec3.ZERO, amount)`.
+    pub fn spawn_single(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        let orb = Arc::new(Self::new_with_direction(
+            world,
+            position,
+            Vector3::new(0.0, 0.0, 0.0),
+            amount,
+        ));
+        world.spawn_entity(orb);
+    }
+
     fn new_with_direction(
         world: &Arc<World>,
         position: Vector3<f64>,

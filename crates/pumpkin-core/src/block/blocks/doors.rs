@@ -15,6 +15,7 @@ use pumpkin_world::world::BlockFlags;
 use std::sync::Arc;
 
 use crate::block::BlockBehaviour;
+use crate::block::BlockPlaceContext;
 use crate::block::BrokenArgs;
 use crate::block::CanPlaceAtArgs;
 use crate::block::ExplodeArgs;
@@ -25,10 +26,11 @@ use crate::block::OnPlaceArgs;
 use crate::block::OnStateReplacedArgs;
 use crate::block::PathComputationType;
 use crate::block::PlacedArgs;
+use crate::block::RandomTickArgs;
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 
 use crate::world::World;
 use pumpkin_util::GameMode;
@@ -104,7 +106,7 @@ fn get_sound(block: &Block, open: bool) -> Sound {
 fn get_hinge(
     world: &World,
     pos: &BlockPos,
-    use_item: &SUseItemOn,
+    place_context: &BlockPlaceContext,
     facing: HorizontalFacing,
 ) -> DoorHinge {
     let top_pos = pos.up();
@@ -136,7 +138,7 @@ fn get_hinge(
     if (!has_left_door || has_right_door) && score <= 0 {
         if (!has_right_door || has_left_door) && score >= 0 {
             let offset = facing.to_offset();
-            let hit = use_item.cursor_pos;
+            let hit = place_context.cursor_pos;
             if (offset.x >= 0 || hit.z > 0.5)
                 && (offset.x <= 0 || hit.z < 0.5)
                 && (offset.z >= 0 || hit.x < 0.5)
@@ -242,7 +244,7 @@ impl BlockBehaviour for DoorBlock {
             || block_receives_redstone_power(args.world, &args.position.up());
         door_props.facing = facing;
         door_props.half = DoubleBlockHalf::Lower;
-        door_props.hinge = get_hinge(args.world, args.position, args.use_item_on, facing);
+        door_props.hinge = get_hinge(args.world, args.position, args.place_context, facing);
         door_props.open = powered;
         door_props.powered = powered;
         door_props.to_state_id(args.block)
@@ -449,6 +451,13 @@ impl BlockBehaviour for DoorBlock {
                     BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
                 );
             }
+        }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        let door_props = DoorProperties::from_state_id(args.state_id);
+        if door_props.half == DoubleBlockHalf::Lower {
+            change_over_time(args.world, args.position, args.block);
         }
     }
 
