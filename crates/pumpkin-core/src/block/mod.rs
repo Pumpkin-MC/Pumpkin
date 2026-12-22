@@ -580,12 +580,13 @@ pub(crate) fn finish_loot(
     tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
-    let mut items = fire_block_drop_event(world, pos, items);
     if items.is_empty() {
         return items;
     }
+    // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
-    if let Some(block_entity) = &block_entity {
+    let mut items = fire_block_drop_event(world, pos, items);
+    if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if Block::from_item_id(stack.item.id) == Some(block) {
                 block_entity.collect_loot_components(stack, tool);

@@ -919,18 +919,46 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn loot_components_require_silk_touch_and_pick_strips_bees_tag()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, block::block_drop_item::BlockDropItemEvent},
+        };
+        use crate::server::Server;
+        use pumpkin_data::dimension::Dimension;
+
+        struct ReplaceHive;
+        impl EventRwHandler<BlockDropItemEvent> for ReplaceHive {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut BlockDropItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                event
+                    .world
+                    .add_block_entity(Arc::new(BeehiveBlockEntity::new(event.block_pos)));
+                Box::pin(std::future::ready(()))
+            }
+        }
+
         let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(4, 64, 4);
         let flower = pos.up();
         world.level.loaded_chunks.insert(
             pos.chunk_position(),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
         );
-        let hive = BeehiveBlockEntity::new(pos);
+        world.set_block_state(
+            &pos,
+            Block::BEEHIVE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let hive = Arc::new(BeehiveBlockEntity::new(pos));
+        world.add_block_entity(hive.clone());
         let bee = BeeEntity::new(Entity::new(
             world.clone(),
             pos.to_centered_f64(),
@@ -950,8 +978,17 @@ mod tests {
 
         let mut silk_tool = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_AXE);
         silk_tool.enchant(&Enchantment::SILK_TOUCH, 1);
-        let mut silk_drop = ItemStack::new(1, &pumpkin_data::item::Item::BEEHIVE);
-        hive.collect_loot_components(&mut silk_drop, Some(&silk_tool));
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(ReplaceHive), EventPriority::Normal, None);
+        let drops = crate::block::finish_loot(
+            &world,
+            &Block::BEEHIVE,
+            &pos,
+            Some(&silk_tool),
+            vec![plain_drop],
+        );
+        let silk_drop = drops.first().ok_or("missing hive drop")?;
         assert_eq!(
             silk_drop
                 .get_data_component::<BeesImpl>()
@@ -965,7 +1002,7 @@ mod tests {
         assert!(pick_nbt.get_list("bees").is_none());
         assert!(pick_nbt.get_int_array("flower_pos").is_some());
 
-        world.level.shutdown().await;
+        server.shutdown().await;
         Ok(())
     }
 
