@@ -493,9 +493,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
             let child_node = &self.tree[child];
             context.with_command(child_node.command().clone());
-            let redirect = self.tree[child]
-                .redirect()
-                .filter(|_| !self.tree.redirect_retired(child));
+            let redirect = self.tree.active_redirect(child);
             if reader.can_read_chars(if redirect.is_some() { 2 } else { 1 }) {
                 reader.skip();
                 if let Some(redirect) = redirect {
@@ -657,12 +655,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .is_some_and(|family| family.registration.is_retired())
     }
 
-    // A trailing space can follow a redirect without a child context.
-    fn retired_path(&self, context: &CommandContext<S>, parent: NodeId) -> bool {
+    fn retired_path(&self, context: &CommandContext<S>, via: Option<NodeId>) -> bool {
         if self.tree.owners.is_empty() {
             return false;
         }
-        self.tree.redirect_retired(parent)
+        via.is_some_and(|id| self.tree.redirect_retired(id))
             || std::iter::successors(Some(context), |stage| stage.child.as_deref()).any(|stage| {
                 let root = if stage.root == ROOT_NODE_ID {
                     stage.nodes.first().map_or(ROOT_NODE_ID, |first| first.node)
@@ -670,10 +667,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     stage.root
                 };
                 self.retired_root(root)
-                    || stage
-                        .nodes
-                        .last()
-                        .is_some_and(|last| self.tree.redirect_retired(last.node))
+                    || (stage.child.is_some()
+                        && stage
+                            .nodes
+                            .last()
+                            .is_some_and(|last| self.tree.redirect_retired(last.node)))
             })
     }
 
@@ -697,15 +695,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .starting_position
             .min(truncated_input.len());
 
-        // Alias nodes only redirect to their target and have no children of their own,
-        // so when the cursor sits right after an alias (e.g. `/alias `), suggest the
-        // children of the node it redirects to.
-        let suggestion_parent = self.tree[parent]
-            .redirect()
-            .and_then(|redirect| self.tree.resolve(redirect))
-            .unwrap_or(parent);
+        // A trailing space can follow a redirect without a child context.
+        // Only recheck that edge if we actually use its target for completion.
+        let target = self
+            .tree
+            .active_redirect(parent)
+            .and_then(|redirect| self.tree.resolve(redirect));
+        let via = target.map(|_| parent);
+        let suggestion_parent = target.unwrap_or(parent);
         let context = context.build(truncated_input);
-        if self.retired_path(&context, parent) {
+        if self.retired_path(&context, via) {
             return Suggestions::empty();
         }
         let children = self.tree[suggestion_parent].children_ref();
@@ -754,13 +753,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         }
 
         // A provider can unregister its command while producing suggestions.
-        if self.retired_path(&context, parent) {
+        if self.retired_path(&context, via) {
             return Suggestions::empty();
         }
         // A later predicate can remove an earlier candidate. Do not rerun predicates.
         if !self.tree.owners.is_empty() {
             suggestions
-                .retain(|(id, _)| !self.retired_root(*id) && self.tree.redirect_available(*id));
+                .retain(|(id, _)| !self.retired_root(*id) && self.tree.branch_available(*id));
         }
         if suggestions.len() == 1 {
             return suggestions.pop().unwrap().1;
@@ -980,10 +979,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let child_optional = self.tree[node].command().is_some();
 
         if !deep {
-            if let Some(redirect) = self.tree[node]
-                .redirect()
-                .filter(|_| !self.tree.redirect_retired(node))
-            {
+            if let Some(redirect) = self.tree.active_redirect(node) {
                 if let Some(target) = self.tree.resolve(redirect) {
                     let target_usage = if target == node {
                         "...".to_string()

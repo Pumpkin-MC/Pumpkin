@@ -92,6 +92,8 @@ pub struct Tree<S: CommandSource = DummySource> {
 
     // A plugin redirect can disappear independently of its source command.
     retired_redirects: FxHashMap<GlobalNodeId, Arc<AtomicBool>>,
+    // Snapshots share this flag until a removal changes their redirect set.
+    stale_branches: Option<Arc<AtomicBool>>,
 
     /// Keys linking [`GlobalNodeId`] to the [`NodeId`] for this tree.
     /// Useful for redirecting.
@@ -123,6 +125,7 @@ impl<S: CommandSource> Tree<S> {
             builtin_ids: Arc::default(),
             nodes: Vec::new(),
             retired_redirects: FxHashMap::default(),
+            stale_branches: None,
             ids_map,
         }
     }
@@ -136,6 +139,16 @@ impl<S: CommandSource> Tree<S> {
     }
 
     pub(super) fn retire_removed_redirects(&self, published: &Self) {
+        let Some(stale) = &self.stale_branches else {
+            return;
+        };
+        if published
+            .stale_branches
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(next, stale))
+        {
+            return;
+        }
         for (id, flag) in &self.retired_redirects {
             if !published
                 .retired_redirects
@@ -145,6 +158,11 @@ impl<S: CommandSource> Tree<S> {
                 flag.store(true, Ordering::Release);
             }
         }
+        stale.store(true, Ordering::Release);
+    }
+
+    pub(super) fn active_redirect(&self, id: NodeId) -> Option<Redirection> {
+        self[id].redirect().filter(|_| !self.redirect_retired(id))
     }
 
     pub(super) fn redirect_retired(&self, id: NodeId) -> bool {
@@ -159,14 +177,28 @@ impl<S: CommandSource> Tree<S> {
     /// IDs are snapshot-local. The root and built-ins retain their positions.
     /// Registered aliases are local redirects and follow their primary here.
     pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) -> bool {
+        #[derive(Clone, Default)]
+        struct Branch {
+            parent: Option<NodeId>,
+            children: usize,
+            removed: bool,
+        }
+
         if pending.is_empty() {
             return false;
         }
         let fixed = 1 + self.builtins.len();
+        let redirects = self.retired_redirects.len();
+        let index = |id: NodeId| id.0.get() - fixed - 1;
+        let mut branches = vec![Branch::default(); self.nodes.len()];
         let mut incoming = FxHashMap::<NodeId, Vec<NodeId>>::default();
         for (offset, node) in self.nodes.iter().enumerate() {
+            let id = NodeId(NonZero::new(fixed + offset + 1).expect("valid node index"));
+            branches[offset].children = node.children_ref().len();
+            for &child in node.children_ref().values() {
+                branches[index(child)].parent = Some(id);
+            }
             if let Some(redirect) = node.redirect() {
-                let id = NodeId(NonZero::new(fixed + offset + 1).expect("valid node index"));
                 if let Some(target) = self.resolve(redirect) {
                     incoming.entry(target).or_default().push(id);
                 } else if matches!(redirect, Redirection::Local(_)) {
@@ -175,26 +207,37 @@ impl<S: CommandSource> Tree<S> {
                 }
             }
         }
-        let mut removed = vec![false; self.nodes.len()];
+        // A child may disappear before or after its parent's redirect.
+        // Propagate both changes before renumbering any nodes.
         while let Some(id) = pending.pop() {
-            if id.0.get() <= fixed {
+            if id.0.get() <= fixed || std::mem::replace(&mut branches[index(id)].removed, true) {
                 continue;
             }
-            let index = id.0.get() - fixed - 1;
-            if std::mem::replace(&mut removed[index], true) {
-                continue;
+            let removed = &self.nodes[index(id)];
+            self.retired_redirects.remove(&removed.global_id());
+            pending.extend(removed.children_ref().values().copied());
+
+            if let Some(parent) = branches[index(id)].parent {
+                let branch = &mut branches[index(parent)];
+                branch.children -= 1;
+                let node = &self.nodes[index(parent)];
+                if !branch.removed
+                    && branch.children == 0
+                    && node.command().is_none()
+                    && node.redirect().is_none()
+                {
+                    pending.push(parent);
+                }
             }
-            self.retired_redirects
-                .remove(&self.nodes[index].global_id());
-            pending.extend(self.nodes[index].children_ref().values().copied());
+
             if let Some(dependents) = incoming.remove(&id) {
                 for source in dependents {
-                    let node = &mut self.nodes[source.0.get() - fixed - 1];
-                    // Aliases copy their primary's executor. Only an ordinary
-                    // redirect can still have independent behaviour.
+                    let node = &mut self.nodes[index(source)];
+                    // Aliases copy their primary's executor.
                     let alias = matches!(node, AttachedNode::Command(cmd)
                         if self.aliases.contains_key(cmd.meta.literal.as_ref()));
-                    if alias || (node.command().is_none() && node.children_ref().is_empty()) {
+                    if alias || (node.command().is_none() && branches[index(source)].children == 0)
+                    {
                         pending.push(source);
                     } else {
                         self.retired_redirects.remove(&node.global_id());
@@ -207,16 +250,24 @@ impl<S: CommandSource> Tree<S> {
             }
         }
 
+        if self.retired_redirects.len() != redirects {
+            self.stale_branches = (!self.retired_redirects.is_empty()).then(Arc::default);
+        }
         let mut next = fixed;
-        let remap: Vec<_> = removed
+        let remap: Vec<_> = branches
             .into_iter()
-            .map(|dead| {
-                (!dead).then(|| {
+            .map(|branch| {
+                (!branch.removed).then(|| {
                     next += 1;
                     NodeId(NonZero::new(next).expect("valid node index"))
                 })
             })
             .collect();
+        self.compact(fixed, &remap);
+        true
+    }
+
+    fn compact(&mut self, fixed: usize, remap: &[Option<NodeId>]) {
         let translate = |id: NodeId| {
             if id.0.get() <= fixed {
                 Some(id)
@@ -248,7 +299,6 @@ impl<S: CommandSource> Tree<S> {
             }
             true
         });
-        true
     }
 
     /// Returns the number of nodes in this tree.
@@ -315,6 +365,7 @@ impl<S: CommandSource> Tree<S> {
                 Some(Redirection::Global(_) | Redirection::Local(_))
             )
         {
+            self.stale_branches.get_or_insert_default();
             self.retired_redirects
                 .insert(node.owned.global_id, Arc::new(AtomicBool::new(false)));
         }
@@ -390,13 +441,31 @@ impl<S: CommandSource> Tree<S> {
     /// Returns whether the given node is able to be used by a given source.
     #[must_use]
     pub fn can_use(&self, node: NodeId, source: &S) -> bool {
-        self.redirect_available(node) && self[node].requirements().evaluate(source)
+        self.branch_available(node) && self[node].requirements().evaluate(source)
     }
 
-    pub(super) fn redirect_available(&self, node: NodeId) -> bool {
-        !self.redirect_retired(node)
-            || self[node].command().is_some()
-            || !self[node].children_ref().is_empty()
+    pub(super) fn branch_available(&self, node: NodeId) -> bool {
+        node.0.get() <= 1 + self.builtins.len()
+            || self
+                .stale_branches
+                .as_ref()
+                .is_none_or(|stale| !stale.load(Ordering::Acquire))
+            || self.branch_survives(node)
+    }
+
+    // Only old snapshots still contain pruned children. Follow child links
+    // without invoking requirements or traversing redirect cycles.
+    fn branch_survives(&self, id: NodeId) -> bool {
+        let node = &self[id];
+        if node.command().is_some() || self.active_redirect(id).is_some() {
+            return true;
+        }
+        if node.children_ref().is_empty() {
+            return node.redirect().is_none();
+        }
+        node.children_ref()
+            .values()
+            .any(|&child| self.branch_survives(child))
     }
 
     /// Finds ambiguities of input and gives them to the [`AmbiguityConsumer`].

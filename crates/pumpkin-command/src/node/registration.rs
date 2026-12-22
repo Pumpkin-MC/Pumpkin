@@ -258,6 +258,63 @@ mod tests {
     }
 
     #[test]
+    fn removal_prunes_only_branches_that_lose_their_last_child() {
+        let mut old = CommandDispatcher::new();
+        let target = Arc::new(CommandScope::default());
+        let caller = Arc::new(CommandScope::default());
+        let source = DummySource::dummy();
+        let command = |name| CommandArgumentBuilder::new(name, "");
+        let remote = command("remote").then(literal("shared"));
+        let id = remote.id();
+        old.register_owned(&target, remote.build(), &[], None)
+            .unwrap();
+
+        // Extensions can add children to a redirect.
+        old.register_owned(
+            &caller,
+            command("link").redirect(id).build(),
+            &["shortcut".into()],
+            None,
+        )
+        .unwrap();
+        old.register_owned(
+            &caller,
+            command("link").then(literal("only").redirect(id)).build(),
+            &[],
+            None,
+        )
+        .unwrap();
+        let group = || literal("shop").then(literal("buy").redirect(id));
+        old.register_owned(&caller, command("empty").then(group()).build(), &[], None)
+            .unwrap();
+        old.register_owned(&caller, command("local").redirect(id).build(), &[], None)
+            .unwrap();
+        let local = command("local")
+            .then(group())
+            .then(literal("keep").executes(|_: &CommandContext| Ok(7)));
+        old.register_owned(&caller, local.build(), &[], None)
+            .unwrap();
+        old.register_owned(&caller, command("reserved").build(), &[], None)
+            .unwrap();
+
+        let mut next = old.clone();
+        assert!(next.unregister_owner(&target));
+        for name in ["link", "shortcut", "empty"] {
+            assert!(!next.has_command(name), "{name}");
+        }
+        assert!(next.has_command("reserved"));
+        assert_eq!(old.suggest("local s", &source)[0].suggestion, "shared");
+        old.retire_removed(&next);
+        for dispatcher in [&old, &next] {
+            assert!(dispatcher.suggest("local s", &source).is_empty());
+            assert_eq!(dispatcher.suggest("local k", &source)[0].suggestion, "keep");
+            assert_eq!(dispatcher.execute_input("local keep", &source), Ok(7));
+        }
+        next.register_owned(&target, command("link").build(), &[], None)
+            .unwrap();
+    }
+
+    #[test]
     fn completion_omits_commands_retired_by_a_later_predicate() {
         let mut dispatcher = CommandDispatcher::new();
         let scope = Arc::new(CommandScope::default());
