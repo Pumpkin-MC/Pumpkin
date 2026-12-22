@@ -13079,32 +13079,46 @@ mod tests {
                 .is_scheduled(pos, &Block::CREAKING_HEART)
         );
         for chunk in [drained, dispatching, retried] {
-            let folder = tempfile::tempdir()?;
-            let world = crate::entity::ai::test_support::world(&folder);
-            world
-                .level
-                .loaded_chunks
-                .insert(chunk_pos, std::sync::Arc::new(chunk));
-            world
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(chunk_pos);
-            world.update_active_chunks();
-            load_entities(&world, chunk_pos);
-            let neighbor = ChunkData::empty_sync(1, 0);
-            neighbor.set_block_absolute_y(0, 64, 8, log);
-            world
-                .level
-                .loaded_chunks
-                .insert(pos.east().chunk_position(), neighbor);
-            for _ in 0..20 {
-                world.tick_chunks();
-            }
-            let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
-            assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
-            world.level.shutdown().await;
+            assert_reloaded_heart_becomes_dormant(chunk, pos, log).await?;
         }
+        Ok(())
+    }
+
+    async fn assert_reloaded_heart_becomes_dormant(
+        chunk: pumpkin_world::chunk::ChunkData,
+        pos: BlockPos,
+        log: pumpkin_data::BlockStateId,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::load_entities;
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+        use pumpkin_world::chunk::ChunkData;
+
+        let chunk_pos = pos.chunk_position();
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, std::sync::Arc::new(chunk));
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk_pos);
+        world.update_active_chunks();
+        load_entities(&world, chunk_pos);
+        let neighbor = ChunkData::empty_sync(1, 0);
+        neighbor.set_block_absolute_y(0, 64, 8, log);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.east().chunk_position(), neighbor);
+        for _ in 0..20 {
+            world.tick_chunks();
+        }
+        let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
+        assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+        world.level.shutdown().await;
         Ok(())
     }
 
