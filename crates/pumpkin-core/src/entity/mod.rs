@@ -2854,7 +2854,15 @@ impl Entity {
     }
 
     fn default_portal_cooldown(&self) -> u32 {
-        if self.entity_type == &EntityType::PLAYER {
+        // Entity.getDimensionChangingDelay uses the first passenger's delay for a player.
+        if self.entity_type == &EntityType::PLAYER
+            || self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .first()
+                .is_some_and(|passenger| passenger.get_player().is_some())
+        {
             10
         } else {
             300

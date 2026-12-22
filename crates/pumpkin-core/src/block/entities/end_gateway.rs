@@ -515,6 +515,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_gateway_in_empty_chunks_builds_an_island_and_links_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world_in_dimension(
+            &folder,
+            Dimension::THE_END.clone(),
+        );
+        let entry = BlockPos::new(100, 80, 0);
+        let load = |x, z| {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        };
+        load(6, 0);
+        // Empty terrain from 1024 to 1280 along +X, plus the exit search area.
+        for x in 64..78 {
+            load(x, 0);
+        }
+        for x in 78..=81 {
+            for z in -2..=1 {
+                load(x, z);
+            }
+        }
+        world.set_block_state(
+            &entry,
+            Block::END_GATEWAY.default_state.id,
+            BlockFlags::empty(),
+        );
+        let mut first = None;
+        for _ in 0..2 {
+            let position = EndGatewayBlockEntity::prepare_exit(&world, entry)
+                .await
+                .and_then(|exit| exit.resolve(&world))
+                .ok_or("missing gateway exit")?;
+            assert_eq!(position.y, 76.0);
+            assert_eq!(
+                world.get_block(&BlockPos::floored_v(position).down()),
+                &Block::END_STONE
+            );
+            assert_eq!(*first.get_or_insert(position), position);
+        }
+        let gateway = |pos| {
+            world
+                .get_block_entity(&pos)
+                .and_then(|be| Arc::downcast::<EndGatewayBlockEntity>(be).ok())
+        };
+        let source = gateway(entry).ok_or("missing source")?;
+        let exit = source
+            .exit_portal
+            .lock()
+            .ok()
+            .and_then(|pos| *pos)
+            .ok_or("missing link")?;
+        assert_eq!(exit.0.y, 85);
+        let target = gateway(exit).ok_or("missing return gateway")?;
+        assert_eq!(
+            target.exit_portal.lock().ok().and_then(|pos| *pos),
+            Some(entry)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn gateway_attention_flash_expires_after_forty_ticks()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
