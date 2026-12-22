@@ -456,6 +456,7 @@ pub enum CenterChunkSend {
     Sent,
     Deferred,
     Cancelled,
+    Unencodable,
     Failed,
 }
 
@@ -5603,6 +5604,14 @@ impl World {
                 );
                 return FinishRespawn::Cancelled;
             }
+            CenterChunkSend::Unencodable => {
+                player.client.try_kick(
+                    crate::net::DisconnectReason::Kicked,
+                    &TextComponent::text("Could not encode the destination chunk."),
+                );
+                player.clear_center_chunk_wait(checkpoint.id);
+                return FinishRespawn::Incomplete;
+            }
             CenterChunkSend::Failed => {
                 player.clear_center_chunk_wait(checkpoint.id);
                 return FinishRespawn::Incomplete;
@@ -5665,6 +5674,14 @@ impl World {
                         player
                             .notify_center_chunk_cancelled(&[target_chunk], checkpoint.chunk_epoch);
                         return FinishRespawn::Cancelled;
+                    }
+                    CenterChunkSend::Unencodable => {
+                        player.client.try_kick(
+                            crate::net::DisconnectReason::Kicked,
+                            &TextComponent::text("Could not encode the destination chunk."),
+                        );
+                        player.clear_center_chunk_wait(checkpoint.id);
+                        return FinishRespawn::Incomplete;
                     }
                     CenterChunkSend::Failed => {
                         player.clear_center_chunk_wait(checkpoint.id);
@@ -6899,12 +6916,6 @@ impl World {
             return CenterChunkSend::Sent;
         }
         let failure = outcome.failure(center_chunk);
-        if failure == crate::net::DeliveryFailure::Unencodable {
-            java_client.try_kick(&TextComponent::text(
-                "Could not encode the destination chunk.",
-            ));
-            return CenterChunkSend::Failed;
-        }
         // Keep the centre chunk pending so the batch sender owns the retry.
         {
             let mut sender = player
@@ -6920,7 +6931,7 @@ impl World {
         match failure {
             crate::net::DeliveryFailure::Cancelled => CenterChunkSend::Cancelled,
             crate::net::DeliveryFailure::Deferred => CenterChunkSend::Deferred,
-            crate::net::DeliveryFailure::Unencodable => CenterChunkSend::Failed,
+            crate::net::DeliveryFailure::Unencodable => CenterChunkSend::Unencodable,
         }
     }
 
