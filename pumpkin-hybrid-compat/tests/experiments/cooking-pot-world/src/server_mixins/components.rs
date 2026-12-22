@@ -97,6 +97,12 @@ pub(super) fn slot(object: &Object) -> Option<DataComponent> {
     }
 }
 
+/// Whether the mod's component type has a codec the server does not store.
+pub(super) fn unstored(object: Option<&Object>) -> bool {
+    matches!(object, Some(Object::ComponentType(index))
+        if with(*index, |t| t.persistent == Some(Codec::Opaque)).unwrap_or(false))
+}
+
 fn codec(codec: Codec) -> i64 {
     constant(
         Object::Codec(codec),

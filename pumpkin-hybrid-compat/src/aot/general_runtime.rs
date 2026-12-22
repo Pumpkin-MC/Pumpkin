@@ -1136,6 +1136,13 @@ impl GeneralModule {
     }
 }
 
+/// Whether an `Object` the module passed is an array: its header's second half is the element
+/// tag, never 0, where an object's class id leaves it 0.
+pub fn is_array(word: i64) -> bool {
+    // SAFETY: the module passes its objects and arrays, whose header is a word.
+    word != 0 && unsafe { *(word as *const i64) } >> 32 != 0
+}
+
 /// The arguments of an `Object[]` the module passed, `None` for `null`.
 pub fn read_array(word: i64) -> Option<Vec<i64>> {
     if word == 0 {

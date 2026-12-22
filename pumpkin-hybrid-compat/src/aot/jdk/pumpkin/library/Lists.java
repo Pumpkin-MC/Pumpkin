@@ -296,6 +296,22 @@ public final class Lists {
         return value -> first.test(value) && second.test(value);
     }
 
+    public static java.util.function.UnaryOperator<Object> identity() {
+        return value -> value;
+    }
+
+    public static java.util.function.Function<Object, Object> andThen(
+            java.util.function.Function<Object, Object> first, java.util.function.Function<Object, Object> next) {
+        Objects.requireNonNull(next);
+        return value -> next.apply(first.apply(value));
+    }
+
+    public static java.util.function.Function<Object, Object> compose(
+            java.util.function.Function<Object, Object> last, java.util.function.Function<Object, Object> before) {
+        Objects.requireNonNull(before);
+        return value -> last.apply(before.apply(value));
+    }
+
     /** `first.or(second)`: short-circuiting disjunction. */
     public static Predicate<Object> orPredicate(Predicate<Object> first, Predicate<Object> second) {
         Objects.requireNonNull(second);

@@ -1,11 +1,19 @@
-/* The `LongStream` of `ListStream.mapToLong`. */
+/* The `LongStream` of `ListStream.mapToLong` and `LongStream.of`. */
 package pumpkin.library;
+
+import java.util.ArrayList;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 
 public final class LongListStream {
     private final long[] values;
 
     LongListStream(long[] values) {
         this.values = values;
+    }
+
+    public static LongListStream of(long[] values) {
+        return new LongListStream(values);
     }
 
     /** `LongStream.sum`: in `long`, overflowing as `Long::sum`. */
@@ -19,5 +27,36 @@ public final class LongListStream {
 
     public long count() {
         return values.length;
+    }
+
+    public long[] toArray() {
+        long[] copy = new long[values.length];
+        for (int i = 0; i < copy.length; i++) {
+            copy[i] = values[i];
+        }
+        return copy;
+    }
+
+    public void forEach(LongConsumer action) {
+        for (long value : values) {
+            action.accept(value);
+        }
+    }
+
+    public ListStream boxed() {
+        ArrayList<Object> boxed = new ArrayList<>();
+        for (long value : values) {
+            boxed.add(Long.valueOf(value));
+        }
+        return ListStream.of(boxed);
+    }
+
+    /** shortcut: maps every element at once, not as the stages after it ask for them. */
+    public ListStream mapToObj(LongFunction<Object> mapper) {
+        ArrayList<Object> mapped = new ArrayList<>();
+        for (long value : values) {
+            mapped.add(mapper.apply(value));
+        }
+        return ListStream.of(mapped);
     }
 }

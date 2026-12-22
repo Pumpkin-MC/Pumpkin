@@ -126,6 +126,10 @@ public final class JsonPrimitive extends JsonElement {
         return Double.parseDouble(getAsString());
     }
 
+    public java.math.BigDecimal getAsBigDecimal() {
+        return new java.math.BigDecimal(getAsString());
+    }
+
     /** The text Gson writes: a number's own, a string quoted by the writer. */
     String numberText() {
         if (number != null) {

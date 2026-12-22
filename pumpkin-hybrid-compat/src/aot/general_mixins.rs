@@ -2050,8 +2050,8 @@ pub(super) fn server_bridges(parsed: &mut [ClassFile<'_>]) {
 /// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
 /// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
 /// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a
-/// server that may set properties, and shares its interners. `new Object()` makes a `Lock`; in
-/// Minecraft's classes an empty fastutil array or linked map is the modelled `LinkedHashMap`.
+/// server that may set properties, and shares its interners. `new Object()` makes a `Lock`,
+/// and an empty fastutil array or linked map is the modelled `LinkedHashMap`.
 pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool) {
     const LOCK: &str = "pumpkin/library/Lock";
     const LINKED_MAP: &str = "java/util/LinkedHashMap";
@@ -2084,8 +2084,7 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                                 | "it/unimi/dsi/fastutil/objects/Object2ObjectLinkedOpenHashMap"
                         )
                     };
-                    let linked = minecraft
-                        && matches!(&bytecode.opcodes[at - 2].1, Opcode::New(name) if ordered(name))
+                    let linked = matches!(&bytecode.opcodes[at - 2].1, Opcode::New(name) if ordered(name))
                         && matches!(bytecode.opcodes[at - 1].1, Opcode::Dup)
                         && matches!(&bytecode.opcodes[at].1, Opcode::Invokespecial(call)
                             if ordered(&call.class_name) && call.name_and_type.name == "<init>"
@@ -2097,6 +2096,12 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                     }
                 }
                 for (_, opcode) in &mut bytecode.opcodes {
+                    // Those maps' own interface adds nothing a caller of the JDK's would miss.
+                    if let Opcode::Invokeinterface(call, _) = opcode
+                        && call.class_name == "it/unimi/dsi/fastutil/objects/Object2ObjectMap"
+                    {
+                        call.class_name = Cow::Borrowed("java/util/Map");
+                    }
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;
                     };
@@ -4413,6 +4418,8 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
     const LISTS: &str = "pumpkin/library/Lists";
     const STREAM: &str = "pumpkin/library/ListStream";
     const INT_STREAM: &str = "pumpkin/library/IntListStream";
+    const LONG_STREAM: &str = "pumpkin/library/LongListStream";
+    const STREAM_BUILDER: &str = "pumpkin/library/StreamBuilder";
     const COLLECTIONS: [&str; 6] = [
         "java/util/Collection",
         "java/util/List",
@@ -4754,6 +4761,26 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "thenComparing",
                 "(Ljava/util/Comparator;Ljava/util/Comparator;)Ljava/util/Comparator;".to_owned(),
             ),
+            (false, "java/util/function/Function" | "java/util/function/UnaryOperator", "identity", _) => (
+                LISTS,
+                "identity",
+                "()Ljava/util/function/UnaryOperator;".to_owned(),
+            ),
+            (true, "java/util/function/Function", "andThen" | "compose", _) => (
+                LISTS,
+                call.name_and_type.name.as_ref(),
+                "(Ljava/util/function/Function;Ljava/util/function/Function;)Ljava/util/function/Function;".to_owned(),
+            ),
+            (false, "com/google/common/base/Objects", "hashCode", descriptor) => {
+                ("java/util/Objects", "hash", descriptor.to_owned())
+            }
+            // A spliterator is only read by `StreamSupport.stream`: it is already the stream.
+            (true, _, "spliterator", "()Ljava/util/Spliterator;") => {
+                (STREAM, "ofIterable", format!("(Ljava/lang/Iterable;)L{STREAM};"))
+            }
+            (false, "java/util/stream/StreamSupport", "stream", _) => {
+                (STREAM, "same", format!("(L{STREAM};Z)L{STREAM};"))
+            }
             (true, "java/util/function/Predicate", "and", "(Ljava/util/function/Predicate;)Ljava/util/function/Predicate;") => (
                 LISTS,
                 "andPredicate",
@@ -4810,6 +4837,33 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     &format!("([Ljava/lang/Object;)L{STREAM};"),
                 )));
             }
+            (false, "java/util/stream/Stream", "builder", _) => {
+                (STREAM, "builder", format!("()L{STREAM_BUILDER};"))
+            }
+            (true, "java/util/stream/Stream$Builder", name, descriptor) => {
+                let descriptor = descriptor
+                    .replace("Ljava/util/stream/Stream$Builder;", &format!("L{STREAM_BUILDER};"))
+                    .replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"));
+                return Some(Opcode::Invokevirtual(member_ref(STREAM_BUILDER, name, &descriptor)));
+            }
+            (
+                false,
+                "java/util/stream/IntStream" | "java/util/stream/LongStream",
+                name @ ("of" | "range"),
+                descriptor @ ("([I)Ljava/util/stream/IntStream;"
+                | "(II)Ljava/util/stream/IntStream;"
+                | "([J)Ljava/util/stream/LongStream;"),
+            ) => {
+                let class = if owner.ends_with("IntStream") { INT_STREAM } else { LONG_STREAM };
+                let parameters = descriptor.split_once(')')?.0;
+                return Some(Opcode::Invokestatic(member_ref(class, name, &format!("{parameters})L{class};"))));
+            }
+            (false, "java/util/Arrays", "stream", "([I)Ljava/util/stream/IntStream;") => {
+                (INT_STREAM, "of", format!("([I)L{INT_STREAM};"))
+            }
+            (false, "java/util/Arrays", "stream", "([J)Ljava/util/stream/LongStream;") => {
+                (LONG_STREAM, "of", format!("([J)L{LONG_STREAM};"))
+            }
             (false, "java/util/stream/Stream", "of" | "empty" | "concat", descriptor)
                 if matches!(opcode, Opcode::Invokestatic(_)) =>
             {
@@ -4825,11 +4879,11 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 let descriptor = descriptor
                     .replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"))
                     .replace("Ljava/util/stream/IntStream;", &format!("L{INT_STREAM};"))
-                    .replace("Ljava/util/stream/LongStream;", "Lpumpkin/library/LongListStream;");
+                    .replace("Ljava/util/stream/LongStream;", &format!("L{LONG_STREAM};"));
                 let class = match owner {
                     "java/util/stream/Stream" => STREAM,
                     "java/util/stream/IntStream" => INT_STREAM,
-                    _ => "pumpkin/library/LongListStream",
+                    _ => LONG_STREAM,
                 };
                 return Some(Opcode::Invokevirtual(member_ref(class, name, &descriptor)));
             }
@@ -4868,6 +4922,11 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                             if name == "java/util/stream/IntStream" =>
                         {
                             *name = Cow::Borrowed(INT_STREAM);
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                            if name == "java/util/stream/LongStream" =>
+                        {
+                            *name = Cow::Borrowed(LONG_STREAM);
                         }
                         Opcode::Invokedynamic(call)
                             if call

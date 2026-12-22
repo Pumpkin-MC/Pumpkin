@@ -383,6 +383,14 @@ struct Lambda {
 const OBJECT_HEADER: i32 = 8;
 
 impl Plain {
+    /// Gives `class` an id of its own, unless a class of the JAR already brought it one.
+    fn identify(&mut self, class: String) {
+        let next = self.ids.len() as i64 + 1;
+        if let Some(id) = self.ids.insert(class.clone(), next) {
+            self.ids.insert(class, id);
+        }
+    }
+
     /// Whether nothing in a run can be an instance of a class or interface of the JAR: a class
     /// neither the module nor the server can make, or an interface that none of the module's
     /// classes or lambdas, hosted classes or server mixins implements.
@@ -1200,9 +1208,7 @@ fn plain_classes(
         .extend(sites.iter().map(|site| site.interface.clone()));
     // `String`: a reserved id and its `char[]`; code builds strings only through literals
     // and concatenation, so the class is not concrete for `new`.
-    plain
-        .ids
-        .insert(strings::STRING.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(strings::STRING.to_owned());
     plain.classes.insert(
         strings::STRING.to_owned(),
         Layout {
@@ -1218,10 +1224,7 @@ fn plain_classes(
     plain.concats = strings::concat_sites(parsed);
     plain.records = records::record_sites(parsed);
     // `StringBuilder`: its `char[]` is a reference field, so no static field may hold one.
-    plain.ids.insert(
-        strings::STRING_BUILDER.to_owned(),
-        plain.ids.len() as i64 + 1,
-    );
+    plain.identify(strings::STRING_BUILDER.to_owned());
     plain.classes.insert(
         strings::STRING_BUILDER.to_owned(),
         Layout {
@@ -1243,9 +1246,7 @@ fn plain_classes(
         "java/lang/CharSequence".to_owned(),
     ]);
     // `Pattern`: only `Pattern.compile` makes one, keeping its regex and flags.
-    plain
-        .ids
-        .insert(strings::PATTERN.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(strings::PATTERN.to_owned());
     plain.classes.insert(
         strings::PATTERN.to_owned(),
         Layout {
@@ -1296,9 +1297,7 @@ fn plain_classes(
             &collections::INTERFACES[..3],
         ),
     ] {
-        plain
-            .ids
-            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.identify(name.to_owned());
         plain.classes.insert(
             name.to_owned(),
             Layout {
@@ -1393,9 +1392,7 @@ fn plain_classes(
             ][..],
         ),
     ] {
-        plain
-            .ids
-            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.identify(name.to_owned());
         plain.classes.insert(
             name.to_owned(),
             Layout {
@@ -1425,9 +1422,7 @@ fn plain_classes(
         .supers
         .insert(maps::LINKED_HASH_SET.to_owned(), maps::HASH_SET.to_owned());
     // The boxes: immutable, built only by `valueOf`. `Number` is their abstract superclass.
-    plain
-        .ids
-        .insert("java/lang/Number".to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify("java/lang/Number".to_owned());
     plain.classes.insert(
         "java/lang/Number".to_owned(),
         Layout {
@@ -1437,7 +1432,7 @@ fn plain_classes(
     );
     for kind in boxes::BOXES {
         let name = kind.class().to_owned();
-        plain.ids.insert(name.clone(), plain.ids.len() as i64 + 1);
+        plain.identify(name.clone());
         plain.classes.insert(
             name.clone(),
             Layout {
@@ -1460,17 +1455,13 @@ fn plain_classes(
     }
     // The primitive types' `Class` objects (`Integer.TYPE`), named as Java names them.
     for (_, name) in PRIMITIVE_CLASSES {
-        plain.ids.insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.identify(name.to_owned());
     }
     if !plain.ids.contains_key("java/lang/Void") {
-        plain
-            .ids
-            .insert("java/lang/Void".to_owned(), plain.ids.len() as i64 + 1);
+        plain.identify("java/lang/Void".to_owned());
     }
     // `java.lang.Class`: the module's class objects, which nothing creates at run time.
-    plain
-        .ids
-        .insert(objects::CLASS.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(objects::CLASS.to_owned());
     plain.classes.insert(
         objects::CLASS.to_owned(),
         Layout {
@@ -1481,7 +1472,7 @@ fn plain_classes(
     // The JDK types a class literal names for Gson: a `Class` object each, no objects.
     for name in objects::JDK_CLASS_OBJECTS {
         if !plain.ids.contains_key(name) {
-            plain.ids.insert(name.to_owned(), plain.ids.len() as i64 + 1);
+            plain.identify(name.to_owned());
         }
     }
     // A `Class` is a `java.lang.reflect.Type`, as Gson's `registerTypeAdapter(Foo.class, …)`
@@ -1491,9 +1482,7 @@ fn plain_classes(
         BTreeSet::from(["java/lang/reflect/Type".to_owned()]),
     );
     // `java.util.Locale`: a few constants in module data, with no reference fields.
-    plain
-        .ids
-        .insert(library::LOCALE.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(library::LOCALE.to_owned());
     plain.classes.insert(
         library::LOCALE.to_owned(),
         Layout {
@@ -1502,9 +1491,7 @@ fn plain_classes(
         },
     );
     // `java.util.Random`: primitive fields only, so a static field may keep one.
-    plain
-        .ids
-        .insert(library::RANDOM.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(library::RANDOM.to_owned());
     plain.classes.insert(
         library::RANDOM.to_owned(),
         Layout {
@@ -1522,9 +1509,7 @@ fn plain_classes(
     done.insert(library::RANDOM.to_owned());
     // The JDK exceptions: `detailMessage` and `cause` before a subclass's own fields.
     for &(name, parent) in exceptions::THROWABLES {
-        plain
-            .ids
-            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.identify(name.to_owned());
         plain.classes.insert(
             name.to_owned(),
             Layout {
@@ -1672,7 +1657,7 @@ fn plain_classes(
                         || (against_mc && (host_classes.contains(name.as_ref()) || literal_only(name.as_ref()))))
                     && !plain.ids.contains_key(name.as_ref())
                 {
-                    plain.ids.insert(name.to_string(), plain.ids.len() as i64 + 1);
+                    plain.identify(name.to_string());
                 }
             }
         }
@@ -1707,9 +1692,7 @@ fn plain_classes(
         plain.lambdas.insert(site.at, lambda);
     }
     // The server's wrappers: a reference field keeps them out of static fields.
-    plain
-        .ids
-        .insert(host::FOREIGN.to_owned(), plain.ids.len() as i64 + 1);
+    plain.identify(host::FOREIGN.to_owned());
     plain.classes.insert(
         host::FOREIGN.to_owned(),
         Layout {
@@ -7058,7 +7041,15 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 117] = [
+const LIBRARY_MODELS: [&[u8]; 124] = [
+    // What DataFixerUpper's codecs use besides collections and Gson.
+    include_bytes!("jdk/library/StreamBuilder.class"),
+    include_bytes!("jdk/library/Object2IntMap.class"),
+    include_bytes!("jdk/library/Object2IntArrayMap.class"),
+    include_bytes!("jdk/library/Int2ObjectMap.class"),
+    include_bytes!("jdk/library/Int2ObjectArrayMap.class"),
+    include_bytes!("jdk/library/BigDecimal.class"),
+    include_bytes!("jdk/library/ByteBuffer.class"),
     // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
     include_bytes!("jdk/library/CollectionsOf.class"),
     // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
@@ -7328,8 +7319,10 @@ const MINECRAFT_MODELS: [&[u8]; 35] = [
     include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
     include_bytes!("jdk/library/Enums.class"),
 ];
-/// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
-const JDK_SUPERINTERFACES: [(&str, &[&str]); 13] = [
+/// The superinterfaces of the JDK's collection and function interfaces, which no JAR defines.
+const JDK_SUPERINTERFACES: [(&str, &[&str]); 15] = [
+    ("java/util/function/UnaryOperator", &["java/util/function/Function"]),
+    ("java/util/function/BinaryOperator", &["java/util/function/BiFunction"]),
     ("java/util/Collection", &["java/lang/Iterable"]),
     ("java/util/ListIterator", &["java/util/Iterator"]),
     ("java/util/SequencedCollection", &["java/util/Collection"]),
@@ -10480,5 +10473,57 @@ public class PolyGsonTest {
         let status = unsafe { entry([].as_ptr(), &raw mut out) };
         assert_eq!(status, 0, "AOT status was {status}");
         assert_eq!(out, 1, "unexpected PolyGsonTest result: {out}");
+    }
+
+    /// DataFixerUpper's own classes compiled with a mod's: records, dispatch and combinators over
+    /// JSON (`tests/fixtures/codecs`).
+    #[test]
+    fn compiles_datafixeruppers_codecs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let library = root.join("src/aot/jdk/library/datafixerupper-8.0.16-serialization.jar");
+        let directory = tempfile::tempdir().unwrap();
+        let java = std::env::var_os("PUMPKIN_JAVA").map_or_else(|| "java".into(), std::path::PathBuf::from);
+        let status = std::process::Command::new(java.with_file_name("javac"))
+            .args(["--release", "25", "-implicit:none", "-proc:none", "-nowarn", "-d"])
+            .arg(directory.path())
+            .arg("-cp")
+            .arg(&library)
+            .arg("-sourcepath")
+            .arg(root.join("src/aot/jdk"))
+            .arg(root.join("tests/fixtures/codecs/CodecTest.java"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let app = directory.path().join("app.jar");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&app).unwrap());
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "class") {
+                archive
+                    .start_file(path.file_name().unwrap().to_str().unwrap(), zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                std::io::Write::write_all(&mut archive, &std::fs::read(&path).unwrap()).unwrap();
+            }
+        }
+        archive.finish().unwrap();
+        let compiled = super::compile_jars(&app, &[&library]).unwrap();
+        let module = link(&compiled.object, directory.path());
+        let export = compiled
+            .exports
+            .iter()
+            .find(|export| export.class == "CodecTest" && export.name == "check")
+            .expect("CodecTest.check");
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        // SAFETY: every export takes this ABI.
+        let entry: libloading::Symbol<'_, Entry> = unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+        let mut out = -1;
+        // SAFETY: no arguments, one result slot.
+        let status = unsafe { entry([].as_ptr(), &raw mut out) };
+        // SAFETY: a traced module exports its last refusal's site as one `i64`.
+        if let Ok(site) = unsafe { module.get::<*mut i64>(super::REFUSAL_SITE.as_bytes()) } {
+            // SAFETY: as above.
+            eprintln!("REFUSED SITE {}", unsafe { site.read_unaligned() });
+        }
+        assert_eq!((status, out), (0, 0), "estado y comprobación que falla");
     }
 }

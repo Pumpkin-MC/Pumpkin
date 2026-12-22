@@ -84,6 +84,24 @@ public final class ListStream {
         return stream;
     }
 
+    /** `Iterable.spliterator()`, which only `StreamSupport.stream` reads (`same`). */
+    public static ListStream ofIterable(Iterable<?> source) {
+        ListStream stream = new ListStream();
+        for (Object e : source) {
+            stream.elements.add(e);
+        }
+        return stream;
+    }
+
+    /** `StreamSupport.stream(spliterator, parallel)`. */
+    public static ListStream same(ListStream stream, boolean parallel) {
+        return stream;
+    }
+
+    public static StreamBuilder builder() {
+        return new StreamBuilder();
+    }
+
     public static ListStream empty() {
         return new ListStream();
     }
@@ -91,7 +109,9 @@ public final class ListStream {
     public static ListStream concat(ListStream a, ListStream b) {
         ListStream stream = new ListStream();
         stream.elements = a.toArrayList();
-        stream.elements.addAll(b.toArrayList());
+        for (Object e : b.toArrayList()) {
+            stream.elements.add(e);
+        }
         return stream;
     }
 
@@ -310,6 +330,28 @@ public final class ListStream {
 
     public boolean noneMatch(Predicate<Object> predicate) {
         return !anyMatch(predicate);
+    }
+
+    public java.util.Iterator<Object> iterator() {
+        return toArrayList().iterator();
+    }
+
+    /** A sequential stream never combines. */
+    public Object reduce(Object identity, java.util.function.BiFunction<Object, Object, Object> accumulator,
+            java.util.function.BinaryOperator<Object> combiner) {
+        Object result = identity;
+        for (Object e : toArrayList()) {
+            result = accumulator.apply(result, e);
+        }
+        return result;
+    }
+
+    public Object reduce(Object identity, java.util.function.BinaryOperator<Object> accumulator) {
+        Object result = identity;
+        for (Object e : toArrayList()) {
+            result = accumulator.apply(result, e);
+        }
+        return result;
     }
 
     public long count() {

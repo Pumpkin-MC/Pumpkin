@@ -194,7 +194,7 @@ fn vanilla_constant_class(registry: &str) -> Option<&'static str> {
 }
 
 /// A registry's entries as the module sees them: vanilla's, then the mods'.
-// shortcut: only the villager professions are listed; add a registry's vanilla entries when a
+// shortcut: only the items and the villager professions are listed; add a registry's vanilla entries when a
 // mod iterates it.
 fn registry_entries(registry: &str) -> Option<Vec<i64>> {
     const PROFESSIONS: [&str; 15] = [
@@ -202,6 +202,8 @@ fn registry_entries(registry: &str) -> Option<Vec<i64>> {
         "LEATHERWORKER", "LIBRARIAN", "MASON", "NITWIT", "SHEPHERD", "TOOLSMITH", "WEAPONSMITH",
     ];
     let vanilla: Vec<i64> = match registry {
+        // By id, the mods' after vanilla's.
+        "minecraft:item" => return Some((0..=u16::MAX).map_while(Item::from_id).map(item_object).collect()),
         "minecraft:villager_profession" => PROFESSIONS
             .iter()
             .map(|name| {
@@ -229,14 +231,17 @@ pub(super) fn item_class(index: usize) -> Option<String> {
     ITEMS.lock().unwrap_or_else(PoisonError::into_inner).get(index).map(|item| item.class.clone())
 }
 
-/// The object of an item: a code mod's own, or the server's.
-pub(super) fn item_object(item: &'static Item) -> i64 {
-    let index = ITEMS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .position(|known| known.registered.is_some_and(|(id, _)| id == item.id));
-    add(index.map_or(Object::Item(item), Object::ModItem))
+/// The mods' own objects of their registered items, by item id: Java compares items by identity.
+static ITEM_WORDS: Mutex<Option<std::collections::HashMap<u16, i64>>> = Mutex::new(None);
+
+fn keep_item_word(id: u16, word: i64) {
+    ITEM_WORDS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(id, word);
+}
+
+/// The object of an item, one for each: a code mod's own, or the server's.
+pub(super) fn item_object(found: &'static Item) -> i64 {
+    let own = ITEM_WORDS.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|words| words.get(&found.id).copied());
+    own.unwrap_or_else(|| item(found))
 }
 
 fn item_id(object: &Object) -> Option<u16> {
@@ -748,13 +753,13 @@ pub(super) fn serve(
             let found = pumpkin_data::item::Item::from_registry_key(&id);
             Some(match (name, found) {
                 ("containsKey", found) => i64::from(found.is_some()),
-                (_, found) => item(found.unwrap_or(&pumpkin_data::item::Item::AIR)),
+                (_, found) => item_object(found.unwrap_or(&pumpkin_data::item::Item::AIR)),
             })
         }
         ("Registry" | "DefaultedRegistry", "getKey")
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
         {
-            let Some(Object::Item(found)) = first() else { return Some(None) };
+            let Some(found) = first().and_then(|object| item_id(&object)).and_then(Item::from_id) else { return Some(None) };
             let key = found.registry_key;
             let id = if key.contains(':') { key.to_owned() } else { format!("minecraft:{key}") };
             Some(add(Object::Identifier(id)))
@@ -1111,7 +1116,7 @@ pub(super) fn serve(
             Some(matches!(this, Some(Object::ComponentType(_))).into())
         }
         ("Item" | "ItemLike", "instanceof") => {
-            Some(matches!(this, Some(Object::ModItem(_) | Object::Item(_))).into())
+            Some(matches!(this, Some(Object::ModItem(_) | Object::ModBlockItem(..) | Object::Item(_))).into())
         }
         // `Registry.register(BuiltInRegistries.ITEM, id, item)`.
         ("Registry", "register")
@@ -1146,6 +1151,7 @@ pub(super) fn serve(
                 .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
                 .ok()?;
                 item.registered = Some((registered.id, arguments[2]));
+                keep_item_word(registered.id, arguments[2]);
                 // A mod's `BlockItem`: its block drops and picks as it.
                 if let Some(block) = item.block.and_then(|block| match block {
                     super::deferred::BlockRef::Vanilla(block) => Some(block),
@@ -1170,6 +1176,7 @@ pub(super) fn serve(
             let registered = Item::register_dynamic(ItemRegistration { key: id.clone(), components: Vec::new(), max_stack_size: Some(stack) })
                 .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
                 .ok()?;
+            keep_item_word(registered.id, arguments[2]);
             pumpkin_data::Block::link_dynamic_item(&block, registered.id).map_err(|error| warn(&format!("objeto {id}: {error:?}"))).ok()?;
             Some(arguments[2])
         }
@@ -1518,6 +1525,16 @@ pub(super) fn serve(
         ("ItemStack", "is") => {
             let id = item_id(&first()?)?;
             with_stack(&this?, |stack| i64::from(stack.item.id == id))
+        }
+        // No stack carries a type the server does not store: `set` is refused for it.
+        ("ItemStack", "has" | "get") if super::components::unstored(first().as_ref()) => Some(0),
+        ("ItemStack", "getOrDefault") if super::components::unstored(first().as_ref()) => Some(arguments[1]),
+        ("ItemStack", "get") if matches!(first(), Some(Object::ComponentType(_))) => {
+            let slot = super::components::slot(&first()?)?;
+            match with_stack(&this?, |stack| mod_value(stack, slot))? {
+                Some(value) => boxed(value),
+                None => Some(0),
+            }
         }
         ("ItemStack", "has") => {
             let slot = super::components::slot(&first()?)?;

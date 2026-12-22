@@ -8,7 +8,7 @@
 //! asynchronous stream advances inside the call, as GraalJS's single thread does.
 
 use super::{MODULE, Object, add, argument};
-use pumpkin_hybrid_compat::aot::general_runtime::{read_array, read_string, string};
+use pumpkin_hybrid_compat::aot::general_runtime::{is_array, read_array, read_string, string};
 use rquickjs::{
     Context, Ctx, Function, Object as JsObject, Persistent, Runtime, Value,
     context::EvalOptions,
@@ -218,7 +218,9 @@ fn to_js<'js>(ctx: &Ctx<'js>, word: i64) -> Option<Value<'js>> {
     if let Some(Object::Polyglot(Polyglot::Value(_, saved))) = argument(word) {
         return restore(ctx, &saved);
     }
-    if let Some(elements) = read_array(word) {
+    if is_array(word)
+        && let Some(elements) = read_array(word)
+    {
         let array = rquickjs::Array::new(ctx.clone()).ok()?;
         for (index, element) in elements.into_iter().enumerate() {
             array.set(index, to_js(ctx, element)?).ok()?;

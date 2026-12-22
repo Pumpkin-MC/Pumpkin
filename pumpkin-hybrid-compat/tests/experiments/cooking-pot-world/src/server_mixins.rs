@@ -1021,6 +1021,17 @@ fn add(object: Object) -> i64 {
         constants.push(Constant(object));
         return wrap(CONSTANT + constants.len() as u64 - 1);
     }
+    // A static that keeps one of these would later read another call's object: the trace names
+    // each kind once.
+    if trace_on() && pumpkin_hybrid_compat::aot::general_runtime::in_permanent() {
+        static NAMED: Mutex<Vec<std::mem::Discriminant<Object>>> = Mutex::new(Vec::new());
+        let kind = std::mem::discriminant(&object);
+        let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !named.contains(&kind) {
+            eprintln!("PASAJERO {kind:?}");
+            named.push(kind);
+        }
+    }
     SCOPE.with(|scope| {
         let mut scope = scope.borrow_mut();
         scope.push(object);
@@ -1079,6 +1090,46 @@ fn lasting(object: &Object) -> bool {
             | Object::InlinePlaced(_)
             | Object::ItemProperties(_)
             | Object::ModItem(_)
+            | Object::ModBlockItem(..)
+            | Object::LevelResource(_)
+            | Object::BlockProperties(_)
+            | Object::ModBlock(_)
+            | Object::MapColor(_)
+            | Object::SoundType(_)
+            | Object::ColorCollection(_)
+            | Object::DyeColor(_)
+            | Object::ModBlockEntityType(_)
+            | Object::ModEntityTypeBuilder(_)
+            | Object::ModEntityType(_)
+            | Object::AttributeBuilder(_)
+            | Object::Attribute(_)
+            | Object::HostedClass(_)
+            | Object::ModProfession(_)
+            | Object::Hosted(_)
+            | Object::ModMenuType(_)
+            | Object::ModCodec(_)
+            | Object::Equipment(_)
+            | Object::EnvType(_)
+            | Object::VanillaComponent(_)
+            | Object::EntityType(_)
+            | Object::Formatting(_)
+            | Object::Stack(_)
+            | Object::Compound(_)
+            | Object::Charset(_)
+            | Object::Sound(_)
+            | Object::AxisDirection(_)
+            | Object::DeferredRegister(_)
+            | Object::Vec3(..)
+            | Object::DeferredHolder(..)
+            | Object::ModProperty(..)
+            | Object::ModState(..)
+            | Object::EntityDimensions(..)
+            | Object::DataAccessor(..)
+            | Object::PoiType(..)
+            | Object::EffectInstance(..)
+            | Object::Logger
+            | Object::Loader
+            | Object::RegistryAccess
             | Object::Inert
             | Object::BukkitPlugin(_)
             | Object::BukkitServer
