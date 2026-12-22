@@ -647,29 +647,21 @@ impl ToTokens for BlockStateId {
 pub struct BlockState {
     /// Globally unique numeric ID for this block state.
     pub id: BlockStateId,
-    /// Bitfield encoding boolean state properties (air, random ticks, etc.).
+    /// Bitfield encoding per-state boolean properties (random ticks, liquid, full cube, etc.).
     pub state_flags: u16,
     /// Bitfield encoding which sides of the block are solid.
     pub side_flags: u8,
-    /// Name of the note-block instrument for this state. TODO: make this an enum
-    pub instrument: String,
     /// Light level emitted by this state (0–15).
     pub luminance: u8,
-    /// How pistons interact with this block state.
-    pub piston_behavior: PistonBehavior,
-    /// Mining hardness of this block state.
-    pub hardness: f32,
     /// Indices into the global shapes array for collision shape segments.
     pub collision_shapes: Vec<u16>,
+    pub visual_shapes: Vec<u16>,
     /// Indices into the global shapes array for outline (selection) shape segments.
     pub outline_shapes: Vec<u16>,
     /// Opacity value for light propagation, if non-full.
     pub opacity: Option<u8>,
-    /// Index into the global sound type array. Missing for states without a sound set.
-    #[serde(default = "silent_sound_type")]
-    pub sound_type: u8,
-    /// Associated block-entity type ID, if any.
-    pub block_entity_type: Option<u16>,
+    /// Per-state override into the global sound type array; inherits `Block::sound_type` when absent.
+    pub sound_type: Option<u8>,
 }
 
 /// Describes how a piston interacts with a block.
@@ -743,18 +735,12 @@ impl ToTokens for SuffocationPredicate {
 }
 
 impl BlockState {
-    /// Bit flag indicating this state is an air block.
+    /// Bit flag indicating this block is an air block (stored in `Block::block_flags`).
     const IS_AIR: u16 = 1 << 0;
-
-    const IS_LIQUID: u16 = 1 << 5;
 
     /// Bit flag indicating this state receives random tick events.
     const HAS_RANDOM_TICKS: u16 = 1 << 9;
 
-    const IS_SOLID_RENDER: u16 = 1 << 10;
-    const CAN_OCCLUDE: u16 = 1 << 11;
-    const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
-    const USE_SHAPE_FOR_LIGHT_OCCLUSION: u16 = 1 << 13;
     /// Set by codegen, not extractor.
     const IS_WATERLOGGED: u16 = 1 << 14;
 
@@ -763,47 +749,18 @@ impl BlockState {
         self.state_flags & Self::HAS_RANDOM_TICKS != 0
     }
 
-    /// Returns `true` if this state is an air variant.
-    pub const fn is_air(&self) -> bool {
-        self.state_flags & Self::IS_AIR != 0
-    }
-
-    pub const fn is_liquid(&self) -> bool {
-        self.state_flags & Self::IS_LIQUID != 0
-    }
-
-    pub const fn is_solid_render(&self) -> bool {
-        self.state_flags & Self::IS_SOLID_RENDER != 0
-    }
-
-    pub const fn can_occlude(&self) -> bool {
-        self.state_flags & Self::CAN_OCCLUDE != 0
-    }
-
-    pub const fn has_analog_output_signal(&self) -> bool {
-        self.state_flags & Self::HAS_ANALOG_OUTPUT_SIGNAL != 0
-    }
-
     /// Emits the `BlockState { … }` struct literal token stream for code generation.
-    fn to_tokens(&self) -> TokenStream {
+    fn to_tokens(&self, block: &Block, state_flags: u16) -> TokenStream {
         let mut tokens = TokenStream::new();
         let id = self.id;
-        let state_flags = LitInt::new(&self.state_flags.to_string(), Span::call_site());
+        let state_flags = LitInt::new(&state_flags.to_string(), Span::call_site());
         let side_flags = LitInt::new(&self.side_flags.to_string(), Span::call_site());
-        let instrument = format_ident!("{}", self.instrument.to_upper_camel_case());
         let luminance = LitInt::new(&self.luminance.to_string(), Span::call_site());
-        let hardness = self.hardness;
         let opacity = if let Some(opacity) = self.opacity {
             let opacity = LitInt::new(&opacity.to_string(), Span::call_site());
             quote! { #opacity }
         } else {
             quote! { 0 }
-        };
-        let block_entity_type = if let Some(block_entity_type) = self.block_entity_type {
-            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
-            quote! { #block_entity_type }
-        } else {
-            quote! { u16::MAX }
         };
 
         let collision_shapes = self
@@ -814,23 +771,19 @@ impl BlockState {
             .outline_shapes
             .iter()
             .map(|shape_id| LitInt::new(&shape_id.to_string(), Span::call_site()));
-        let piston_behavior = &self.piston_behavior.to_tokens();
-        let sound_type = LitInt::new(&self.sound_type.to_string(), Span::call_site());
+        let sound_type = self.sound_type.unwrap_or(block.sound_type);
+        let sound_type = LitInt::new(&sound_type.to_string(), Span::call_site());
 
         tokens.extend(quote! {
             BlockState {
                 id: #id,
                 state_flags: #state_flags,
                 side_flags: #side_flags,
-                instrument: NoteblockInstrument::#instrument,
                 luminance: #luminance,
-                piston_behavior: #piston_behavior,
-                hardness: #hardness,
                 collision_shapes: &[#(#collision_shapes),*],
                 outline_shapes: &[#(#outline_shapes),*],
                 opacity: #opacity,
                 sound_type: #sound_type,
-                block_entity_type: #block_entity_type,
             }
         });
         tokens
@@ -952,6 +905,17 @@ pub struct Block {
     pub properties: Vec<i32>,
     /// State ID of the default (canonical) block state.
     pub default_state_id: BlockStateId,
+    /// Bitfield encoding block-constant boolean properties (air, burnable, tool required, etc.).
+    pub block_flags: u16,
+    /// Name of the note-block instrument for this block.
+    pub instrument: String,
+    /// How pistons interact with this block.
+    pub piston_behavior: PistonBehavior,
+    /// Index into the global sound type array. Missing for blocks without a sound set.
+    #[serde(default = "silent_sound_type")]
+    pub sound_type: u8,
+    /// Associated block-entity type ID, if any.
+    pub block_entity_type: Option<u16>,
     /// All possible states for this block in state-ID order.
     pub states: Vec<BlockState>,
     /// Experience points dropped when the block is mined, if any.
@@ -1006,6 +970,14 @@ impl ToTokens for Block {
         } else {
             quote! { None }
         };
+        let instrument = format_ident!("{}", self.instrument.to_upper_camel_case());
+        let piston_behavior = self.piston_behavior.to_tokens();
+        let block_entity_type = if let Some(block_entity_type) = self.block_entity_type {
+            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
+            quote! { #block_entity_type }
+        } else {
+            quote! { u16::MAX }
+        };
         tokens.extend(quote! {
             Block {
                 id: #id,
@@ -1025,6 +997,9 @@ impl ToTokens for Block {
                 flammable: #flammable,
                 experience: #experience,
                 loot_table: #loot_table,
+                instrument: NoteblockInstrument::#instrument,
+                piston_behavior: #piston_behavior,
+                block_entity_type: #block_entity_type,
             }
         });
     }
@@ -1401,6 +1376,7 @@ pub fn build() -> TokenStream {
     let mut spawn_floor_predicate_arms = Vec::new();
     let mut suffocation_predicate_arms = Vec::new();
 
+    let mut visual_overrides = BTreeMap::<Vec<u16>, Vec<u16>>::new();
     let mut raw_id_from_state_id_array = Vec::new();
     let mut type_from_raw_id_array = Vec::new();
     let mut flat_states = Vec::new();
@@ -1550,18 +1526,24 @@ pub fn build() -> TokenStream {
         });
 
         for (i, state) in block.states.iter().enumerate() {
+            if state.visual_shapes != state.collision_shapes {
+                visual_overrides
+                    .entry(state.visual_shapes.clone())
+                    .or_default()
+                    .push(state.id.0);
+            }
             if state.has_random_ticks() {
                 let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
                 random_tick_states.push(state_id);
             }
-            if state.is_air() {
+            let mut state_flags = block.block_flags | state.state_flags;
+            if state_flags & BlockState::IS_AIR != 0 {
                 air_states.push(state.id.0);
             }
-            let mut flat_state = state.clone();
             if waterlogged_multiplier.is_some_and(|m| (i as u16 / m) % 2 == 0) {
-                flat_state.state_flags |= BlockState::IS_WATERLOGGED;
+                state_flags |= BlockState::IS_WATERLOGGED;
             }
-            flat_states.push(flat_state.to_tokens());
+            flat_states.push(state.to_tokens(&block, state_flags));
 
             let mut matched_be_id = air_be_network_id;
 
@@ -1676,6 +1658,9 @@ pub fn build() -> TokenStream {
         .iter()
         .map(|entity_type| LitStr::new(entity_type, Span::call_site()));
 
+    let visual_arms = visual_overrides.iter().map(|(shapes, states)| {
+        quote! { #(#states)|* => &[#(#shapes),*], }
+    });
     let raw_id_from_state_id_ordered = fill_array(raw_id_from_state_id_array);
     let max_state_id = raw_id_from_state_id_ordered.len();
     let raw_id_from_state_id = quote! { #(#raw_id_from_state_id_ordered),* };
@@ -1877,6 +1862,13 @@ pub fn build() -> TokenStream {
         }
 
         impl BlockState {
+            pub(crate) fn visual_shapes(&self) -> &'static [u16] {
+                match self.id.as_u16() {
+                    #(#visual_arms)*
+                    _ => self.collision_shapes,
+                }
+            }
+
             const STATE_ID_TO_BEDROCK: &[u32] = &[
                 #block_state_to_bedrock_t
             ];

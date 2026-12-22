@@ -49,11 +49,9 @@ impl BatEntity {
         reason: EntitySpawnReason,
     ) -> bool {
         if pos.0.y
-            >= world.world().get_heightmap_height(
-                ChunkHeightmapType::WorldSurface,
-                pos.0.x,
-                pos.0.z,
-            )
+            > world
+                .world()
+                .get_heightmap_height(ChunkHeightmapType::WorldSurface, pos.0.x, pos.0.z)
         {
             return false;
         }

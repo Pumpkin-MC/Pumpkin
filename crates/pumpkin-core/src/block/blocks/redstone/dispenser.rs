@@ -13,11 +13,11 @@ use crate::block::blocks::carved_pumpkin::can_spawn_golem;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
-use crate::block::blocks::wither_skull::find_wither_pattern;
+use crate::block::blocks::wither_skull;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
 };
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::item::ItemEntity;
@@ -223,12 +223,6 @@ impl BlockBehaviour for DispenserBlock {
         let mut props = DispenserLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_facing().opposite();
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let dispenser_block_entity = DispenserBlockEntity::new(*args.position);
-        args.world
-            .add_block_entity(Arc::new(dispenser_block_entity));
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
@@ -601,6 +595,8 @@ impl DispenserBlock {
         );
         let arrow =
             ArrowEntity::new_with_item(arrow_entity, None, &projectile, ArrowPickup::Allowed);
+        // `ArrowItem.asProjectile` allows survival pickup even when spawned from an intangible stack.
+        arrow.pickup.store(ArrowPickup::Allowed);
         arrow.apply_on_projectile_spawned(&projectile);
 
         arrow.set_velocity(
@@ -1339,7 +1335,8 @@ impl DispenserBlock {
 
         let summons_mob = ctx.world.get_block_state(&target).is_air()
             && if block == &Block::WITHER_SKELETON_SKULL {
-                find_wither_pattern(ctx.world, &target).is_some()
+                item.item.id == Item::WITHER_SKELETON_SKULL.id
+                    && wither_skull::can_spawn_wither(ctx.world, &target)
             } else {
                 can_spawn_golem(ctx.world, &target)
             };
@@ -1355,9 +1352,14 @@ impl DispenserBlock {
             block.default_state.id
         };
 
-        let _ = item.split(1);
         ctx.world
             .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
+        if block == &Block::WITHER_SKELETON_SKULL {
+            ctx.world
+                .emit_game_event(GameEvent::BlockPlace.name(), target.to_centered_f64());
+            wither_skull::check_spawn(ctx.world, &target);
+        }
+        let _ = item.split(1);
         true
     }
 

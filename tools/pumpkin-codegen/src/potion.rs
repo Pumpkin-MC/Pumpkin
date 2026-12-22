@@ -113,6 +113,51 @@ pub fn build() -> TokenStream {
             pub blend: bool,
         }
 
+        impl Effect {
+            /// A plain effect: not ambient, particles and icon shown, no blending.
+            #[must_use]
+            pub const fn new(effect_type: &'static StatusEffect, duration: i32, amplifier: u8) -> Self {
+                Self {
+                    effect_type,
+                    duration,
+                    amplifier,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                }
+            }
+
+            /// Marks the effect as ambient, like a beacon's.
+            #[must_use]
+            pub const fn ambient(mut self) -> Self {
+                self.ambient = true;
+                self
+            }
+
+            /// Lets the client blend the effect in, e.g. darkness.
+            #[must_use]
+            pub const fn blend(mut self) -> Self {
+                self.blend = true;
+                self
+            }
+
+            /// Hides the particles but keeps the icon.
+            #[must_use]
+            pub const fn without_particles(mut self) -> Self {
+                self.show_particles = false;
+                self
+            }
+
+            /// Hides the particles and the icon.
+            #[must_use]
+            pub const fn hidden(mut self) -> Self {
+                self.show_particles = false;
+                self.show_icon = false;
+                self
+            }
+        }
+
         impl Potion {
             #variants
 

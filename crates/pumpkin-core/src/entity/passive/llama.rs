@@ -57,11 +57,6 @@ const FOLLOW_LEASH_SPEED: f64 = 2.0;
 const LLAMA_SAFE_FALL_DISTANCE: f64 = 6.0;
 const BEDROCK_CONTAINER_STRENGTH_MODIFIER: i32 = 3;
 
-/// Vanilla `Wolf.avoidLlama`: the stronger the llama, the likelier a wolf flees.
-pub fn scares_wolves(threat: &dyn EntityBase) -> bool {
-    as_llama(threat).is_some_and(|llama| llama.get_strength() >= rand::rng().random_range(0..5))
-}
-
 /// Vanilla `LlamaAttackWolfGoal`: untamed wolves within a quarter of the follow range.
 pub const LLAMA_HUNTS: &[Hunt] = &[Hunt::new(2, TargetMatch::Type(&EntityType::WOLF), false)
     .every(16)

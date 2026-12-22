@@ -1,8 +1,9 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
-    OnPlaceArgs, PathComputationType,
+    BlockBehaviour, ExplodeArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -22,17 +23,43 @@ use std::sync::Arc;
 
 type TrapDoorProperties = pumpkin_data::block_properties::OakTrapdoorLikeProperties;
 
-fn toggle_trapdoor(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
+fn toggle_trapdoor(player: Option<&Player>, world: &Arc<World>, block_pos: &BlockPos) {
     let (block, block_state) = world.get_block_and_state_id(block_pos);
+    if !block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
+        return;
+    }
     let mut trapdoor_props = TrapDoorProperties::from_state_id(block_state);
+    if player.is_none() && (!can_open_trapdoor(block) || trapdoor_props.powered) {
+        return;
+    }
     trapdoor_props.open = !trapdoor_props.open;
 
-    world.play_block_sound_expect(
-        player,
-        get_sound(block, trapdoor_props.open),
-        SoundCategory::Blocks,
-        *block_pos,
-    );
+    if world
+        .set_block_state_if(
+            block_pos,
+            trapdoor_props.to_state_id(block),
+            BlockFlags::NOTIFY_LISTENERS,
+            |state| state == block_state,
+        )
+        .is_none()
+    {
+        return;
+    }
+    if trapdoor_props.waterlogged {
+        world.schedule_fluid_tick(
+            &Fluid::WATER,
+            *block_pos,
+            Fluid::WATER.flow.tick_delay,
+            TickPriority::Normal,
+        );
+    }
+
+    let sound = get_sound(block, trapdoor_props.open);
+    if let Some(player) = player {
+        world.play_block_sound_expect(player, sound, SoundCategory::Blocks, *block_pos);
+    } else {
+        world.play_block_toggle_sound(sound, *block_pos);
+    }
 
     let game_event = if trapdoor_props.open {
         pumpkin_data::game_event::GameEvent::BlockOpen
@@ -40,12 +67,6 @@ fn toggle_trapdoor(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
         pumpkin_data::game_event::GameEvent::BlockClose
     };
     world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
-
-    world.set_block_state(
-        block_pos,
-        trapdoor_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
 }
 
 fn can_open_trapdoor(block: &Block) -> bool {
@@ -111,9 +132,15 @@ impl BlockBehaviour for TrapDoorBlock {
                 return BlockActionResult::Pass;
             }
 
-            toggle_trapdoor(args.player, args.world, args.position);
+            toggle_trapdoor(Some(args.player), args.world, args.position);
 
             BlockActionResult::Success
+        }
+    }
+
+    fn explode(&self, args: ExplodeArgs<'_>) {
+        if args.explosion.can_trigger_blocks(args.world) {
+            toggle_trapdoor(None, args.world, args.position);
         }
     }
 
@@ -125,12 +152,12 @@ impl BlockBehaviour for TrapDoorBlock {
 
         let player_facing = args.player.get_entity().get_horizontal_facing();
         // placing into the clicked position means the clicked block is replaceable
-        let replaces_clicked_block = *args.position == args.use_item_on.position;
+        let replaces_clicked_block = *args.position == args.place_context.clicked_pos;
 
         let (facing, half) = trapdoor_placement(
             args.direction,
             player_facing,
-            args.use_item_on.cursor_pos.y,
+            args.place_context.cursor_pos.y,
             replaces_clicked_block,
         );
         trapdoor_props.facing = facing;
@@ -210,6 +237,10 @@ impl BlockBehaviour for TrapDoorBlock {
                     .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
         }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        change_over_time(args.world, args.position, args.block);
     }
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {

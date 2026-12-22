@@ -1,12 +1,9 @@
-use pumpkin_data::HorizontalFacingExt;
-use pumpkin_data::block_properties::WhiteBedLikeProperties;
+use pumpkin_data::Block;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::tracked_data;
-use pumpkin_data::{Block, BlockState};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::math::wrap_degrees;
 
 use crate::block::blocks::bed::BedBlock;
 use crate::entity::EntityBase;
@@ -15,7 +12,6 @@ use crate::entity::ai::brain::memory::types;
 use super::VillagerEntity;
 
 const ADJUST_HEIGHT: f64 = 0.125;
-const STAND_UP_HEIGHT: f64 = 0.1;
 
 impl VillagerEntity {
     #[must_use]
@@ -32,7 +28,7 @@ impl VillagerEntity {
         if !block.has_tag(&BlockTag::MINECRAFT_BEDS) {
             return false;
         }
-        let Some(height) = get_sleep_height(state) else {
+        let Some(height) = BedBlock::get_sleep_height(state) else {
             return false;
         };
 
@@ -64,23 +60,7 @@ impl VillagerEntity {
             if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
                 BedBlock::set_occupied(false, &world, block, &bed_pos, state_id);
 
-                let facing = WhiteBedLikeProperties::from_state_id(state_id)
-                    .facing
-                    .to_block_direction();
-                let stand_up = BedBlock::find_stand_up_position(
-                    self.get_entity().entity_type,
-                    &world,
-                    &bed_pos,
-                    facing,
-                    self.get_entity().yaw.load(),
-                )
-                .unwrap_or_else(|| bed_pos.up().to_f64().add_raw(0.0, STAND_UP_HEIGHT, 0.0));
-                let look_direction = bed_pos.to_f64().sub(&stand_up).normalize();
-                let yaw = wrap_degrees(
-                    look_direction.z.atan2(look_direction.x).to_degrees() as f32 - 90.0,
-                );
-                self.get_entity().set_pos(stand_up);
-                self.get_entity().set_rotation(yaw, 0.0);
+                BedBlock::stand_up(self.get_entity(), &world, &bed_pos, state_id);
             }
         }
 
@@ -119,13 +99,6 @@ impl VillagerEntity {
         };
         let world = self.get_entity().world.load();
         let (block, state) = world.get_block_and_state(&bed_pos);
-        block.has_tag(&BlockTag::MINECRAFT_BEDS) && get_sleep_height(state).is_some()
+        block.has_tag(&BlockTag::MINECRAFT_BEDS) && BedBlock::get_sleep_height(state).is_some()
     }
-}
-
-fn get_sleep_height(state: &BlockState) -> Option<f64> {
-    state
-        .get_block_collision_shapes()
-        .map(|shape| shape.max.y)
-        .reduce(f64::max)
 }

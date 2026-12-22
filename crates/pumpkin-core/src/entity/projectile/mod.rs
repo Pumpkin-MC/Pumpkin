@@ -168,9 +168,10 @@ impl ThrownItemEntity {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         entity.set_pos(new_pos);
         update_rotation(entity, false);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
-        let packet = CEntityVelocity::new(entity.entity_id.into(), velocity);
+        // Block effects can change the velocity.
+        let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
@@ -287,41 +288,28 @@ pub fn hit_target_or_deflect_self(
 
 fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     let world = projectile.get_entity().world.load();
-    let land_pos = match &hit {
+    // Hit callbacks can discard the projectile before its landing event is delivered.
+    let mut context = GameEventContext::new(Some(projectile), None);
+    let (land_pos, block_pos) = match &hit {
         ProjectileHit::Entity {
             entity, hit_pos, ..
         } => {
-            if is_redirectable(entity.get_entity())
-                && let Some(owner) = projectile.get_projectile_owner()
-            {
-                let shooter = owner.get(&world);
-                deflect(
-                    entity.as_ref(),
-                    ProjectileDeflection::AimDeflect,
-                    shooter.as_deref(),
-                    owner.uuid(),
-                    true,
-                    Vector3::new(1.0, 1.0, 1.0),
-                );
+            if is_redirectable(entity.get_entity()) {
+                projectile.on_redirect_projectile(entity.as_ref());
             }
-            *hit_pos
+            (*hit_pos, None)
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
             let (block, state) = world.get_block_and_state(pos);
             world
                 .block_registry
                 .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
-            pos.to_centered_f64()
+            (pos.to_centered_f64(), Some(*pos))
         }
     };
     projectile.on_hit(hit);
-    world.emit_game_event_with_context(
-        GameEvent::ProjectileLand.name(),
-        land_pos,
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
-    );
+    context.affected_state = block_pos.map(|pos| world.get_block_state(&pos));
+    world.emit_game_event_with_context(GameEvent::ProjectileLand.name(), land_pos, &context);
 }
 
 /// A projectile that speeds itself up along its direction instead of falling: fireballs, wither
@@ -385,9 +373,13 @@ impl HurtingProjectile {
     }
 
     pub fn read_nbt(&self, nbt: &NbtCompound) {
+        self.read_nbt_with_default(nbt, Self::DEFAULT_ACCELERATION_POWER);
+    }
+
+    fn read_nbt_with_default(&self, nbt: &NbtCompound, default_power: f64) {
         self.set_acceleration_power(
             nbt.get_double("acceleration_power")
-                .unwrap_or(Self::DEFAULT_ACCELERATION_POWER),
+                .unwrap_or(default_power),
         );
     }
 
@@ -406,11 +398,7 @@ impl HurtingProjectile {
         kill_from_height: impl FnOnce(),
     ) {
         let entity = self.get_entity();
-        entity.tick(caller, server);
-        if entity.is_removed() {
-            return;
-        }
-        self.owner.tick(entity);
+        entity.update_last_pos();
 
         let velocity = entity.velocity.load();
         let inertia = if entity.touching_water.load(Ordering::Relaxed) {
@@ -422,7 +410,7 @@ impl HurtingProjectile {
         entity.velocity.store(velocity);
 
         let world = entity.world.load();
-        if !world.is_loaded(&entity.block_pos.load()) {
+        if !world.level.is_chunk_loaded(&entity.chunk_pos.load()) {
             entity.remove();
             return;
         }
@@ -446,12 +434,18 @@ impl HurtingProjectile {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         rotate_towards_movement(entity, 0.2);
         entity.set_pos(new_pos);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
+        // The current and the shot's vibration use the position after the move.
+        self.owner.tick(entity);
+        entity.base_tick(caller);
+        if entity.is_removed() {
+            return;
+        }
         if should_burn {
             entity.set_on_fire_for(1.0);
         }
 
-        let packet = CEntityVelocity::new(entity.entity_id.into(), velocity);
+        let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit

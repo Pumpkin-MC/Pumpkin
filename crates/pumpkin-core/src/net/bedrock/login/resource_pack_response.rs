@@ -24,7 +24,7 @@ fn resolve_pack_path(pack: &BedrockPack) -> Option<std::path::PathBuf> {
 
 impl BedrockClient {
     pub async fn handle_resource_pack_response(
-        &self,
+        self: &Arc<Self>,
         packet: SResourcePackClientResponse,
         server: &Arc<Server>,
     ) {
@@ -102,7 +102,7 @@ impl BedrockClient {
         }
     }
 
-    async fn handle_status_send_packs(&self, pack_ids: &[String], server: &Arc<Server>) {
+    async fn handle_status_send_packs(self: &Arc<Self>, pack_ids: &[String], server: &Arc<Server>) {
         let br_config = &server.advanced_config.resource_pack.bedrock;
         if !br_config.enabled {
             tracing::warn!(
@@ -111,7 +111,11 @@ impl BedrockClient {
             return;
         }
 
+        let mut seen = std::collections::HashSet::new();
         for requested_id in pack_ids {
+            if !seen.insert(requested_id.to_ascii_lowercase()) {
+                continue;
+            }
             let matching_pack = br_config.packs.iter().find(|p| {
                 p.uuid.to_string().eq_ignore_ascii_case(requested_id)
                     || format!("{}_{}", p.uuid, p.version).eq_ignore_ascii_case(requested_id)
@@ -133,6 +137,15 @@ impl BedrockClient {
                 continue;
             };
 
+            let already_staged = self
+                .streaming_packs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&pack.uuid.to_string());
+            if already_staged {
+                continue;
+            }
+
             if !self
                 .stage_and_send_pack_info(requested_id, pack, br_config.force)
                 .await
@@ -143,7 +156,7 @@ impl BedrockClient {
     }
 
     async fn stage_and_send_pack_info(
-        &self,
+        self: &Arc<Self>,
         requested_id: &str,
         pack: &BedrockPack,
         force: bool,

@@ -88,7 +88,7 @@ impl GhastMoveControl {
             let mob_bb = mob.get_entity().bounding_box.load();
             let mut collided = false;
             for shape in state.get_block_collision_shapes_at(&pos) {
-                if box_collided_along_vector(&mob_bb, travel, &shape) {
+                if box_collided_along_vector(&mob_bb, travel, &shape.at_pos(pos)) {
                     collided = true;
                     break;
                 }

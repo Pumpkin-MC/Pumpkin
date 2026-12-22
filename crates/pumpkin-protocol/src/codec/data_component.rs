@@ -943,8 +943,46 @@ impl DataComponentCodec<Self> for RarityImpl {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// Components such as bundles and containers hold item stacks that carry components again;
+/// bounding the nesting keeps a crafted packet from overflowing the stack.
+const MAX_COMPONENT_NESTING_DEPTH: u32 = 16;
+
+thread_local! {
+    static COMPONENT_NESTING_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct ComponentDepthGuard;
+
+impl ComponentDepthGuard {
+    fn enter() -> Result<Self, ReadingError> {
+        COMPONENT_NESTING_DEPTH.with(|depth| {
+            if depth.get() >= MAX_COMPONENT_NESTING_DEPTH {
+                return Err(ReadingError::Message(
+                    "Data components are nested too deeply".into(),
+                ));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for ComponentDepthGuard {
+    fn drop(&mut self) {
+        COMPONENT_NESTING_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
 pub fn deserialize(
+    id: DataComponent,
+    seq: &mut impl NetworkReadExt,
+) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+    let _guard = ComponentDepthGuard::enter()?;
+    deserialize_component(id, seq)
+}
+
+#[allow(clippy::too_many_lines)]
+fn deserialize_component(
     id: DataComponent,
     seq: &mut impl NetworkReadExt,
 ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
@@ -1661,14 +1699,13 @@ fn serialize_adventure_predicate(
     predicate: &NbtTag,
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
-    let list: Vec<&pumpkin_nbt::compound::NbtCompound> = match predicate {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    };
+    let list = adventure_predicates(predicate);
+    if list.len() > MAX_ADVENTURE_PREDICATES {
+        return Err(WritingError::Message(format!(
+            "Too many block predicates {}",
+            list.len()
+        )));
+    }
     seq.write_var_int(&VarInt::from(list.len() as i32))?;
     for c in list {
         if let Some(blocks_tag) = c.get("blocks")
@@ -1679,17 +1716,61 @@ fn serialize_adventure_predicate(
         } else {
             seq.write_bool(false)?;
         }
-        seq.write_bool(false)?;
-        seq.write_bool(false)?;
+        seq.write_option(&c.get_compound("state"), |seq, state| {
+            serialize_state_properties(state, seq)
+        })?;
+        // TODO: vanilla also accepts the nbt predicate as an SNBT string, which needs an SNBT parser
+        seq.write_option(
+            &c.get("nbt").and_then(NbtTag::extract_compound),
+            |seq, nbt| seq.write_nbt(NbtTag::Compound((*nbt).clone())),
+        )?;
         seq.write_var_int(&VarInt(0))?;
         seq.write_var_int(&VarInt(0))?;
     }
     Ok(())
 }
 
+/// Writes vanilla's `StatePropertiesPredicate` stream form: exact values or `{min,max}` ranges.
+fn serialize_state_properties(
+    state: &pumpkin_nbt::compound::NbtCompound,
+    seq: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    if state.child_tags.len() > MAX_STATE_PROPERTIES {
+        return Err(WritingError::Message(format!(
+            "Too many block state properties {}",
+            state.child_tags.len()
+        )));
+    }
+    seq.write_var_int(&VarInt::from(state.child_tags.len() as i32))?;
+    for (name, matcher) in &state.child_tags {
+        seq.write_string(name)?;
+        match matcher {
+            NbtTag::String(value) => {
+                seq.write_bool(true)?;
+                seq.write_string(value)?;
+            }
+            NbtTag::Compound(range) => {
+                seq.write_bool(false)?;
+                seq.write_option(&range.get_string("min"), |seq, v| seq.write_string(v))?;
+                seq.write_option(&range.get_string("max"), |seq, v| seq.write_string(v))?;
+            }
+            _ => {
+                return Err(WritingError::Message(format!(
+                    "Invalid block state property matcher for {name}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtTag, ReadingError> {
-    let count = seq.get_var_int()?.0.max(0) as usize;
-    let mut preds = Vec::with_capacity(count.min(64));
+    let count = seq.get_var_int()?.0;
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= MAX_ADVENTURE_PREDICATES)
+        .ok_or_else(|| ReadingError::Message(format!("Invalid block predicate count {count}")))?;
+    let mut preds = Vec::with_capacity(count);
     for _ in 0..count {
         let mut comp = pumpkin_nbt::compound::NbtCompound::new();
         let has_blocks = seq.get_bool()?;
@@ -1700,24 +1781,33 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
         let has_props = seq.get_bool()?;
         if has_props {
             let props_len = seq.get_var_int()?.0;
+            if !usize::try_from(props_len).is_ok_and(|len| len <= MAX_STATE_PROPERTIES) {
+                return Err(ReadingError::Message(format!(
+                    "Invalid block state property count {props_len}"
+                )));
+            }
+            let mut state = pumpkin_nbt::compound::NbtCompound::new();
             for _ in 0..props_len {
-                let _ = seq.get_str()?;
+                let name = seq.get_str()?;
                 let is_exact = seq.get_bool()?;
                 if is_exact {
-                    let _ = seq.get_str()?;
+                    state.put_string(&name, seq.get_str()?.into_string());
                 } else {
+                    let mut range = pumpkin_nbt::compound::NbtCompound::new();
                     if seq.get_bool()? {
-                        let _ = seq.get_str()?;
+                        range.put_string("min", seq.get_str()?.into_string());
                     }
                     if seq.get_bool()? {
-                        let _ = seq.get_str()?;
+                        range.put_string("max", seq.get_str()?.into_string());
                     }
+                    state.put_compound(&name, range);
                 }
             }
+            comp.put_compound("state", state);
         }
         let has_nbt = seq.get_bool()?;
-        if has_nbt {
-            let _ = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
+        if has_nbt && let Some(nbt) = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)? {
+            comp.put("nbt", nbt);
         }
         let exact_len = seq.get_var_int()?.0;
         for _ in 0..exact_len {
@@ -3056,23 +3146,53 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
+            if let Some(pattern) =
+                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
+            {
+                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+            } else {
+                seq.write_var_int(&VarInt(0))?;
+                seq.write_string(&layer.pattern)?;
+                seq.write_string("")?;
+            }
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = read_count(seq, usize::MAX)?;
+        const MAX_LAYERS: usize = 64;
+        let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
-            let _pattern = seq.get_var_int()?.0;
-            let color_id = seq.get_var_int()?.0 as u8;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
-            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
-                color,
-            });
+            let holder_id = seq.get_var_int()?.0;
+            let pattern = if holder_id == 0 {
+                let asset_id = seq.get_str()?.to_string();
+                let _translation_key = seq.get_str()?;
+                asset_id
+            } else {
+                let registry_id = holder_id
+                    .checked_sub(1)
+                    .and_then(|id| usize::try_from(id).ok())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Invalid BannerPattern holder id {holder_id}"
+                        ))
+                    })?;
+                pumpkin_data::banner_pattern::BannerPattern::all()
+                    .get(registry_id)
+                    .map(|p| p.asset_id().to_string())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Unknown BannerPattern registry id {registry_id}"
+                        ))
+                    })?
+            };
+            let color = u8::try_from(seq.get_var_int()?.0)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .ok_or_else(|| ReadingError::Message("Invalid DyeColor id".to_string()))?;
+            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer { pattern, color });
         }
         Ok(Self { layers })
     }
@@ -3649,6 +3769,18 @@ impl DataComponentCodec<Self> for WaxedImpl {
 mod tests {
     use super::*;
 
+    #[test]
+    fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {
+        let mut bytes = vec![1]; // one bundle entry
+        for _ in 0..5000 {
+            bytes.push(pumpkin_data::item::Item::STONE.id as u8);
+            bytes.extend_from_slice(&[1, 1, 0, DataComponent::BundleContents as u8, 1]);
+        }
+        let mut reader = bytes.as_slice();
+        assert!(deserialize(DataComponent::BundleContents, &mut reader).is_err());
+        COMPONENT_NESTING_DEPTH.with(|depth| assert_eq!(depth.get(), 0));
+    }
+
     fn textured_profile() -> ProfileImpl {
         ProfileImpl {
             name: Some("Notch".to_string()),
@@ -3677,6 +3809,97 @@ mod tests {
         bytes.push(0); // no signature
         bytes.extend_from_slice(&[0, 0, 0, 0]); // no texture, cape, elytra, model
         bytes
+    }
+
+    fn adventure_predicate_round_trip(predicate: pumpkin_nbt::compound::NbtCompound) {
+        let tag = NbtTag::List(vec![NbtTag::Compound(predicate)]);
+        let mut encoded = Vec::new();
+        serialize_adventure_predicate(&tag, &mut encoded).unwrap();
+        let decoded = deserialize_adventure_predicate(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded, tag);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_exact_property() {
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        state.put_string("facing", "north".to_string());
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_property_range() {
+        let mut range = pumpkin_nbt::compound::NbtCompound::new();
+        range.put_string("min", "2".to_string());
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        state.put_compound("age", range);
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_nbt() {
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        nbt.put_string("CustomName", "x".to_string());
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("nbt", nbt);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_rejects_negative_property_count() {
+        // one predicate, no blocks, properties with count -1, then no nbt or components
+        let bytes = [1, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0];
+        assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_predicate_rejects_excessive_property_count() {
+        // one predicate, no blocks, properties with count 65, then no nbt or components
+        let bytes = [1, 0, 1, 65, 0, 0, 0];
+        assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_component_rejects_unsendable_predicate() {
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        for i in 0..=MAX_STATE_PROPERTIES {
+            state.put_string(&format!("p{i}"), "1".to_string());
+        }
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        assert!(CanBreakImpl::read_data(&NbtTag::Compound(predicate.clone())).is_none());
+        let many = NbtTag::List(vec![
+            NbtTag::Compound(
+                pumpkin_nbt::compound::NbtCompound::new()
+            );
+            MAX_ADVENTURE_PREDICATES + 1
+        ]);
+        assert!(CanPlaceOnImpl::read_data(&many).is_none());
+    }
+
+    #[test]
+    fn adventure_component_checks_state_matcher_types() {
+        let with_state = |name: &str, matcher: NbtTag| {
+            let mut state = pumpkin_nbt::compound::NbtCompound::new();
+            state.put(name, matcher);
+            let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+            predicate.put_compound("state", state);
+            NbtTag::Compound(predicate)
+        };
+        let mut range = pumpkin_nbt::compound::NbtCompound::new();
+        range.put_string("min", "1".to_string());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::String("3".into()))).is_some());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Compound(range))).is_some());
+        // Vanilla's string codec rejects numeric tags, e.g. SNBT `{age:3}`.
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Int(3))).is_none());
+        let mut bad_range = pumpkin_nbt::compound::NbtCompound::new();
+        bad_range.put_int("max", 3);
+        assert!(
+            CanPlaceOnImpl::read_data(&with_state("age", NbtTag::Compound(bad_range))).is_none()
+        );
     }
 
     #[test]
@@ -3997,5 +4220,27 @@ mod tests {
             pages: vec![pumpkin_util::text::TextComponent::text("Page 1")],
             resolved: true,
         });
+
+        let banner_patterns = BannerPatternsImpl {
+            layers: vec![
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Rhombus
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Cyan,
+                },
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Border
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Black,
+                },
+            ],
+        };
+        roundtrip(&banner_patterns);
+        let mut banner_bytes = Vec::new();
+        banner_patterns.serialize(&mut banner_bytes).unwrap();
+        // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
+        assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
     }
 }

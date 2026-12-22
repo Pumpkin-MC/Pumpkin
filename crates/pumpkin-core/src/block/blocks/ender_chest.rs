@@ -4,8 +4,7 @@ use std::sync::Mutex;
 use crate::block::entities::ender_chest::EnderChestBlockEntity;
 use crate::block::{
     BlockBehaviour, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
-    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
-    registry::BlockActionResult,
+    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, registry::BlockActionResult,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LadderLikeProperties;
@@ -98,15 +97,21 @@ impl BlockBehaviour for EnderChestBlock {
             block: args.block,
             position: args.position,
             player: args.player,
-        }) {
+        }) && args
+            .player
+            .open_handled_screen(factory.as_ref(), Some(*args.position))
+            .is_some()
+        {
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::OpenEnderchest as i32,
                 1,
             );
-            args.player
-                .open_handled_screen(factory.as_ref(), Some(*args.position));
-            // TODO: PiglinBrain.onGuardedBlockInteracted(serverWorld, player, true);
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+                args.world,
+                args.player,
+                true,
+            );
         }
 
         BlockActionResult::Success
@@ -138,11 +143,6 @@ impl BlockBehaviour for EnderChestBlock {
             inventory: inventory.clone(),
             tracker: Some(tracker),
         }))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = EnderChestBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

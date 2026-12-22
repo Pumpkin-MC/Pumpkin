@@ -100,6 +100,10 @@ impl EntityBase for WitherSkullEntity {
         self.thrown.on_deflection(by_attack);
     }
 
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        Some(self.thrown.acceleration_power())
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
         nbt.put_bool("dangerous", self.is_dangerous());
@@ -171,7 +175,10 @@ impl EntityBase for WitherSkullEntity {
                     Some(owner.as_ref()),
                 );
                 if hurt {
-                    if entity.get_entity().is_alive() {
+                    if entity.get_living_entity().map_or_else(
+                        || entity.get_entity().is_alive(),
+                        crate::entity::living::LivingEntity::is_alive,
+                    ) {
                         crate::enchantment::EnchantmentHelper::do_post_attack_effects(
                             entity.as_ref(),
                             Some(owner.as_ref()),
