@@ -2,12 +2,14 @@
 
 use super::light;
 use super::util::write_compound_nbt;
+use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
-use pumpkin_util::math::position::get_local_cord;
+use pumpkin_util::math::position::{BlockPos, get_local_cord};
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
@@ -100,6 +102,21 @@ impl ClientPacket for CChunkData<'_> {
         })?)?;
         write.write_slice(&sections_buf)?;
 
+        self.write_block_entities(&mut write, *version)?;
+
+        // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
+        light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
+    }
+}
+
+impl CChunkData<'_> {
+    fn write_block_entities(
+        &self,
+        mut write: impl Write,
+        version: JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        let chunk = self.chunk;
+        let mut trials = Vec::new();
         {
             let block_entities = chunk
                 .pending_block_entities
@@ -107,12 +124,6 @@ impl ClientPacket for CChunkData<'_> {
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
             write.write_var_int(&VarInt(block_entities.len() as i32))?;
             for (pos, nbt) in block_entities.iter() {
-                let local_xz =
-                    ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
-
-                write.write_u8(local_xz as u8)?;
-                write.write_i16_be(pos.0.y as i16)?;
-
                 let id = nbt.get_string("id").map_or(0, |id_str| {
                     let name = id_str.split(':').next_back().unwrap_or(id_str);
                     pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
@@ -120,8 +131,26 @@ impl ClientPacket for CChunkData<'_> {
                         .position(|&n| n == name)
                         .unwrap_or(0)
                 });
-                write.write_var_int(&VarInt(id as i32))?;
-
+                if matches!(
+                    nbt.get_string("id"),
+                    Some(
+                        "trial_spawner"
+                            | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                    )
+                ) {
+                    let data = nbt.get_compound("spawner_data").unwrap_or(nbt);
+                    let mut tag = NbtCompound::new();
+                    if let Some(spawn) = data.get_compound("spawn_data") {
+                        tag.put_compound("spawn_data", spawn.clone());
+                    }
+                    trials.push((
+                        *pos,
+                        id,
+                        tag,
+                        data.get_long("next_mob_spawns_at").unwrap_or_default(),
+                    ));
+                    continue;
+                }
                 // Command text and output are sent only when a game master opens the editor.
                 if matches!(
                     nbt.get_string("id"),
@@ -130,7 +159,7 @@ impl ClientPacket for CChunkData<'_> {
                             | crate::block::entities::command_block::CommandBlockEntity::ID
                     )
                 ) {
-                    write_compound_nbt(&mut write, &pumpkin_nbt::NbtCompound::new(), *version)?;
+                    write_entry(&mut write, version, pos, id, &NbtCompound::new())?;
                     continue;
                 }
                 let mut client_nbt = nbt.clone();
@@ -146,13 +175,41 @@ impl ClientPacket for CChunkData<'_> {
                 ] {
                     client_nbt.child_tags.remove(key);
                 }
-                write_compound_nbt(&mut write, &client_nbt, *version)?;
+                write_entry(&mut write, version, pos, id, &client_nbt)?;
             }
         }
+        // Block writers lock sections before pending NBT.
+        for (pos, id, mut tag, next) in trials {
+            let rel = pos.chunk_relative_position();
+            if let Some(state) =
+                chunk
+                    .section
+                    .get_block_absolute_y(rel.x as usize, rel.y, rel.z as usize)
+                && state.to_block().id == pumpkin_data::BlockId::TRIAL_SPAWNER
+                && TrialSpawnerLikeProperties::from_state_id(state).trial_spawner_state
+                    == TrialSpawnerState::Active
+            {
+                tag.put_long("next_mob_spawns_at", next);
+            }
+            write_entry(&mut write, version, &pos, id, &tag)?;
+        }
 
-        // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
-        light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
+        Ok(())
     }
+}
+
+fn write_entry(
+    mut write: impl Write,
+    version: JavaMinecraftVersion,
+    pos: &BlockPos,
+    id: usize,
+    tag: &NbtCompound,
+) -> Result<(), WritingError> {
+    let local_xz = ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
+    write.write_u8(local_xz as u8)?;
+    write.write_i16_be(pos.0.y as i16)?;
+    write.write_var_int(&VarInt(id as i32))?;
+    write_compound_nbt(&mut write, tag, version)
 }
 
 /// One paletted container: bits per entry, palette, then the packed longs without a length.
@@ -212,6 +269,46 @@ mod tests {
                 "Serialized buffer must not be empty for version {version:?}"
             );
         }
+    }
+
+    #[test]
+    fn trial_spawner_chunk_only_exposes_display_data_and_active_timer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let chunk = ChunkData::empty(0, 0);
+        let pos = BlockPos::new(1, 64, 1);
+        let block = &pumpkin_data::Block::TRIAL_SPAWNER;
+        let mut props = TrialSpawnerLikeProperties::from_state_id(block.default_state.id);
+        let mut saved = NbtCompound::new();
+        saved.put_string("id", "minecraft:trial_spawner".to_owned());
+        saved.put_string("normal_config", "test:private".to_owned());
+        saved.put_compound("spawn_data", NbtCompound::new());
+        saved.put_long("next_mob_spawns_at", 42);
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos, saved);
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes, true);
+        for state in [
+            TrialSpawnerState::WaitingForPlayers,
+            TrialSpawnerState::Active,
+        ] {
+            props.trial_spawner_state = state;
+            chunk
+                .section
+                .set_block_absolute_y(1, 64, 1, props.to_state_id(block));
+            let mut buf = Vec::new();
+            packet.write_block_entities(&mut buf, JavaMinecraftVersion::V_26_4)?;
+            let contains = |key: &[u8]| buf.windows(key.len()).any(|bytes| bytes == key);
+            assert!(contains(b"spawn_data"));
+            assert!(!contains(b"normal_config"));
+            assert_eq!(
+                contains(b"next_mob_spawns_at"),
+                state == TrialSpawnerState::Active
+            );
+        }
+        Ok(())
     }
 
     #[test]
