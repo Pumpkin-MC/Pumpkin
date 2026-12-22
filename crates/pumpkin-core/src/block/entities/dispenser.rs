@@ -113,6 +113,14 @@ impl BlockEntity for DispenserBlockEntity {
         Some(nbt)
     }
 
+    fn sends_saved_update_tag() -> bool {
+        false
+    }
+
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
+
     fn bedrock_block_actor_data(
         &self,
         _state_id: pumpkin_data::BlockStateId,

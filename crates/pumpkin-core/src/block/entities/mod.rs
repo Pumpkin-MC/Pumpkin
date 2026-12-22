@@ -121,9 +121,21 @@ pub trait BlockEntity: Any + Send + Sync {
         block_entity_type_ids().get(name).copied().unwrap_or(0)
     }
 
-    /// Obtain NBT data for sending to the client in `ChunkData`
+    /// Obtain the block entity's own NBT for persistence.
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         None
+    }
+
+    /// Whether the saved tag is also the tag sent to clients.
+    ///
+    /// Container contents only reach the client when a window opens, so
+    /// containers override this with `false`.
+    #[must_use]
+    fn sends_saved_update_tag() -> bool
+    where
+        Self: Sized,
+    {
+        true
     }
 
     /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
@@ -504,6 +516,7 @@ struct BlockEntityFactory {
     from_nbt: BlockEntityFromNbtFn,
     create: Option<BlockEntityCreateFn>,
     create_for_state: Option<BlockEntityCreateForStateFn>,
+    sends_saved_update_tag: fn() -> bool,
 }
 
 macro_rules! block_entity_entry {
@@ -514,6 +527,7 @@ macro_rules! block_entity_entry {
             from_nbt: |nbt, pos| Arc::new(<$ty>::from_nbt(nbt, pos)),
             create: Some(|pos| Arc::new(<$ty>::new(pos))),
             create_for_state: None,
+            sends_saved_update_tag: <$ty as BlockEntity>::sends_saved_update_tag,
         }
     };
     ($name:literal, $ty:ty, create: $create:expr) => {
@@ -523,6 +537,7 @@ macro_rules! block_entity_entry {
             from_nbt: |nbt, pos| Arc::new(<$ty>::from_nbt(nbt, pos)),
             create: Some($create),
             create_for_state: None,
+            sends_saved_update_tag: <$ty as BlockEntity>::sends_saved_update_tag,
         }
     };
     ($name:literal, $ty:ty, create: $create:expr, for_state: $for_state:expr) => {
@@ -532,6 +547,7 @@ macro_rules! block_entity_entry {
             from_nbt: |nbt, pos| Arc::new(<$ty>::from_nbt(nbt, pos)),
             create: Some($create),
             create_for_state: Some($for_state),
+            sends_saved_update_tag: <$ty as BlockEntity>::sends_saved_update_tag,
         }
     };
     ($name:literal, $ty:ty, for_state: $for_state:expr) => {
@@ -541,6 +557,7 @@ macro_rules! block_entity_entry {
             from_nbt: |nbt, pos| Arc::new(<$ty>::from_nbt(nbt, pos)),
             create: Some(|pos| Arc::new(<$ty>::new(pos))),
             create_for_state: Some($for_state),
+            sends_saved_update_tag: <$ty as BlockEntity>::sends_saved_update_tag,
         }
     };
 }
@@ -675,6 +692,7 @@ const BLOCK_ENTITY_FACTORIES: &[BlockEntityFactory] = &[
         from_nbt: |nbt, pos| Arc::new(bed::BedBlockEntity::from_nbt(nbt, pos)),
         create: None,
         create_for_state: None,
+        sends_saved_update_tag: <bed::BedBlockEntity as BlockEntity>::sends_saved_update_tag,
     },
     BlockEntityFactory {
         id: map::MAP_BLOCK_ENTITY_ID,
@@ -682,6 +700,7 @@ const BLOCK_ENTITY_FACTORIES: &[BlockEntityFactory] = &[
         from_nbt: |nbt, pos| Arc::new(map::MapBlockEntity::from_nbt(nbt, pos)),
         create: Some(|pos| Arc::new(map::MapBlockEntity::new(pos, 0))),
         create_for_state: None,
+        sends_saved_update_tag: <map::MapBlockEntity as BlockEntity>::sends_saved_update_tag,
     },
 ];
 
@@ -720,6 +739,32 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
     Some((factory.from_nbt)(nbt, BlockPos::new(x, y, z)))
 }
 
+/// Returns whether a block entity type sends its saved tag to clients.
+///
+/// The value comes from [`BlockEntity::sends_saved_update_tag`].
+#[must_use]
+pub fn block_entity_sends_saved_update_tag(block_entity_type_id: u16) -> bool {
+    let Some(name) = BLOCK_ENTITY_TYPES.get(usize::from(block_entity_type_id)) else {
+        return true;
+    };
+    factories_by_name()
+        .get(*name)
+        .is_none_or(|factory| (factory.sends_saved_update_tag)())
+}
+
+/// Returns the tag sent to clients for a block entity type, given its saved tag.
+///
+/// This mirrors vanilla's `getUpdateTag`. Containers send an empty tag because
+/// their contents only reach the client when a window opens.
+#[must_use]
+pub fn block_entity_client_update_tag(type_id: u16, saved: NbtCompound) -> NbtCompound {
+    if block_entity_sends_saved_update_tag(type_id) {
+        saved
+    } else {
+        NbtCompound::new()
+    }
+}
+
 #[must_use]
 pub fn create_block_entity_for_state(
     state_id: BlockStateId,
@@ -753,13 +798,80 @@ pub fn create_block_entity(
 #[cfg(test)]
 mod test {
     use super::{
-        BlockEntity, block_entity_from_nbt, create_block_entity, furnace::FurnaceBlockEntity,
+        BlockEntity, barrel::BarrelBlockEntity, blasting_furnace::BlastingFurnaceBlockEntity,
+        block_entity_client_update_tag, block_entity_from_nbt, block_entity_sends_saved_update_tag,
+        brewing_stand::BrewingStandBlockEntity, chest::ChestBlockEntity,
+        crafter::CrafterBlockEntity, create_block_entity, dispenser::DispenserBlockEntity,
+        dropper::DropperBlockEntity, furnace::FurnaceBlockEntity, hopper::HopperBlockEntity,
+        shulker_box::ShulkerBoxBlockEntity, sign::SignBlockEntity, smoker::SmokerBlockEntity,
+        trapped_chest::TrappedChestBlockEntity,
     };
     use pumpkin_data::{block_properties::BLOCK_ENTITY_TYPES, item::Item, item_stack::ItemStack};
     use pumpkin_inventory::Inventory;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
     use std::sync::Arc;
+
+    #[test]
+    fn container_update_tags_are_empty() {
+        let position = BlockPos::new(0, 0, 0);
+        let mut saved = NbtCompound::new();
+        saved.put_string("CustomName", "stored".to_string());
+
+        let containers: [Arc<dyn BlockEntity>; 12] = [
+            Arc::new(ChestBlockEntity::new(position)),
+            Arc::new(TrappedChestBlockEntity::new(position)),
+            Arc::new(BarrelBlockEntity::new(position)),
+            Arc::new(ShulkerBoxBlockEntity::new(position)),
+            Arc::new(DispenserBlockEntity::new(position)),
+            Arc::new(DropperBlockEntity::new(position)),
+            Arc::new(HopperBlockEntity::new(position)),
+            Arc::new(FurnaceBlockEntity::new(position)),
+            Arc::new(BlastingFurnaceBlockEntity::new(position)),
+            Arc::new(SmokerBlockEntity::new(position)),
+            Arc::new(BrewingStandBlockEntity::new(position)),
+            Arc::new(CrafterBlockEntity::new(position)),
+        ];
+        for container in containers {
+            let type_id = u16::try_from(container.get_id()).unwrap_or(u16::MAX);
+            assert!(
+                !block_entity_sends_saved_update_tag(type_id),
+                "{} must not send its saved contents",
+                container.resource_location()
+            );
+            assert!(
+                block_entity_client_update_tag(type_id, saved.clone()).is_empty(),
+                "{} must send an empty client tag",
+                container.resource_location()
+            );
+        }
+
+        let sign = SignBlockEntity::empty(position);
+        let type_id = u16::try_from(sign.get_id()).unwrap_or(u16::MAX);
+        assert!(block_entity_sends_saved_update_tag(type_id));
+        assert_eq!(
+            block_entity_client_update_tag(type_id, saved.clone()),
+            saved
+        );
+    }
+
+    #[test]
+    fn every_block_entity_type_can_be_constructed() {
+        for (type_id, name) in BLOCK_ENTITY_TYPES.iter().enumerate() {
+            let Ok(type_id) = u16::try_from(type_id) else {
+                continue;
+            };
+            let block_entity = create_block_entity(type_id, BlockPos::ZERO);
+            assert!(block_entity.is_some(), "missing constructor for {name}");
+            if let Some(block_entity) = block_entity {
+                assert_eq!(
+                    block_entity.get_id(),
+                    u32::from(type_id),
+                    "type id mismatch for {name}"
+                );
+            }
+        }
+    }
 
     /// A loaded block entity is serialized back into its chunk with
     /// `write_internal`, so whatever it holds has to survive that round trip or

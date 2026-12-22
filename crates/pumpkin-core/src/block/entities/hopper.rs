@@ -172,6 +172,14 @@ impl BlockEntity for HopperBlockEntity {
         ))
     }
 
+    fn sends_saved_update_tag() -> bool {
+        false
+    }
+
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
