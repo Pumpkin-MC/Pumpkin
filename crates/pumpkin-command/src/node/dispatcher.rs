@@ -63,6 +63,13 @@ impl<S: CommandSource> ResultConsumer<S> for ResultDeferrer {
     }
 }
 
+/// One load of a plugin. Names may be reused after an unload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandOwner {
+    pub manager: u64,
+    pub token: u64,
+}
+
 /// The core command dispatcher, used to register, parse and execute commands.
 ///
 /// Internally, this dispatcher stores a [`Tree`]. Refer to its documentation
@@ -77,10 +84,10 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// cannot be executed and is left out of listings and suggestions.
     disabled: FxHashSet<String>,
 
-    /// Commands whose plugin source is currently unloaded. These are kept
-    /// separate from configuration disables so loading the plugin again can
-    /// make its commands available without overriding server configuration.
-    inactive_plugin_commands: FxHashSet<String>,
+    // Only aliases created at registration belong to the family. An arbitrary
+    // root redirect can have its own owner, permissions and executor.
+    aliases: FxHashMap<String, String>,
+    owners: FxHashMap<String, CommandOwner>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -103,7 +110,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
             tree,
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
-            inactive_plugin_commands: FxHashSet::default(),
+            aliases: FxHashMap::default(),
+            owners: FxHashMap::default(),
         }
     }
 
@@ -116,69 +124,95 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// which internal dispatcher it lives on.
     pub fn disable_command(&mut self, name: impl Into<String>) {
         let name = name.into();
-        self.disabled.insert(Self::normalize_command_name(&name));
+        self.disabled
+            .insert(Self::normalize_command_name(name.trim_start_matches('/')));
     }
 
-    /// Makes a plugin command unavailable until it is registered again.
-    fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
-        self.inactive_plugin_commands
-            .insert(Self::normalize_command_name(name.as_ref()));
-    }
-
-    /// Makes a plugin command and its aliases unavailable until registration.
+    /// Remove a standalone source registration. Server plugins use
+    /// [`Self::unregister_owned`] with the identity of their particular load.
     pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
-        let primary_name = self.primary_command_name(name);
-        for alias in self.tree_alias_names(&primary_name) {
-            self.deactivate_plugin_command(alias);
+        let primary = self.primary_command_name(name);
+        if !self.owners.contains_key(&primary)
+            && self
+                .tree
+                .get(&primary)
+                .is_some_and(|id| self.tree[id].meta.source.is_some())
+        {
+            self.remove_families(FxHashSet::from_iter([primary]));
         }
-        self.deactivate_plugin_command(primary_name);
     }
 
-    /// Makes every root command registered by a plugin source unavailable.
+    /// Remove standalone commands registered via `with_source`.
     pub fn deactivate_commands_from_source(&mut self, source: &str) {
-        let primary_names = self
+        let names = self
             .tree
             .get_root_children()
             .into_iter()
-            .filter_map(|node_id| {
-                let metadata = &self.tree[node_id].meta;
-                (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
+            .filter_map(|id| {
+                let meta = &self.tree[id].meta;
+                (meta.source.as_deref() == Some(source)
+                    && !self.owners.contains_key(meta.literal.as_ref()))
+                .then(|| meta.literal.to_string())
             })
-            .collect::<Vec<_>>();
-
-        for primary_name in primary_names {
-            self.deactivate_plugin_command_and_aliases(&primary_name);
-        }
+            .collect();
+        self.remove_families(names);
     }
 
-    /// Returns `true` if a command is disabled or its plugin is inactive.
+    fn remove_families(&mut self, mut names: FxHashSet<String>) -> bool {
+        if names.is_empty() {
+            return false;
+        }
+        for (alias, primary) in &self.aliases {
+            if names.contains(primary) {
+                names.insert(alias.clone());
+            }
+        }
+        let roots = names
+            .iter()
+            .filter_map(|name| self.tree.get(name).map(NodeId::from))
+            .collect();
+        self.tree.remove_roots(roots);
+        self.aliases.retain(|name, _| self.tree.get(name).is_some());
+        self.owners.retain(|name, _| self.tree.get(name).is_some());
+        true
+    }
+
+    /// Remove one family by its primary name or an actual alias.
+    pub fn unregister_owned(&mut self, owner: CommandOwner, name: &str) -> bool {
+        let primary = self.primary_command_name(name);
+        self.owners.get(&primary) == Some(&owner)
+            && self.remove_families(FxHashSet::from_iter([primary]))
+    }
+
+    /// Remove all registrations of this load in one pass.
+    pub fn unregister_owner(&mut self, owner: CommandOwner) -> bool {
+        let names = self
+            .owners
+            .iter()
+            .filter(|(_, value)| **value == owner)
+            .map(|(name, _)| name.clone())
+            .collect();
+        self.remove_families(names)
+    }
+
+    /// Returns whether server configuration disables this name or its primary.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
-        Self::contains_command_name(&self.disabled, name)
-            || Self::contains_command_name(&self.inactive_plugin_commands, name)
-    }
-
-    fn contains_command_name(commands: &FxHashSet<String>, name: &str) -> bool {
-        let name = Self::normalize_command_name(name);
-        if commands.contains(&name) {
-            return true;
+        if self.disabled.is_empty() {
+            return false;
         }
-
-        let base_name = name.trim_start_matches('/');
-        commands.contains(base_name)
-            || commands.contains(&format!("/{base_name}"))
-            || commands.contains(&format!("//{base_name}"))
-    }
-
-    fn reactivate_plugin_command(&mut self, name: &str) {
-        let name = Self::normalize_command_name(name);
-        let base_name = name.trim_start_matches('/');
-        self.inactive_plugin_commands.remove(&name);
-        self.inactive_plugin_commands.remove(base_name);
-        self.inactive_plugin_commands
-            .remove(&format!("/{base_name}"));
-        self.inactive_plugin_commands
-            .remove(&format!("//{base_name}"));
+        let lower;
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            lower = name.to_ascii_lowercase();
+            lower.as_str()
+        } else {
+            name
+        };
+        self.disabled.contains(name.trim_start_matches('/'))
+            || self
+                .aliases
+                .get(name)
+                .is_some_and(|primary| self.disabled.contains(primary.trim_start_matches('/')))
     }
 
     /// Returns `true` if a command (or alias) with the given name is registered
@@ -188,50 +222,21 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.tree.get(name).is_some()
     }
 
-    /// Collects the names of every root-level alias that redirects to the command
-    /// with the given primary name.
-    ///
-    /// Node-based commands model their aliases as extra root literals that
-    /// redirect to the primary node (see `register_with_aliases`). When a command
-    /// is disabled we also need to turn those aliases off, otherwise a player
-    /// could still reach the live executor through one of them.
+    /// Collect aliases registered for a primary command.
     #[must_use]
     pub fn tree_alias_names(&self, primary: &str) -> Vec<String> {
-        let primary = Self::normalize_command_name(primary);
-        let Some(primary_id) = self.tree.get(&primary) else {
-            return Vec::new();
-        };
-        let primary_node: NodeId = primary_id.into();
-
-        let mut names = Vec::new();
-        for child in self.tree.get_root_children() {
-            // Index by `NodeId` so we get the `AttachedNode` enum (which exposes
-            // `redirect`/`name`) rather than the inner command node.
-            let node_id: NodeId = child.into();
-            let node = &self.tree[node_id];
-            if let Some(redirect) = node.redirect()
-                && self.tree.resolve(redirect) == Some(primary_node)
-            {
-                names.push(node.name().to_ascii_lowercase());
-            }
-        }
-        names
+        self.aliases
+            .iter()
+            .filter(|(_, target)| target.eq_ignore_ascii_case(primary))
+            .map(|(alias, _)| alias.clone())
+            .collect()
     }
 
-    /// Resolves the primary name of a command from either an alias or a primary name.
+    /// Resolve an alias without following unrelated redirects.
     #[must_use]
     pub fn primary_command_name(&self, name: &str) -> String {
         let name = Self::normalize_command_name(name);
-        if let Some(node_id) = self.tree.get(&name) {
-            let node = &self.tree[NodeId::from(node_id)];
-            if let Some(redirect) = node.redirect()
-                && let Some(resolved) = self.tree.resolve(redirect)
-            {
-                return self.tree[resolved].name().to_ascii_lowercase();
-            }
-            return node.name().to_ascii_lowercase();
-        }
-        name
+        self.aliases.get(&name).cloned().unwrap_or(name)
     }
 
     /// Extracts the command name (the first whitespace-separated token) from a
@@ -247,99 +252,86 @@ impl<S: CommandSource> CommandDispatcher<S> {
         )
     }
 
-    /// Registers a command which can then be dispatched.
-    /// Returns the local ID of the node attached to the tree.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
-    pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        let mut node = command_node.into();
+    /// Register a standalone command, returning its snapshot-local ID.
+    pub fn register(&mut self, node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
+        self.register_with_aliases(node, &[] as &[&str])
+    }
+
+    /// Register a command and its explicit and slash aliases.
+    pub fn register_with_aliases<Str: AsRef<str>>(
+        &mut self,
+        node: impl Into<CommandDetachedNode<S>>,
+        aliases: &[Str],
+    ) -> CommandNodeId {
+        self.insert_family(node.into(), aliases, &mut Vec::new())
+    }
+
+    /// Register a plugin command. An occupied primary rejects the entire
+    /// definition. Occupied aliases are skipped and returned to the caller.
+    pub fn register_owned(
+        &mut self,
+        owner: CommandOwner,
+        node: CommandDetachedNode<S>,
+        aliases: &[String],
+    ) -> Result<Vec<String>, String> {
+        let primary = Self::normalize_command_name(&node.meta.literal);
+        if self.has_command(&primary) && self.owners.get(&primary) != Some(&owner) {
+            return Err(primary);
+        }
+        self.owners.insert(primary, owner);
+        let mut conflicts = Vec::new();
+        self.insert_family(node, aliases, &mut conflicts);
+        Ok(conflicts)
+    }
+
+    fn insert_family<Str: AsRef<str>>(
+        &mut self,
+        mut node: CommandDetachedNode<S>,
+        aliases: &[Str],
+        conflicts: &mut Vec<String>,
+    ) -> CommandNodeId {
         let name = Self::normalize_command_name(&node.meta.literal);
         node.meta.literal = name.clone().into();
         node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
-        let main_node_id = self.tree.add_child_to_root(node);
-
-        // For double-slash or slash-prefixed commands (e.g. //set or /set),
-        // automatically register the alternate slash variant as an alias.
-        if let Some(stripped) = name.strip_prefix("//") {
-            let single_slash = format!("/{stripped}");
-            if self.tree.get(&single_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(single_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
+        let merging = self.has_command(&name);
+        let id = self.tree.add_child_to_root(node);
+        if merging {
+            // Merging another definition may have replaced the root executor.
+            for (alias, primary) in &self.aliases {
+                if primary == &name
+                    && let Some(alias_id) = self.tree.get(alias)
+                {
+                    self.tree[alias_id].owned.command = self.tree[id].owned.command.clone();
                 }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
             }
-        } else if let Some(stripped) = name.strip_prefix('/') {
-            let double_slash = format!("//{stripped}");
-            if self.tree.get(&double_slash).is_none() {
-                let main_node = &self.tree[main_node_id];
-                let description = main_node.meta.description.clone();
-                let mut alias =
-                    crate::argument_builder::CommandArgumentBuilder::new(double_slash, description)
-                        .overwrite_requirements(main_node.owned.requirements.clone());
-                if let Some(executor) = &main_node.owned.command {
-                    alias = alias.executes_arc(executor.clone());
+        }
+        for literal in std::iter::once(name.as_str()).chain(aliases.iter().map(AsRef::as_ref)) {
+            let alias = literal.to_ascii_lowercase();
+            let alternate = alias
+                .strip_prefix("//")
+                .map(|tail| format!("/{tail}"))
+                .or_else(|| alias.strip_prefix('/').map(|tail| format!("//{tail}")));
+            for candidate in std::iter::once(alias).chain(alternate) {
+                if candidate == name || self.aliases.get(&candidate) == Some(&name) {
+                    continue;
                 }
-                alias = alias.redirect(crate::node::Redirection::Local(main_node_id.into()));
-                self.tree.add_child_to_root(alias.build());
+                if self.has_command(&candidate) {
+                    conflicts.push(candidate);
+                    continue;
+                }
+                let main = &self.tree[id];
+                let mut builder =
+                    CommandArgumentBuilder::new(candidate.clone(), main.meta.description.clone())
+                        .overwrite_requirements(main.owned.requirements.clone());
+                if let Some(command) = &main.owned.command {
+                    builder = builder.executes_arc(command.clone());
+                }
+                self.tree
+                    .add_child_to_root(builder.redirect(Redirection::Local(id.into())).build());
+                self.aliases.insert(candidate, name.clone());
             }
         }
-
-        main_node_id
-    }
-
-    /// Registers a command which can then be dispatched, along with its
-    /// aliases as the second argument. Returns the local ID of the node attached to the tree.
-    ///
-    /// Behind the scenes, `redirect` and `executes_arc` calls are made
-    /// for each provided alias. This method is for convenience.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
-    pub fn register_with_aliases<Str: AsRef<str>>(
-        &mut self,
-        command_node: impl Into<CommandDetachedNode<S>>,
-        aliases: &[Str],
-    ) -> CommandNodeId {
-        let main_node_id = self.register(command_node);
-
-        let main_node = &self.tree[main_node_id];
-        let description = &main_node.meta.description;
-
-        let mut built_nodes = Vec::with_capacity(aliases.len());
-
-        for alias in aliases {
-            let mut alias =
-                CommandArgumentBuilder::new(alias.as_ref().to_string(), description.clone());
-
-            // We take a look at the original node's owned data.
-            let reference = &main_node.owned;
-            alias = alias.overwrite_requirements(reference.requirements.clone());
-            if let Some(executor) = &reference.command {
-                alias = alias.executes_arc(executor.clone());
-            }
-
-            // And we redirect to the node.
-            alias = alias.redirect(Redirection::Local(main_node_id.into()));
-
-            // Build the nodes.
-            built_nodes.push(alias.build());
-        }
-
-        for alias in built_nodes {
-            self.register(alias);
-        }
-
-        main_node_id
+        id
     }
 
     /// Executes the given command with the provided source, returning a result of execution.
@@ -430,7 +422,11 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
-            if !self.tree.can_use(child, &source) {
+            if (node == ROOT_NODE_ID
+                && !self.disabled.is_empty()
+                && self.is_disabled(&self.tree[child].name()))
+                || !self.tree.can_use(child, &source)
+            {
                 continue;
             }
             let mut context = context_so_far.clone();
@@ -616,6 +612,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         parsing_result: ParsingResult<'_, S>,
         cursor: usize,
     ) -> Suggestions {
+        if !std::ptr::eq(self, parsing_result.context.dispatcher) {
+            // Node IDs belong to the dispatcher which parsed the input.
+            return Suggestions::empty();
+        }
         let context = parsing_result.context;
         let (parent, start) = {
             let node_before_cursor = context.find_suggestion_context(cursor);
@@ -641,6 +641,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut suggestions = Vec::with_capacity(children.len());
 
         for child in children {
+            if !self.tree.can_use(child, &context.source)
+                || (suggestion_parent == ROOT_NODE_ID
+                    && !self.disabled.is_empty()
+                    && self.is_disabled(&self.tree[child].name()))
+            {
+                continue;
+            }
             let builder = SuggestionsBuilder::new(truncated_input, start);
 
             match self.tree.classify_id(child) {
@@ -1062,6 +1069,7 @@ mod test {
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
 
         dispatcher.deactivate_commands_from_source("test-plugin");
+        assert_eq!(dispatcher.tree.len(), 1);
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
@@ -1096,12 +1104,107 @@ mod test {
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         dispatcher.disable_command("PLUGIN-COMMAND");
         dispatcher.deactivate_commands_from_source("test-plugin");
+        assert_eq!(dispatcher.tree.len(), 1);
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
                 .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
         );
+    }
+
+    #[test]
+    fn removing_a_family_preserves_other_owners_and_redirects() {
+        use super::CommandOwner;
+        use crate::node::Redirection;
+        let mut dispatcher = CommandDispatcher::<DummySource>::new();
+        let a = CommandOwner {
+            manager: 1,
+            token: 1,
+        };
+        let b = CommandOwner {
+            manager: 1,
+            token: 2,
+        };
+        let command = |name| CommandArgumentBuilder::new(name, "").build();
+        dispatcher.register(command("builtin"));
+        dispatcher.tree.freeze_builtins();
+        assert!(
+            dispatcher
+                .register_owned(a, command("builtin"), &[])
+                .is_err()
+        );
+        dispatcher
+            .register_owned(a, command("//first"), &["x".into()])
+            .unwrap();
+        assert!(dispatcher.register_owned(b, command("x"), &[]).is_err());
+        assert_eq!(
+            dispatcher
+                .register_owned(b, command("second"), &["X".into(), "y".into()])
+                .unwrap(),
+            ["x"]
+        );
+        assert!(!dispatcher.unregister_owned(b, "x"));
+        let first = dispatcher.tree.get("//first").unwrap();
+        let global = dispatcher.tree[first].owned.global_id;
+        dispatcher
+            .register_owned(
+                b,
+                CommandArgumentBuilder::new("dependent", "")
+                    .redirect(Redirection::Global(global))
+                    .build(),
+                &[],
+            )
+            .unwrap();
+        let last = dispatcher.tree.get("dependent").unwrap().into();
+        assert_eq!(
+            dispatcher.tree.resolve(Redirection::Local(last)),
+            Some(last)
+        );
+        assert!(dispatcher.unregister_owned(a, "X"));
+        for name in ["/first", "//first", "x", "dependent"] {
+            assert!(!dispatcher.has_command(name));
+        }
+        assert_eq!(dispatcher.tree.resolve(Redirection::Global(global)), None);
+        let alias = dispatcher.tree.get("y").unwrap();
+        assert_eq!(
+            dispatcher
+                .tree
+                .resolve(dispatcher.tree[alias].redirect.unwrap()),
+            dispatcher.tree.get("second").map(Into::into)
+        );
+        assert!(dispatcher.unregister_owner(b));
+        assert_eq!(dispatcher.tree.len(), 2);
+        assert!(dispatcher.has_command("builtin"));
+    }
+
+    #[test]
+    fn reload_does_not_merge_previous_subcommands() {
+        use super::CommandOwner;
+        let mut dispatcher = CommandDispatcher::new();
+        let source = DummySource::dummy();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(7);
+        for token in 0..100 {
+            let owner = CommandOwner { manager: 1, token };
+            for child in ["new", "other"] {
+                let command = CommandArgumentBuilder::new("demo", "")
+                    .then(LiteralArgumentBuilder::new(child).executes(executor));
+                dispatcher
+                    .register_owned(owner, command.build(), &["alias".into()])
+                    .unwrap();
+            }
+            assert_eq!(dispatcher.tree.len(), 5);
+            assert_eq!(dispatcher.execute_input("alias new", &source), Ok(7));
+            assert!(dispatcher.unregister_owner(owner));
+            assert_eq!(dispatcher.tree.len(), 1);
+            dispatcher.register(
+                CommandArgumentBuilder::new("demo", "")
+                    .with_source("replacement")
+                    .executes(executor),
+            );
+            assert!(dispatcher.execute_input("demo new", &source).is_err());
+            dispatcher.deactivate_commands_from_source("replacement");
+        }
     }
 
     #[test]

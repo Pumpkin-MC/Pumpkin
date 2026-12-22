@@ -77,19 +77,21 @@ pub enum NodeIdClassification {
 ///   Parses and accepts a specific type of value. This is very dynamic.
 #[derive(Clone)]
 pub struct Tree<S: CommandSource = DummySource> {
-    /// All the nodes stored in this tree.
-    ///
-    /// In this vector, indices starting at 0 indicates the first node (ID = 1),
-    /// 1 indicates the second node (ID = 2) and so on.
+    // Node one changes with every registration. The middle segment is shared
+    // by snapshots, and only the suffix is rebuilt when plugins leave.
+    root: AttachedNode<S>,
+    builtins: Arc<Vec<AttachedNode<S>>>,
+    builtin_ids: Arc<FxHashMap<GlobalNodeId, NodeId>>,
     nodes: Vec<AttachedNode<S>>,
 
     /// Keys linking [`GlobalNodeId`] to the [`NodeId`] for this tree.
     /// Useful for redirecting.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
-
-    /// Cached mappings for each command.
-    command_node_mappings: FxHashMap<String, CommandNodeId>,
 }
+
+type Nodes<'a, S> = std::slice::Iter<'a, AttachedNode<S>>;
+pub type TreeIter<'a, S> =
+    std::iter::Chain<std::iter::Chain<Nodes<'a, S>, Nodes<'a, S>>, Nodes<'a, S>>;
 
 impl<S: CommandSource> Default for Tree<S> {
     fn default() -> Self {
@@ -105,27 +107,107 @@ impl<S: CommandSource> Tree<S> {
         let mut ids_map = FxHashMap::default();
         ids_map.insert(node.owned.global_id, ROOT_NODE_ID);
         Self {
-            nodes: vec![AttachedNode::Root(node)],
+            root: AttachedNode::Root(node),
+            builtins: Arc::default(),
+            builtin_ids: Arc::default(),
+            nodes: Vec::new(),
             ids_map,
-            command_node_mappings: FxHashMap::default(),
         }
+    }
+
+    /// Share the server's completed command definitions across snapshots.
+    /// Call once, after applying overrides and before registering plugins.
+    pub fn freeze_builtins(&mut self) {
+        assert!(self.builtin_ids.is_empty());
+        self.builtins = Arc::new(std::mem::take(&mut self.nodes));
+        self.builtin_ids = Arc::new(std::mem::take(&mut self.ids_map));
+    }
+
+    /// Remove whole branches and any redirects which would point into them.
+    /// IDs are snapshot-local. The root and built-ins retain their positions.
+    pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) {
+        let fixed = 1 + self.builtins.len();
+        let mut incoming = FxHashMap::<NodeId, Vec<NodeId>>::default();
+        for (offset, node) in self.nodes.iter().enumerate() {
+            if let Some(redirect) = node.redirect() {
+                let id = NodeId(NonZero::new(fixed + offset + 1).expect("valid node index"));
+                if let Some(target) = self.resolve(redirect) {
+                    incoming.entry(target).or_default().push(id);
+                } else {
+                    pending.push(id);
+                }
+            }
+        }
+        let mut removed = vec![false; self.nodes.len()];
+        while let Some(id) = pending.pop() {
+            if id.0.get() <= fixed {
+                continue;
+            }
+            let index = id.0.get() - fixed - 1;
+            if std::mem::replace(&mut removed[index], true) {
+                continue;
+            }
+            pending.extend(self.nodes[index].children_ref().values().copied());
+            if let Some(dependents) = incoming.remove(&id) {
+                pending.extend(dependents);
+            }
+        }
+
+        let mut next = fixed;
+        let remap: Vec<_> = removed
+            .into_iter()
+            .map(|dead| {
+                (!dead).then(|| {
+                    next += 1;
+                    NodeId(NonZero::new(next).expect("valid node index"))
+                })
+            })
+            .collect();
+        let translate = |id: NodeId| {
+            if id.0.get() <= fixed {
+                Some(id)
+            } else {
+                remap[id.0.get() - fixed - 1]
+            }
+        };
+        let update = |id: &mut NodeId| {
+            if let Some(new) = translate(*id) {
+                *id = new;
+                true
+            } else {
+                false
+            }
+        };
+        self.root.children_mut_ref().retain(|_, id| update(id));
+        self.ids_map.retain(|_, id| update(id));
+        let mut positions = remap.iter();
+        self.nodes.retain_mut(|node| {
+            if positions.next().expect("valid node index").is_none() {
+                return false;
+            }
+            node.children_mut_ref().retain(|_, id| update(id));
+            if let Some(Redirection::Local(id)) = node.redirect_mut_ref() {
+                *id = translate(*id).expect("dependent redirects removed");
+            }
+            true
+        });
     }
 
     /// Returns the number of nodes in this tree.
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.nodes.len()
+    pub fn len(&self) -> usize {
+        1 + self.builtins.len() + self.nodes.len()
     }
 
     /// Returns `true` if the tree has no nodes.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        false
     }
 
     /// Allocates a new [`NodeId`] by creating a new unique one.
-    const fn alloc(&self) -> NodeId {
-        NodeId(NonZero::new(self.nodes.len() + 1).expect("expected a non-zero id"))
+    fn alloc(&self) -> NodeId {
+        NodeId(NonZero::new(self.len() + 1).expect("expected a non-zero id"))
     }
 
     /// Helper to attach a given [`AttachedNode`], returning
@@ -141,54 +223,51 @@ impl<S: CommandSource> Tree<S> {
         local_id
     }
 
-    /// Helper to attach a [`DetachedNode`] irreversibly
-    /// into this [`Tree`], returning the ID of the now attached
-    /// node.
-    fn attach(&mut self, node: DetachedNode<S>) -> NodeId {
-        // First, we decompose this node.
+    // Merge before allocating an ID. Attaching first leaves an orphan for
+    // every repeated definition, including a copy of its executor.
+    fn attach(&mut self, node: DetachedNode<S>, existing: Option<NodeId>) -> NodeId {
         let node = node.decompose();
-
-        // Add its children to this tree.
-        let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
-        for (child_name, child) in node.children {
-            let child_id = self.attach(child);
-            children.insert(child_name, child_id);
+        if let Some(id) = existing {
+            self.ids_map.insert(node.owned.global_id, id);
+            if node.owned.command.is_some() {
+                self[id].set_command(node.owned.command);
+            }
+            for (name, child) in node.children {
+                let previous = self[id].children_ref().get(&name).copied();
+                let child_id = self.attach(child, previous);
+                self[id].children_mut_ref().insert(name, child_id);
+            }
+            return id;
         }
-
-        // Now create the node to be 'attached'.
-        let node = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
-
-        self.add(node)
+        let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
+        for (name, child) in node.children {
+            children.insert(name, self.attach(child, None));
+        }
+        self.add(AttachedNode::from_parts(
+            node.owned,
+            children,
+            node.redirect,
+            node.meta,
+        ))
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
     #[must_use]
-    pub const fn size(&self) -> usize {
-        self.nodes.len()
+    pub fn size(&self) -> usize {
+        self.len()
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
     #[must_use]
     pub fn size_nonzero(&self) -> NonZero<usize> {
-        self.nodes
-            .len()
+        self.len()
             .try_into()
             .expect("Expected non-zero size, but Tree was somehow zero-sized")
     }
 
     /// Adds a [`CommandDetachedNode`] to the root node of this tree.
     pub fn add_child_to_root(&mut self, node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        // First, attach the node to this tree.
-        let node = node.into();
-        let name = node.meta.literal.to_string();
-        let node = self.attach(node.into());
-        let node = self.add_attached_child(ROOT_NODE_ID, node);
-
-        // This is safe as the node ID now points to a `CommandAttachedNode`.
-        let node = CommandNodeId(node.0);
-
-        self.command_node_mappings.insert(name, node);
-        node
+        CommandNodeId(self.add_child(ROOT_NODE_ID, node.into()).0)
     }
 
     /// Adds a child to a given node.
@@ -206,46 +285,15 @@ impl<S: CommandSource> Tree<S> {
             "Cannot add a CommandDetachedNode as a child of a non-root node"
         );
 
-        // First, attach the node to this tree.
-        let node = self.attach(node);
-        self.add_attached_child(parent, node)
-    }
-
-    /// Adds an already-attached child to a given node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the node to be added to a non-root node is a [`CommandAttachedNode`],
-    /// or if the node to be added to a node is a [`RootAttachedNode`],
-    ///
-    /// Essentially, this means that a [`CommandAttachedNode`] must have the root node
-    /// of the tree *as its parent*, and [`RootAttachedNode`] cannot have a parent.
-    fn add_attached_child(&mut self, parent: NodeId, node: NodeId) -> NodeId {
-        assert!(
-            parent == ROOT_NODE_ID || self[node].classification() != NodeClassification::Command,
-            "Cannot add a CommandAttachedNode as a child of a non-root node"
-        );
-
-        let node_name = self[node].name();
-
-        let child = self[parent].children_ref().get(&node_name);
-        if let Some(child) = child {
-            let node_command = self[node].command().clone();
-            let node_children: Vec<NodeId> = self[node].children_ref().values().copied().collect();
-
-            let child = *child;
-            // Merge onto the child.
-            if let Some(command) = node_command {
-                self[child].set_command(Some(command));
-            }
-            for grandchild in node_children {
-                self.add_attached_child(child, grandchild);
-            }
-            child
-        } else {
-            self[parent].children_mut_ref().insert(node_name, node);
-            node
-        }
+        let name = match &node {
+            DetachedNode::Command(node) => node.meta.literal.to_string(),
+            DetachedNode::Literal(node) => node.meta.literal.to_string(),
+            DetachedNode::Argument(node) => node.meta.name.to_string(),
+        };
+        let existing = self[parent].children_ref().get(&name).copied();
+        let child = self.attach(node, existing);
+        self[parent].children_mut_ref().insert(name, child);
+        child
     }
 
     /// Gets the children of a given node in the tree.
@@ -407,20 +455,31 @@ impl<S: CommandSource> Tree<S> {
     pub fn resolve(&self, redirect: Redirection) -> Option<NodeId> {
         match redirect {
             Redirection::Root => Some(ROOT_NODE_ID),
-            Redirection::Global(id) => self.ids_map.get(&id).copied(),
-            Redirection::Local(id) => (id.0 < self.size_nonzero()).then_some(id),
+            Redirection::Global(id) => self
+                .ids_map
+                .get(&id)
+                .or_else(|| self.builtin_ids.get(&id))
+                .copied(),
+            Redirection::Local(id) => (id.0 <= self.size_nonzero()).then_some(id),
         }
     }
 
     /// Gets the command node by ID, given its literal.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<CommandNodeId> {
-        self.command_node_mappings.get(name).copied()
+        self.root
+            .children_ref()
+            .get(name)
+            .filter(|id| self.is_command_node(**id))
+            .map(|id| CommandNodeId(id.0))
     }
 
     /// Returns an iterator to all the nodes of this tree.
-    pub fn iter(&self) -> std::slice::Iter<'_, AttachedNode<S>> {
-        self.nodes.iter()
+    pub fn iter(&self) -> TreeIter<'_, S> {
+        std::slice::from_ref(&self.root)
+            .iter()
+            .chain(self.builtins.iter())
+            .chain(self.nodes.iter())
     }
 }
 
@@ -428,13 +487,27 @@ impl<S: CommandSource> Index<NodeId> for Tree<S> {
     type Output = AttachedNode<S>;
 
     fn index(&self, index: NodeId) -> &Self::Output {
-        &self.nodes[index.0.get() - 1]
+        let i = index.0.get() - 1;
+        if i == 0 {
+            &self.root
+        } else if i <= self.builtins.len() {
+            &self.builtins[i - 1]
+        } else {
+            &self.nodes[i - 1 - self.builtins.len()]
+        }
     }
 }
 
 impl<S: CommandSource> IndexMut<NodeId> for Tree<S> {
     fn index_mut(&mut self, index: NodeId) -> &mut Self::Output {
-        &mut self.nodes[index.0.get() - 1]
+        let i = index.0.get() - 1;
+        if i == 0 {
+            &mut self.root
+        } else if i <= self.builtins.len() {
+            &mut Arc::make_mut(&mut self.builtins)[i - 1]
+        } else {
+            &mut self.nodes[i - 1 - self.builtins.len()]
+        }
     }
 }
 
@@ -445,7 +518,7 @@ macro_rules! impl_index_index_mut {
             type Output = $attached_node<S>;
 
             fn index(&self, index: $node_id) -> &Self::Output {
-                if let AttachedNode::$attached_node_enum(node) = &self.nodes[index.0.get() - 1] {
+                if let AttachedNode::$attached_node_enum(node) = &self[NodeId(index.0)] {
                     node
                 } else {
                     unreachable!(
@@ -458,8 +531,7 @@ macro_rules! impl_index_index_mut {
 
         impl<S: CommandSource> IndexMut<$node_id> for Tree<S> {
             fn index_mut(&mut self, index: $node_id) -> &mut Self::Output {
-                if let AttachedNode::$attached_node_enum(node) = &mut self.nodes[index.0.get() - 1]
-                {
+                if let AttachedNode::$attached_node_enum(node) = &mut self[NodeId(index.0)] {
                     node
                 } else {
                     unreachable!(
@@ -478,7 +550,7 @@ impl_index_index_mut!(ArgumentNodeId -> AttachedNode::Argument(ArgumentAttachedN
 
 impl<'a, S: CommandSource> IntoIterator for &'a Tree<S> {
     type Item = &'a AttachedNode<S>;
-    type IntoIter = std::slice::Iter<'a, AttachedNode<S>>;
+    type IntoIter = TreeIter<'a, S>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()

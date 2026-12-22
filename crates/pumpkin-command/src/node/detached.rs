@@ -7,28 +7,18 @@ use crate::source::{CommandSource, DummySource};
 use crate::suggestion::provider::SuggestionProvider;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::num::NonZero;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use uuid::Uuid;
 
-static NEXT_DETACHED_NODE_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Represents a **global** integral number of
-/// any type of node which is unique at runtime.
-///
-/// This is important for nodes not bound to a
-/// tree.
+/// Identifies a node across trees and independently linked plugin libraries.
+/// A process-local counter would start at one in every native plugin.
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
-pub struct GlobalNodeId(pub NonZero<u64>);
+pub struct GlobalNodeId(pub Uuid);
 
 impl GlobalNodeId {
-    /// Generates an ID that is guaranteed
-    /// to be unique at runtime, by using atomics.
+    #[must_use]
     pub fn new() -> Self {
-        Self(
-            NonZero::new(NEXT_DETACHED_NODE_ID.fetch_add(1, Ordering::Relaxed))
-                .expect("expected a non-zero id"),
-        )
+        Self(Uuid::new_v4())
     }
 }
 
