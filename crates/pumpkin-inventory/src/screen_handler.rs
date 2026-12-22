@@ -488,16 +488,15 @@ pub trait ScreenHandler: Send + Sync {
             .previous_cursor_stack
             .set_received_stack(cursor_stack.clone());
 
-        for (property, tracked) in behaviour
-            .properties
-            .iter_mut()
-            .zip(&mut behaviour.tracked_property_values)
-        {
-            let value = property.get();
-            property.old_value = value;
-            *tracked = value;
+        for idx in 0..behaviour.properties.len() {
+            if let Some(value) = self.get_behaviour_mut().properties[idx].changed_value() {
+                self.update_tracked_properties(idx as i32, value);
+            }
+            let behaviour = self.get_behaviour_mut();
+            behaviour.tracked_property_values[idx] = behaviour.properties[idx].old_value;
         }
 
+        let behaviour = self.get_behaviour_mut();
         let next_revision = behaviour.next_revision();
 
         if let Some(sync_handler) = behaviour.sync_handler.as_ref() {
@@ -535,40 +534,26 @@ pub trait ScreenHandler: Send + Sync {
             self.update_tracked_slot(i, stack);
         }
 
-        for (idx, value) in self.get_behaviour_mut().changed_properties() {
-            self.update_tracked_properties(idx, value);
-            self.check_property_updates(idx, value);
-        }
-
         self.sync_state();
     }
 
-    /// Updates a tracked property value.
+    /// Notify listeners independently of the last value sent to the client.
     fn update_tracked_properties(&mut self, idx: i32, value: i32) {
-        let behaviour = self.get_behaviour_mut();
-        if idx <= behaviour.tracked_property_values.len() as i32 {
-            behaviour.tracked_property_values[idx as usize] = value;
-            for listener in &behaviour.listeners {
-                listener.on_property_update(behaviour, idx as u8, value);
-            }
+        let behaviour = self.get_behaviour();
+        for listener in &behaviour.listeners {
+            listener.on_property_update(behaviour, idx as u8, value);
         }
     }
 
-    /// Checks if a property needs to be synced to the client.
     fn check_property_updates(&mut self, idx: i32, value: i32) {
         let behaviour = self.get_behaviour_mut();
         if !behaviour.disable_sync
-            && let Some(old_value) = behaviour.tracked_property_values.get(idx as usize)
+            && let Some(sync) = &behaviour.sync_handler
+            && let Some(sent) = behaviour.tracked_property_values.get_mut(idx as usize)
+            && *sent != value
         {
-            let old_value = *old_value;
-            if old_value != value {
-                behaviour
-                    .tracked_property_values
-                    .insert(idx as usize, value);
-                if let Some(ref sync_handler) = behaviour.sync_handler {
-                    sync_handler.update_property(behaviour, idx, value);
-                }
-            }
+            *sent = value;
+            sync.update_property(behaviour, idx, value);
         }
     }
 
@@ -634,9 +619,11 @@ pub trait ScreenHandler: Send + Sync {
 
         self.check_cursor_stack_updates();
 
-        for (idx, value) in self.get_behaviour_mut().changed_properties() {
-            self.update_tracked_properties(idx, value);
-            self.check_property_updates(idx, value);
+        for idx in 0..self.get_behaviour().properties.len() {
+            if let Some(value) = self.get_behaviour_mut().properties[idx].changed_value() {
+                self.update_tracked_properties(idx as i32, value);
+            }
+            self.check_property_updates(idx as i32, self.get_behaviour().properties[idx].old_value);
         }
     }
 
@@ -1477,16 +1464,6 @@ pub enum ClickType {
 }
 
 impl ScreenHandlerBehaviour {
-    fn changed_properties(&mut self) -> Vec<(i32, i32)> {
-        self.properties
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, property)| {
-                property.changed_value().map(|value| (index as i32, value))
-            })
-            .collect()
-    }
-
     #[must_use]
     pub fn new(sync_id: u8, window_type: Option<WindowType>) -> Self {
         Self {
@@ -1531,27 +1508,29 @@ mod tests {
 
     #[test]
     fn shared_property_tracks_the_value_published_to_the_viewer() {
-        struct ChangingProperty(AtomicI32);
+        use crate::lectern_screen_handler::{LecternController, LecternScreenHandler};
 
-        impl PropertyDelegate for ChangingProperty {
-            fn get_property(&self, _: i32) -> i32 {
-                // Simulate a second viewer updating the property between reads.
-                self.0.fetch_add(1, Ordering::Relaxed)
+        struct Page(AtomicI32);
+        impl LecternController for Page {
+            fn current_page(&self) -> i32 {
+                self.0.load(Ordering::Relaxed)
             }
-
-            fn set_property(&self, _: i32, value: i32) {
-                self.0.store(value, Ordering::Relaxed);
+            fn set_page(&self, page: i32) {
+                self.0.store(page, Ordering::Relaxed);
             }
-
-            fn get_properties_size(&self) -> i32 {
-                1
-            }
+            fn on_book_taken(&self) {}
         }
 
-        let mut screen = ScreenHandlerBehaviour::new(1, None);
-        let delegate = Arc::new(ChangingProperty(AtomicI32::new(0)));
-        screen.properties.push(ScreenProperty::new(delegate, 0));
-        assert_eq!(screen.changed_properties(), [(0, 1)]);
-        assert_eq!(screen.changed_properties(), [(0, 2)]);
+        let page = Arc::new(Page(AtomicI32::new(0)));
+        let mut menu =
+            LecternScreenHandler::new(1, Arc::new(crate::SimpleInventory::new(1)), page.clone());
+        menu.update_sync_handler(Arc::new(SyncHandler::new()));
+        menu.disable_sync();
+        page.set_page(1);
+        menu.send_content_updates();
+        assert_eq!(menu.get_behaviour().tracked_property_values, [0]);
+        menu.enable_sync();
+        menu.send_content_updates();
+        assert_eq!(menu.get_behaviour().tracked_property_values, [1]);
     }
 }

@@ -22,7 +22,6 @@ pub trait BeaconAccess: PropertyDelegate {
         primary: Option<i32>,
         secondary: Option<i32>,
     ) -> bool;
-    fn drop_payment(&self, player: &dyn InventoryPlayer, stack: ItemStack);
 }
 
 struct PaymentSlot(NormalSlot);
@@ -65,15 +64,6 @@ pub fn create_beacon_handler(
     player_inventory: &Arc<PlayerInventory>,
     beacon: Arc<dyn BeaconAccess>,
 ) -> BeaconScreenHandler {
-    struct BeaconScreenListener;
-    impl crate::screen_handler::ScreenHandlerListener for BeaconScreenListener {
-        fn on_property_update(&self, screen: &ScreenHandlerBehaviour, index: u8, value: i32) {
-            if let Some(sync) = &screen.sync_handler {
-                sync.update_property(screen, i32::from(index), value);
-            }
-        }
-    }
-
     let mut handler = BeaconScreenHandler {
         beacon,
         behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Beacon)),
@@ -85,13 +75,16 @@ pub fn create_beacon_handler(
     for index in 0..handler.beacon.get_properties_size() {
         handler.add_property(ScreenProperty::new(handler.beacon.clone(), index as u8));
     }
-    handler.add_listener(Arc::new(BeaconScreenListener));
     let inventory: Arc<dyn Inventory> = player_inventory.clone();
     handler.add_player_slots(&inventory);
     handler
 }
 
 impl BeaconScreenHandler {
+    pub fn take_payment(&self) -> ItemStack {
+        self.behaviour.slots[0].get_inventory().remove_stack(0)
+    }
+
     pub fn update_effects(
         &mut self,
         player: &dyn InventoryPlayer,
@@ -131,14 +124,6 @@ impl ScreenHandler for BeaconScreenHandler {
 
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
         self.beacon.still_valid(player)
-    }
-
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-        let stack = self.behaviour.slots[0].get_inventory().remove_stack(0);
-        if !stack.is_empty() {
-            self.beacon.drop_payment(player, stack);
-        }
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

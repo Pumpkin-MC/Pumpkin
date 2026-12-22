@@ -146,6 +146,7 @@ impl BeaconBlockEntity {
                     StatusEffect::from_minecraft_name(key).or_else(|| StatusEffect::from_name(key))
                 })
                 .map(|effect| i32::from(effect.id))
+                .or_else(|| nbt.get_int(name))
                 .filter(|&id| Self::required_levels(Some(id)) <= Self::MAX_LEVELS)
                 .unwrap_or(-1)
         };
@@ -354,12 +355,6 @@ impl BeaconAccess for BeaconBlockEntity {
         self.set_property(2, secondary.map_or(0, |id| id + 1));
         true
     }
-
-    fn drop_payment(&self, player: &dyn InventoryPlayer, stack: ItemStack) {
-        if let Some(player) = player.as_any().downcast_ref::<Player>() {
-            player.drop_item_without_stats(stack);
-        }
-    }
 }
 
 impl BlockEntity for BeaconBlockEntity {
@@ -555,7 +550,7 @@ mod tests {
     fn beacon_load_filters_effects_and_recomputes_levels() {
         let mut tag = NbtCompound::new();
         tag.put_int("Levels", 4);
-        tag.put_string("primary_effect", "minecraft:speed".into());
+        tag.put_int("primary_effect", i32::from(StatusEffect::SPEED.id));
         tag.put_string("secondary_effect", "minecraft:poison".into());
         let beacon = BeaconBlockEntity::from_nbt(&tag, BlockPos::ZERO);
         assert_eq!(beacon.get_property(0), 0);
@@ -640,7 +635,7 @@ mod tests {
             beacon_screen_handler::create_beacon_handler, screen_handler::ScreenHandler,
         };
 
-        struct CancelRefund(AtomicI32);
+        struct CancelRefund(AtomicI32, std::sync::Weak<Player>);
         impl EventRwHandler<ItemSpawnEvent> for CancelRefund {
             fn handle<'a>(
                 &'a self,
@@ -648,6 +643,9 @@ mod tests {
                 event: &'a mut ItemSpawnEvent,
             ) -> BoxFuture<'a, ()> {
                 if event.item_name == Item::EMERALD.registry_key {
+                    if let Some(player) = self.1.upgrade() {
+                        player.close_handled_screen();
+                    }
                     self.0.store(event.entity_id, Ordering::Relaxed);
                     event.cancelled = true;
                 }
@@ -659,14 +657,16 @@ mod tests {
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Refund")?;
-        let listener = Arc::new(CancelRefund(AtomicI32::new(-1)));
+        let listener = Arc::new(CancelRefund(AtomicI32::new(-1), Arc::downgrade(&player)));
         server
             .plugin_manager
             .register_blocking(listener.clone(), EventPriority::Normal, None);
         let beacon = Arc::new(BeaconBlockEntity::new(BlockPos::new(8, 64, 8)));
-        let mut menu = create_beacon_handler(1, player.inventory(), beacon);
+        let menu = create_beacon_handler(1, player.inventory(), beacon);
         menu.get_behaviour().slots[0].set_stack(ItemStack::new(1, &Item::EMERALD));
-        menu.on_closed(player.as_ref());
+        *player.current_screen_handler.lock().unwrap() = Arc::new(std::sync::Mutex::new(menu));
+        player.on_handled_screen_closed();
+        assert_eq!(player.inventory().count_item(&Item::EMERALD), 1);
         let id = listener.0.load(Ordering::Relaxed);
         assert_ne!(id, -1);
         assert!(world.get_entity_by_id(id).is_none());
