@@ -937,6 +937,11 @@ impl Level {
         (-1..=1).any(|dx| (-1..=1).any(|dz| active_chunks.contains(&pos.add_raw(dx, dz))))
     }
 
+    #[must_use]
+    pub fn are_entities_loaded(&self, pos: Vector2<i32>) -> bool {
+        self.lock_entity_ready_chunks().contains(&pos)
+    }
+
     /// Vanilla `areEntitiesLoaded`, as of the start of this level tick.
     fn lock_entity_ready_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
         self.entity_ready_chunks

@@ -2640,10 +2640,9 @@ impl World {
 
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
-    // TODO: vanilla `shouldTickBlocksAt` ticks every block entity in the ring, and only once
-    // the chunk's entities are loaded.
+    // TODO: vanilla also ticks other block entities in the ring.
     fn block_entities_to_tick(
-        &self,
+        self: &Arc<Self>,
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut block_entities =
@@ -2657,6 +2656,20 @@ impl World {
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
+        // Moving pistons must see saved entities before their first collision pass.
+        if !self.moving_blocks.is_empty() {
+            block_entities.retain(|entity| {
+                if !MovingBlocks::is_moving_block(entity.as_ref()) {
+                    return true;
+                }
+                let chunk = entity.get_position().chunk_position();
+                if self.level.are_entities_loaded(chunk) {
+                    return true;
+                }
+                self.request_entity_chunk(chunk);
+                false
+            });
+        }
         block_entities
     }
 
@@ -12435,6 +12448,18 @@ mod tests {
         Ok(())
     }
 
+    async fn wait_for_entities(
+        world: &super::World,
+        chunk: Vector2<i32>,
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !world.level.live_entity_chunk_positions().contains(&chunk) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    }
+
     #[tokio::test]
     async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{FacingExt, block_properties::StickyPistonLikeProperties};
@@ -12478,6 +12503,12 @@ mod tests {
 
         let head = ring.offset(facing.to_offset());
         assert_eq!(world.get_block(&head), &Block::MOVING_PISTON);
+        assert!(world.block_entities_to_tick(&active).is_empty());
+        wait_for_entities(&world, head.chunk_position()).await?;
+        assert!(world.block_entities_to_tick(&active).is_empty());
+        world
+            .level
+            .get_tick_data(&mut pumpkin_world::level::TickData::default(), &active, 0);
         for _ in 0..3 {
             let ticking = world.block_entities_to_tick(&active);
             world.moving_blocks.tick(&world, ticking.iter().collect());
@@ -12527,6 +12558,12 @@ mod tests {
             .map_err(|_| "active chunks")?
             .clone();
         assert!(!active.contains(&pos.chunk_position()));
+        assert!(world.block_entities_to_tick(&active).is_empty());
+        wait_for_entities(&world, pos.chunk_position()).await?;
+        assert!(world.block_entities_to_tick(&active).is_empty());
+        world
+            .level
+            .get_tick_data(&mut pumpkin_world::level::TickData::default(), &active, 0);
         let ticking = world.block_entities_to_tick(&active);
         assert_eq!(ticking.len(), 1);
         assert_eq!(ticking[0].get_position(), pos);
@@ -12611,12 +12648,7 @@ mod tests {
         world.tick_chunks();
         assert!(world.is_block_tick_scheduled(&pos, &Block::OBSERVER));
 
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !world.level.live_entity_chunk_positions().contains(&chunk) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
+        wait_for_entities(&world, chunk).await?;
         world.tick_chunks();
         let state = world.get_block_state_id(&pos);
         assert!(
