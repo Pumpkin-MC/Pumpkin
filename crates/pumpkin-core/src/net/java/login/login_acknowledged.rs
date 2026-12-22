@@ -109,6 +109,9 @@ impl PendingConnection {
     /// Starts the known packs exchange. Clients before 1.20.5 have no known packs, so
     /// the registries follow right away.
     pub async fn start_known_packs(&mut self, server: &Server) {
+        if std::mem::replace(&mut self.known_packs_started, true) {
+            return;
+        }
         if self.version.load() >= JavaMinecraftVersion::V_1_20_5 {
             self.send_known_packs(server).await;
         } else {
@@ -124,6 +127,7 @@ impl PendingConnection {
         let version_str = CURRENT_MC_VERSION.to_string();
         let loaded_packs = server.datapack_manager.get_loaded_packs();
         let known_packs = server.get_known_packs(&version_str, &loaded_packs);
+        self.awaiting_known_packs = true;
         self.send_packet_now(&CKnownPacks::new(&known_packs)).await;
     }
 }

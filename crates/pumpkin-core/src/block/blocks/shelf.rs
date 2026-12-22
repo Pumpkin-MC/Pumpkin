@@ -344,9 +344,6 @@ impl BlockBehaviour for ShelfBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = ShelfBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-
         let props = AcaciaShelfLikeProperties::from_state_id(args.state_id);
         if props.powered {
             Self::update_self_and_neighbors_on_powering_up(

@@ -24,6 +24,7 @@ use crate::{
             copper_golem::CopperGolemEntity, iron_golem::IronGolemEntity,
             snow_golem::SnowGolemEntity,
         },
+        player::advancement::trigger::AdvancementTrigger,
     },
     world::World,
 };
@@ -127,30 +128,40 @@ impl SummonPattern {
     ) -> Option<Vec<(BlockPos, BlockStateId)>> {
         let bounds = entity.get_entity().bounding_box.load().expand_all(range);
         let kind = entity.get_entity().entity_type;
+        let trigger_summoned = || {
+            let entity_type = format!("minecraft:{}", kind.resource_name);
+            for player in world.get_players_at_box(&bounds) {
+                player.trigger_advancement(AdvancementTrigger::SummonedEntity {
+                    entity_type: entity_type.clone(),
+                });
+            }
+        };
         let mut cleared = None;
         // Consuming after the spawn event also catches listeners that changed the structure.
         if !world.spawn_entity_with(entity, || {
-            cleared = self.consume(world, &cell_matches);
-            cleared.is_some()
+            let Some(cells) = self.consume(world, &cell_matches) else {
+                return false;
+            };
+            for (pos, state) in &cells {
+                world.sync_world_event(
+                    WorldEvent::ParticlesAndSoundDestroyBlock,
+                    *pos,
+                    i32::from(state.as_u16()),
+                );
+            }
+
+            if kind == &EntityType::WITHER {
+                trigger_summoned();
+            }
+            cleared = Some(cells);
+            true
         }) {
             return None;
         }
         let cleared = cleared?;
-        for (pos, state) in &cleared {
-            world.sync_world_event(
-                WorldEvent::ParticlesAndSoundDestroyBlock,
-                *pos,
-                i32::from(state.as_u16()),
-            );
-        }
-
-        let entity_type = format!("minecraft:{}", kind.resource_name);
-        for player in world.get_players_at_box(&bounds) {
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::SummonedEntity {
-                    entity_type: entity_type.clone(),
-                },
-            );
+        // CarvedPumpkinBlock awards the advancement after insertion, WitherSkullBlock before.
+        if kind != &EntityType::WITHER {
+            trigger_summoned();
         }
         for (pos, _) in &cleared {
             world.update_neighbors(pos, None);

@@ -123,6 +123,17 @@ impl ClientPacket for CChunkData<'_> {
                 });
                 write.write_var_int(&VarInt(id as i32))?;
 
+                // Command text and output are sent only when a game master opens the editor.
+                if matches!(
+                    nbt.get_string("id"),
+                    Some(
+                        "command_block"
+                            | crate::block::entities::command_block::CommandBlockEntity::ID
+                    )
+                ) {
+                    write_compound_nbt(&mut write, &pumpkin_nbt::NbtCompound::new(), *version)?;
+                    continue;
+                }
                 let mut client_nbt = block_entity_client_update_tag(
                     u16::try_from(id).unwrap_or(u16::MAX),
                     nbt.clone(),
@@ -134,6 +145,7 @@ impl ClientPacket for CChunkData<'_> {
                     "z",
                     "LootTable",
                     "LootTableSeed",
+                    "SpawnPotentials",
                     "PumpkinCustomData",
                     "BukkitValues",
                 ] {
@@ -226,6 +238,13 @@ mod tests {
             nbt,
         );
 
+        let mut command = pumpkin_nbt::NbtCompound::new();
+        command.put_string("id", "minecraft:command_block".to_owned());
+        command.put_string("Command", "say private".to_owned());
+        chunk.pending_block_entities.lock().unwrap().insert(
+            pumpkin_util::math::position::BlockPos::new(2, 64, 2),
+            command,
+        );
         let biomes = test_biomes(&chunk);
         let packet = CChunkData::new(&chunk, &biomes, true);
 
@@ -238,6 +257,10 @@ mod tests {
             assert!(
                 packet.write_packet_data(&mut buf, &version).is_ok(),
                 "Failed to serialize populated chunk data for version {version:?}"
+            );
+            assert!(
+                !buf.windows(b"say private".len())
+                    .any(|bytes| bytes == b"say private")
             );
             assert!(
                 !buf.is_empty(),

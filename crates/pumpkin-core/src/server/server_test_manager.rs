@@ -1698,12 +1698,8 @@ impl GameTestWorld for ServerGameTestWorld {
                 let chunk_pos = Vector2::new(chunk_x, chunk_z);
                 if let Some(chunk) = self.world.level.loaded_chunks.get(&chunk_pos) {
                     chunk.block_ticks.clear_area(min, max);
-                    if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                        self.world
-                            .level
-                            .chunks_with_scheduled_ticks
-                            .remove(&chunk_pos);
-                    }
+                    drop(chunk);
+                    self.world.level.untrack_idle_chunk(chunk_pos);
                 }
             }
         }
@@ -2121,6 +2117,7 @@ impl GameTestWorld for ServerGameTestWorld {
             pumpkin_block.random_tick(crate::block::RandomTickArgs {
                 world: &self.world,
                 block,
+                state_id,
                 position,
             });
         }
@@ -2243,7 +2240,7 @@ mod tests {
             .await?;
         assert_eq!(world.entities.load().len(), 1);
         drop(adapter);
-        world.shutdown().await;
+        world.shutdown().await?;
         drop(world);
 
         let world = create_world(&folder);
@@ -2270,7 +2267,7 @@ mod tests {
         adapter.clear_non_player_entities(&min, &max).await?;
         assert!(world.entities.load().is_empty());
         drop(adapter);
-        world.shutdown().await;
+        world.shutdown().await?;
         drop(world);
 
         let world = create_world(&folder);

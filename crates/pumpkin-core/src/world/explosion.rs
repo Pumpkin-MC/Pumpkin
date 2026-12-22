@@ -1,3 +1,4 @@
+use crate::block::blocks::beehive::BeehiveBlock;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -1031,9 +1032,7 @@ impl<'a> Explosion<'a> {
         world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::Explode.name(),
             self.pos,
-            &crate::world::game_event::GameEventContext {
-                source_entity: self.source,
-            },
+            &crate::world::game_event::GameEventContext::new(self.source, None),
         );
         self.damage_entities(world, &chunks);
         drop(chunks);
@@ -1068,6 +1067,11 @@ impl<'a> Explosion<'a> {
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+                    if drop_items
+                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
+                    {
+                        continue;
+                    }
                     let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),
@@ -1092,13 +1096,13 @@ impl<'a> Explosion<'a> {
                     }
                     if infested
                         && world
-                            .remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)
+                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
                             .is_none()
                     {
                         continue;
                     }
                     if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, items) {
+                        for stack in finish_loot(world, block, pos, None, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }

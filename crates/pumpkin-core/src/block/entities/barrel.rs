@@ -101,6 +101,10 @@ impl BlockEntity for BarrelBlockEntity {
         self.metadata.get_custom_name()
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
@@ -136,6 +140,10 @@ impl BlockEntity for BarrelBlockEntity {
 
     fn sends_saved_update_tag() -> bool {
         false
+    }
+
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
     }
 
     fn bedrock_block_actor_data(

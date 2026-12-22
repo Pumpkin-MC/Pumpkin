@@ -730,6 +730,10 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         false
     }
 
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
+
     fn bedrock_block_actor_data(
         &self,
         _state_id: pumpkin_data::BlockStateId,
@@ -764,6 +768,10 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
     }
 
     #[allow(clippy::too_many_lines)]

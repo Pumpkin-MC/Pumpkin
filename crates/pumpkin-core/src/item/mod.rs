@@ -17,6 +17,17 @@ use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
+pub(crate) fn record_item_use(player: &Player, item: &Item) {
+    // Rods and filled maps award the statistic only after a successful cast or banner use.
+    if item.id != Item::FISHING_ROD.id && item.id != Item::FILLED_MAP.id {
+        player.increment_stat(
+            pumpkin_data::statistic::StatisticCategory::Used,
+            i32::from(item.id),
+            1,
+        );
+    }
+}
+
 pub trait ItemMetadata {
     fn ids() -> Box<[u16]>;
 }

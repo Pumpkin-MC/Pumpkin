@@ -4,8 +4,9 @@ use super::{
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::entity::ai::behavior::temperament::Temperament;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::ai::brain::memory::{PackedMemories, types};
-use crate::entity::ai::brain::{Brain, BrainEffect, run_brain_effects};
+use crate::entity::ai::brain::memory::value::MemoryValue;
+use crate::entity::ai::brain::memory::{MemoryModuleId, MemoryModuleType, PackedMemories, types};
+use crate::entity::ai::brain::{Brain, BrainEffect, BrainState, run_brain_effects};
 use crate::entity::ai::control::body_rotation_control::BodyRotationControl;
 use crate::entity::ai::control::jump_control::JumpControl;
 use crate::entity::ai::control::look_control::LookControl;
@@ -76,6 +77,7 @@ pub mod ghast;
 pub mod giant;
 pub mod guardian;
 pub mod hoglin;
+pub mod hoglin_ai;
 pub mod hoglin_base;
 pub mod illusioner;
 pub mod magma_cube;
@@ -831,6 +833,15 @@ impl MobEntity {
             .unwrap_or(false)
     }
 
+    pub fn brain_memory<T: MemoryValue + Clone>(&self, key: MemoryModuleType<T>) -> Option<T> {
+        let slot = match self.brain.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        slot.as_ref().and_then(|brain| brain.get(key).cloned())
+    }
+
     pub fn with_brain<R>(&self, mob: &dyn Mob, callback: impl FnOnce(&mut Brain) -> R) -> R {
         let result = {
             let mut slot = self
@@ -1010,7 +1021,13 @@ impl MobEntity {
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.brain_attack_target_filter.is_some() {
-            self.set_brain_target_if(target, |_| true);
+            self.set_brain_target_if(
+                target,
+                |_| true,
+                |brain, target| {
+                    Self::store_brain_target(brain, target);
+                },
+            );
         } else {
             *self
                 .target
@@ -1025,6 +1042,59 @@ impl MobEntity {
         caller: &M,
         target: Option<Arc<dyn EntityBase>>,
         reason: TargetReason,
+    ) -> BrainCallbackResult {
+        self.change_brain_target_with(caller, target, reason, |brain, target| {
+            Self::store_brain_target(brain, target);
+        })
+    }
+
+    pub(crate) fn set_brain_target_with_expiry<M: Mob + ?Sized>(
+        &self,
+        caller: &M,
+        target: Arc<dyn EntityBase>,
+        reason: TargetReason,
+        ttl: i64,
+        erase_on_set: &[MemoryModuleId],
+    ) {
+        let proposed_id = target.get_entity().entity_id;
+        self.change_brain_target_with(caller, Some(target), reason, |brain, approved| {
+            if let Some(approved) = approved {
+                for id in erase_on_set {
+                    brain.erase(*id);
+                }
+                brain.attack_target_is_plugin_override =
+                    approved.get_entity().entity_id != proposed_id;
+                brain.set_with_expiry(types::ATTACK_TARGET, approved, ttl);
+            } else {
+                brain.erase(types::ATTACK_TARGET.id());
+            }
+        });
+    }
+
+    pub(crate) fn drop_brain_target_then<M: Mob + ?Sized>(
+        &self,
+        caller: &M,
+        reason: TargetReason,
+        on_dropped: impl FnOnce(&mut Brain),
+    ) {
+        self.change_brain_target_with(caller, None, reason, |brain, approved| {
+            if brain.keeps_attack_target(approved.as_ref()) {
+                return;
+            }
+            let dropped = approved.is_none();
+            Self::store_brain_target(brain, approved);
+            if dropped {
+                on_dropped(brain);
+            }
+        });
+    }
+
+    fn change_brain_target_with<M: Mob + ?Sized>(
+        &self,
+        caller: &M,
+        target: Option<Arc<dyn EntityBase>>,
+        reason: TargetReason,
+        apply: impl FnOnce(&mut Brain, Option<Arc<dyn EntityBase>>),
     ) -> BrainCallbackResult {
         let (previous, owner, revision) = {
             let mut slot = self
@@ -1047,21 +1117,26 @@ impl MobEntity {
             return BrainCallbackResult::Interrupted;
         };
         // A synchronous listener can replace the Brain or set a newer target.
-        self.set_brain_target_if(target, |brain| {
-            brain.has_identity(&owner)
-                && brain.attack_target_revision() == revision
-                && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
-                    (None, None) => true,
-                    (Some(old), Some(current)) => Arc::ptr_eq(old, current),
-                    _ => false,
-                }
-        })
+        self.set_brain_target_if(
+            target,
+            |brain| {
+                brain.has_identity(&owner)
+                    && brain.attack_target_revision() == revision
+                    && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
+                        (None, None) => true,
+                        (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                        _ => false,
+                    }
+            },
+            apply,
+        )
     }
 
     fn set_brain_target_if(
         &self,
         target: Option<Arc<dyn EntityBase>>,
         owns_target: impl FnOnce(&Brain) -> bool,
+        apply: impl FnOnce(&mut Brain, Option<Arc<dyn EntityBase>>),
     ) -> BrainCallbackResult {
         if target
             .as_ref()
@@ -1082,6 +1157,11 @@ impl MobEntity {
         if !owns_target(brain) {
             return BrainCallbackResult::Superseded;
         }
+        apply(brain, target);
+        BrainCallbackResult::Complete
+    }
+
+    pub(crate) fn store_brain_target(brain: &mut BrainState, target: Option<Arc<dyn EntityBase>>) {
         if let Some(next) = &target
             && brain
                 .get(types::ATTACK_TARGET)
@@ -1091,7 +1171,6 @@ impl MobEntity {
         }
         brain.attack_target_is_plugin_override = target.is_some();
         brain.set_optional(types::ATTACK_TARGET, target);
-        BrainCallbackResult::Complete
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
@@ -1310,7 +1389,7 @@ impl MobEntity {
 
         if damaged {
             // Vanilla `Mob.doHurtTarget` then `LivingEntity.causeExtraKnockback`.
-            let knockback = crate::enchantment::EnchantmentHelper::modify_knockback(
+            let knockback = crate::enchantment::EnchantmentHelper::modify_melee_knockback(
                 &weapon,
                 self.living_entity
                     .get_attribute_value(&Attributes::ATTACK_KNOCKBACK) as f32,
@@ -1332,6 +1411,8 @@ impl MobEntity {
 
             self.living_entity.set_last_hurt_mob(target);
         }
+
+        crate::enchantment::EnchantmentHelper::on_post_piercing_attack(caller, &self.living_entity);
 
         damaged
     }
@@ -1811,6 +1892,9 @@ impl MobEntity {
 }
 
 pub trait Mob: EntityBase + Send + Sync {
+    /// Client-created hitboxes that only participate in spatial queries and interactions.
+    fn collect_sub_entities(&self, _parts: &mut Vec<Weak<dyn EntityBase>>) {}
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
@@ -2315,9 +2399,7 @@ pub trait Mob: EntityBase + Send + Sync {
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             entity.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(player.as_ref()),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
@@ -2453,6 +2535,19 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_ai_step(&self) {}
+
+    /// Return true when the mob replaces the entire living entity AI step.
+    fn override_ai_step(&self) -> bool {
+        false
+    }
+
+    fn mob_can_hit(&self) -> bool {
+        true
+    }
+
+    fn mob_kill(&self, caller: &dyn EntityBase) {
+        caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
+    }
 
     fn ticks_navigation(&self) -> bool {
         true
@@ -2777,6 +2872,22 @@ pub trait Mob: EntityBase + Send + Sync {
         crate::entity::push_entity(self, entity);
     }
 
+    // Only the blanket EntityBase implementation calls these hooks. Keep
+    // them off the Mob trait object used by native plugins.
+    fn mob_ignore_explosion(&self, _explosion: &crate::world::Explosion<'_>, _world: &World) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    fn mob_dampens_vibrations(&self) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2797,6 +2908,11 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Some bosses advance a separate timer during base tick, before the AI step.
+    fn uses_default_death_timer(&self) -> bool {
+        true
     }
 
     /// Returns true when the mob handles its own death animation and removal.
@@ -2973,6 +3089,15 @@ pub trait Mob: EntityBase + Send + Sync {
             return monster_walk_target_value(level, pos);
         }
         0.0
+    }
+
+    fn get_walk_target_value_with_brain(
+        &self,
+        pos: &BlockPos,
+        level: &dyn SpawnRuleLevel,
+        _brain: Option<&BrainState>,
+    ) -> f32 {
+        self.get_walk_target_value_in(pos, level)
     }
 
     fn as_tamable(&self) -> Option<&dyn crate::entity::passive::tamable::TamableAnimal> {
@@ -3788,8 +3913,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
     }
 
+    fn kill(&self, caller: &dyn EntityBase) {
+        self.mob_kill(caller);
+    }
+
     fn can_hit(&self) -> bool {
-        true
+        self.mob_can_hit()
     }
 
     fn deflection(&self, projectile: &dyn EntityBase) -> ProjectileDeflection {
@@ -3798,6 +3927,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn projectile_receives_side_effects_on_hit(&self, was_hurt: bool) -> bool {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
+    }
+
+    fn ignore_explosion(&self, explosion: &crate::world::Explosion<'_>, world: &World) -> bool {
+        self.mob_ignore_explosion(explosion, world)
+    }
+
+    fn dampens_vibrations(&self) -> bool {
+        self.mob_dampens_vibrations()
     }
 
     fn is_invulnerable_to(
@@ -4102,9 +4239,7 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
     entity.world.load().emit_game_event_with_context(
         GameEvent::EntityInteract.name(),
         entity.pos.load(),
-        &crate::world::game_event::GameEventContext {
-            source_entity: Some(player.as_ref()),
-        },
+        &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
     );
 }
 

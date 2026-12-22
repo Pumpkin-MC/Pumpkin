@@ -243,7 +243,12 @@ pub enum AdvancementCondition {
     ThrownItemPickedUpByPlayer(EntityCondition),
     ItemUsedOnBlock(&'static ItemUsedOnBlockCondition),
     Location(&'static LocationCondition),
-    KilledByArrow,
+    KilledByArrow {
+        victims: &'static [EntityCondition],
+        unique_entity_types_min: Option<i64>,
+        unique_entity_types_max: Option<i64>,
+        fired_from_weapon: Option<ItemCondition>,
+    },
     SleptInBed,
     EntityKilledPlayer,
     UsedEnderEye,
@@ -277,6 +282,7 @@ pub enum AdvancementCondition {
     AvoidVibration,
     BeeNestDestroyed {
         block: Option<&'static str>,
+        item: Option<ItemCondition>,
         num_bees_inside: Option<i32>,
     },
     ChanneledLightning {
@@ -338,7 +344,8 @@ pub struct ItemCondition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnchantmentCondition {
     pub enchantment: &'static str,
-    pub min_level: i64,
+    pub min_level: Option<i32>,
+    pub max_level: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

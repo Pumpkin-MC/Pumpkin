@@ -164,6 +164,7 @@ pub(crate) const fn to_wasm_java_version(
         JavaMinecraftVersion::V_26_2 => pumpkin::plugin::player::JavaMinecraftVersion::V262,
         JavaMinecraftVersion::V_26_3 => pumpkin::plugin::player::JavaMinecraftVersion::V263,
         JavaMinecraftVersion::V_26_4 => pumpkin::plugin::player::JavaMinecraftVersion::V264,
+        JavaMinecraftVersion::V_26_4_1 => pumpkin::plugin::player::JavaMinecraftVersion::V2641,
         JavaMinecraftVersion::Unknown => pumpkin::plugin::player::JavaMinecraftVersion::Unknown,
     }
 }
@@ -225,6 +226,7 @@ pub(crate) const fn from_wasm_java_version(
         pumpkin::plugin::player::JavaMinecraftVersion::V262 => JavaMinecraftVersion::V_26_2,
         pumpkin::plugin::player::JavaMinecraftVersion::V263 => JavaMinecraftVersion::V_26_3,
         pumpkin::plugin::player::JavaMinecraftVersion::V264 => JavaMinecraftVersion::V_26_4,
+        pumpkin::plugin::player::JavaMinecraftVersion::V2641 => JavaMinecraftVersion::V_26_4_1,
         pumpkin::plugin::player::JavaMinecraftVersion::Unknown => JavaMinecraftVersion::Unknown,
     }
 }
@@ -1784,6 +1786,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
         player.sleeping_ignored.store(ignored, Ordering::Relaxed);
+        player.world().update_sleeping_player_list();
         Ok(())
     }
 
@@ -3139,7 +3142,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         player: Resource<Player>,
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
-        run_blocking(accessor, move || player.wake_up()).await
+        run_blocking(accessor, move || player.stop_sleep_in_bed(false, true)).await
     }
 
     async fn set_respawn_location_full(
@@ -3659,8 +3662,15 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
 
+        // TODO: relative teleport flags and taking passengers along.
         run_blocking(accessor, move || {
-            player.teleport(position, yaw, pitch, world);
+            player.teleport_with_cause(
+                position,
+                yaw,
+                pitch,
+                world,
+                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+            );
         })
         .await
     }
@@ -3679,9 +3689,19 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
         let runtime = tokio::runtime::Handle::current();
+        let level_info = world.level_info.load();
+        let yaw = yaw.unwrap_or(level_info.spawn_yaw);
+        let pitch = pitch.unwrap_or(level_info.spawn_pitch);
+        drop(level_info);
 
         run_blocking(accessor, move || {
-            runtime.block_on(player.teleport_world(world, position, yaw, pitch));
+            runtime.block_on(player.teleport_world_with_cause(
+                world,
+                position,
+                Some(yaw),
+                Some(pitch),
+                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+            ));
         })
         .await
     }

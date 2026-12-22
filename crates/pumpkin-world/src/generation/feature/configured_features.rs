@@ -166,6 +166,7 @@ pub enum ConfiguredFeature {
     Speleothem(SpeleothemFeature),
     SculkPatch(SculkPatchFeature),
     Overlay(OverlayFeature),
+    Sequence(OverlayFeature),
     ProjectedRandomPatchySquare(ProjectedRandomPatchySquareFeature),
     RandomNeighborSpread(RandomNeighborSpreadFeature),
     SingleBlockPillar(SingleBlockPillarFeature),
@@ -432,7 +433,7 @@ impl ConfiguredFeature {
             Self::EndIsland(_feature) => {
                 EndIslandFeature::generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::SculkPatch(feature) => feature.generate(block_registry, chunk, random, pos),
+            Self::SculkPatch(feature) => feature.generate(chunk, random, pos),
             Self::RootSystem(feature) => feature.generate(
                 chunk,
                 block_registry,
@@ -499,7 +500,8 @@ impl ConfiguredFeature {
             Self::WeepingVines(feature) => {
                 feature.generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::Overlay(feature) => feature.generate(
+            Self::Overlay(feature) | Self::Sequence(feature) => feature.generate(
+                matches!(self, Self::Sequence(_)),
                 chunk,
                 block_registry,
                 min_y,

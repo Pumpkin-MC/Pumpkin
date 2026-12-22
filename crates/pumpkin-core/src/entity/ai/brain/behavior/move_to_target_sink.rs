@@ -118,12 +118,13 @@ impl MoveToTargetSink {
             f64::from(target_pos.0.y),
             f64::from(target_pos.0.z) + 0.5,
         );
-        let Some(partial_step) = default_random_pos::get_pos_towards(
+        let Some(partial_step) = default_random_pos::get_pos_towards_with_brain(
             tick.mob,
             PARTIAL_STEP_HORIZONTAL_DIST,
             PARTIAL_STEP_VERTICAL_DIST,
             bottom_center,
             FRAC_PI_2,
+            Some(&*tick.state),
         ) else {
             return false;
         };

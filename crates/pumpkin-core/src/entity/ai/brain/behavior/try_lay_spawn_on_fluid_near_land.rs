@@ -51,9 +51,7 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                                 world.emit_game_event_with_context(
                                     pumpkin_data::game_event::GameEvent::BlockPlace.name(),
                                     spawn_pos.to_f64(),
-                                    &GameEventContext {
-                                        source_entity: Some(source),
-                                    },
+                                    &GameEventContext::new(Some(source), None),
                                 );
                                 world.play_sound(
                                     Sound::EntityFrogLaySpawn,

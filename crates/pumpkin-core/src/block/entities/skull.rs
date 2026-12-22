@@ -1,13 +1,47 @@
 use super::BlockEntity;
+use crate::world::World;
+use pumpkin_data::data_component_impl::{
+    CustomNameImpl, DataComponentImpl, NoteBlockSoundImpl, ProfileImpl,
+};
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use pumpkin_util::text::TextComponent;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct SkullData {
+    profile: Option<ProfileImpl>,
+    note_block_sound: Option<NoteBlockSoundImpl>,
+    custom_name: Option<CustomNameImpl>,
+}
 
 pub struct SkullBlockEntity {
     pub position: BlockPos,
-    pub note_block_sound: Mutex<Option<String>>,
-    pub profile: Mutex<Option<NbtCompound>>,
-    pub custom_name: Mutex<Option<String>>,
+    data: Mutex<SkullData>,
+}
+
+impl SkullBlockEntity {
+    pub const ID: &'static str = "minecraft:skull";
+
+    #[must_use]
+    pub fn new(position: BlockPos) -> Self {
+        Self {
+            position,
+            data: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn note_block_sound(&self) -> Option<String> {
+        self.data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note_block_sound
+            .as_ref()
+            .map(|value| value.sound.clone())
+    }
 }
 
 impl BlockEntity for SkullBlockEntity {
@@ -19,115 +53,103 @@ impl BlockEntity for SkullBlockEntity {
         self.position
     }
 
-    fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
-    where
-        Self: Sized,
-    {
-        let note_block_sound = nbt.get_string("note_block_sound").map(ToString::to_string);
-        let profile = nbt.get_compound("profile").cloned();
-        let custom_name = nbt
-            .get_string("custom_name")
-            .or_else(|| nbt.get_string("CustomName"))
-            .map(ToString::to_string);
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
+        let data = SkullData {
+            profile: nbt.get("profile").and_then(ProfileImpl::read_data),
+            note_block_sound: nbt
+                .get("note_block_sound")
+                .and_then(NoteBlockSoundImpl::read_data),
+            custom_name: nbt
+                .get("custom_name")
+                .or_else(|| nbt.get("CustomName"))
+                .and_then(TextComponent::try_from_nbt)
+                .map(|name| CustomNameImpl { name }),
+        };
         Self {
             position,
-            note_block_sound: Mutex::new(note_block_sound),
-            profile: Mutex::new(profile),
-            custom_name: Mutex::new(custom_name),
+            data: Mutex::new(data),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(sound) = self.note_block_sound.lock()
-            && let Some(sound) = sound.as_ref()
-        {
-            nbt.put_string("note_block_sound", sound.clone());
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(profile) = &data.profile {
+            nbt.put("profile", profile.write_data());
         }
-        if let Ok(prof) = self.profile.lock()
-            && let Some(prof) = prof.as_ref()
-        {
-            nbt.put_compound("profile", prof.clone());
+        if let Some(sound) = &data.note_block_sound {
+            nbt.put("note_block_sound", sound.write_data());
         }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            nbt.put_string("custom_name", name.clone());
+        if let Some(name) = &data.custom_name {
+            nbt.put("custom_name", name.write_data());
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(sound) = self.note_block_sound.try_lock()
-            && let Some(ref sound) = *sound
-        {
-            nbt.put_string("note_block_sound", sound.clone());
-        }
-        if let Ok(profile) = self.profile.try_lock()
-            && let Some(ref prof) = *profile
-        {
-            nbt.put_compound("profile", prof.clone());
-        }
-        if let Ok(name) = self.custom_name.try_lock()
-            && let Some(ref name) = *name
-        {
-            nbt.put_string("custom_name", name.clone());
-        }
+        self.write_nbt(&mut nbt);
         Some(nbt)
     }
 
-    fn collect_item_components(&self, stack: &mut pumpkin_data::item_stack::ItemStack) {
-        if let Ok(sound) = self.note_block_sound.lock()
-            && let Some(sound) = sound.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::NoteBlockSoundImpl {
-                sound: sound.clone(),
-            });
+    fn get_custom_name(&self) -> Option<TextComponent> {
+        self.data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
+            .as_ref()
+            .map(|name| name.name.clone())
+    }
+
+    fn collect_item_components(&self, stack: &mut ItemStack) {
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(profile) = &data.profile {
+            stack.set_data_component(profile.clone());
         }
-        if let Ok(prof) = self.profile.lock()
-            && let Some(prof) = prof.as_ref()
-            && let Some(profile) = pumpkin_data::data_component_impl::ProfileImpl::read_data(
-                &pumpkin_nbt::tag::NbtTag::Compound(prof.clone()),
-            )
-        {
-            stack.set_data_component(profile);
+        if let Some(sound) = &data.note_block_sound {
+            stack.set_data_component(sound.clone());
         }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: pumpkin_util::text::TextComponent::text(name.clone()),
-            });
+        if let Some(name) = &data.custom_name {
+            stack.set_data_component(name.clone());
         }
     }
 
-    fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
-        if let Some(sound) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::NoteBlockSoundImpl>()
-        {
-            *self
-                .note_block_sound
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sound.sound.clone());
+    fn is_loot_item(&self, block: &pumpkin_data::Block, stack: &ItemStack) -> bool {
+        stack.item.id == block.item_id
+    }
+
+    fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        if stack.item == &Item::PLAYER_HEAD {
+            self.collect_item_components(stack);
+        } else if let Some(name) = self.get_custom_name() {
+            stack.set_data_component(CustomNameImpl { name });
         }
-        if let Some(profile) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::ProfileImpl>()
-        {
-            use pumpkin_data::data_component_impl::DataComponentImpl;
-            if let pumpkin_nbt::tag::NbtTag::Compound(prof) = profile.write_data() {
-                *self
-                    .profile
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prof);
-            }
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        for key in ["profile", "note_block_sound", "custom_name"] {
+            nbt.child_tags.remove(key);
         }
-        if let Some(custom_name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
-            *self
-                .custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(custom_name.name.clone().get_text());
+    }
+
+    fn apply_item_components(&self, stack: &ItemStack) {
+        *self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = SkullData {
+            profile: stack.get_data_component::<ProfileImpl>().cloned(),
+            note_block_sound: stack.get_data_component::<NoteBlockSoundImpl>().cloned(),
+            custom_name: stack.get_data_component::<CustomNameImpl>().cloned(),
+        };
+    }
+
+    fn set_changed(&self, world: &Arc<World>) {
+        if let Some(entity) = world.get_block_entity(&self.position) {
+            world.update_block_entity(&entity);
         }
     }
 
@@ -137,7 +159,9 @@ impl BlockEntity for SkullBlockEntity {
     ) -> Option<NbtCompound> {
         use pumpkin_data::{
             Block, BlockState,
-            block_properties::{SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties},
+            block_properties::{
+                BlockProperties, SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties,
+            },
         };
 
         let (block, _) = BlockState::from_id_with_block(state_id);
@@ -159,25 +183,10 @@ impl BlockEntity for SkullBlockEntity {
             0
         };
 
-        let is_wall = block == &Block::SKELETON_WALL_SKULL
-            || block == &Block::WITHER_SKELETON_WALL_SKULL
-            || block == &Block::ZOMBIE_WALL_HEAD
-            || block == &Block::PLAYER_WALL_HEAD
-            || block == &Block::CREEPER_WALL_HEAD
-            || block == &Block::DRAGON_WALL_HEAD
-            || block == &Block::PIGLIN_WALL_HEAD;
-
-        let (rotation, powered) = if is_wall {
+        let (rotation, powered) = if SkeletonWallSkullLikeProperties::handles_block_id(block.id) {
             let props = SkeletonWallSkullLikeProperties::from_state_id(state_id);
             (0.0, props.powered)
-        } else if block == &Block::SKELETON_SKULL
-            || block == &Block::WITHER_SKELETON_SKULL
-            || block == &Block::ZOMBIE_HEAD
-            || block == &Block::PLAYER_HEAD
-            || block == &Block::CREEPER_HEAD
-            || block == &Block::DRAGON_HEAD
-            || block == &Block::PIGLIN_HEAD
-        {
+        } else if SkeletonSkullLikeProperties::handles_block_id(block.id) {
             let props = SkeletonSkullLikeProperties::from_state_id(state_id);
             (f32::from(props.rotation) * 22.5, props.powered)
         } else {
@@ -199,15 +208,104 @@ impl BlockEntity for SkullBlockEntity {
     }
 }
 
-impl SkullBlockEntity {
-    pub const ID: &'static str = "minecraft:skull";
-    #[must_use]
-    pub const fn new(position: BlockPos) -> Self {
-        Self {
-            position,
-            note_block_sound: Mutex::new(None),
-            profile: Mutex::new(None),
-            custom_name: Mutex::new(None),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{EntityBase, ai::test_support};
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_protocol::java::server::play::SPickItemFromBlock;
+    use pumpkin_util::{GameMode, PermissionLvl, math::vector3::Vector3};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    #[tokio::test]
+    async fn player_wall_head_keeps_components_across_reload_pick_and_drop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Skull")?;
+        let pos = BlockPos::new(4, 64, 4);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        player.gamemode.store(GameMode::Creative);
+        player.get_entity().set_pos(pos.add(0, 0, 2).to_f64());
+        player.permission_lvl.store(PermissionLvl::Four);
+        let support = pos.add(0, 0, -1);
+        world.set_block_state(&support, Block::STONE.default_state.id, BlockFlags::empty());
+        let mut stack = ItemStack::new(1, &Item::PLAYER_HEAD);
+        stack.set_data_component(ProfileImpl {
+            name: Some("Alex".into()),
+            id: Some([1, -2, 3, -4]),
+            model: Some("slim".into()),
+            ..Default::default()
+        });
+        assert!(stack.get_hover_name().contains("Alex"));
+        stack.set_data_component(NoteBlockSoundImpl {
+            sound: "test:chime".into(),
+        });
+        stack.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Home").bold(),
+        });
+        assert_eq!(stack.translated_name(), TextComponent::text("Home").bold());
+        let clicked = crate::block::BlockPlaceContext {
+            clicked_pos: support,
+            clicked_face: pumpkin_data::BlockDirection::South,
+            cursor_pos: Vector3::new(0.5, 0.5, 1.0),
+        };
+        // Only the natural south-facing shape overlaps the player.
+        let mut overridden = stack.clone();
+        overridden.set_data_component(pumpkin_data::data_component_impl::BlockStateImpl {
+            properties: vec![("facing".into(), "north".into())].into(),
+        });
+        player.get_entity().set_pos(pos.to_f64());
+        let blocked = server.block_registry.place_block(
+            &player,
+            &Block::PLAYER_HEAD,
+            &server,
+            &clicked,
+            &overridden,
+        );
+        assert!(matches!(blocked, Ok(None)));
+        player.get_entity().set_pos(pos.add(0, 0, 2).to_f64());
+        let placed = server.block_registry.place_block(
+            &player,
+            &Block::PLAYER_HEAD,
+            &server,
+            &clicked,
+            &stack,
+        );
+        assert!(matches!(placed, Ok(Some(_))));
+        assert_eq!(
+            world.get_block_state_id(&pos).to_block(),
+            &Block::PLAYER_WALL_HEAD
+        );
+        let skull = world.get_block_entity(&pos).ok_or("missing skull")?;
+        let tag = skull.update_packet_nbt().ok_or("missing update")?;
+        let loaded = Arc::new(SkullBlockEntity::from_nbt(&tag, pos));
+        world.add_block_entity(loaded.clone());
+        player
+            .client
+            .java()
+            .ok_or("missing client")?
+            .handle_pick_item_from_block(
+                &player,
+                &SPickItemFromBlock {
+                    pos,
+                    include_data: true,
+                },
+            );
+        assert!(player.inventory().held_item().are_equal(&stack));
+        let drops = world.get_block_drops(&pos, None, None);
+        assert_eq!(drops.len(), 1);
+        assert!(drops[0].are_equal(&stack));
+
+        let mut mob = ItemStack::new(1, &Item::DRAGON_HEAD);
+        loaded.collect_loot_components(&mut mob, None);
+        assert_eq!(mob.get_custom_name(), stack.get_custom_name());
+        assert!(mob.get_data_component::<ProfileImpl>().is_none());
+        assert!(mob.get_data_component::<NoteBlockSoundImpl>().is_none());
+        Ok(())
     }
 }
