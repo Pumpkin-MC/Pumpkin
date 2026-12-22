@@ -972,7 +972,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn casting_spawns_bobber_with_owner() -> Result<(), Box<dyn std::error::Error>> {
+    async fn casting_and_reeling_count_as_one_rod_use() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -980,7 +980,21 @@ mod tests {
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
         player.inventory.set_stack_in_hand(Hand::Right, rod);
 
-        FishingRodItem.normal_use_with_hand(&Item::FISHING_ROD, &player, 0.0, 0.0, Hand::Right);
+        player.set_client_loaded(true);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let use_rod = |sequence| {
+            client.handle_use_item(
+                &player,
+                &pumpkin_protocol::java::server::play::SUseItem {
+                    hand: pumpkin_protocol::VarInt(0),
+                    sequence: pumpkin_protocol::VarInt(sequence),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                &server,
+            );
+        };
+        use_rod(1);
 
         let bobber_id = player.fishing_bobber.load(Ordering::Relaxed);
         assert_ne!(bobber_id, -1);
@@ -995,6 +1009,11 @@ mod tests {
             hook.entity.create_spawn_packet().data.0,
             player.get_entity().entity_id
         );
+        let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::FISHING_ROD.id));
+        assert_eq!(uses(), 1);
+        use_rod(2);
+        assert!(hook.entity.is_removed());
+        assert_eq!(uses(), 1);
         player.remove().await;
         server.shutdown().await;
         Ok(())

@@ -15,6 +15,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_util::Hand;
 
 pub struct FishingRodItem;
@@ -64,6 +65,7 @@ impl FishingRodItem {
         let bobber_arc: Arc<FishingBobberEntity> = Arc::new(bobber);
         if world.spawn_entity(bobber_arc.clone()) {
             apply_on_projectile_spawned(&bobber_arc.entity, &rod, None, None);
+            player.increment_stat(StatisticCategory::Used, i32::from(Item::FISHING_ROD.id), 1);
         } else {
             let _ = player.fishing_bobber.compare_exchange(
                 bobber_id,
