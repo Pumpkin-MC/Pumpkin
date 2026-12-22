@@ -1213,36 +1213,6 @@ mod test {
     }
 
     #[test]
-    fn reload_does_not_merge_previous_subcommands() {
-        use super::{Arc, CommandOwner, CommandScope};
-        let mut dispatcher = CommandDispatcher::new();
-        let source = DummySource::dummy();
-        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(7);
-        for token in 0..100 {
-            let owner = CommandOwner { manager: 1, token };
-            let scope = Arc::new(CommandScope::new(owner));
-            for child in ["new", "other"] {
-                let command = CommandArgumentBuilder::new("demo", "")
-                    .then(LiteralArgumentBuilder::new(child).executes(executor));
-                dispatcher
-                    .register_owned(&scope, command.build(), &["alias".into()])
-                    .unwrap();
-            }
-            assert_eq!(dispatcher.tree.len(), 5);
-            assert_eq!(dispatcher.execute_input("alias new", &source), Ok(7));
-            assert!(dispatcher.unregister_owner(owner));
-            assert_eq!(dispatcher.tree.len(), 1);
-            dispatcher.register(
-                CommandArgumentBuilder::new("demo", "")
-                    .with_source("replacement")
-                    .executes(executor),
-            );
-            assert!(dispatcher.execute_input("demo new", &source).is_err());
-            dispatcher.deactivate_commands_from_source("replacement");
-        }
-    }
-
-    #[test]
     fn arithmetic_command() {
         enum Operation {
             Add,

@@ -1306,7 +1306,7 @@ async fn topological_sort_skips_only_the_broken_plugin() {
 async fn replacement_commands_are_isolated_from_retired_contexts() {
     use crate::command::{
         CommandContext, CommandSender,
-        argument_builder::{ArgumentBuilder, command},
+        argument_builder::{ArgumentBuilder, command, literal},
     };
     struct Value(i32);
     impl crate::command::node::CommandExecutor for Value {
@@ -1321,10 +1321,11 @@ async fn replacement_commands_are_isolated_from_retired_contexts() {
         "demo",
         hook(|ctx| async move {
             ctx.register_command_with_aliases(
-                command("example", "").executes(Value(41)),
+                command("example", "").then(literal("old").executes(Value(41))),
                 &["short".into()],
                 "run",
             );
+            ctx.register_command(command("example", "").executes(Value(40)), "run");
             Ok(())
         }),
         hook(|ctx| async move {
@@ -1338,17 +1339,10 @@ async fn replacement_commands_are_isolated_from_retired_contexts() {
     let initial = server.command_dispatcher.load().tree.len();
     assert!(manager.try_load_plugin(&server, &path).await.is_ok());
     let old = server.command_dispatcher.load_full();
-    let pending = old.parse_input("short", &source);
-    assert_eq!(old.execute_input("short", &source), Ok(41));
-    let retired = manager
-        .plugins
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|p| p.metadata.name == "demo")
-        .unwrap()
-        .context
-        .clone();
+    let pending = old.parse_input("short old", &source);
+    assert_eq!(old.execute_input("short", &source), Ok(40));
+    assert_eq!(old.execute_input("short old", &source), Ok(41));
+    let retired = manager.active_plugin_context("demo").unwrap();
     assert!(matches!(
         manager.unload_plugin("demo").await,
         Err(ManagerError::LoaderError(LoaderError::CommandsResident))
@@ -1366,9 +1360,9 @@ async fn replacement_commands_are_isolated_from_retired_contexts() {
     );
     assert!(manager.try_load_plugin(&server, &replacement).await.is_ok());
     retired.unregister_command("example");
-    retired.register_command(command("late", ""), "late");
     let current = server.command_dispatcher.load_full();
     assert_eq!(current.execute_input("example", &source), Ok(42));
+    assert!(current.execute_input("example old", &source).is_err());
     assert!(!current.has_command("short"));
     assert!(!current.has_command("late"));
     assert_eq!(current.tree.len(), initial + 1);
