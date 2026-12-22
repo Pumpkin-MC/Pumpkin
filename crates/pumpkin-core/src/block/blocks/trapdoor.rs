@@ -1,8 +1,9 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, ExplodeArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -151,12 +152,12 @@ impl BlockBehaviour for TrapDoorBlock {
 
         let player_facing = args.player.get_entity().get_horizontal_facing();
         // placing into the clicked position means the clicked block is replaceable
-        let replaces_clicked_block = *args.position == args.use_item_on.position;
+        let replaces_clicked_block = *args.position == args.place_context.clicked_pos;
 
         let (facing, half) = trapdoor_placement(
             args.direction,
             player_facing,
-            args.use_item_on.cursor_pos.y,
+            args.place_context.cursor_pos.y,
             replaces_clicked_block,
         );
         trapdoor_props.facing = facing;
@@ -236,6 +237,10 @@ impl BlockBehaviour for TrapDoorBlock {
                     .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
         }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        change_over_time(args.world, args.position, args.block);
     }
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
