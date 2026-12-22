@@ -915,6 +915,16 @@ pub(super) async fn test_redstone_observer_pulses_when_moved_by_piston(
     Ok(())
 }
 
+// Sensor delivery requires the surrounding 3×3 chunks, beyond these small structures.
+async fn sensor_neighbors_ticking(test: &GameTestContext, sensor: BlockPos) -> GameTestResult<()> {
+    let center = test.absolute_pos(&sensor);
+    let ready = test
+        .world()
+        .test_area_loaded_and_ticking(&center.add(-16, 0, -16), &center.add(17, 1, 17))
+        .await;
+    test.assert_true(ready, "Waiting for the sensor's neighboring chunks")
+}
+
 /// Vanilla sculk sensor activation, wool occlusion, and 30-tick active duration.
 pub(super) async fn test_redstone_sculk_sensor_vibration_and_wool_occlusion(
     test: GameTestContext,
@@ -957,6 +967,10 @@ pub(super) async fn test_redstone_sculk_sensor_vibration_and_wool_occlusion(
     .await?;
 
     test.start_sequence()
+        .then_wait_until(move |test| async move {
+            sensor_neighbors_ticking(&test, open_sensor).await?;
+            sensor_neighbors_ticking(&test, occluded_sensor).await
+        })
         .then_idle(2)
         .then_execute(move |test| async move { test.pull_lever(&lever_pos).await })
         .then_idle(10)
@@ -1063,6 +1077,9 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
     .await?;
 
     test.start_sequence()
+        .then_wait_until(
+            move |test| async move { sensor_neighbors_ticking(&test, sensor_pos).await },
+        )
         .then_idle(4)
         .then_execute(move |test| async move {
             assert_wire_power(&test, &BlockPos::new(7, 1, 3), 10, "calibration input").await?;

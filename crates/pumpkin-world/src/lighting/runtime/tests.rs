@@ -53,7 +53,8 @@ fn level_with(positions: &[(i32, i32)]) -> (Arc<Level>, TempDir) {
         dir.path().to_path_buf(),
         42,
         Dimension::OVERWORLD,
-    );
+    )
+    .expect("open test level");
     for &(cx, cz) in positions {
         level
             .loaded_chunks

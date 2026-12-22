@@ -1,17 +1,15 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::entity::{EntityStatus, EntityType};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
-use rand::RngExt;
 
 use crate::entity::ai::brain::activity::ActivityData;
 use crate::entity::ai::brain::behavior::{
@@ -24,7 +22,7 @@ use crate::entity::ai::brain::memory::{PackedMemories, types};
 use crate::entity::ai::brain::sensing::{SensorType, is_entity_attackable};
 use crate::entity::ai::brain::{Brain, BrainProvider, BrainTick};
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
-use crate::entity::mob::{Mob, MobEntity, MobMetadata, hoglin_base, resolve_target_change};
+use crate::entity::mob::{Mob, MobEntity, MobMetadata, hoglin_base};
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
@@ -45,7 +43,7 @@ const BRAIN_PROVIDER: BrainProvider = BrainProvider {
 pub struct ZoglinEntity {
     pub mob_entity: MobEntity,
     pub is_baby: AtomicBool,
-    attack_animation_remaining_ticks: AtomicI32,
+    attack_animation: hoglin_base::AttackAnimation,
 }
 
 impl ZoglinEntity {
@@ -63,7 +61,6 @@ impl ZoglinEntity {
     const CORE_LOOK_MAX_DURATION: i32 = 90;
     const DO_NOTHING_MIN_DURATION: i32 = 30;
     const DO_NOTHING_MAX_DURATION: i32 = 60;
-    const OTHER_TARGET_MAX_EXTRA_DIST: f64 = 4.0;
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
@@ -72,7 +69,7 @@ impl ZoglinEntity {
         let zoglin = Arc::new(Self {
             mob_entity,
             is_baby: AtomicBool::new(false),
-            attack_animation_remaining_ticks: AtomicI32::new(0),
+            attack_animation: hoglin_base::AttackAnimation::default(),
         });
         zoglin.mob_entity.with_brain(zoglin.as_ref(), |_| {});
         zoglin
@@ -101,8 +98,7 @@ impl ZoglinEntity {
 
     #[must_use]
     pub fn get_attack_animation_remaining_ticks(&self) -> i32 {
-        self.attack_animation_remaining_ticks
-            .load(Ordering::Relaxed)
+        self.attack_animation.remaining_ticks()
     }
 
     fn update_activity(&self) {
@@ -127,7 +123,7 @@ impl ZoglinEntity {
                 brain,
                 self,
                 attacker,
-                Self::OTHER_TARGET_MAX_EXTRA_DIST,
+                hoglin_base::OTHER_TARGET_MAX_EXTRA_DIST,
             )
         })
     }
@@ -137,47 +133,13 @@ impl ZoglinEntity {
         let Some(attacker_arc) = world.get_entity_by_uuid(attacker.get_entity().entity_uuid) else {
             return;
         };
-        let attacker_id = attacker_arc.get_entity().entity_id;
-        let (previous, owner) = self.mob_entity.with_brain(self, |brain| {
-            (brain.get(types::ATTACK_TARGET).cloned(), brain.identity())
-        });
-        let previous_id = previous
-            .as_ref()
-            .map(|target| target.get_entity().entity_id);
-        let Ok(approved) = resolve_target_change(
+        self.mob_entity.set_brain_target_with_expiry(
             self,
-            previous_id,
-            Some(attacker_arc),
+            attacker_arc,
             TargetReason::TargetAttackedEntity,
-        ) else {
-            return;
-        };
-        self.mob_entity.with_brain(self, |brain| {
-            let still_owned = brain.has_identity(&owner)
-                && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
-                    (None, None) => true,
-                    (Some(prev), Some(curr)) => {
-                        prev.get_entity().entity_id == curr.get_entity().entity_id
-                    }
-                    _ => false,
-                };
-            if !still_owned {
-                return;
-            }
-            if let Some(target) = approved {
-                let overridden = target.get_entity().entity_id != attacker_id;
-                brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
-                brain.attack_target_is_plugin_override = overridden;
-                brain.set_with_expiry(
-                    types::ATTACK_TARGET,
-                    target,
-                    i64::from(Self::ATTACK_DURATION),
-                );
-            } else {
-                brain.attack_target_is_plugin_override = false;
-                brain.erase(types::ATTACK_TARGET.id());
-            }
-        });
+            i64::from(Self::ATTACK_DURATION),
+            &[types::CANT_REACH_WALK_TARGET_SINCE.id()],
+        );
     }
 }
 
@@ -312,27 +274,15 @@ impl Mob for ZoglinEntity {
         self.update_activity();
     }
 
-    // Decrement before `server_ai_step` so an attack this tick keeps `ATTACK_ANIMATION_DURATION`.
     fn before_mob_ai_step(&self) {
-        let _ = self.attack_animation_remaining_ticks.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |ticks| (ticks > 0).then_some(ticks - 1),
-        );
+        self.attack_animation.tick();
     }
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
         if target.get_living_entity().is_none() {
             return false;
         }
-        let entity = self.get_entity();
-        self.attack_animation_remaining_ticks
-            .store(hoglin_base::ATTACK_ANIMATION_DURATION, Ordering::Relaxed);
-        entity.world.load().send_entity_status(
-            entity,
-            EntityStatus::StartAttacking,
-            ActorEventID::StartAttacking,
-        );
+        self.attack_animation.start(self);
         self.make_sound(Sound::EntityZoglinAttack);
         hoglin_base::hurt_and_throw_target(self, target)
     }
@@ -419,7 +369,7 @@ impl Mob for ZoglinEntity {
         _reason: EntitySpawnReason,
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
-        if self.get_random().random::<f32>() < hoglin_base::PROBABILITY_OF_SPAWNING_AS_BABY {
+        if hoglin_base::should_spawn_as_baby(world) {
             self.set_baby(true);
         }
         self.default_finalize_spawn(world, group_data)
@@ -878,7 +828,7 @@ mod tests {
         assert!(overworld.spawn_entity(hoglin.clone()));
 
         assert!(hoglin.is_converting(&overworld));
-        hoglin.mob_tick(hoglin.as_ref());
+        hoglin.custom_server_ai_step(hoglin.as_ref());
         assert!(hoglin.get_entity().is_removed());
 
         let entities = overworld.entities.load();

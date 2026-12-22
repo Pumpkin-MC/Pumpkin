@@ -133,6 +133,23 @@ impl ThrownItemEntity {
     /// Moves the projectile one tick and handles what it hits.
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = self.get_entity();
+        // While the gateway loads its exit, a pearl must not hit the source bedrock.
+        let in_gateway = |pending: bool| {
+            entity.entity_type == &pumpkin_data::entity::EntityType::ENDER_PEARL
+                && entity
+                    .portal_manager
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|portal| {
+                        portal.portal_type == crate::world::portal::PortalType::EndGateway
+                            && (!pending || portal.portal_time > 0)
+                            && Arc::ptr_eq(&entity.world.load(), &portal.destination_world)
+                    })
+        };
+        if in_gateway(true) {
+            return;
+        }
         let first_tick = entity.first_tick.load(Ordering::Relaxed);
         // The base tick stores the last position, so it has to run before the move.
         entity.tick(caller, server);
@@ -169,6 +186,11 @@ impl ThrownItemEntity {
         entity.set_pos(new_pos);
         update_rotation(entity, false);
         entity.apply_effects_from_blocks(caller);
+
+        if in_gateway(false) {
+            entity.tick_portal(caller);
+            return;
+        }
 
         // Block effects can change the velocity.
         let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
@@ -288,31 +310,28 @@ pub fn hit_target_or_deflect_self(
 
 fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     let world = projectile.get_entity().world.load();
-    let land_pos = match &hit {
+    // Hit callbacks can discard the projectile before its landing event is delivered.
+    let mut context = GameEventContext::new(Some(projectile), None);
+    let (land_pos, block_pos) = match &hit {
         ProjectileHit::Entity {
             entity, hit_pos, ..
         } => {
             if is_redirectable(entity.get_entity()) {
                 projectile.on_redirect_projectile(entity.as_ref());
             }
-            *hit_pos
+            (*hit_pos, None)
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
             let (block, state) = world.get_block_and_state(pos);
             world
                 .block_registry
                 .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
-            pos.to_centered_f64()
+            (pos.to_centered_f64(), Some(*pos))
         }
     };
     projectile.on_hit(hit);
-    world.emit_game_event_with_context(
-        GameEvent::ProjectileLand.name(),
-        land_pos,
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
-    );
+    context.affected_state = block_pos.map(|pos| world.get_block_state(&pos));
+    world.emit_game_event_with_context(GameEvent::ProjectileLand.name(), land_pos, &context);
 }
 
 /// A projectile that speeds itself up along its direction instead of falling: fireballs, wither

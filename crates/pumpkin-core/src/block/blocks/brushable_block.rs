@@ -89,8 +89,6 @@ impl BlockBehaviour for BrushableBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = BrushableBlockBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
         FallingBlock::placed_with_delay(&args, 2);
     }
 

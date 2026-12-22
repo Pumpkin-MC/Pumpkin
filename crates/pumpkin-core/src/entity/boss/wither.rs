@@ -83,7 +83,7 @@ pub struct WitherEntity {
 
 impl WitherEntity {
     pub fn new(mut entity: Entity) -> Arc<Self> {
-        entity.behavior = Some(Arc::new(super::BossBehavior));
+        entity.behavior = Some(Arc::new(super::BossBehavior::Wither));
         let mut mob_entity = MobEntity::new(entity);
         *mob_entity
             .move_control
@@ -399,9 +399,7 @@ impl WitherEntity {
                 world.emit_game_event_with_context(
                     GameEvent::BlockDestroy.name(),
                     bpos.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(self),
-                    },
+                    &GameEventContext::new(Some(self), Some(state)),
                 );
                 destroyed = true;
             }
