@@ -174,15 +174,18 @@ pub struct ProtoChunk {
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
 
     height: u16,
-    bottom_y: i8,
+    bottom_y: i32,
     generation_height: u16,
-    generation_bottom_y: i8,
+    generation_bottom_y: i32,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    pub spawning_completed: bool,
+    pub has_structure_data: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pending_template_entities: Vec<(NbtCompound, bool)>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub sky_light_height: u32,
@@ -192,6 +195,7 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// Root tags Pumpkin does not model, carried for the same reason as `custom_data`.
     pub preserved_tags: NbtCompound,
+    pub inhabited_time: u64,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -264,7 +268,7 @@ impl WorldgenPhaseSnapshot {
         z: i32,
         state: &BlockState,
     ) {
-        let local_y = y - i32::from(chunk.bottom_y());
+        let local_y = y - chunk.bottom_y();
         self.save_section(chunk, (local_y >> 4) as usize);
         chunk.set_block_state(x, y, z, state);
     }
@@ -376,7 +380,7 @@ impl VanillaFeatureCheckpoint {
                 .blocks
                 .into_iter()
                 .map(|(x, y, z)| {
-                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y() as i32, z);
+                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y(), z);
                     ((x, y, z), state)
                 })
                 .collect(),
@@ -432,19 +436,22 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
         let height = dimension.height as u16;
-        let bottom_y = dimension.min_y as i8;
+        let bottom_y = dimension.min_y;
         let section_count = (height as usize) / 16;
 
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
-                let shape = noise_gen
-                    .settings
-                    .shape
-                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                let shape = &noise_gen.settings.shape;
+                let trimmed_min_y = i32::from(shape.min_y).max(bottom_y);
+                let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+                let dim_top_y = bottom_y + i32::from(height);
+                let trimmed_top_y = shape_top_y.min(dim_top_y);
+                let trimmed_height = (trimmed_top_y - trimmed_min_y).max(0) as u16;
+                (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
             }
             super::generator::WorldGenerator::Hybrid(hybrid) => {
                 hybrid.vanilla.as_deref().map_or_else(
@@ -455,11 +462,13 @@ impl ProtoChunk {
                         (height, bottom_y, sea_level)
                     },
                     |noise_gen| {
-                        let shape = noise_gen
-                            .settings
-                            .shape
-                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                        (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                        let shape = &noise_gen.settings.shape;
+                        let trimmed_min_y = i32::from(shape.min_y).max(bottom_y);
+                        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+                        let dim_top_y = bottom_y + i32::from(height);
+                        let trimmed_top_y = shape_top_y.min(dim_top_y);
+                        let trimmed_height = (trimmed_top_y - trimmed_min_y).max(0) as u16;
+                        (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
                     },
                 )
             }
@@ -482,7 +491,7 @@ impl ProtoChunk {
             super::generator::WorldGenerator::Hybrid(hybrid) => hybrid.biome_mixer_seed(),
         };
 
-        let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];
+        let default_heightmap = [(bottom_y - 1) as i16; CHUNK_AREA];
         let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
         Self {
             x,
@@ -514,6 +523,8 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            spawning_completed: false,
+            has_structure_data: true,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -525,11 +536,13 @@ impl ProtoChunk {
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
+            block_ticks: Vec::new(),
             pending_template_entities: Vec::new(),
             fluid_ticks: Vec::new(),
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
             preserved_tags: NbtCompound::new(),
+            inhabited_time: 0,
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
@@ -556,17 +569,44 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn from_chunk_data(
         chunk_data: &ChunkData,
         generator: &super::generator::WorldGenerator,
     ) -> Self {
         let mut proto_chunk = Self::new(chunk_data.x, chunk_data.z, generator);
 
-        proto_chunk.light = chunk_data
-            .light_engine
+        let section_data = &chunk_data.section;
+        let expected_sections = proto_chunk.light.sky_light.len();
+        let layout_changed =
+            section_data.min_y != proto_chunk.bottom_y() || section_data.count != expected_sections;
+        let persisted_spawning_completed = chunk_data
+            .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .get_compound("pumpkin")
+            .and_then(|tag| tag.get_byte("spawning_completed"))
+            .is_some_and(|value| value != 0);
+
+        let saved_light = chunk_data
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let section_offset = (section_data.min_y - proto_chunk.bottom_y()).div_euclid(16);
+        for (saved_idx, (sky, block)) in saved_light
+            .sky_light
+            .iter()
+            .zip(saved_light.block_light.iter())
+            .enumerate()
+        {
+            let target_idx = saved_idx as isize + section_offset as isize;
+            if target_idx >= 0 && (target_idx as usize) < expected_sections {
+                let target_idx = target_idx as usize;
+                proto_chunk.light.sky_light[target_idx] = sky.clone();
+                proto_chunk.light.block_light[target_idx] = block.clone();
+            }
+        }
+        drop(saved_light);
         proto_chunk
             .blending_data
             .clone_from(&chunk_data.blending_data);
@@ -594,6 +634,38 @@ impl ProtoChunk {
             .values()
             .cloned()
             .collect();
+        // Drop scheduled work for coordinates the replacement layout no longer owns.
+        // Fluid dispatch runs the fluid currently at the position (no saved-identity check),
+        // so a tick for a clipped block must not outlive the original geometry.
+        let retained_min_y = proto_chunk.bottom_y();
+        let retained_max_y = retained_min_y + i32::from(proto_chunk.height());
+        let in_retained_layout =
+            |pos: BlockPos| pos.0.y >= retained_min_y && pos.0.y < retained_max_y;
+        proto_chunk.block_ticks = chunk_data
+            .block_ticks
+            .to_vec()
+            .into_iter()
+            .filter(|tick| in_retained_layout(tick.position))
+            .collect();
+        proto_chunk.fluid_ticks = chunk_data
+            .fluid_ticks
+            .to_vec()
+            .into_iter()
+            .filter(|tick| in_retained_layout(tick.position))
+            .collect();
+        proto_chunk.custom_data = chunk_data
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        proto_chunk.preserved_tags = chunk_data
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        proto_chunk.inhabited_time = chunk_data
+            .inhabited_time
+            .load(std::sync::atomic::Ordering::Relaxed);
 
         proto_chunk.copy_sections_from(&chunk_data.section);
 
@@ -626,20 +698,53 @@ impl ProtoChunk {
         if saved_stage >= StagedChunkEnum::Carvers {
             proto_chunk.recompute_heightmaps_from_blocks();
         } else {
-            proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+            proto_chunk.copy_heightmaps_from(
+                &chunk_data.heightmap,
+                chunk_data.section.min_y,
+                (chunk_data.section.count * 16) as u32,
+            );
         }
         proto_chunk.stage = saved_stage;
+        proto_chunk.spawning_completed =
+            saved_stage >= StagedChunkEnum::Spawn || persisted_spawning_completed;
+
+        proto_chunk.has_structure_data = !layout_changed || saved_stage < StagedChunkEnum::Features;
+
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // Structure starts and references are currently transient proto-chunk data.
-            // Rebuild them when resuming a partially generated chunk so structures that
-            // cross chunk boundaries are not truncated at the unload boundary.
+            // Rebuild them when resuming a partially generated chunk so structures
+            // that cross chunk boundaries are not truncated at the unload boundary.
             proto_chunk.stage = StagedChunkEnum::Biomes;
-            generator.with_structure_context(|ctx| proto_chunk.set_structure_starts_in(ctx));
+
+            generator.with_structure_context(|ctx| {
+                proto_chunk.set_structure_starts_in(ctx);
+            });
+
             if saved_stage >= StagedChunkEnum::StructureReferences {
-                generator
-                    .with_structure_context(|ctx| proto_chunk.set_structure_references_in(ctx));
+                generator.with_structure_context(|ctx| {
+                    proto_chunk.set_structure_references_in(ctx);
+                });
             }
+
             proto_chunk.stage = saved_stage;
+        }
+        if layout_changed && saved_stage >= StagedChunkEnum::Lighting {
+            proto_chunk.light.sky_light = (0..expected_sections)
+                .map(|_| LightContainer::new_empty(0))
+                .collect();
+            proto_chunk.light.block_light = (0..expected_sections)
+                .map(|_| LightContainer::new_empty(0))
+                .collect();
+            proto_chunk.stage = StagedChunkEnum::Features;
+        }
+        if proto_chunk.spawning_completed && proto_chunk.stage < StagedChunkEnum::Spawn {
+            let mut plugin_tag = proto_chunk
+                .custom_data
+                .get_compound("pumpkin")
+                .cloned()
+                .unwrap_or_default();
+            plugin_tag.put("spawning_completed", pumpkin_nbt::tag::NbtTag::Byte(1));
+            proto_chunk.custom_data.put_compound("pumpkin", plugin_tag);
         }
         proto_chunk
     }
@@ -656,11 +761,37 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let y_offset = section_data.min_y - i32::from(self.bottom_y());
+        let active_bottom_y = self.bottom_y();
+        let source_bottom_y = section_data.min_y;
+        let source_quart_bottom = source_bottom_y.div_euclid(4);
+        let active_quart_bottom = active_bottom_y.div_euclid(4);
+        let active_biome_height = (height + 3).div_euclid(4);
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
-            let section_base_y = section_idx as i32 * 16;
+            let source_section_base_y = source_bottom_y + section_idx as i32 * 16;
+            let destination_section_base_y = source_section_base_y - active_bottom_y;
 
-            if section_base_y >= height {
+            if destination_section_base_y >= height || destination_section_base_y + 16 <= 0 {
+                if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
+                    for x in 0..4 {
+                        for y in 0..4 {
+                            let source_quart_y =
+                                source_quart_bottom + section_idx as i32 * 4 + y as i32;
+                            let destination_quart_y = source_quart_y - active_quart_bottom;
+                            if !(0..active_biome_height).contains(&destination_quart_y) {
+                                continue;
+                            }
+                            for z in 0..4 {
+                                let biome_id = biome_palette.get(x, y, z);
+                                let index = self.local_biome_pos_to_biome_index(
+                                    x as i32,
+                                    destination_quart_y,
+                                    z as i32,
+                                );
+                                self.flat_biome_map[index] = biome_id;
+                            }
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -672,7 +803,7 @@ impl ProtoChunk {
                 let emits = block_palette.max_luminance() > 0;
                 for x in 0..16 {
                     for y in 0..16 {
-                        let local_y = section_base_y + y as i32 + y_offset;
+                        let local_y = destination_section_base_y + y as i32;
                         if !(0..height).contains(&local_y) {
                             continue;
                         }
@@ -697,12 +828,17 @@ impl ProtoChunk {
             if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
                 for x in 0..4 {
                     for y in 0..4 {
+                        let source_quart_y =
+                            source_quart_bottom + section_idx as i32 * 4 + y as i32;
+                        let destination_quart_y = source_quart_y - active_quart_bottom;
+                        if !(0..active_biome_height).contains(&destination_quart_y) {
+                            continue;
+                        }
                         for z in 0..4 {
                             let biome_id = biome_palette.get(x, y, z);
-                            let biome_y_idx = (section_idx * 4) + y;
                             let index = self.local_biome_pos_to_biome_index(
                                 x as i32,
-                                biome_y_idx as i32,
+                                destination_quart_y,
                                 z as i32,
                             );
                             self.flat_biome_map[index] = biome_id;
@@ -714,24 +850,44 @@ impl ProtoChunk {
     }
 
     /// Copies the stored heightmaps into the flat maps.
-    fn copy_heightmaps_from(&mut self, heightmaps: &std::sync::Mutex<ChunkHeightmaps>, min_y: i32) {
+    fn copy_heightmaps_from(
+        &mut self,
+        heightmaps: &std::sync::Mutex<ChunkHeightmaps>,
+        min_y: i32,
+        saved_height: u32,
+    ) {
         let heightmap_data = heightmaps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let populated_height = (self.flat_block_map.len() / CHUNK_AREA) as i32;
-        let bottom_y = i32::from(self.bottom_y());
+        let bottom_y = self.bottom_y();
         for z in 0..16 {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
 
-                self.flat_motion_blocking_height_map[index] =
-                    heightmap_data.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) as i16;
+                self.flat_motion_blocking_height_map[index] = heightmap_data.get_with_height(
+                    ChunkHeightmapType::MotionBlocking,
+                    x,
+                    z,
+                    min_y,
+                    saved_height,
+                ) as i16;
                 self.flat_motion_blocking_no_leaves_height_map[index] =
-                    heightmap_data.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y)
-                        as i16;
-                let surface_height =
-                    heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, min_y) as i16;
+                    heightmap_data.get_with_height(
+                        ChunkHeightmapType::MotionBlockingNoLeaves,
+                        x,
+                        z,
+                        min_y,
+                        saved_height,
+                    ) as i16;
+                let surface_height = heightmap_data.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    saved_height,
+                ) as i16;
                 self.flat_surface_height_map[index] = surface_height;
                 self.flat_surface_wg_height_map[index] = surface_height;
 
@@ -767,7 +923,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn bottom_y(&self) -> i8 {
+    pub const fn bottom_y(&self) -> i32 {
         self.bottom_y
     }
 
@@ -777,7 +933,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn generation_bottom_y(&self) -> i8 {
+    pub const fn generation_bottom_y(&self) -> i32 {
         self.generation_bottom_y
     }
 
@@ -930,7 +1086,7 @@ impl ProtoChunk {
             && y == self.flat_motion_blocking_no_leaves_height_map[hm_index];
 
         if lower_surface || lower_ocean || lower_mb || lower_mb_no_leaves {
-            let bottom_y = self.bottom_y() as i32;
+            let bottom_y = self.bottom_y();
             let default_y = (bottom_y - 1) as i16;
             if lower_surface {
                 self.flat_surface_height_map[hm_index] = default_y;
@@ -999,9 +1155,10 @@ impl ProtoChunk {
     }
 
     pub fn prime_heightmaps(&mut self) {
-        let bottom_y = self.bottom_y() as i32;
-        let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
-        let top_y = (bottom_y + self.height() as i32 - 1).min(max_populated_y);
+        let chunk_bottom_y = self.bottom_y();
+        let bottom_y = self.generation_bottom_y();
+        let max_populated_y = chunk_bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
+        let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
 
         for lx in 0..16 {
             for lz in 0..16 {
@@ -1012,7 +1169,7 @@ impl ProtoChunk {
                 } else {
                     (prev_surface as i32).min(top_y)
                 };
-                self.scan_heightmap_column(index, lx, lz, bottom_y, col_top_y);
+                self.scan_heightmap_column(index, lx, lz, chunk_bottom_y, bottom_y, col_top_y);
             }
         }
     }
@@ -1021,12 +1178,12 @@ impl ProtoChunk {
     /// loaded from disk can carry stale heightmaps, and can hold blocks above the
     /// previous surface estimate used by `prime_heightmaps`.
     pub fn recompute_heightmaps_from_blocks(&mut self) {
-        let bottom_y = self.bottom_y() as i32;
+        let bottom_y = self.bottom_y();
         let top_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         for lx in 0..16 {
             for lz in 0..16 {
                 let index = Self::local_position_to_height_map_index(lx, lz);
-                self.scan_heightmap_column(index, lx, lz, bottom_y, top_y);
+                self.scan_heightmap_column(index, lx, lz, bottom_y, bottom_y, top_y);
             }
         }
         self.snapshot_wg_heightmaps();
@@ -1034,8 +1191,16 @@ impl ProtoChunk {
 
     /// Sets the four heightmaps of one column from its highest matching block at or below
     /// `top_y`, or to below the world when there is none.
-    fn scan_heightmap_column(&mut self, index: usize, lx: i32, lz: i32, bottom_y: i32, top_y: i32) {
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+    fn scan_heightmap_column(
+        &mut self,
+        index: usize,
+        lx: i32,
+        lz: i32,
+        storage_bottom_y: i32,
+        bottom_y: i32,
+        top_y: i32,
+    ) {
+        let default_y = (self.bottom_y() - 1) as i16;
         let mut surface_found = false;
         let mut ocean_floor_found = false;
         let mut motion_blocking_found = false;
@@ -1047,7 +1212,7 @@ impl ProtoChunk {
         self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
 
         for y in (bottom_y..=top_y).rev() {
-            let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
+            let block_index = Self::local_pos_to_block_index(lx, y - storage_bottom_y, lz);
             let Some(&state_id) = self.flat_block_map.get(block_index) else {
                 continue;
             };
@@ -1199,7 +1364,7 @@ impl ProtoChunk {
     #[inline]
     #[must_use]
     pub fn get_block_state(&self, local_pos: &Vector3<i32>) -> BlockStateId {
-        let local_y = local_pos.y - self.bottom_y() as i32;
+        let local_y = local_pos.y - self.bottom_y();
         if local_y < 0 || local_y >= self.height() as i32 {
             return Block::VOID_AIR.default_state.id;
         }
@@ -1221,7 +1386,7 @@ impl ProtoChunk {
 
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
         let local_x = x & 15;
-        let local_y = y - self.bottom_y() as i32;
+        let local_y = y - self.bottom_y();
         let local_z = z & 15;
 
         if local_y < 0 || local_y >= self.height() as i32 {
@@ -1274,7 +1439,7 @@ impl ProtoChunk {
     pub fn get_biome_id(&self, x: i32, y: i32, z: i32) -> u8 {
         let index = self.local_biome_pos_to_biome_index(
             x & 3,
-            y - biome_coords::from_block(self.bottom_y() as i32),
+            y - biome_coords::from_block(self.bottom_y()),
             z & 3,
         );
         self.flat_biome_map[index]
@@ -1519,10 +1684,10 @@ impl ProtoChunk {
             }
             crate::biome::ActiveBiomeSupplier::MultiNoise(multi) => {
                 let min_y = self.bottom_y();
-                let bottom_section = section_coords::block_to_section(min_y as i32);
+                let bottom_section = section_coords::block_to_section(min_y);
                 let top_section =
-                    section_coords::block_to_section(min_y as i32 + self.height() as i32 - 1);
-                let min_biome_y = biome_coords::from_block(min_y as i32);
+                    section_coords::block_to_section(min_y + self.height() as i32 - 1);
+                let min_biome_y = biome_coords::from_block(min_y);
 
                 let biome_step = biome_coords::to_block(1);
                 multi_noise_sampler.fill_volume(DensityVolume::new(
@@ -1530,7 +1695,7 @@ impl ProtoChunk {
                     biome_coords::from_block(self.height() as i32) as usize,
                     biome_coords::from_block(CHUNK_DIM as i32) as usize,
                     start_block_x,
-                    min_y as i32,
+                    min_y,
                     start_block_z,
                     biome_step,
                     biome_step,
@@ -1605,10 +1770,14 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        if chunk.spawning_completed {
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),
-            chunk.bottom_y() as i32 + chunk.height() as i32 - 1,
+            chunk.bottom_y() + chunk.height() as i32 - 1,
             section_to_block(chunk.z),
         );
         let x = chunk.x;
@@ -1632,7 +1801,9 @@ impl ProtoChunk {
             .collect();
         block_registry.spawn_structure_entities(entities);
 
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+        let c = cache.get_center_chunk_mut();
+        c.spawning_completed = true;
+        c.stage = StagedChunkEnum::Spawn;
     }
 
     #[must_use]
@@ -1708,7 +1879,7 @@ impl ProtoChunk {
         );
         context.surface_biomes = Some(surface_biomes);
         let mut vein_context = settings.ore_veins_enabled.then(|| {
-            let chunk_min_y = i32::from(min_y);
+            let chunk_min_y = min_y;
             let chunk_max_y = chunk_min_y + i32::from(self.height());
             let vein_min_y = (-60).max(chunk_min_y);
             let vein_max_y = 52.min(chunk_max_y);
@@ -1769,7 +1940,7 @@ impl ProtoChunk {
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
-                for y in (min_y as i32..=top_block).rev() {
+                for y in (min_y..=top_block).rev() {
                     let pos = Vector3::new(x, y, z);
                     let state_id = self.get_block_state(&pos);
                     if state_id == BlockStateId::AIR {
@@ -1792,7 +1963,7 @@ impl ProtoChunk {
                     if min >= y {
                         min = WAY_BELOW_MIN_Y;
 
-                        for search_y in (min_y as i32..y).rev() {
+                        for search_y in (min_y..y).rev() {
                             let block_id = self
                                 .get_block_state(&Vector3::new(local_x, search_y, local_z))
                                 .to_block_id();
@@ -1878,7 +2049,7 @@ impl ProtoChunk {
             (
                 chunk.x,
                 chunk.z,
-                chunk.bottom_y() as i32,
+                chunk.bottom_y(),
                 chunk.generation_bottom_y(),
                 chunk.generation_height(),
             )
@@ -2192,13 +2363,12 @@ impl ProtoChunk {
     ) -> bool {
         let chunk_x = self.x;
         let chunk_z = self.z;
-        let min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
+        let min_y = self.generation_bottom_y().max(self.bottom_y());
         let height = self.generation_height().min(self.height());
         let position = starts.get_or_compute(entry.structure, chunk_x, chunk_z, || {
             let mns = multi_noise_sampler.get_or_insert_with(|| {
                 MultiNoiseSampler::generate(&generator.base_router.multi_noise)
             });
-            let structure = Structure::get(&entry.structure);
             let context = StructureGeneratorContext {
                 seed: generator.random_config.seed as i64,
                 chunk_x,
@@ -2210,7 +2380,13 @@ impl ProtoChunk {
                 height_sampler: Some(height_sampler),
                 structure_key: Some(entry.structure),
             };
-            lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
+            lazily_generate_structure(
+                &entry.structure,
+                Structure::get(&entry.structure),
+                context,
+                biome_supplier,
+                mns,
+            )
         });
 
         if let Some(pos) = position {
@@ -2332,6 +2508,14 @@ impl ProtoChunk {
                     // world seed, so cache it: otherwise every surrounding chunk whose
                     // references overlap it would re-run the (expensive) jigsaw
                     // expansion. `context` is only built on a cache miss.
+                    let shape = &settings.shape;
+                    let (gen_min_y, gen_height) =
+                        crate::generation::structure::placement::structure_generation_height_context(
+                            i32::from(shape.min_y),
+                            shape.height,
+                            chunk_min_y,
+                            chunk_height,
+                        );
                     let start_data = starts.get_or_compute(
                         entry.structure,
                         candidate_chunk_x,
@@ -2350,8 +2534,8 @@ impl ProtoChunk {
                                     candidate_chunk_z,
                                 ),
                                 sea_level: settings.sea_level,
-                                min_y: chunk_min_y,
-                                height: chunk_height,
+                                min_y: gen_min_y,
+                                height: gen_height,
                                 height_sampler: Some(&mut *height_sampler),
                                 structure_key: Some(entry.structure),
                             };
@@ -2402,7 +2586,7 @@ impl ProtoChunk {
         // Matches vanilla WorldGenerationContext:
         // minY = Math.max(heightAccessor.getMinY(), generator.getMinY())
         // height = Math.min(heightAccessor.getHeight(), generator.getGenDepth())
-        let chunk_min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
+        let chunk_min_y = self.generation_bottom_y().max(self.bottom_y());
         let chunk_height = self.generation_height().min(self.height());
         let references = Self::structure_references_in_chunk(
             ctx,
@@ -2485,7 +2669,7 @@ impl GenerationCache for ProtoChunk {
     fn contains_feature_position(&self, pos: BlockPos) -> bool {
         pos.0.x >> 4 == self.x
             && pos.0.z >> 4 == self.z
-            && (0..i32::from(self.height())).contains(&(pos.0.y - i32::from(self.bottom_y())))
+            && (0..i32::from(self.height())).contains(&(pos.0.y - self.bottom_y()))
     }
 
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {

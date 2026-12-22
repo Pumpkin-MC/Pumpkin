@@ -26,7 +26,7 @@ impl OreFeature {
         &self,
         chunk: &mut T,
         _block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
         random: &mut RandomGenerator,
@@ -127,7 +127,7 @@ impl OreFeature {
             }
         }
 
-        let lowest_allowed_y = i32::from(chunk.bottom_y());
+        let lowest_allowed_y = chunk.bottom_y();
         let highest_allowed_y = lowest_allowed_y + i32::from(chunk.height()) - 1;
         let grid_max_x = x_start + size_xz - 1;
         let grid_max_z = z_start + size_xz - 1;

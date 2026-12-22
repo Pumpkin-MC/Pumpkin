@@ -42,12 +42,12 @@ impl FlatGenerator {
         let start_z = start_block_z(chunk.z);
         for x in 0..16 {
             for z in 0..16 {
-                let mut current_y = chunk.bottom_y() as i32;
+                let mut current_y = chunk.bottom_y();
                 for layer in &self.layers {
                     let block = Block::from_name(&layer.block);
                     let state = block.map_or(Block::AIR.default_state, |b| b.default_state);
                     for _ in 0..layer.height {
-                        if current_y < chunk.bottom_y() as i32 + chunk.height() as i32 {
+                        if current_y < chunk.bottom_y() + chunk.height() as i32 {
                             chunk.set_block_state(start_x + x, current_y, start_z + z, state);
                             current_y += 1;
                         } else {

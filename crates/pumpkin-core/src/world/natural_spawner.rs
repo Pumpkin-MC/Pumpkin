@@ -550,8 +550,9 @@ pub fn spawn_for_chunk(
 ) {
     for category in spawn_list {
         if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
-            let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
-            if random_pos.0.y > world.min_y {
+            let chunk_min_y = chunk.section.min_y;
+            let random_pos = get_random_pos_within(chunk_min_y, &chunk_pos, chunk);
+            if random_pos.0.y > chunk_min_y {
                 spawn_category_for_position(
                     category,
                     world,
@@ -578,7 +579,13 @@ pub fn get_random_pos_within(
         .heightmap
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
+        .get_with_height(
+            ChunkHeightmapType::WorldSurface,
+            x,
+            z,
+            chunk.section.min_y,
+            (chunk.section.count * 16) as u32,
+        )
         + 1;
     let y = rng.random_range(min_y..=temp_y.max(min_y));
     BlockPos::new(x, y, z)

@@ -26,6 +26,48 @@ pub enum ChunkConversionError {
     Write(#[from] ChunkWritingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Legacy chunk ({chunk_x}, {chunk_z}) in {path} cannot be upgraded: {source}")]
+    IncompatibleLegacyChunk {
+        path: String,
+        chunk_x: i32,
+        chunk_z: i32,
+        #[source]
+        source: ChunkParsingError,
+    },
+    #[error(
+        "{0}. No region was modified; move that region file out of the world folder to \
+         isolate it, then restart"
+    )]
+    LegacyUpgradePreflight(Box<Self>),
+    #[error("Chunk ({chunk_x}, {chunk_z}) in region {path} cannot be force-upgraded: {source}")]
+    IncompatibleForceUpgradeChunk {
+        path: String,
+        chunk_x: i32,
+        chunk_z: i32,
+        #[source]
+        source: ChunkParsingError,
+    },
+    #[error(
+        "Entity chunk ({chunk_x}, {chunk_z}) in region {path} cannot be force-upgraded: {source}"
+    )]
+    IncompatibleForceUpgradeEntityChunk {
+        path: String,
+        chunk_x: i32,
+        chunk_z: i32,
+        #[source]
+        source: ChunkReadingError,
+    },
+    #[error("Failed to preflight force-upgrade region {path}: {source}")]
+    ForceUpgradeRegion {
+        path: String,
+        #[source]
+        source: Box<Self>,
+    },
+    #[error(
+        "{0}. No world files were modified; move the reported region file out of the world folder \
+         to isolate it, then repair or replace it before retrying"
+    )]
+    ForceUpgradePreflight(Box<Self>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,8 +343,12 @@ fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
 }
 
-fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
-    let mut file = PumpFile::open(path, region)?;
+/// Decodes every legacy chunk of a region into its v4 payload without writing anything.
+fn collect_pump_region_upgrades(
+    file: &PumpFile,
+    path: &Path,
+    region: Vector2<i32>,
+) -> Result<Vec<(usize, Bytes)>, ChunkConversionError> {
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
         if let Some(raw) = file.read_chunk(index)? {
@@ -321,13 +367,25 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
                 region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
                 region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
             );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                .map_err(ChunkReadingError::ParsingError)?;
+            let pump_bytes =
+                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(|source| {
+                    ChunkConversionError::IncompatibleLegacyChunk {
+                        path: path.display().to_string(),
+                        chunk_x: chunk_pos.x,
+                        chunk_z: chunk_pos.y,
+                        source,
+                    }
+                })?;
             let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
             Ok(Some((index, encoded)))
         })
         .collect();
-    let upgraded: Vec<(usize, Bytes)> = upgraded?.into_iter().flatten().collect();
+    Ok(upgraded?.into_iter().flatten().collect())
+}
+
+fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
+    let mut file = PumpFile::open(path, region)?;
+    let upgraded = collect_pump_region_upgrades(&file, path, region)?;
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
@@ -358,6 +416,78 @@ fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
     dim_folders
 }
 
+type ForceUpgradeTarget = (PathBuf, Vector2<i32>, RegionFormat, bool);
+
+fn discover_force_upgrade_targets(
+    root_folder: &Path,
+) -> Result<Vec<ForceUpgradeTarget>, ChunkConversionError> {
+    let mut targets = Vec::new();
+    for dim_folder in discover_dimension_folders(root_folder) {
+        for (subfolder, is_entities) in [("region", false), ("entities", true)] {
+            let folder = dim_folder.join(subfolder);
+            let entries = match std::fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let file_name = entry.file_name();
+                if let Some(name_str) = file_name.to_str()
+                    && let Some((region, format)) = parse_region_file_name(name_str)
+                {
+                    targets.push((entry.path(), region, format, is_entities));
+                }
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn preflight_force_upgrade_pump_region(
+    path: &Path,
+    region: Vector2<i32>,
+    is_entities: bool,
+) -> Result<(), ChunkConversionError> {
+    let file = PumpFile::open(path, region)?;
+    for index in 0..CHUNK_COUNT {
+        let Some(raw) = file.read_chunk(index)? else {
+            continue;
+        };
+        let payload = PumpFile::decode_chunk(raw)?;
+        let chunk_pos = Vector2::new(
+            region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
+            region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+        );
+        if is_entities {
+            ChunkEntityData::from_bytes(&payload, chunk_pos).map_err(|source| {
+                ChunkConversionError::IncompatibleForceUpgradeEntityChunk {
+                    path: path.display().to_string(),
+                    chunk_x: chunk_pos.x,
+                    chunk_z: chunk_pos.y,
+                    source,
+                }
+            })?;
+        } else if payload.starts_with(&PUMP_CHUNK_MAGIC) {
+            ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos).map_err(|source| {
+                ChunkConversionError::IncompatibleForceUpgradeChunk {
+                    path: path.display().to_string(),
+                    chunk_x: chunk_pos.x,
+                    chunk_z: chunk_pos.y,
+                    source,
+                }
+            })?;
+        } else {
+            let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
+                .map_err(ChunkReadingError::ParsingError)?;
+            chunk
+                .internal_to_pump_bytes()
+                .map_err(|err| ChunkWritingError::ChunkSerializingError(err.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Upgrades any legacy `PCHK` v1/v2 chunks in `.pump` region files under `root_folder` to v3.
 pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
     let mut pump_regions = Vec::new();
@@ -380,6 +510,17 @@ pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkCo
     if pump_regions.is_empty() {
         return Ok(ConversionStats::default());
     }
+
+    // Preflight every region read-only first, so one incompatible chunk cannot leave the
+    // world half-upgraded and startup failing after other regions were already rewritten.
+    let preflight: Result<Vec<()>, ChunkConversionError> = pump_regions
+        .par_iter()
+        .map(|(path, region)| {
+            let file = PumpFile::open(path, *region)?;
+            collect_pump_region_upgrades(&file, path, *region).map(drop)
+        })
+        .collect();
+    preflight.map_err(|err| ChunkConversionError::LegacyUpgradePreflight(Box::new(err)))?;
 
     let counts: Result<Vec<usize>, ChunkConversionError> = pump_regions
         .into_par_iter()
@@ -460,42 +601,50 @@ pub fn force_upgrade_world(
         WorldInfoError, WorldInfoReader, WorldInfoWriter, anvil::AnvilLevelInfo,
     };
 
-    match AnvilLevelInfo.read_world_info(root_folder) {
-        Ok(level_data) => {
-            pumpkin_datafix::file_fixes::upgrade_world_layout(
-                root_folder,
-                level_data.world_version.id,
-            )?;
-            AnvilLevelInfo
-                .write_world_info(&level_data, root_folder)
-                .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
-        }
-        Err(WorldInfoError::InfoNotFound) => {}
+    let level_data = match AnvilLevelInfo.read_world_info(root_folder) {
+        Ok(level_data) => Some(level_data),
+        Err(WorldInfoError::InfoNotFound) => None,
         Err(err) => {
             return Err(ChunkConversionError::Io(std::io::Error::other(
                 err.to_string(),
             )));
         }
+    };
+
+    let targets = discover_force_upgrade_targets(root_folder)?;
+    let preflight: Result<Vec<()>, ChunkConversionError> = targets
+        .par_iter()
+        .filter(|(_, _, format, _)| *format == RegionFormat::Pump)
+        .map(|(path, region, _, is_entities)| {
+            preflight_force_upgrade_pump_region(path, *region, *is_entities).map_err(|source| {
+                if matches!(
+                    &source,
+                    ChunkConversionError::IncompatibleForceUpgradeChunk { .. }
+                        | ChunkConversionError::IncompatibleForceUpgradeEntityChunk { .. }
+                ) {
+                    source
+                } else {
+                    ChunkConversionError::ForceUpgradeRegion {
+                        path: path.display().to_string(),
+                        source: Box::new(source),
+                    }
+                }
+            })
+        })
+        .collect();
+    preflight.map_err(|err| ChunkConversionError::ForceUpgradePreflight(Box::new(err)))?;
+
+    if let Some(level_data) = level_data {
+        pumpkin_datafix::file_fixes::upgrade_world_layout(
+            root_folder,
+            level_data.world_version.id,
+        )?;
+        AnvilLevelInfo
+            .write_world_info(&level_data, root_folder)
+            .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
     }
 
-    let mut targets: Vec<(PathBuf, Vector2<i32>, RegionFormat, bool)> = Vec::new();
-    for dim_folder in discover_dimension_folders(root_folder) {
-        for (subfolder, is_entities) in [("region", false), ("entities", true)] {
-            let folder = dim_folder.join(subfolder);
-            let Ok(entries) = std::fs::read_dir(&folder) else {
-                continue;
-            };
-            for entry in entries {
-                let entry = entry?;
-                let file_name = entry.file_name();
-                if let Some(name_str) = file_name.to_str()
-                    && let Some((region, format)) = parse_region_file_name(name_str)
-                {
-                    targets.push((entry.path(), region, format, is_entities));
-                }
-            }
-        }
-    }
+    let targets = discover_force_upgrade_targets(root_folder)?;
 
     if targets.is_empty() {
         return Ok(ConversionStats::default());
@@ -856,6 +1005,130 @@ mod tests {
             ))
         ));
         assert!(mca_path.exists());
+    }
+
+    #[test]
+    fn legacy_pump_upgrade_preflight_reports_bad_chunk_without_writing() {
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir
+            .path()
+            .join("dimensions")
+            .join("minecraft")
+            .join("overworld")
+            .join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+
+        // A legacy header with no body cannot be decoded.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&PUMP_CHUNK_MAGIC);
+        truncated.push(2);
+
+        let pump_path = region_dir.join(PumpFile::file_name(region_coords));
+        let mut pump = PumpFile::open(&pump_path, region_coords).unwrap();
+        pump.stage_chunk(0, PumpFile::encode_chunk(truncated.into(), &()).unwrap());
+        pump.flush(true).unwrap();
+        drop(pump);
+        let before = std::fs::read(&pump_path).unwrap();
+
+        let err = upgrade_pump_world(dir.path()).unwrap_err();
+        assert!(matches!(
+            err,
+            ChunkConversionError::LegacyUpgradePreflight(_)
+        ));
+        assert_eq!(std::fs::read(&pump_path).unwrap(), before);
+    }
+
+    #[test]
+    fn force_upgrade_target_discovery_propagates_region_directory_errors() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("region"), b"not a directory").unwrap();
+
+        assert!(matches!(
+            discover_force_upgrade_targets(dir.path()),
+            Err(ChunkConversionError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn force_upgrade_preflights_pump_geometry_before_world_mutation() {
+        use crate::world_info::{LevelData, WorldInfoWriter, anvil::AnvilLevelInfo};
+        use pumpkin_nbt::{
+            nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
+            tag::NbtTag,
+        };
+        use pumpkin_util::world_seed::Seed;
+        use std::fs::File;
+
+        let dir = TempDir::new().unwrap();
+        AnvilLevelInfo
+            .write_world_info(&LevelData::default(Seed(42)), dir.path())
+            .unwrap();
+
+        let level_dat_path = dir.path().join("level.dat");
+        let mut level_dat = read_gzip_compound_tag(File::open(&level_dat_path).unwrap()).unwrap();
+        let Some(NbtTag::Compound(data)) = level_dat.child_tags.get_mut("Data") else {
+            panic!("level.dat has no Data compound");
+        };
+        let Some(NbtTag::Compound(version)) = data.child_tags.get_mut("Version") else {
+            panic!("level.dat has no Version compound");
+        };
+        version.put_int(
+            "Id",
+            pumpkin_datafix::file_fixes::WORLD_LAYOUT_MIGRATION_VERSION - 1,
+        );
+        std::fs::write(
+            &level_dat_path,
+            write_gzip_compound_tag_to_bytes(level_dat).unwrap(),
+        )
+        .unwrap();
+        let level_dat_before = std::fs::read(&level_dat_path).unwrap();
+
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region = Vector2::new(0, 0);
+        let pump_path = region_dir.join(PumpFile::file_name(region));
+        let chunk = ChunkData::empty(0, 0);
+        let mut invalid_payload = chunk.internal_to_pump_bytes().unwrap().to_vec();
+        invalid_payload[17..21].copy_from_slice(&(-63i32).to_be_bytes());
+        let mut pump = PumpFile::open(&pump_path, region).unwrap();
+        pump.stage_chunk(
+            0,
+            PumpFile::encode_chunk(invalid_payload.into(), &()).unwrap(),
+        );
+        pump.flush(true).unwrap();
+        drop(pump);
+        let region_before = std::fs::read(&pump_path).unwrap();
+
+        let valid_region = Vector2::new(1, 0);
+        let valid_path = region_dir.join(PumpFile::file_name(valid_region));
+        let valid_chunk = ChunkData::empty(32, 0);
+        let mut valid_pump = PumpFile::open(&valid_path, valid_region).unwrap();
+        valid_pump.stage_chunk(
+            0,
+            PumpFile::encode_chunk(valid_chunk.internal_to_pump_bytes().unwrap(), &()).unwrap(),
+        );
+        valid_pump.flush(true).unwrap();
+        drop(valid_pump);
+        let valid_region_before = std::fs::read(&valid_path).unwrap();
+
+        let err = force_upgrade_world(dir.path(), &AnvilChunkConfig::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            ChunkConversionError::ForceUpgradePreflight(_)
+        ));
+        let message = err.to_string();
+        assert!(message.contains(&pump_path.display().to_string()));
+        assert!(message.contains("Chunk (0, 0)"));
+        assert!(message.contains("No world files were modified"));
+        assert_eq!(std::fs::read(&level_dat_path).unwrap(), level_dat_before);
+        assert_eq!(std::fs::read(&pump_path).unwrap(), region_before);
+        assert_eq!(std::fs::read(&valid_path).unwrap(), valid_region_before);
+        assert!(
+            !dir.path()
+                .join("dimensions/minecraft/overworld/region")
+                .exists()
+        );
     }
 
     #[test]

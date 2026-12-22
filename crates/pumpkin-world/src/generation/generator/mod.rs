@@ -262,14 +262,11 @@ impl StructureContext<'_> {
         wanted: &[StructureKeys],
     ) -> bool {
         let dimension = &self.generator.dimension;
-        let bottom_y = dimension.min_y as i8;
-        let shape = self
-            .generator
-            .settings
-            .shape
-            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-        let min_y = i32::from(shape.min_y.max(bottom_y));
-        let height = shape.height.min(dimension.height as u16);
+        let shape = &self.generator.settings.shape;
+        let min_y = i32::from(shape.min_y).max(dimension.min_y);
+        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+        let dimension_top_y = dimension.min_y + dimension.height;
+        let height = (shape_top_y.min(dimension_top_y) - min_y).max(0) as u16;
         ProtoChunk::structure_references_in_chunk(
             self,
             pos.0.x >> 4,
@@ -1101,6 +1098,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vanilla_generator_preserves_negative_min_y() {
+        let seed = Seed(42);
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = -2032;
+        dimension.height = 2048;
+
+        let generator = VanillaGenerator::new_with_settings(seed, dimension, None);
+
+        assert_eq!(generator.dimension.min_y, -2032);
+    }
+
+    #[test]
     fn vanilla_generator_settings() {
         let seed = Seed(42);
 
@@ -1301,7 +1310,7 @@ mod tests {
         assert_eq!(snapshot.sections.iter().flatten().count(), 1);
         snapshot.restore(&mut chunk, None);
         assert_eq!(chunk.top_block_height_exclusive(0, 0), 81);
-        let bottom = i32::from(chunk.bottom_y());
+        let bottom = chunk.bottom_y();
         assert_eq!(chunk.get_block_state_raw(0, 80 - bottom, 0), stone.id);
         assert_eq!(chunk.get_block_state_raw(1, 80 - bottom, 0), air.id);
         assert_eq!(chunk.get_block_state_raw(0, 160 - bottom, 0), air.id);

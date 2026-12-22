@@ -27,11 +27,12 @@ impl DynamicLightEngine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             heightmap
-                .get(
+                .get_with_height(
                     ChunkHeightmapType::WorldSurface,
                     relative.x,
                     relative.z,
                     min_y,
+                    (chunk.section.count * 16) as u32,
                 )
                 .min(min_y + SkyLightHeight::chunk_height(chunk) - 1)
         };

@@ -263,11 +263,12 @@ impl SkyLightHeight {
             for local_z in 0..16usize {
                 for local_x in 0..16usize {
                     let surface = heightmap
-                        .get(
+                        .get_with_height(
                             ChunkHeightmapType::WorldSurface,
                             local_x as i32,
                             local_z as i32,
                             min_y,
+                            (chunk.section.count * 16) as u32,
                         )
                         .min(top_y);
                     let ceiling = Self::column_opaque_ceiling(chunk, local_x, local_z, surface);
@@ -335,7 +336,7 @@ impl SkyLightHeight {
         local_z: i32,
         from_y: i32,
     ) -> i32 {
-        let min_y = i32::from(proto.bottom_y());
+        let min_y = proto.bottom_y();
         let top_y = from_y.min(min_y + i32::from(proto.height()) - 1);
         occlusion::sky_ceiling(top_y, min_y, |y| {
             proto.get_block_state_raw(local_x, y - min_y, local_z)
@@ -349,7 +350,7 @@ impl SkyLightHeight {
     /// Source is the `WorldSurface` heightmap of the `ProtoChunk`
     #[must_use]
     pub fn compute_from_proto(proto: &ProtoChunk) -> Self {
-        let min_y = i32::from(proto.bottom_y());
+        let min_y = proto.bottom_y();
         let mut q_min = [i32::MAX; 4];
         let mut q_max = [i32::MIN; 4];
 
@@ -385,7 +386,13 @@ impl SkyLightHeight {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             heightmap
-                .get(ChunkHeightmapType::WorldSurface, local_x, local_z, min_y)
+                .get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    local_x,
+                    local_z,
+                    min_y,
+                    (chunk.section.count * 16) as u32,
+                )
                 .min(top_y)
         };
         Self::column_opaque_ceiling(chunk, local_x as usize, local_z as usize, surface)

@@ -19,7 +19,7 @@ impl ForestRockFeature {
     ) -> bool {
         let mut pos = pos;
         loop {
-            if pos.0.y <= chunk.bottom_y() as i32 + 3 {
+            if pos.0.y <= chunk.bottom_y() + 3 {
                 return false;
             }
             let below_state = GenerationCache::get_block_state(chunk, &pos.down().0);

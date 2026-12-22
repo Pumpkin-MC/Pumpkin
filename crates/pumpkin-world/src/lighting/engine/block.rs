@@ -103,7 +103,7 @@ impl BlockLightPropagator {
     pub fn propagate_light(&mut self, cache: &mut Cache) {
         self.clear();
 
-        let min_y = cache.bottom_y() as i32;
+        let min_y = cache.bottom_y();
         let max_y = min_y + cache.height() as i32;
         let center_x = cache.x + (cache.size / 2);
         let center_z = cache.z + (cache.size / 2);

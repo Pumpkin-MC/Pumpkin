@@ -581,14 +581,21 @@ impl World {
     ) -> i32 {
         let chunk_pos = Vector2::new(x >> 4, z >> 4);
         self.level
-            .get_or_fetch_chunk(chunk_pos, |chunk| {
+            .try_get_or_fetch_chunk(chunk_pos, |chunk| {
                 chunk
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(height_map, x, z, self.min_y)
+                    .get_with_height(
+                        height_map,
+                        x,
+                        z,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
             })
             .await
+            .unwrap_or(self.min_y)
     }
 
     #[must_use]
@@ -4490,11 +4497,12 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(
+                    .get_with_height(
                         ChunkHeightmapType::WorldSurface,
                         position.x,
                         position.y,
                         self.dimension.min_y,
+                        (chunk.section.count * 16) as u32,
                     );
 
                 if height >= self.dimension.min_y {
@@ -4524,7 +4532,13 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(height_map, x, z, self.min_y)
+                    .get_with_height(
+                        height_map,
+                        x,
+                        z,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
             })
             .unwrap_or(self.min_y)
     }
@@ -13009,6 +13023,10 @@ mod tests {
         legacy.put_string("Status", "minecraft:full".to_string());
         let mut section = NbtCompound::new();
         section.put_int("Y", 4);
+        // The reader ignores a section with neither blocks nor biomes, because
+        // vanilla writes such light-only sections above the build limit. Give
+        // this one an empty block_states so it counts toward the chunk's height.
+        section.put_compound("block_states", NbtCompound::new());
         legacy.put_list(
             "sections",
             vec![pumpkin_nbt::tag::NbtTag::Compound(section)],

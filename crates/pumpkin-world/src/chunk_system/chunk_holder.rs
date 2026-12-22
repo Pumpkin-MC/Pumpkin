@@ -15,6 +15,10 @@ pub struct ChunkHolder {
     pub occupied_by: EdgeKey,
     pub public: bool,
     pub refused: bool,
+    /// Refused-dependency error kept while this holder's own disk read was pending and its
+    /// generation tasks were cancelled. The read's completion fails listeners with it if
+    /// the loaded chunk cannot satisfy the fetch; a Full read just clears it.
+    pub deferred_dependency_error: Option<String>,
     pub tasks: [NodeKey; StagedChunkEnum::COUNT],
 }
 
@@ -29,6 +33,7 @@ impl Default for ChunkHolder {
             occupied_by: EdgeKey::null(),
             public: false,
             refused: false,
+            deferred_dependency_error: None,
             tasks: [NodeKey::null(); StagedChunkEnum::COUNT],
         }
     }

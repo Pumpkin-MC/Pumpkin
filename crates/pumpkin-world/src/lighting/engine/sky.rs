@@ -67,7 +67,7 @@ fn exclusive_column_top(cache: &Cache, x: i32, z: i32) -> i32 {
     let rel_x = (x >> 4) - cache.x;
     let rel_z = (z >> 4) - cache.z;
     if rel_x < 0 || rel_z < 0 || rel_x >= cache.size || rel_z >= cache.size {
-        return cache.bottom_y() as i32;
+        return cache.bottom_y();
     }
     let idx = (rel_x * cache.size + rel_z) as usize;
     match &cache.chunks[idx] {
@@ -77,7 +77,13 @@ fn exclusive_column_top(cache: &Cache, x: i32, z: i32) -> i32 {
             c.heightmap
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(ChunkHeightmapType::WorldSurface, x, z, min_y)
+                .get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (c.section.count * 16) as u32,
+                )
                 + 1
         }
     }
@@ -122,7 +128,7 @@ impl SkyLightPropagator {
         let end_x = start_x + 18;
         let end_z = start_z + 18;
 
-        let bottom_y = cache.bottom_y() as i32;
+        let bottom_y = cache.bottom_y();
 
         let mut surface_heights = [0i32; 18 * 18];
         for z in start_z..end_z {
