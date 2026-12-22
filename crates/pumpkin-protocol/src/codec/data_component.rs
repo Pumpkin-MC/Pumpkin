@@ -3351,14 +3351,9 @@ impl DataComponentCodec<Self> for LockImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let Some(NbtTag::Compound(predicate)) =
-            seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
-        else {
-            return Err(ReadingError::Message(
-                "Expected a lock item predicate".into(),
-            ));
-        };
-        Ok(Self { predicate })
+        Ok(Self {
+            predicate: crate::ser::read_unnamed_compound(seq)?,
+        })
     }
 }
 
@@ -3797,6 +3792,9 @@ mod tests {
         );
         assert_eq!(input, &[0]);
         assert!(LockImpl::deserialize(&mut &[0u8][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0x0a, 0, 0, 0][..]).is_err());
+        assert!(LockImpl::deserialize(&mut &[0x0a, 0][..]).is_ok());
     }
 
     #[test]

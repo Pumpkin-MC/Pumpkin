@@ -1,5 +1,6 @@
 use std::{any::Any, sync::Arc};
 
+use pumpkin_data::data_component_impl::LockImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -245,14 +246,27 @@ pub struct ContainerMetadata {
 }
 
 // NbtPredicate accepts compounds but vanilla saves custom_data predicates as SNBT.
-// Decode once on load, including item predicates inside bundles and containers.
-fn decode_lock(
-    mut lock: pumpkin_data::data_component_impl::LockImpl,
-) -> pumpkin_data::data_component_impl::LockImpl {
+// Exact lock components need the same representation on both sides of the comparison.
+fn decode_lock(lock: &mut LockImpl) {
     use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
     use pumpkin_nbt::tag::NbtTag;
 
     fn decode_item(item: &mut NbtCompound) {
+        if let Some(NbtTag::Compound(components)) = item.child_tags.get_mut("components") {
+            for (name, value) in &mut components.child_tags {
+                match (name.strip_prefix("minecraft:").unwrap_or(name), value) {
+                    ("lock", NbtTag::Compound(nested)) => decode_item(nested),
+                    ("bundle_contents", NbtTag::List(items)) => {
+                        for item in items {
+                            if let NbtTag::Compound(item) = item {
+                                decode_item(item);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let Some(NbtTag::Compound(tests)) = item.child_tags.get_mut("predicates") else {
             return;
         };
@@ -293,7 +307,37 @@ fn decode_lock(
         }
     }
     decode_item(&mut lock.predicate);
-    lock
+}
+
+pub(crate) fn can_unlock(lock: &LockImpl, mut key: ItemStack) -> bool {
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl, get_mut};
+
+    fn decode_key(stack: &mut ItemStack) {
+        // Materializing default components would change exact stack comparisons.
+        for (id, value) in &mut stack.patch {
+            let Some(value) = value.as_deref_mut() else {
+                continue;
+            };
+            match id {
+                DataComponent::Lock => decode_lock(get_mut(value)),
+                DataComponent::Container => {
+                    for (_, item) in &mut get_mut::<ContainerImpl>(value).items {
+                        decode_key(item);
+                    }
+                }
+                DataComponent::BundleContents => {
+                    for item in &mut get_mut::<BundleContentsImpl>(value).items {
+                        decode_key(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    decode_key(&mut key);
+    lock.unlocks_with(&key)
 }
 
 impl ContainerMetadata {
@@ -304,11 +348,13 @@ impl ContainerMetadata {
             .or_else(|| nbt.get("custom_name"))
             .and_then(pumpkin_data::data_component_impl::CustomNameImpl::read_data)
             .map(|c| c.name);
-        let lock = nbt
+        let mut lock = nbt
             .get("lock")
             .or_else(|| nbt.get("Lock"))
-            .and_then(pumpkin_data::data_component_impl::LockImpl::read_data)
-            .map(decode_lock);
+            .and_then(LockImpl::read_data);
+        if let Some(lock) = &mut lock {
+            decode_lock(lock);
+        }
         Self {
             custom_name: std::sync::Mutex::new(custom_name),
             lock: std::sync::Mutex::new(lock),
@@ -344,14 +390,12 @@ impl ContainerMetadata {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.name.clone());
         }
-        if let Some(lock) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::LockImpl>()
-        {
+        if let Some(mut lock) = stack.get_data_component::<LockImpl>().cloned() {
+            decode_lock(&mut lock);
             *self
                 .lock
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(decode_lock(lock.clone()));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lock);
         }
     }
 

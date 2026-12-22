@@ -547,6 +547,50 @@ mod tests {
     }
 
     #[test]
+    fn beacon_nested_lock_matches_both_custom_data_encodings() {
+        use crate::block::entities::can_unlock;
+        use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
+        use pumpkin_data::{data_component_impl::BundleContentsImpl, item::Item};
+
+        let parse =
+            |text: &str| SnbtParser::parse_for_commands(&mut StringReader::new(text)).unwrap();
+        let matches = |predicate: &str, key| {
+            let saved = parse(predicate);
+            let beacon =
+                BeaconBlockEntity::from_nbt(saved.extract_compound().unwrap(), BlockPos::ZERO);
+            can_unlock(&beacon.get_lock().unwrap(), key)
+        };
+        let key = |text: &str| {
+            ItemStack::read_item_stack(parse(text).extract_compound().unwrap()).unwrap()
+        };
+        let exact = r#"{lock:{components:{"minecraft:lock":{predicates:{"minecraft:custom_data":"{key:1b}"}}}}}"#;
+        assert!(matches(
+            exact,
+            key(
+                r#"{id:"minecraft:beacon",components:{"minecraft:lock":{predicates:{"minecraft:custom_data":{key:1b}}}}}"#
+            )
+        ));
+        assert!(!matches(
+            exact,
+            key(
+                r#"{id:"minecraft:beacon",components:{"minecraft:lock":{predicates:{"minecraft:custom_data":"{key:0b}"}}}}"#
+            )
+        ));
+
+        let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+        let bundled = r#"{id:"minecraft:beacon",components:{"minecraft:lock":{predicates:{"minecraft:custom_data":"{key:1b}"}}}}"#;
+        bundle.set_data_component(BundleContentsImpl::new(vec![key(bundled)]));
+        assert!(matches(
+            &format!(r#"{{lock:{{components:{{"minecraft:bundle_contents":[{bundled}]}}}}}}"#),
+            bundle.clone(),
+        ));
+        assert!(matches(
+            r#"{lock:{predicates:{"minecraft:bundle_contents":{items:{contains:[{components:{"minecraft:lock":{predicates:{"minecraft:custom_data":"{key:1b}"}}}}]}}}}}"#,
+            bundle,
+        ));
+    }
+
+    #[test]
     fn beacon_load_filters_effects_and_recomputes_levels() {
         let mut tag = NbtCompound::new();
         tag.put_int("Levels", 4);
