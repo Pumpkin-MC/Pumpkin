@@ -174,7 +174,7 @@ impl TagOrIdMatcher {
 /// Enchantment requirement for an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnchantmentPredicate {
-    pub enchantment: String,
+    pub enchantments: Option<TagOrIdMatcher>,
     pub levels: Option<IntBounds>,
 }
 
@@ -202,11 +202,13 @@ impl ItemPredicate {
         }
         for target_ench in &self.enchantments {
             let matched = enchantments.iter().any(|(name, level)| {
-                matches_tag_or_id(RegistryKey::Enchantment, &target_ench.enchantment, name)
-                    && target_ench
-                        .levels
-                        .as_ref()
-                        .is_none_or(|bounds| bounds.matches(i64::from(*level)))
+                target_ench.enchantments.as_ref().is_none_or(|selector| {
+                    !selector.patterns.is_empty()
+                        && selector.matches(RegistryKey::Enchantment, name)
+                }) && target_ench
+                    .levels
+                    .as_ref()
+                    .is_none_or(|bounds| bounds.matches(i64::from(*level)))
             });
             if !matched {
                 return false;
@@ -239,12 +241,12 @@ impl ItemPredicate {
                 .and_then(Value::as_array)
         {
             for ench_cond in enchants {
-                if let Some(target_ench) = ench_cond.get("enchantments").and_then(Value::as_str) {
-                    enchantments.push(EnchantmentPredicate {
-                        enchantment: target_ench.to_string(),
-                        levels: ench_cond.get("levels").and_then(IntBounds::from_value),
-                    });
-                }
+                enchantments.push(EnchantmentPredicate {
+                    enchantments: ench_cond
+                        .get("enchantments")
+                        .and_then(TagOrIdMatcher::from_value),
+                    levels: ench_cond.get("levels").and_then(IntBounds::from_value),
+                });
             }
         }
 
@@ -2382,7 +2384,9 @@ fn from_item_condition(i: &pumpkin_data::advancement_data::ItemCondition) -> Ite
             .enchantments
             .iter()
             .map(|e| EnchantmentPredicate {
-                enchantment: e.enchantment.to_string(),
+                enchantments: Some(TagOrIdMatcher {
+                    patterns: vec![e.enchantment.to_string()],
+                }),
                 levels: Some(IntBounds {
                     min: e.min_level.map(i64::from),
                     max: e.max_level.map(i64::from),
@@ -2877,6 +2881,18 @@ pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn enchantment_selector_accepts_any_listed_enchantment() {
+        let predicate = ItemPredicate::from_value(&json!({
+            "predicates": { "minecraft:enchantments": [{
+                "enchantments": ["minecraft:fortune", "minecraft:silk_touch"]
+            }]}
+        }));
+        assert!(!predicate.matches("diamond_pickaxe", 1, &[]));
+        assert!(!predicate.matches("diamond_pickaxe", 1, &[("efficiency", 2)]));
+        assert!(predicate.matches("diamond_pickaxe", 1, &[("silk_touch", 1)]));
+    }
 
     #[test]
     fn enchantment_levels_match_exact_values_and_bounded_ranges() {

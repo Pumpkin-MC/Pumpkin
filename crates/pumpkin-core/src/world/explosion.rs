@@ -1068,7 +1068,7 @@ impl<'a> Explosion<'a> {
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
                     if drop_items
-                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source)
+                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
                     {
                         continue;
                     }
@@ -1096,7 +1096,7 @@ impl<'a> Explosion<'a> {
                     }
                     if infested
                         && world
-                            .remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)
+                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
                             .is_none()
                     {
                         continue;

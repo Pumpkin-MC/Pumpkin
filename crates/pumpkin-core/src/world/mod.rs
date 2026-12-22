@@ -7745,13 +7745,33 @@ impl World {
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
         let params =
             self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some());
-        if drops && !BeehiveBlock::evacuate_for_drop(self, position, state_id, breaker) {
+        let evacuating_player = cause.filter(|player| {
+            !player.is_creative()
+                && tool
+                    .as_ref()
+                    .is_some_and(|tool| BeehiveBlock::releases_bees_when_mined(broken_block, tool))
+        });
+        if !BeehiveBlock::evacuate_for_drop(
+            self,
+            position,
+            state_id,
+            breaker.filter(|_| drops),
+            evacuating_player,
+        ) {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
         let rolled = (infested && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
-        // Publish the removal before a drop listener can replace the air.
+        let block_entity = cause
+            .filter(|_| broken_block != &Block::CREAKING_HEART)
+            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
+            .filter(|_| broken_block.has_block_entity())
+            .and_then(|player| {
+                self.get_block_entity(position)
+                    .map(|entity| (player, entity))
+            });
+        // Publish the removal before a drop listener can refill a hive or replace the air.
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
                 if let Some(player) = cause {
@@ -7760,8 +7780,8 @@ impl World {
                     );
                 }
             })?)
-        } else if infested {
-            Some(self.remove_infested_block(position, state.id, flags)?)
+        } else if infested || evacuating_player.is_some() {
+            Some(self.remove_block_before_loot(position, state.id, flags)?)
         } else {
             None
         };
@@ -7786,18 +7806,13 @@ impl World {
             return None;
         }
 
-        let block_entity = cause
-            .filter(|_| broken_block != &Block::CREAKING_HEART)
-            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block.has_block_entity())
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
         let (broken_state_id, new_state_id) =
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
         if let Some(stack) = creative_beehive_drop {
-            self.drop_creative_hive(position, broken_block, stack, params.tool.as_ref());
+            // The stack already owns the outgoing hive's components.
+            for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
+                self.spawn_item_at(position.to_f64(), item);
+            }
         }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
@@ -7810,18 +7825,6 @@ impl World {
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
-    }
-
-    fn drop_creative_hive(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        block: &Block,
-        stack: ItemStack,
-        tool: Option<&ItemStack>,
-    ) {
-        for item in crate::block::finish_loot(self, block, position, tool, vec![stack]) {
-            self.spawn_item_at(position.to_f64(), item);
-        }
     }
 
     fn break_loot_params<'a>(
@@ -7893,7 +7896,7 @@ impl World {
         ))
     }
 
-    fn remove_infested_block(
+    fn remove_block_before_loot(
         self: &Arc<Self>,
         position: &BlockPos,
         expected: BlockStateId,
@@ -8098,7 +8101,8 @@ impl World {
         let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
         let removed = if infested {
-            let Some(change) = self.remove_infested_block(position, broken_block_state.id, flags)
+            let Some(change) =
+                self.remove_block_before_loot(position, broken_block_state.id, flags)
             else {
                 return false;
             };

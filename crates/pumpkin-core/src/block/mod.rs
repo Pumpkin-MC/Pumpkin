@@ -580,26 +580,11 @@ pub(crate) fn finish_loot(
     tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
+    let mut items = fire_block_drop_event(world, pos, items);
     if items.is_empty() {
         return items;
     }
-
-    let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
-        block_pos: *pos,
-        world: world.clone(),
-        player: None,
-        items,
-        cancelled: false,
-    };
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    if event.cancelled {
-        return Vec::new();
-    }
-
     let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
     if let Some(block_entity) = &block_entity {
         for stack in &mut items {
             if Block::from_item_id(stack.item.id) == Some(block) {
@@ -608,6 +593,28 @@ pub(crate) fn finish_loot(
         }
     }
     items
+}
+
+pub(crate) fn fire_block_drop_event(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+        return items;
+    };
+    let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
+        *pos,
+        world.clone(),
+        None,
+        items,
+    );
+    let event = server.plugin_manager.fire_blocking(&server, event);
+    if event.cancelled {
+        Vec::new()
+    } else {
+        event.items
+    }
 }
 
 pub fn drop_loot(

@@ -11,6 +11,7 @@ use crate::block::{
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::bee::BeeEntity;
+use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent;
 use crate::world::World;
@@ -226,13 +227,14 @@ impl BeehiveBlock {
         pos: &BlockPos,
         state: BlockStateId,
         source: Option<&dyn EntityBase>,
+        player: Option<&Arc<Player>>,
     ) -> bool {
-        if source.is_some_and(Self::releases_bees_on_drop)
+        if (player.is_some() || source.is_some_and(Self::releases_bees_on_drop))
             && Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_BEEHIVES)
             && let Some(entity) = world.get_block_entity(pos)
             && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
-            hive.empty_all_living_from_hive(world, state, None);
+            hive.empty_all_living_from_hive(world, state, player);
             return !hive.has_living_occupants()
                 && world.get_block_state_id(pos) == state
                 && world
@@ -240,6 +242,12 @@ impl BeehiveBlock {
                     .is_some_and(|current| Arc::ptr_eq(&current, &entity));
         }
         true
+    }
+
+    pub(crate) fn releases_bees_when_mined(block: &Block, tool: &ItemStack) -> bool {
+        block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+            && !tool
+                .has_enchantment_tag(&tag::Enchantment::MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING)
     }
 
     fn releases_bees_on_drop(source: &dyn EntityBase) -> bool {

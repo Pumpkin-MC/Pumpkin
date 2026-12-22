@@ -235,8 +235,7 @@ impl BlockEntity for BeehiveBlockEntity {
         player: &Arc<Player>,
         tool: &ItemStack,
     ) {
-        if !tool.has_enchantment_tag(&tag::Enchantment::MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING) {
-            self.empty_all_living_from_hive(world, state, Some(player));
+        if BeehiveBlock::releases_bees_when_mined(Block::from_state_id(state), tool) {
             world.update_neighbour_for_output_signal(&self.position, Block::from_state_id(state));
             BeehiveBlock::anger_nearby_bees(world, &self.position);
         }
@@ -734,10 +733,11 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let pos = BlockPos::new(8, 64, 8);
+        let pos = BlockPos::new(104, 64, 104);
+        let chunk = pos.chunk_position();
         world.level.loaded_chunks.insert(
-            pos.chunk_position(),
-            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
         world.set_time_of_day(6000);
         let state = Block::BEE_NEST.default_state.id;
@@ -752,6 +752,14 @@ mod tests {
         bee.set_has_nectar(true);
         world.spawn_entity(bee.clone());
         hive.add_occupant(&world, &bee);
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Miner",
+                pos.east().to_centered_f64(),
+                pumpkin_util::GameMode::Survival,
+            )
+            .await?;
         let cancel = Arc::new(Cancel(AtomicBool::new(true)));
         server
             .plugin_manager
@@ -769,6 +777,18 @@ mod tests {
         assert!(
             world
                 .break_block_if_state(&pos, state, BlockFlags::NOTIFY_ALL, Some(wither.as_ref()))
+                .is_none()
+        );
+        assert_eq!(world.get_block_state_id(&pos), state);
+        assert_eq!(hive.occupant_count(), 1);
+        assert!(
+            world
+                .mine_block(
+                    &pos,
+                    player.player(),
+                    BlockFlags::NOTIFY_ALL,
+                    ItemStack::EMPTY
+                )
                 .is_none()
         );
         assert_eq!(world.get_block_state_id(&pos), state);
