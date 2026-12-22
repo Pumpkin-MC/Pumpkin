@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pumpkin_data::block_properties::{
     ChestLikeProperties, Half, HorizontalFacing, OakTrapdoorLikeProperties, SlabType,
-    SnowLikeProperties, WhiteWoolSlabLikeProperties,
+    SnowLikeProperties, WaterLikeProperties, WhiteWoolSlabLikeProperties,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -315,6 +315,22 @@ pub(super) async fn test_placement_replaces_like_vanilla(
     test.set_block_default(&grass, &Block::SHORT_GRASS).await?;
     placer.place(&test, &Block::STONE, grass, Face::Up, 0.5)?;
     test.assert_block_present(&grass, &Block::STONE).await?;
+
+    // Conduits accept full flowing water as well as sources.
+    for (x, level, waterlogged) in [(1, 0, true), (2, 7, false), (3, 8, true), (4, 15, true)] {
+        let pos = BlockPos::new(x, 1, 6);
+        test.set_block(
+            &pos,
+            WaterLikeProperties { level }.to_state_id(&Block::WATER),
+        )
+        .await?;
+        placer.place(&test, &Block::CONDUIT, pos.down(), Face::Up, 1.0)?;
+        test.assert_block_present(&pos, &Block::CONDUIT).await?;
+        test.assert_true(
+            test.block_state_id(&pos).await.is_waterlogged() == waterlogged,
+            format!("Wrong conduit waterlogging at water level {level}"),
+        )?;
+    }
     test.succeed();
     Ok(())
 }
