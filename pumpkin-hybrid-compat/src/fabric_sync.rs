@@ -1,4 +1,4 @@
-//! Fabric API registry ID synchronization for the Minecraft 26.3 pilot.
+//! Fabric API registry ID synchronization, in the format of 26.3 and in that of 1.21.1.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -10,8 +10,31 @@ pub struct Registry<'a> {
     pub entries: &'a [(&'a str, u16)],
 }
 
+/// The registries Fabric API syncs in 1.21.1, each with its vanilla entries in raw ID order.
+pub fn vanilla_1_21_1() -> Vec<(&'static str, Vec<&'static str>)> {
+    include_str!("fabric_sync/1.21.1.txt")
+        .split("# ")
+        .filter_map(|registry| {
+            let mut lines = registry.lines();
+            Some((lines.next()?, lines.collect()))
+        })
+        .collect()
+}
+
 /// Encodes the body of `fabric:registry/sync`. The caller owns the packet framing.
 pub fn encode(registries: &[Registry<'_>]) -> crate::Result<Vec<u8>> {
+    body(registries, true)
+}
+
+/// The payloads of 1.21.1's `fabric:registry/sync/direct`: the body, which has no `optional`
+/// flags, in parts of at most 1 MiB, then the empty one that ends it.
+pub fn encode_direct(registries: &[Registry<'_>]) -> crate::Result<Vec<Box<[u8]>>> {
+    let body = body(registries, false)?;
+    let parts = body.chunks(1 << 20).chain([&[][..]]);
+    Ok(parts.map(Box::from).collect())
+}
+
+fn body(registries: &[Registry<'_>], with_optional: bool) -> crate::Result<Vec<u8>> {
     let mut groups = BTreeMap::<_, BTreeMap<_, _>>::new();
     for registry in registries {
         let (namespace, path) = split_key(registry.key)?;
@@ -32,7 +55,9 @@ pub fn encode(registries: &[Registry<'_>]) -> crate::Result<Vec<u8>> {
         varint(&mut bytes, registries.len() as u32);
         for (path, registry) in registries {
             string(&mut bytes, path);
-            bytes.push(u8::from(registry.optional));
+            if with_optional {
+                bytes.push(u8::from(registry.optional));
+            }
             encode_entries(&mut bytes, registry)?;
         }
     }
@@ -119,7 +144,7 @@ fn varint(bytes: &mut Vec<u8>, mut value: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, encode};
+    use super::{Registry, encode, encode_direct, vanilla_1_21_1};
 
     #[test]
     fn encodes_groups_and_signed_raw_id_deltas() {
@@ -138,6 +163,32 @@ mod tests {
             payload,
             b"\x01\x00\x01\x04item\x01\x02\x00\x02\x01\x02\x01a\x01b\x06\x01\x01c\x06sample\x01\xfb\xff\xff\xff\x0f\x01\x01x"
         );
+    }
+
+    #[test]
+    fn encodes_1_21_1_without_flags_and_ends_with_an_empty_part() {
+        let parts = encode_direct(&[Registry {
+            key: "minecraft:item",
+            optional: false,
+            entries: &[("minecraft:a", 0), ("sample:x", 1)],
+        }])
+        .unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            *parts[0],
+            *b"\x01\x00\x01\x04item\x02\x00\x01\x00\x01\x01a\x06sample\x01\x01\x01\x01x"
+        );
+        assert!(parts[1].is_empty());
+    }
+
+    #[test]
+    fn lists_the_vanilla_entries_of_1_21_1() {
+        let registries = vanilla_1_21_1();
+        assert_eq!(registries.len(), 25);
+        let of = |key| &registries.iter().find(|(name, _)| *name == key).unwrap().1;
+        assert_eq!(of("minecraft:block").len(), 1060);
+        assert_eq!(of("minecraft:item").len(), 1333);
+        assert_eq!(of("minecraft:block")[1], "minecraft:stone");
     }
 
     #[test]

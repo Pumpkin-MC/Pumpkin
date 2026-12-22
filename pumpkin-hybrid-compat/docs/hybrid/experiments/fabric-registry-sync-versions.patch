@@ -1,0 +1,71 @@
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+index 3863185..7ef572d 100644
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -87,15 +87,14 @@ impl PendingConnection {
+             .collect();
+         self.send_packet_now(&CUpdateTags::new(&tags).with_timeline_tags(&timeline_tags))
+             .await;
+-        if let Some(payload) = fabric_payload {
++        if let Some((channel, payloads)) = fabric_payload {
+             self.fabric_registry_sync = FabricRegistrySync::AwaitingRemap;
+-            self.send_packet_now(
+-                &pumpkin_protocol::java::client::config::CPluginMessage::new(
+-                    "fabric:registry/sync",
+-                    payload,
+-                ),
+-            )
+-            .await;
++            for payload in payloads {
++                self.send_packet_now(
++                    &pumpkin_protocol::java::client::config::CPluginMessage::new(channel, payload),
++                )
++                .await;
++            }
+         } else {
+             self.send_packet_now(&CFinishConfig).await;
+         }
+diff --git a/crates/pumpkin-core/src/net/java/mod.rs b/crates/pumpkin-core/src/net/java/mod.rs
+index 49fbf40..a648471 100644
+--- a/crates/pumpkin-core/src/net/java/mod.rs
++++ b/crates/pumpkin-core/src/net/java/mod.rs
+@@ -1,9 +1,16 @@
+-static FABRIC_REGISTRY_PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
++/// The channel Fabric API's registry sync uses in the clients' version, and its payloads in order.
++type FabricRegistrySyncPayloads = (&'static str, Vec<Box<[u8]>>);
++
++static FABRIC_REGISTRY_PAYLOAD: std::sync::OnceLock<FabricRegistrySyncPayloads> =
++    std::sync::OnceLock::new();
+ 
+ #[doc(hidden)]
+-pub fn install_fabric_registry_payload(payload: Box<[u8]>) -> Result<(), &'static str> {
++pub fn install_fabric_registry_payload(
++    channel: &'static str,
++    payloads: Vec<Box<[u8]>>,
++) -> Result<(), &'static str> {
+     FABRIC_REGISTRY_PAYLOAD
+-        .set(payload)
++        .set((channel, payloads))
+         .map_err(|_| "Fabric registry payload already installed")
+ }
+ 
+diff --git a/crates/pumpkin-core/src/net/java/pending.rs b/crates/pumpkin-core/src/net/java/pending.rs
+index 8a6a1cd..c5b6719 100644
+--- a/crates/pumpkin-core/src/net/java/pending.rs
++++ b/crates/pumpkin-core/src/net/java/pending.rs
+@@ -722,13 +722,13 @@ impl PendingConnection {
+ 
+     pub async fn handle_plugin_message(&mut self, plugin_message: SPluginMessage<'_>) {
+         debug!("Handling plugin message");
+-        if super::FABRIC_REGISTRY_PAYLOAD.get().is_some() {
++        if let Some((sync_channel, _)) = super::FABRIC_REGISTRY_PAYLOAD.get() {
+             if plugin_message.channel == "minecraft:register" {
+                 if self.fabric_registry_sync == FabricRegistrySync::AwaitingChannels
+                     && plugin_message
+                         .data
+                         .split(|byte| *byte == 0)
+-                        .any(|channel| channel == b"fabric:registry/sync")
++                        .any(|channel| channel == sync_channel.as_bytes())
+                 {
+                     self.fabric_registry_sync = FabricRegistrySync::Ready;
+                 }

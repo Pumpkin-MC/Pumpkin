@@ -8,9 +8,10 @@
 //! what the plugin's WASM glue does. A 26.3 instance registers nothing, so its clients pay no
 //! per-packet event.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use pumpkin_core::{
+    block::entities::dynamic_block_entity_ids,
     entity::player::Player,
     plugin::{
         BoxFuture, EventRwHandler,
@@ -25,17 +26,26 @@ use pumpkin_core::{
     },
     server::Server,
 };
-use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_hybrid_compat::Result;
+use pumpkin_data::{
+    Block, entity::EntityType, item::Item, packet::CURRENT_MC_VERSION,
+};
+use pumpkin_hybrid_compat::{
+    Result,
+    fabric_sync::{Registry, encode_direct, vanilla_1_21_1},
+};
 use pumpkin_java_multiversion::{
     legacy::{KNOWN_VERSIONS, ids},
     packet::translator::{JavaConnectionState, PacketTranslator},
+    remap::{self, extra::ExtraIds},
     translate::{chunk, entity_data, tags},
 };
 use pumpkin_protocol::ConnectionState;
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
 
 const NAME: &str = "pumpkin-java-multiversion";
+
+/// Block states of vanilla 1.21.1.
+const BLOCK_STATES_1_21_1: u32 = 26_684;
 
 /// The protocol version of a Minecraft release: the newest known one at or below it in the
 /// same `major.minor` (1.21.1 is 1.21's protocol).
@@ -62,6 +72,95 @@ pub(super) fn pinned() -> Result<Option<(String, JavaMinecraftVersion)>> {
     let version = protocol_version(&release)
         .ok_or_else(|| format!("{NAME}: Minecraft {release} no tiene traducción de clientes"))?;
     Ok((version != CURRENT_MC_VERSION).then_some((release, version)))
+}
+
+/// What Fabric API syncs with a client of `version`: the channel and its payloads, `None` when
+/// the mods register nothing in the synced registries. Each such registry goes with vanilla's
+/// ids of that version first and the mods' entries after, in the order they were registered, and
+/// the translator learns the ids the engine gave the ones it holds.
+// shortcut: only 1.21.1's vanilla ids are known; add another version's list when its mods bring
+// content.
+pub(super) fn registry_sync(
+    release: &str,
+    version: JavaMinecraftVersion,
+) -> Result<Option<(&'static str, Vec<Box<[u8]>>)>> {
+    let mut added: BTreeMap<String, Vec<(String, Option<u32>)>> = BTreeMap::new();
+    let mut add = |registry: &str, key: String, id: Option<u32>| {
+        added.entry(format!("minecraft:{registry}")).or_default().push((key, id));
+    };
+    let blocks = Block::dynamic_blocks();
+    for block in &blocks {
+        add("block", block.resource_location().into_owned(), Some(block.id.as_u16().into()));
+    }
+    for item in Item::dynamic_items() {
+        add("item", item.resource_location().into_owned(), Some(item.id.into()));
+    }
+    for entity in EntityType::dynamic_types() {
+        add("entity_type", entity.persistent_name().into_owned(), Some(entity.id.into()));
+    }
+    for (key, id) in dynamic_block_entity_ids() {
+        add("block_entity_type", key.to_owned(), Some(id.into()));
+    }
+    for component in pumpkin_data::mod_component::registered() {
+        add("data_component_type", component.to_name().to_owned(), Some(component.to_id().into()));
+    }
+    for (registry, key) in super::server_mixins::mod_entry_keys() {
+        if let Some(registry) = registry.strip_prefix("minecraft:") {
+            add(registry, key, None);
+        }
+    }
+
+    let mut vanilla = vanilla_1_21_1();
+    vanilla.retain(|(registry, _)| added.contains_key(*registry));
+    if vanilla.is_empty() {
+        return Ok(None);
+    }
+    if version != JavaMinecraftVersion::V_1_21 {
+        return Err(format!(
+            "{NAME}: los mods añaden contenido y no hay lista de ids de Minecraft {release}"
+        )
+        .into());
+    }
+    let mut extra = ExtraIds::default();
+    let mut entries = Vec::with_capacity(vanilla.len());
+    for (registry, names) in &vanilla {
+        let first = names.len() as u32;
+        let ids = (first..).zip(&added[*registry]);
+        let known = ids.clone().filter_map(|(client, (_, id))| Some(((*id)?, client)));
+        match *registry {
+            "minecraft:block" => extra.blocks = known.collect(),
+            "minecraft:item" => extra.items = known.collect(),
+            "minecraft:entity_type" => extra.entity_types = known.collect(),
+            "minecraft:block_entity_type" => extra.block_entity_types = known.collect(),
+            "minecraft:data_component_type" => extra.components = known.collect(),
+            _ => {}
+        }
+        let mut all = Vec::with_capacity(names.len() + added[*registry].len());
+        for (id, name) in (0..).zip(names) {
+            all.push((*name, id));
+        }
+        for (id, (name, _)) in ids {
+            all.push((name.as_str(), u16::try_from(id)?));
+        }
+        entries.push(all);
+    }
+    // The client numbers the block states itself, block after block in the order of their ids.
+    let states = blocks.iter().flat_map(|block| block.states);
+    extra.block_states = states.map(|state| state.id.as_u32()).zip(BLOCK_STATES_1_21_1..).collect();
+    println!(
+        "{NAME}: registro para los clientes: {} bloques ({} estados), {} objetos, {} entidades",
+        extra.blocks.len(),
+        extra.block_states.len(),
+        extra.items.len(),
+        extra.entity_types.len(),
+    );
+    remap::extra::install(version, extra)?;
+    let registries: Vec<_> = vanilla
+        .iter()
+        .zip(&entries)
+        .map(|((key, _), entries)| Registry { key, optional: false, entries })
+        .collect();
+    Ok(Some(("fabric:registry/sync/direct", encode_direct(&registries)?)))
 }
 
 /// Admits only `version`'s clients and registers the translating handlers.

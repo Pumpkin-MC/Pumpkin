@@ -57,7 +57,11 @@ pub(super) fn serve((full, _class, name, descriptor): (&str, &str, &str, &str), 
         // `MenuType.register(name, supplier)`: the menu's type, by name.
         // shortcut: the supplier is not kept; menus open with the screens stage.
         "register" if full == "net/minecraft/world/inventory/MenuType" => {
-            Some(add(Object::ModMenuType(read_string(arguments[0])?)))
+            let name = read_string(arguments[0])?;
+            let key = if name.contains(':') { name.clone() } else { format!("minecraft:{name}") };
+            let word = add(Object::ModMenuType(name));
+            super::items::record_mod_entry("minecraft:menu", Some(key), word);
+            Some(word)
         }
         "instanceof" if full == "net/minecraft/world/inventory/MenuType" => Some(matches!(this, Some(Object::ModMenuType(_))).into()),
         "registerSerializer" if full == "net/minecraft/network/syncher/EntityDataSerializers" => {

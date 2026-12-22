@@ -172,6 +172,12 @@ pub(super) fn record_mod_entry(registry: &str, key: Option<String>, word: i64) {
         .push((registry.to_owned(), key, word));
 }
 
+/// The keys mods registered in the registries no model serves, each with its registry, in order.
+pub(in super::super) fn mod_entry_keys() -> Vec<(String, String)> {
+    let entries = MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    entries.iter().filter_map(|(registry, key, _)| Some((registry.clone(), key.clone()?))).collect()
+}
+
 fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
     MOD_ENTRIES
         .lock()

@@ -441,13 +441,17 @@ pub async fn run(
     install_fabric_component_ids(has_generator, has_cooking_pot)?;
     // A code mod's component types, which its initializers registered, are synced too.
     let mod_components = !pumpkin_data::mod_component::registered().is_empty();
-    if has_generator || has_cooking_pot || extensions.dimensions.has_mining || mod_components {
+    if let Some((release, version)) = super::multiversion::pinned()? {
+        if let Some((channel, payloads)) = super::multiversion::registry_sync(&release, version)? {
+            install_fabric_registry_payload(channel, payloads)?;
+        }
+    } else if has_generator || has_cooking_pot || extensions.dimensions.has_mining || mod_components {
         let payload = registry_payload()?;
         println!(
             "Fabric registry payload from Pumpkin ({} bytes)",
             payload.len()
         );
-        install_fabric_registry_payload(payload.into_boxed_slice())?;
+        install_fabric_registry_payload("fabric:registry/sync", vec![payload.into_boxed_slice()])?;
     }
 
     if demo.is_none() {

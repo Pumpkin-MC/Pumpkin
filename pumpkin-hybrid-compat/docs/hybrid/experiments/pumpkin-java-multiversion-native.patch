@@ -5,7 +5,7 @@ index 27880690..068347fd 100644
 @@ -9,12 +9,17 @@ license = "MIT OR Apache-2.0"
  [lib]
  crate-type = ["cdylib", "rlib"]
-
+ 
 +[features]
 +default = ["wasm"]
 +# The WASM plugin; without it the crate is the translator library a native host links.
@@ -27,7 +27,7 @@ index 27880690..068347fd 100644
  serde_json = "1.0"
 @@ -25,9 +30,12 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
  phf = { version = "0.14.0", features = ["macros"] }
-
+ 
  [build-dependencies]
 -pumpkin-nbt = { path = "../Pumpkin/crates/pumpkin-nbt", version = "0.2" }
 +pumpkin-nbt = { path = "../crates/pumpkin-nbt", version = "0.2" }
@@ -35,7 +35,7 @@ index 27880690..068347fd 100644
  reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "blocking", "json", "http2"] }
  rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
  zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
-
+ 
 +
 +# Built inside a Pumpkin checkout, outside its workspace.
 +[workspace]
@@ -44,12 +44,12 @@ index 916a4a25..2ac851d0 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -14,7 +14,7 @@ use serde_json::Value;
-
+ 
  /// Core's assets, the source of the current version's entity metadata; the plugin is checked out
  /// next to Pumpkin, as the path dependencies in `Cargo.toml` expect.
 -const CORE_ASSETS: &str = "../Pumpkin/assets";
 +const CORE_ASSETS: &str = "../assets";
-
+ 
  /// The current version's folder name.
  const CURRENT: &str = "26_3";
 diff --git a/src/lib.rs b/src/lib.rs
@@ -59,7 +59,7 @@ index 9082fd41..10a3a4b0 100644
 @@ -6,260 +6,5 @@ pub mod remap;
  pub mod tag;
  pub mod translate;
-
+ 
 -use pumpkin_plugin_api::{
 -    Context, Plugin, PluginMetadata, Server,
 -    events::{
@@ -341,11 +341,11 @@ index 1072fdba..8895f947 100644
 +}
  use pumpkin_protocol::java::client::login::CEncryptionRequest;
  use pumpkin_util::version::JavaMinecraftVersion;
-
+ 
 @@ -15,6 +27,7 @@ use crate::translate::{
  type PayloadTranslator = fn(&[u8], JavaMinecraftVersion) -> Option<Vec<u8>>;
  type IdAndPayloadTranslator = fn(&[u8], JavaMinecraftVersion) -> Option<(i32, Vec<u8>)>;
-
+ 
 +#[cfg(feature = "wasm")]
  /// Converts the WIT-generated `JavaMinecraftVersion` into the internal `pumpkin_util` version.
  #[must_use]
@@ -353,11 +353,365 @@ index 1072fdba..8895f947 100644
 @@ -78,6 +91,7 @@ pub const fn from_wasm_java_version(
      }
  }
-
+ 
 +#[cfg(feature = "wasm")]
  /// Converts the internal `pumpkin_util` version into the WIT-generated one.
  #[must_use]
  pub const fn to_wasm_java_version(
+diff --git a/src/remap/block_entity_type_id_remap.rs b/src/remap/block_entity_type_id_remap.rs
+index 03534998..033fbed8 100644
+--- a/src/remap/block_entity_type_id_remap.rs
++++ b/src/remap/block_entity_type_id_remap.rs
+@@ -125,6 +125,9 @@ pub fn remap_block_entity_type_id_for_version(
+     block_entity_type_id: u32,
+     version: JavaMinecraftVersion,
+ ) -> u32 {
++    if let Some(id) = super::extra::to_client(super::extra::Kind::BlockEntityType, block_entity_type_id, version) {
++        return id;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => {
+diff --git a/src/remap/data_component_type_id_remap.rs b/src/remap/data_component_type_id_remap.rs
+index 98d32c64..7702b0f5 100644
+--- a/src/remap/data_component_type_id_remap.rs
++++ b/src/remap/data_component_type_id_remap.rs
+@@ -417,6 +417,9 @@ pub fn remap_data_component_type_id_for_version(
+     data_component_type_id: u32,
+     version: JavaMinecraftVersion,
+ ) -> u32 {
++    if let Some(id) = super::extra::to_client(super::extra::Kind::Component, data_component_type_id, version) {
++        return id;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => {
+@@ -632,6 +635,9 @@ pub fn remap_data_component_type_id_from_version(
+     data_component_type_id: u32,
+     version: JavaMinecraftVersion,
+ ) -> u32 {
++    if let Some(id) = super::extra::to_server(super::extra::Kind::Component, data_component_type_id, version) {
++        return id;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => {
+diff --git a/src/remap/entity_id_remap.rs b/src/remap/entity_id_remap.rs
+index d44b0adf..2fa67b99 100644
+--- a/src/remap/entity_id_remap.rs
++++ b/src/remap/entity_id_remap.rs
+@@ -294,6 +294,9 @@ pub fn remap_entity_id_for_version(
+     entity_id: u16,
+     version: pumpkin_util::version::JavaMinecraftVersion,
+ ) -> u16 {
++    if let Some(id) = super::extra::to_client(super::extra::Kind::EntityType, entity_id.into(), version) {
++        return id as u16;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => ENTITY_ID_REMAP_V_26_3_TO_V_1_7_6
+diff --git a/src/remap/extra.rs b/src/remap/extra.rs
+new file mode 100644
+index 00000000..e135c7e7
+--- /dev/null
++++ b/src/remap/extra.rs
+@@ -0,0 +1,128 @@
++//! Ids of the entries a host adds to 26.3's registries, as the clients of one version number
++//! them. The generated tables only know vanilla's.
++
++use pumpkin_util::version::JavaMinecraftVersion;
++use std::sync::OnceLock;
++
++/// Pairs of 26.3 id and client id, for each kind of entry.
++#[derive(Default)]
++pub struct ExtraIds {
++    pub blocks: Vec<(u32, u32)>,
++    pub block_states: Vec<(u32, u32)>,
++    pub items: Vec<(u32, u32)>,
++    pub entity_types: Vec<(u32, u32)>,
++    pub block_entity_types: Vec<(u32, u32)>,
++    pub components: Vec<(u32, u32)>,
++}
++
++#[derive(Clone, Copy)]
++pub enum Kind {
++    Block,
++    BlockState,
++    Item,
++    EntityType,
++    BlockEntityType,
++    Component,
++}
++
++/// Ids from `first` on; `None` where nothing was added.
++#[derive(Default)]
++struct Table {
++    first: u32,
++    ids: Vec<Option<u32>>,
++}
++
++impl Table {
++    fn new(pairs: impl Iterator<Item = (u32, u32)> + Clone) -> Self {
++        let Some(first) = pairs.clone().map(|(from, _)| from).min() else {
++            return Self::default();
++        };
++        let mut ids = Vec::new();
++        for (from, to) in pairs {
++            let index = (from - first) as usize;
++            if ids.len() <= index {
++                ids.resize(index + 1, None);
++            }
++            ids[index] = Some(to);
++        }
++        Self { first, ids }
++    }
++
++    fn get(&self, id: u32) -> Option<u32> {
++        let index = id.checked_sub(self.first)?;
++        self.ids.get(index as usize).copied().flatten()
++    }
++}
++
++struct Installed {
++    version: JavaMinecraftVersion,
++    to_client: [Table; 6],
++    to_server: [Table; 6],
++    max_state: u32,
++}
++
++static INSTALLED: OnceLock<Installed> = OnceLock::new();
++
++/// Sets the added ids of `version`'s clients, once, before any connects.
++pub fn install(version: JavaMinecraftVersion, extra: ExtraIds) -> Result<(), &'static str> {
++    let max_state = extra
++        .block_states
++        .iter()
++        .map(|&(_, client)| client)
++        .max()
++        .unwrap_or(0);
++    // In `Kind`'s order.
++    let kinds = [
++        extra.blocks,
++        extra.block_states,
++        extra.items,
++        extra.entity_types,
++        extra.block_entity_types,
++        extra.components,
++    ];
++    INSTALLED
++        .set(Installed {
++            version,
++            to_client: kinds.each_ref().map(|ids| Table::new(ids.iter().copied())),
++            to_server: kinds
++                .each_ref()
++                .map(|ids| Table::new(ids.iter().map(|&(server, client)| (client, server)))),
++            max_state,
++        })
++        .map_err(|_| "extra ids already installed")
++}
++
++fn installed(version: JavaMinecraftVersion) -> Option<&'static Installed> {
++    INSTALLED.get().filter(|extra| extra.version == version)
++}
++
++#[must_use]
++pub fn to_client(kind: Kind, id: u32, version: JavaMinecraftVersion) -> Option<u32> {
++    installed(version)?.to_client[kind as usize].get(id)
++}
++
++#[must_use]
++pub fn to_server(kind: Kind, id: u32, version: JavaMinecraftVersion) -> Option<u32> {
++    installed(version)?.to_server[kind as usize].get(id)
++}
++
++/// The highest client block state added, 0 without any.
++#[must_use]
++pub fn max_block_state(version: JavaMinecraftVersion) -> u32 {
++    installed(version).map_or(0, |extra| extra.max_state)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::Table;
++
++    #[test]
++    fn looks_up_only_the_added_ids() {
++        let table = Table::new([(12, 7), (10, 5)].into_iter());
++        assert_eq!(
++            [9, 10, 11, 12, 13].map(|id| table.get(id)),
++            [None, Some(5), None, Some(7), None]
++        );
++        assert_eq!(Table::default().get(0), None);
++    }
++}
+diff --git a/src/remap/item_id_remap.rs b/src/remap/item_id_remap.rs
+index 4ba87b36..02fef734 100644
+--- a/src/remap/item_id_remap.rs
++++ b/src/remap/item_id_remap.rs
+@@ -38969,6 +38969,9 @@ const ITEM_ID_REMAP_V_26_2_TO_V_26_3: &[u16] = &[
+ ];
+ #[must_use]
+ pub fn remap_item_id_for_version(item_id: u16, version: JavaMinecraftVersion) -> u16 {
++    if let Some(id) = super::extra::to_client(super::extra::Kind::Item, item_id.into(), version) {
++        return id as u16;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => ITEM_ID_REMAP_V_26_3_TO_V_1_7_6
+@@ -39119,6 +39122,9 @@ pub fn remap_item_id_for_version(item_id: u16, version: JavaMinecraftVersion) ->
+ }
+ #[must_use]
+ pub fn remap_item_id_from_version(item_id: u16, version: JavaMinecraftVersion) -> u16 {
++    if let Some(id) = super::extra::to_server(super::extra::Kind::Item, item_id.into(), version) {
++        return id as u16;
++    }
+     match version {
+         pumpkin_util::version::JavaMinecraftVersion::V_1_7_2
+         | pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 => ITEM_ID_REMAP_V_1_7_6_TO_V_26_3
+diff --git a/src/remap/mod.rs b/src/remap/mod.rs
+index 26bc1d3e..af68cdcc 100644
+--- a/src/remap/mod.rs
++++ b/src/remap/mod.rs
+@@ -7,6 +7,7 @@ pub mod data_component_type_id_remap;
+ pub mod enchantment_id_remap;
+ pub mod entity_id_remap;
+ pub mod environment_attribute_id_remap;
++pub mod extra;
+ pub mod item_id_remap;
+ pub mod menu_id_remap;
+ pub mod painting_variant_id_remap;
+diff --git a/src/translate/block.rs b/src/translate/block.rs
+index bc574fa8..314c96ac 100644
+--- a/src/translate/block.rs
++++ b/src/translate/block.rs
+@@ -18,10 +18,14 @@ use crate::legacy::block_pos_to_version;
+ use crate::remap::{
+     block_entity_type_id_remap::remap_block_entity_type_id_for_version,
+     block_state_remap::remap_block_state_for_version,
++    extra,
+ };
+ 
+ #[must_use]
+ pub fn remap_state(id: u32, version: JavaMinecraftVersion) -> u32 {
++    if let Some(id) = extra::to_client(extra::Kind::BlockState, id, version) {
++        return id;
++    }
+     u16::try_from(id).map_or(0, |id| {
+         u32::from(remap_block_state_for_version(id, version))
+     })
+@@ -43,7 +47,7 @@ pub fn direct_bits(version: JavaMinecraftVersion) -> u8 {
+         .map(|id| remap_block_state_for_version(id, version))
+         .max()
+         .unwrap_or(0);
+-    let bits = ceil_log2(u32::from(max) + 1);
++    let bits = ceil_log2(u32::from(max).max(extra::max_block_state(version)) + 1);
+     cache.push((version, bits));
+     bits
+ }
+diff --git a/src/translate/chat.rs b/src/translate/chat.rs
+index 8862cac6..f48920b4 100644
+--- a/src/translate/chat.rs
++++ b/src/translate/chat.rs
+@@ -327,7 +327,10 @@ pub fn block_event_from_current(
+     }
+     let action_id = payload.get_u8().ok()?;
+     let action_parameter = payload.get_u8().ok()?;
++    // The client ignores the event of another block than the one it has there.
+     let block_type = payload.get_var_int().ok()?;
++    let block_type = super::tags::block_id(block_type.0 as u32, version)
++        .map_or(block_type, |id| VarInt(id as i32));
+     let mut out = Vec::new();
+     if version <= JavaMinecraftVersion::V_1_7_6 {
+         out.write_i32_be(location.0.x).ok()?;
+diff --git a/src/translate/entity.rs b/src/translate/entity.rs
+index 30bd1bbf..6a0cc425 100644
+--- a/src/translate/entity.rs
++++ b/src/translate/entity.rs
+@@ -10,11 +10,10 @@ use crate::legacy::removed::{
+     spawn_living_entity::CSpawnLivingEntity, spawn_painting::CSpawnPainting,
+ };
+ use crate::remap::{
+-    block_state_remap::remap_block_state_for_version,
+     entity_id_remap::{remap_entity_id_for_version, remap_object_type_for_version},
+     painting_variant_id_remap::remap_motive_id_for_version,
+ };
+-use crate::translate::entity_data;
++use crate::translate::{block::remap_state, entity_data};
+ 
+ eras! {
+     pub enum SpawnFormat {
+@@ -180,9 +179,7 @@ pub fn add_entity_from_current(
+         )))
+     };
+     let remapped_data = if entity_type_id == EntityType::FALLING_BLOCK.id {
+-        u16::try_from(spawn_entity.data.0).map_or(spawn_entity.data, |state_id| {
+-            VarInt(i32::from(remap_block_state_for_version(state_id, version)))
+-        })
++        VarInt(remap_state(spawn_entity.data.0 as u32, version) as i32)
+     } else {
+         spawn_entity.data
+     };
+diff --git a/src/translate/inventory.rs b/src/translate/inventory.rs
+index a32955af..f86ccd79 100644
+--- a/src/translate/inventory.rs
++++ b/src/translate/inventory.rs
+@@ -9,7 +9,7 @@ use pumpkin_data::{
+ use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_protocol::{
+     VarInt,
+-    codec::{data_component::deserialize, item_stack_seralizer::ItemStackSerializer},
++    codec::{data_component::{component_wire_id, deserialize}, item_stack_seralizer::ItemStackSerializer},
+     ser::{NetworkReadExt, NetworkWriteExt},
+ };
+ use pumpkin_util::version::JavaMinecraftVersion;
+@@ -385,7 +385,10 @@ fn component_id_to_current(
+ ) -> Option<Option<VarInt>> {
+     let id = read.get_var_int().ok()?.0;
+     let mapped = remap_data_component_type_id_from_version(id as u32, version);
+-    Some((mapped != 0 || id == 0).then_some(VarInt(mapped as i32)))
++    let component = (mapped != 0 || id == 0)
++        .then(|| DataComponent::try_from_id(u8::try_from(mapped).ok()?))
++        .flatten();
++    Some(component.and_then(component_wire_id).map(VarInt::from))
+ }
+ 
+ fn write_item_id_to_current(
+diff --git a/src/translate/tags.rs b/src/translate/tags.rs
+index 93e84490..763eb3b8 100644
+--- a/src/translate/tags.rs
++++ b/src/translate/tags.rs
+@@ -11,7 +11,8 @@ use pumpkin_protocol::{
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
+ use crate::remap::{
+-    entity_id_remap::remap_entity_id_for_version, item_id_remap::remap_item_id_for_version,
++    entity_id_remap::remap_entity_id_for_version, extra,
++    item_id_remap::remap_item_id_for_version,
+ };
+ use crate::tag::RegistryKey;
+ use crate::translate::{
+@@ -55,6 +56,9 @@ impl BlockIds {
+     }
+ 
+     fn get(&self, id: u32) -> Option<u32> {
++        if let Some(id) = extra::to_client(extra::Kind::Block, id, self.version) {
++            return Some(id);
++        }
+         let id = u16::try_from(id).ok()?;
+         if let Some(mapped) = self.mapped(id) {
+             return Some(mapped);
+@@ -82,6 +86,11 @@ impl BlockIds {
+     }
+ }
+ 
++/// 26.3 block id as the client's.
++pub(super) fn block_id(id: u32, version: JavaMinecraftVersion) -> Option<u32> {
++    BlockIds::new(version)?.get(id)
++}
++
+ /// How a registry's 26.3 ids become the client's.
+ enum IdMap {
+     Block(Option<BlockIds>),
 diff --git a/src/wasm.rs b/src/wasm.rs
 new file mode 100644
 index 00000000..e473c1f6
