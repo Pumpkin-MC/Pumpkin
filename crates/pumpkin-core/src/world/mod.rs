@@ -38,6 +38,7 @@ mod block_update;
 pub mod entity_islands;
 pub mod explosion;
 pub mod game_event;
+pub(crate) use game_event::vibration;
 pub mod generation_cache;
 pub mod loot;
 pub mod map;
@@ -52,7 +53,6 @@ pub use spawner::{
     wandering_trader_spawner,
 };
 pub mod stopwatches;
-pub(crate) mod vibration;
 
 use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
@@ -188,7 +188,7 @@ use time::LevelTime;
 pub mod block_placer;
 pub mod border;
 pub mod bossbar;
-pub mod custom_bossbar;
+pub use bossbar::custom_bossbar;
 pub mod dragon_fight;
 pub mod end_podium;
 pub mod entity_tracker;
