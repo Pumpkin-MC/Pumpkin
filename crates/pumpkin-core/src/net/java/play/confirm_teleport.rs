@@ -96,7 +96,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod view_tests {
+pub(super) mod view_tests {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -158,8 +158,8 @@ mod view_tests {
     type Peer = tokio::io::DuplexStream;
 
     /// A server with one logged-in Java player. The directory holds the world.
-    async fn java_player() -> TestResult<(tempfile::TempDir, Arc<Server>, Arc<World>, Arc<Player>)>
-    {
+    pub(in crate::net::java::play) async fn java_player()
+    -> TestResult<(tempfile::TempDir, Arc<Server>, Arc<World>, Arc<Player>)> {
         let (directory, server, world, player, _peer) = java_player_with_peer().await?;
         Ok((directory, server, world, player))
     }
