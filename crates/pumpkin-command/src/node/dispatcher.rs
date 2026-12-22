@@ -1,5 +1,6 @@
 use crate::argument_builder::{ArgumentBuilder, CommandArgumentBuilder};
 use crate::context::command_context::{CommandContext, CommandContextBuilder, ContextChain};
+use crate::context::string_range::StringRange;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::errors::error_types::{
     DISPATCHER_EXPECTED_ARGUMENT_SEPARATOR, DISPATCHER_UNKNOWN_ARGUMENT,
@@ -9,10 +10,11 @@ use crate::node::Redirection;
 use crate::node::attached::{AttachedNode, CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
 use crate::node::registration::{CommandFamily, CommandScope};
-use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
+use crate::node::tree::{ROOT_NODE_ID, Tree};
 use crate::source::{CommandSource, DummySource, ReturnValue};
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::suggestion::{Suggestion, SuggestionText};
 use pumpkin_data::translation::java::COMMAND_CONTEXT_HERE;
 use pumpkin_protocol::java::client::play::CommandSuggestion;
 use pumpkin_util::text::TextComponent;
@@ -127,47 +129,28 @@ impl<S: CommandSource> CommandDispatcher<S> {
     pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
         let primary = self.primary_command_name(name);
         if !self.tree.owners.contains_key(&primary)
-            && self
-                .tree
-                .get(&primary)
-                .is_some_and(|id| self.tree[id].meta.source.is_some())
+            && let Some(id) = self.tree.get(&primary)
+            && self.tree[id].meta.source.is_some()
         {
-            self.remove_families(FxHashSet::from_iter([primary]));
+            self.tree.remove_roots(vec![id.into()]);
         }
     }
 
     /// Remove standalone commands registered via `with_source`.
     pub fn deactivate_commands_from_source(&mut self, source: &str) {
-        let names = self
-            .tree
-            .get_root_children()
-            .into_iter()
-            .filter_map(|id| {
-                let meta = &self.tree[id].meta;
-                (meta.source.as_deref() == Some(source)
-                    && !self.tree.owners.contains_key(meta.literal.as_ref()))
-                .then(|| meta.literal.to_string())
+        let roots = self.tree[ROOT_NODE_ID]
+            .children_ref()
+            .values()
+            .copied()
+            .filter(|&id| {
+                let AttachedNode::Command(node) = &self.tree[id] else {
+                    return false;
+                };
+                node.meta.source.as_deref() == Some(source)
+                    && !self.tree.owners.contains_key(node.meta.literal.as_ref())
             })
             .collect();
-        self.remove_families(names);
-    }
-
-    fn remove_families(&mut self, mut names: FxHashSet<String>) -> bool {
-        if names.is_empty() {
-            return false;
-        }
-        for (alias, primary) in &self.tree.aliases {
-            if names.contains(primary) {
-                names.insert(alias.clone());
-            }
-        }
-        let roots = names
-            .iter()
-            .filter_map(|name| self.tree.get(name).map(NodeId::from))
-            .collect();
         self.tree.remove_roots(roots);
-
-        true
     }
 
     /// Revoke old snapshots only after successfully publishing a removal.
@@ -188,23 +171,29 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Remove one family by its primary name or an actual alias.
     pub fn unregister_owned(&mut self, owner: CommandOwner, name: &str) -> bool {
         let primary = self.primary_command_name(name);
-        self.tree
+        if self
+            .tree
             .owners
             .get(&primary)
             .is_some_and(|family| family.registration.scope.owner == owner)
-            && self.remove_families(FxHashSet::from_iter([primary]))
+            && let Some(id) = self.tree.get(&primary)
+        {
+            self.tree.remove_roots(vec![id.into()])
+        } else {
+            false
+        }
     }
 
     /// Remove all registrations of this load in one pass.
     pub fn unregister_owner(&mut self, owner: CommandOwner) -> bool {
-        let names = self
+        let roots = self
             .tree
             .owners
             .iter()
             .filter(|(_, family)| family.registration.scope.owner == owner)
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, _)| self.tree.get(name).map(NodeId::from))
             .collect();
-        self.remove_families(names)
+        self.tree.remove_roots(roots)
     }
 
     /// Returns whether server configuration disables this name or its primary.
@@ -224,6 +213,15 @@ impl<S: CommandSource> CommandDispatcher<S> {
             || self
                 .alias_target(name)
                 .is_some_and(|primary| self.disabled.contains(primary.trim_start_matches('/')))
+    }
+
+    fn is_disabled_root(&self, id: NodeId) -> bool {
+        !self.disabled.is_empty()
+            && match &self.tree[id] {
+                AttachedNode::Command(node) => self.is_disabled(&node.meta.literal),
+                AttachedNode::Literal(node) => self.is_disabled(&node.meta.literal),
+                _ => false,
+            }
     }
 
     /// Returns `true` if a command (or alias) with the given name is registered
@@ -455,9 +453,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
-            if (node == ROOT_NODE_ID
-                && !self.disabled.is_empty()
-                && self.is_disabled(&self.tree[child].name()))
+            if (node == ROOT_NODE_ID && self.is_disabled_root(child))
                 || !self.tree.can_use(child, &source)
             {
                 continue;
@@ -673,17 +669,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
             return Suggestions::empty();
         }
         let context = parsing_result.context;
-        let (parent, start) = {
-            let node_before_cursor = context.find_suggestion_context(cursor);
-            (
-                node_before_cursor.parent,
-                node_before_cursor.starting_position.min(cursor),
-            )
-        };
-
         let full_input = parsing_result.reader.string();
-
-        let truncated_input = &full_input[0..cursor.min(full_input.len())];
+        let truncated_input = &full_input[..cursor.min(full_input.len())];
+        let node_before_cursor = context.find_suggestion_context(cursor);
+        let parent = node_before_cursor.parent;
+        let start = node_before_cursor
+            .starting_position
+            .min(truncated_input.len());
 
         // Alias nodes only redirect to their target and have no children of their own,
         // so when the cursor sits right after an alias (e.g. `/alias `), suggest the
@@ -697,57 +689,53 @@ impl<S: CommandSource> CommandDispatcher<S> {
             return Suggestions::empty();
         }
         let children = self.tree[suggestion_parent].children_ref();
-        let mut suggestions = Vec::with_capacity(children.len());
-
+        let mut suggestions = Vec::new();
+        // Compare literals against one prefix, preserving their order relative
+        // to provider results when suggestions differ only in case.
+        let range = StringRange::between(start, truncated_input.len());
+        let remaining = &truncated_input[start..];
+        let mut prefix = None;
         for &child in children.values() {
             if !self.tree.can_use(child, &context.source)
-                || (suggestion_parent == ROOT_NODE_ID
-                    && !self.disabled.is_empty()
-                    && self.is_disabled(&self.tree[child].name()))
+                || (suggestion_parent == ROOT_NODE_ID && self.is_disabled_root(child))
             {
                 continue;
             }
-            let builder = SuggestionsBuilder::new(truncated_input, start);
-
-            match self.tree.classify_id(child) {
-                NodeIdClassification::Root => {}
-                NodeIdClassification::Literal(literal_node_id) => {
-                    let node = &self.tree[literal_node_id];
-                    if node
-                        .meta
-                        .literal_lowercase
-                        .starts_with(builder.remaining_lowercase())
-                    {
-                        suggestions.push(builder.suggest(&*node.meta.literal).build());
-                    }
-                }
-                NodeIdClassification::Command(command_node_id) => {
-                    let node = &self.tree[command_node_id];
-                    if node
-                        .meta
-                        .literal_lowercase
-                        .starts_with(builder.remaining_lowercase())
-                    {
-                        suggestions.push(builder.suggest(&*node.meta.literal).build());
-                    }
-                }
-                NodeIdClassification::Argument(argument_node_id) => {
-                    let node = &self.tree[argument_node_id];
+            let (name, lowercase) = match &self.tree[child] {
+                AttachedNode::Root(_) => continue,
+                AttachedNode::Literal(node) => (&node.meta.literal, &node.meta.literal_lowercase),
+                AttachedNode::Command(node) => (&node.meta.literal, &node.meta.literal_lowercase),
+                AttachedNode::Argument(node) => {
                     let Some(callbacks) = node.meta.callbacks() else {
                         continue;
                     };
-                    if let Some(provider) = callbacks.provider() {
-                        suggestions.push(provider.suggest(&context, builder));
+                    let builder = SuggestionsBuilder::new(truncated_input, start);
+                    suggestions.push(if let Some(provider) = callbacks.provider() {
+                        provider.suggest(&context, builder)
                     } else {
-                        suggestions.push(callbacks.parser().list_suggestions(&context, builder));
-                    }
+                        callbacks.parser().list_suggestions(&context, builder)
+                    });
+                    continue;
                 }
+            };
+            let prefix = prefix.get_or_insert_with(|| remaining.to_lowercase());
+            if !lowercase.starts_with(prefix.as_str()) {
+                continue;
+            }
+            if name == remaining {
+                suggestions.push(Suggestions::empty());
+            } else {
+                let suggestion = Suggestion::without_tooltip(range, name.as_ref());
+                suggestions.push(Suggestions::new(range, vec![suggestion]));
             }
         }
 
         // A provider can unregister its command while producing suggestions.
         if self.has_retired_command(&context) {
             return Suggestions::empty();
+        }
+        if suggestions.len() == 1 {
+            return suggestions.pop().unwrap();
         }
         Suggestions::merge(full_input, suggestions)
     }
@@ -764,7 +752,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .suggestions
             .into_iter()
             .map(|suggestion| CommandSuggestion {
-                suggestion: suggestion.text.cached_text().clone(),
+                suggestion: match suggestion.text {
+                    SuggestionText::Text(text)
+                    | SuggestionText::Integer {
+                        cached_text: text, ..
+                    } => text,
+                },
                 tooltip: suggestion.tooltip,
             })
             .collect()
@@ -910,7 +903,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut map = FxHashMap::default();
 
         let is_optional = self.tree[node].command().is_some();
-        for child in self.tree.get_children(node) {
+        for &child in self.tree[node].children_ref().values() {
             if let Some(usage) = self.get_usage_recursive(child, source, is_optional, false, None) {
                 map.insert(child, usage);
             }
@@ -976,7 +969,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 }
             } else {
                 let mut children = Vec::new();
-                for child in self.tree.get_children(node) {
+                for &child in self.tree[node].children_ref().values() {
                     if self.tree.can_use(child, source) {
                         children.push(child);
                     }

@@ -132,7 +132,11 @@ impl<S: CommandSource> Tree<S> {
 
     /// Remove whole branches and any redirects which would point into them.
     /// IDs are snapshot-local. The root and built-ins retain their positions.
-    pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) {
+    /// Registered aliases are local redirects and follow their primary here.
+    pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) -> bool {
+        if pending.is_empty() {
+            return false;
+        }
         let fixed = 1 + self.builtins.len();
         let mut incoming = FxHashMap::<NodeId, Vec<NodeId>>::default();
         for (offset, node) in self.nodes.iter().enumerate() {
@@ -200,6 +204,7 @@ impl<S: CommandSource> Tree<S> {
             }
             true
         });
+        true
     }
 
     /// Returns the number of nodes in this tree.
