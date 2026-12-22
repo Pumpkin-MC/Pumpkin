@@ -16,12 +16,17 @@ use super::{java_descriptor, remap_descriptor};
 use crate::Result;
 
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
-/// and one that ends in `;` leaves its nested ones to the host.
-const MINECRAFT: [&str; 14] = [
+/// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
+/// host's although its package is taken.
+const MINECRAFT: [&str; 80] = [
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
     "net/minecraft/util/ByIdMap",
+    "net/minecraft/util/Mth",
+    "net/minecraft/world/entity/projectile/ProjectileUtil",
+    "net/minecraft/world/entity/vehicle/DismountHelper",
+    "net/minecraft/world/level/entity/EntityTypeTest",
     "net/minecraft/util/StringRepresentable",
     "net/minecraft/core/UUIDUtil",
     "net/minecraft/nbt/NbtOps",
@@ -31,7 +36,72 @@ const MINECRAFT: [&str; 14] = [
     "net/minecraft/network/RegistryFriendlyByteBuf",
     "net/minecraft/resources/DelegatingOps",
     "net/minecraft/resources/RegistryOps",
-    "net/minecraft/world/entity/ai/behavior/ShufflingList",
+    // What a mod's creatures are made of: their state, movement and AI run compiled, and what
+    // they ask of the world is the host's.
+    "net/minecraft/network/syncher/",
+    "net/minecraft/util/CrudeIncrementalIntIdentityHashBiMap",
+    "net/minecraft/util/ClassTreeIdRegistry",
+    "net/minecraft/world/damagesource/",
+    "net/minecraft/world/entity/ai/",
+    "!net/minecraft/world/entity/ai/attributes/DefaultAttributes",
+    "!net/minecraft/world/entity/ai/village/",
+    "net/minecraft/world/entity/schedule/",
+    "net/minecraft/world/level/pathfinder/",
+    "!net/minecraft/world/level/pathfinder/PathComputationType",
+    "net/minecraft/world/level/entity/EntityAccess",
+    "net/minecraft/world/level/entity/EntityInLevelCallback",
+    "net/minecraft/world/level/entity/UUIDLookup",
+    "net/minecraft/world/entity/Entity",
+    "net/minecraft/world/entity/LivingEntity",
+    "net/minecraft/world/entity/Mob",
+    "net/minecraft/world/entity/PathfinderMob",
+    "net/minecraft/world/entity/AgeableMob",
+    "net/minecraft/world/entity/TamableAnimal",
+    "net/minecraft/world/entity/animal/Animal",
+    "net/minecraft/world/entity/animal/ShoulderRidingEntity",
+    "net/minecraft/world/entity/projectile/Projectile",
+    "net/minecraft/world/entity/projectile/ThrowableProjectile",
+    "net/minecraft/world/entity/projectile/ThrowableItemProjectile",
+    "net/minecraft/world/entity/projectile/ItemSupplier",
+    "net/minecraft/world/entity/projectile/FishingHook",
+    "net/minecraft/world/entity/vehicle/VehicleEntity",
+    "net/minecraft/world/entity/vehicle/Boat",
+    "net/minecraft/world/entity/Attackable",
+    "net/minecraft/world/entity/EntitySelector",
+    "net/minecraft/world/entity/HasCustomInventoryScreen",
+    "net/minecraft/world/entity/Leashable",
+    "net/minecraft/world/entity/OwnableEntity",
+    "net/minecraft/world/entity/PlayerRideable",
+    "net/minecraft/world/entity/PlayerRideableJumping",
+    "net/minecraft/world/entity/Shearable",
+    "net/minecraft/world/entity/Targeting",
+    "net/minecraft/world/entity/TraceableEntity",
+    "net/minecraft/world/entity/VariantHolder",
+    "net/minecraft/world/entity/WalkAnimationState",
+    // Values, which cross to the host as its own (`server_mixins::values`).
+    "net/minecraft/core/BlockPos",
+    "net/minecraft/core/GlobalPos",
+    "net/minecraft/core/Position",
+    "net/minecraft/core/Rotations",
+    "net/minecraft/core/SectionPos",
+    "net/minecraft/core/Vec3i",
+    "net/minecraft/world/entity/EntityAttachment",
+    "net/minecraft/world/entity/EntityAttachments",
+    "net/minecraft/world/entity/EntityDimensions",
+    "net/minecraft/world/entity/EquipmentSlot",
+    "net/minecraft/world/entity/EquipmentSlotGroup",
+    "net/minecraft/world/entity/Pose",
+    "net/minecraft/world/level/ChunkPos",
+    "net/minecraft/world/level/ClipContext",
+    "net/minecraft/world/phys/AABB",
+    "net/minecraft/world/phys/BlockHitResult",
+    "net/minecraft/world/phys/EntityHitResult",
+    "net/minecraft/world/phys/HitResult",
+    "net/minecraft/world/phys/Vec2",
+    "net/minecraft/world/phys/Vec3",
+    "net/minecraft/world/phys/shapes/",
+    "net/minecraft/core/AxisCycle",
+    "net/minecraft/core/Direction",
 ];
 /// DataFixerUpper's, without its data fixers.
 const DATA_FIXER_UPPER: [&str; 4] = [
@@ -42,13 +112,15 @@ const DATA_FIXER_UPPER: [&str; 4] = [
 ];
 
 fn selected(name: &str, among: &[&str]) -> bool {
-    among.iter().any(|one| {
+    let named = |one: &str| {
         if let Some(alone) = one.strip_suffix(';') {
             return name == alone;
         }
         name.strip_prefix(one)
             .is_some_and(|rest| one.ends_with('/') || rest.is_empty() || rest.starts_with('$'))
-    })
+    };
+    let excluded = among.iter().filter_map(|one| one.strip_prefix('!')).any(named);
+    !excluded && among.iter().any(|one| named(one))
 }
 
 /// What `library_jar` takes, for the name of the file that keeps it.
@@ -354,6 +426,13 @@ pub fn library_jar(server: &Path, proguard: &str, target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_package_leaves_its_exceptions_to_the_host() {
+        let among = ["a/", "!a/Out", "b/One;"];
+        assert!(selected("a/In", &among) && selected("b/One", &among));
+        assert!(!selected("a/Out", &among) && !selected("a/Out$1", &among) && !selected("b/One$1", &among));
+    }
 
     /// `class a implements b { int a; a a(int) }` of `x/Thing`, whose method `b` names `run`.
     #[test]

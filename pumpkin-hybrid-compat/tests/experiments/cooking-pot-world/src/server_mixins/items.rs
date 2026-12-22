@@ -178,7 +178,7 @@ pub(in super::super) fn mod_entry_keys() -> Vec<(String, String)> {
     entries.iter().filter_map(|(registry, key, _)| Some((registry.clone(), key.clone()?))).collect()
 }
 
-fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
+pub(super) fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
     MOD_ENTRIES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1344,7 +1344,7 @@ pub(super) fn serve(
         }
         ("Level", "isClientSide") => Some(0),
         ("Level", "getRandom") => Some(add(Object::LevelRandom)),
-        ("RandomSource", "create") if arguments.is_empty() => Some(add(Object::LevelRandom)),
+        ("RandomSource", "create" | "createThreadSafe") if arguments.is_empty() => Some(add(Object::LevelRandom)),
         ("RandomSource", _) if matches!(this, Some(Object::LevelRandom)) => {
             use rand::RngExt;
             let mut random = rand::rng();
@@ -1363,6 +1363,20 @@ pub(super) fn serve(
                 ("nextFloat", _) => Some(i64::from(random.random::<f32>().to_bits())),
                 ("nextDouble", _) => Some(random.random::<f64>().to_bits() as i64),
                 ("nextBoolean", _) => Some(i64::from(random.random::<bool>())),
+                // Box-Muller: the same distribution as vanilla's polar method.
+                ("nextGaussian", _) => {
+                    let radius = (-2.0 * (1.0 - random.random::<f64>()).ln()).sqrt();
+                    let angle = std::f64::consts::TAU * random.random::<f64>();
+                    Some((radius * angle.cos()).to_bits() as i64)
+                }
+                ("triangle", 2) => {
+                    let (mode, deviation) = (
+                        f64::from_bits(arguments[0] as u64),
+                        f64::from_bits(arguments[1] as u64),
+                    );
+                    let spread = random.random::<f64>() - random.random::<f64>();
+                    Some((mode + deviation * spread).to_bits() as i64)
+                }
                 _ => None,
             }
         }

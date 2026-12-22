@@ -26,6 +26,26 @@ public final class Arrays {
         }
     }
 
+    public static void fill(float[] a, float val) {
+        for (int i = 0, len = a.length; i < len; i++) {
+            a[i] = val;
+        }
+    }
+
+    public static void fill(double[] a, double val) {
+        for (int i = 0, len = a.length; i < len; i++) {
+            a[i] = val;
+        }
+    }
+
+    public static double[] copyOf(double[] original, int newLength) {
+        double[] copy = new double[newLength];
+        for (int i = 0; i < newLength && i < original.length; i++) {
+            copy[i] = original[i];
+        }
+        return copy;
+    }
+
     public static void fill(boolean[] a, boolean val) {
         for (int i = 0, len = a.length; i < len; i++) {
             a[i] = val;

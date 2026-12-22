@@ -1210,6 +1210,7 @@ pub(super) enum ClassCall {
     IsLocal,
     IsArray,
     ComponentType,
+    Superclass,
     IsInterface,
     IsEnum,
     IsSynthetic,
@@ -1225,6 +1226,7 @@ const FLAG_SYNTHETIC: u8 = 1 << 5;
 #[derive(Default)]
 pub(super) struct ClassMeta {
     pub(super) simple: Option<String>,
+    pub(super) superclass: Option<String>,
     pub(super) enclosing: bool,
     pub(super) is_interface: bool,
     pub(super) is_enum: bool,
@@ -1247,6 +1249,7 @@ pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
         (CLASS, "isLocalClass", "()Z") => Some(ClassCall::IsLocal),
         (CLASS, "isArray", "()Z") => Some(ClassCall::IsArray),
         (CLASS, "getComponentType", "()Ljava/lang/Class;") => Some(ClassCall::ComponentType),
+        (CLASS, "getSuperclass", "()Ljava/lang/Class;") => Some(ClassCall::Superclass),
         (CLASS, "isInterface", "()Z") => Some(ClassCall::IsInterface),
         (CLASS, "isEnum", "()Z") => Some(ClassCall::IsEnum),
         (CLASS, "isSynthetic", "()Z") => Some(ClassCall::IsSynthetic),
@@ -1265,6 +1268,8 @@ pub(super) struct ClassHelpers {
     get_class: FuncId,
     name: FuncId,
     flags: cranelift_module::DataId,
+    /// Each class's superclass by id, 0 for none.
+    supers: cranelift_module::DataId,
 }
 
 impl Emitter<'_> {
@@ -1347,6 +1352,25 @@ impl Emitter<'_> {
                 canonical,
             ));
         }
+        // One the module does not name, as a server class a mod extends, reads as `Object`.
+        let object = plain.ids.get("java/lang/Object").copied().unwrap_or(0);
+        let mut super_ids = vec![0_i64; count as usize];
+        for (name, &id) in &plain.ids {
+            if let Some(slot) = super_ids.get_mut(id as usize)
+                && name != "java/lang/Object"
+                && meta.get(name).is_none_or(|class| !class.is_interface)
+                && !PRIMITIVES.contains(&name.as_str())
+            {
+                *slot = meta
+                    .get(name)
+                    .and_then(|class| plain.ids.get(class.superclass.as_ref()?).copied())
+                    .unwrap_or(object);
+            }
+        }
+        let supers = self.module.declare_anonymous_data(false, false)?;
+        let mut supers_description = cranelift_module::DataDescription::new();
+        supers_description.define(super_ids.iter().flat_map(|id| id.to_le_bytes()).collect());
+        self.module.define_data(supers, &supers_description)?;
         let flags = self.module.declare_anonymous_data(false, false)?;
         flag_bytes.resize(flag_bytes.len().next_multiple_of(8), 0);
         let mut flags_description = cranelift_module::DataDescription::new();
@@ -1478,6 +1502,7 @@ impl Emitter<'_> {
             get_class,
             name,
             flags,
+            supers,
         })
     }
 
@@ -1505,6 +1530,23 @@ impl Emitter<'_> {
             _ => {}
         }
         let helpers = self.class_helpers.as_ref().ok_or("clases")?;
+        if call == ClassCall::Superclass {
+            let (supers, table) = (helpers.supers, helpers.table);
+            let class = b.ins().load(types::I64, MemFlagsData::new(), this, 8);
+            let supers = self.module.declare_data_in_func(supers, b.func);
+            let table = self.module.declare_data_in_func(table, b.func);
+            let supers = b.ins().symbol_value(types::I64, supers);
+            let offset = b.ins().imul_imm_s(class, 8);
+            let slot = b.ins().iadd(supers, offset);
+            let id = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
+            let table = b.ins().symbol_value(types::I64, table);
+            let offset = b.ins().imul_imm_s(id, i64::from(CLASS_BYTES));
+            let address = b.ins().iadd(table, offset);
+            let null = b.ins().iconst(types::I64, 0);
+            super::propagate(b, status, result);
+            stack.push(b.ins().select(id, address, null));
+            return Ok(());
+        }
         let flag_mask = match call {
             ClassCall::IsPrimitive => Some(FLAG_PRIMITIVE),
             ClassCall::IsAnonymous => Some(FLAG_ANONYMOUS),
@@ -1707,7 +1749,7 @@ impl Emitter<'_> {
 }
 
 /// `Object.hashCode` of an object without its own: from its address.
-fn identity_hash(b: &mut FunctionBuilder<'_>, this: Value) -> Value {
+pub(super) fn identity_hash(b: &mut FunctionBuilder<'_>, this: Value) -> Value {
     let shifted = b.ins().ushr_imm_u(this, 3);
     let mixed = b.ins().imul_imm_s(shifted, 0x9E37_79B1);
     let high = b.ins().ushr_imm_u(mixed, 33);

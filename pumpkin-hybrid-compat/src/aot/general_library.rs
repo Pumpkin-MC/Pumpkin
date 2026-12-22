@@ -37,6 +37,10 @@ pub(super) enum LibraryCall {
     RoundDouble,
     RoundFloat,
     SignumDouble,
+    /// `System.identityHashCode`, the hash `Object.hashCode` gives here.
+    IdentityHash,
+    CopySignDouble,
+    CopySignFloat,
     SignumFloat,
     NextUp,
     NextDown,
@@ -129,6 +133,8 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "round", "(D)J") if math => C::RoundDouble,
         (_, "round", "(F)I") if math => C::RoundFloat,
         (_, "signum", "(D)D") if math => C::SignumDouble,
+        (_, "copySign", "(DD)D") if math => C::CopySignDouble,
+        (_, "copySign", "(FF)F") if math => C::CopySignFloat,
         (_, "signum", "(F)F") if math => C::SignumFloat,
         (_, "nextUp", "(D)D") if math => C::NextUp,
         (_, "nextDown", "(D)D") if math => C::NextDown,
@@ -201,6 +207,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Long", "numberOfLeadingZeros", "(J)I") => C::LeadingZerosLong,
         ("java/lang/Integer", "numberOfTrailingZeros", "(I)I") => C::TrailingZerosInt,
         ("java/lang/Long", "numberOfTrailingZeros", "(J)I") => C::TrailingZerosLong,
+        ("java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I") => C::IdentityHash,
         ("java/lang/Long", "hashCode", "(J)I") => C::HashLong,
         ("java/lang/Double", "hashCode", "(D)I") => C::HashDouble,
         ("java/lang/Float", "hashCode", "(F)I") => C::HashFloat,
@@ -232,7 +239,9 @@ impl LibraryCall {
             | C::ToRadians
             | C::ToDegrees
             | C::Fdlibm(_) => (&[Double], Double),
-            C::Fdlibm2(_) => (&[Double, Double], Double),
+            C::Fdlibm2(_) | C::CopySignDouble => (&[Double, Double], Double),
+            C::IdentityHash => (&[Kind::Ref], Int),
+            C::CopySignFloat => (&[Float, Float], Float),
             C::NextAfterFloat => (&[Float, Double], Float),
             C::RoundDouble => (&[Double], Long),
             C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
@@ -384,6 +393,8 @@ impl Emitter<'_> {
             C::Rint => b.ins().nearest(x),
             C::RoundDouble => round(b, x, types::I64),
             C::RoundFloat => round(b, x, types::I32),
+            C::IdentityHash => super::objects::identity_hash(b, x),
+            C::CopySignDouble | C::CopySignFloat => b.ins().fcopysign(x, arguments[1]),
             C::SignumDouble | C::SignumFloat => {
                 let one = if call == C::SignumDouble {
                     b.ins().f64const(Ieee64::with_float(1.0))

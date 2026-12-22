@@ -14,4 +14,12 @@ public interface Object2IntMap<K> {
     int size();
 
     void defaultReturnValue(int value);
+
+    int getOrDefault(Object key, int value);
+
+    int removeInt(Object key);
+
+    boolean isEmpty();
+
+    void clear();
 }

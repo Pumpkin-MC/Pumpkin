@@ -12,4 +12,14 @@ public interface Int2ObjectMap<V> {
     boolean containsKey(int key);
 
     int size();
+
+    V remove(int key);
+
+    V computeIfAbsent(int key, Int2ObjectFunction<? extends V> mapping);
+
+    boolean isEmpty();
+
+    void clear();
+
+    java.util.Collection<V> values();
 }

@@ -122,6 +122,10 @@ public final class ImmutableList<E> implements List<E> {
         return new Builder<>();
     }
 
+    public static <E> Builder<E> builderWithExpectedSize(int size) {
+        return new Builder<>();
+    }
+
     public static final class Builder<E> {
         private Object[] elements = new Object[4];
         private int size;

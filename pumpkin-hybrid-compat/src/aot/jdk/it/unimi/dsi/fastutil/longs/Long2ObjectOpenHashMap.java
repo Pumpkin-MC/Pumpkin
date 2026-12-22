@@ -158,6 +158,18 @@ public class Long2ObjectOpenHashMap<V> implements Long2ObjectMap<V> {
         return v;
     }
 
+    /** fastutil's: the function's result is kept, `null` included. */
+    @SuppressWarnings("unchecked")
+    public V computeIfAbsent(long k, Long2ObjectFunction<? extends V> mapping) {
+        int pos = find(k);
+        if (pos >= 0) {
+            return (V) value[pos];
+        }
+        V v = mapping.get(k);
+        put(k, v);
+        return v;
+    }
+
     static final class Entry<V> implements Long2ObjectMap.Entry<V> {
         final long key;
         final V value;

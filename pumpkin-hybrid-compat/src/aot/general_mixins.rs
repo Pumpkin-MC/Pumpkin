@@ -2208,6 +2208,75 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
     }
 }
 
+/// fastutil's collections that only add speed to the JDK's are the JDK's, which the frontend
+/// models, and its two hashed primitive maps are the models of the array ones, hashed too.
+// shortcut: their iteration order is the JDK's, not fastutil's; model them when a mod's result
+// depends on it.
+pub(super) fn plain_collections(parsed: &mut [ClassFile<'_>]) {
+    const FASTUTIL: &str = "it/unimi/dsi/fastutil/";
+    const SAME: [(&str, &str); 17] = [
+        ("objects/Object2ObjectOpenHashMap", "java/util/HashMap"),
+        ("objects/Object2ObjectArrayMap", "java/util/HashMap"),
+        ("objects/Reference2ObjectOpenHashMap", "java/util/HashMap"),
+        ("objects/Reference2ObjectArrayMap", "java/util/HashMap"),
+        ("objects/Object2ObjectMap", "java/util/Map"),
+        ("objects/Reference2ObjectMap", "java/util/Map"),
+        ("objects/ObjectOpenHashSet", "java/util/HashSet"),
+        ("objects/ObjectArraySet", "java/util/LinkedHashSet"),
+        ("objects/ObjectLinkedOpenHashSet", "java/util/LinkedHashSet"),
+        ("objects/ObjectSet", "java/util/Set"),
+        ("objects/ObjectCollection", "java/util/Collection"),
+        ("objects/ObjectArrayList", "java/util/ArrayList"),
+        ("objects/ObjectList", "java/util/List"),
+        ("objects/ObjectListIterator", "java/util/Iterator"),
+        ("ints/Int2ObjectOpenHashMap", "it/unimi/dsi/fastutil/ints/Int2ObjectArrayMap"),
+        ("ints/Int2ObjectSortedMap", "it/unimi/dsi/fastutil/ints/Int2ObjectMap"),
+        ("objects/Object2IntOpenHashMap", "it/unimi/dsi/fastutil/objects/Object2IntArrayMap"),
+    ];
+    let same = |name: &str| {
+        let name = name.strip_prefix(FASTUTIL)?;
+        SAME.iter().find(|(fast, _)| *fast == name).map(|&(_, plain)| plain)
+    };
+    // A call on one, or on another of fastutil's: its descriptor names the JDK's too.
+    let rename = |call: &MemberRef<'_>| {
+        call.class_name.starts_with(FASTUTIL).then(|| {
+            let mut descriptor = call.name_and_type.descriptor.to_string();
+            for (fast, plain) in SAME {
+                descriptor = descriptor.replace(&format!("L{FASTUTIL}{fast};"), &format!("L{plain};"));
+            }
+            member_ref(same(&call.class_name).unwrap_or(&call.class_name), &call.name_and_type.name, &descriptor)
+        })
+    };
+    for class in parsed.iter_mut().filter(|class| !class.this_class.starts_with(FASTUTIL)) {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let renamed = match &*opcode {
+                        Opcode::New(name) => same(name).map(|plain| Opcode::New(Cow::Borrowed(plain))),
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) => {
+                            same(name).map(|plain| Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(plain))))
+                        }
+                        Opcode::Instanceof(ObjectArrayType::BinaryName(name)) => {
+                            same(name).map(|plain| Opcode::Instanceof(ObjectArrayType::BinaryName(Cow::Borrowed(plain))))
+                        }
+                        Opcode::Invokespecial(call) => rename(call).map(Opcode::Invokespecial),
+                        Opcode::Invokevirtual(call) => rename(call).map(Opcode::Invokevirtual),
+                        Opcode::Invokestatic(call) => rename(call).map(Opcode::Invokestatic),
+                        Opcode::Invokeinterface(call, count) => rename(call).map(|call| Opcode::Invokeinterface(call, *count)),
+                        _ => None,
+                    };
+                    if let Some(renamed) = renamed {
+                        *opcode = renamed;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `StringBuffer` in a mod's or a plugin's classes is the frontend's `StringBuilder`: the same
 /// operations, whose locking only another thread could tell apart.
 // shortcut: a method of the JAR's that takes or returns a `StringBuffer` keeps its descriptor;
@@ -4391,6 +4460,7 @@ pub(super) fn random_overrides(parsed: &mut [ClassFile<'_>]) {
 /// library's `Formats.format`. Whether any class called them.
 pub(super) fn string_formats(parsed: &mut [ClassFile<'_>]) -> bool {
     const DESCRIPTOR: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    const LOCALE_DESCRIPTOR: &str = "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
     let mut any = false;
     for class in parsed
         .iter_mut()
@@ -4415,6 +4485,14 @@ pub(super) fn string_formats(parsed: &mut [ClassFile<'_>]) -> bool {
                         }
                         _ => false,
                     };
+                    if let Opcode::Invokestatic(call) = &*opcode
+                        && call.class_name == "java/lang/String"
+                        && call.name_and_type.name == "format"
+                        && call.name_and_type.descriptor == LOCALE_DESCRIPTOR
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Formats", "format", LOCALE_DESCRIPTOR));
+                        any = true;
+                    }
                     if formats {
                         *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Formats", "format", DESCRIPTOR));
                         any = true;
@@ -4898,7 +4976,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             (true, _, "stream", "()Ljava/util/stream/Stream;")
                 if matches!(
                     owner,
-                    "java/util/Collection" | "java/util/List" | "java/util/Set" | "java/util/EnumSet"
+                    "java/util/Collection"
+                        | "java/util/List"
+                        | "java/util/Set"
+                        | "java/util/EnumSet"
+                        | "com/google/common/collect/ImmutableList"
+                        | "com/google/common/collect/ImmutableSet"
                 ) || collected.contains(owner) =>
             {
                 (STREAM, "of", format!("(Ljava/util/Collection;)L{STREAM};"))
@@ -4954,6 +5037,22 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 }
                 return Some(Opcode::Invokeinterface(member_ref(interface, name, descriptor), words));
             }
+            (false, "com/google/common/collect/ImmutableList", "toImmutableList", "()Ljava/util/stream/Collector;") => {
+                (GATHERED, "toUnmodifiableList", format!("()L{GATHERED};"))
+            }
+            (false, "com/google/common/collect/Maps", "newEnumMap", "(Ljava/lang/Class;)Ljava/util/EnumMap;") => (
+                "com/google/common/collect/Maps",
+                "enumMap",
+                "(Ljava/lang/Class;)Ljava/util/TreeMap;".to_owned(),
+            ),
+            (false, "com/google/common/base/Objects", "equal", descriptor) => {
+                ("java/util/Objects", "equals", descriptor.to_owned())
+            }
+            (true, "java/util/Comparator", "thenComparingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;") => (
+                LISTS,
+                "thenComparingInt",
+                "(Ljava/util/Comparator;Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;".to_owned(),
+            ),
             // `Collectors` and `collect` with one: the library's `Gathered`.
             (
                 false,
@@ -5383,7 +5482,7 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 if target.kind == ReferenceKind::InvokeStatic
                     && defined.contains(&*target.class_name)
                     && !bridged(&target.class_name)
-                    && let Some(instantiated) = instantiated
+                    && let Some(instantiated) = instantiated.clone()
                     && let Some(bridge) = boxing_bridge(
                         &target.class_name,
                         &target.member_ref.name,
@@ -5433,9 +5532,24 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                             target.member_ref.descriptor.to_string(),
                         ))
                         .is_some_and(|&count| count > 1));
+                // One whose result the interface widens, as a `float` method given as a
+                // `ToDoubleFunction`: the bridge converts it.
+                let widened = instantiated.as_deref().and_then(|erased| {
+                    let wide = erased.rsplit_once(')')?.1;
+                    let narrow = target.member_ref.descriptor.rsplit_once(')')?.1;
+                    let convert = match (narrow, wide) {
+                        ("F", "D") => Opcode::F2d,
+                        ("I" | "S" | "B" | "C", "D") => Opcode::I2d,
+                        ("I" | "S" | "B" | "C", "J") => Opcode::I2l,
+                        ("J", "D") => Opcode::L2d,
+                        _ => return None,
+                    };
+                    Some((wide.to_owned(), convert))
+                });
                 if !bridged(&target.class_name)
                     && target.kind != ReferenceKind::NewInvokeSpecial
                     && !dispatched
+                    && widened.is_none()
                 {
                     continue;
                 }
@@ -5446,8 +5560,9 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                     .and_then(|rest| rest.split_once(')'))
                     .unwrap_or_default();
                 let receiver = format!("L{};", target.class_name);
+                let result = widened.as_ref().map_or(result, |(wide, _)| wide);
                 let (bridge, call) = match target.kind {
-                    ReferenceKind::InvokeStatic => (descriptor.to_owned(), None),
+                    ReferenceKind::InvokeStatic => (format!("({parameters}){result}"), None),
                     ReferenceKind::InvokeVirtual | ReferenceKind::InvokeInterface => {
                         (format!("({receiver}{parameters}){result}"), None)
                     }
@@ -5482,6 +5597,7 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                     ReferenceKind::NewInvokeSpecial => Opcode::Invokespecial(member),
                     _ => Opcode::Invokevirtual(member),
                 });
+                ops.extend(widened.map(|(_, convert)| convert));
                 ops.push(returning(&signature.return_type));
                 let bridge_name = format!("lambda$host${index}");
                 bridges.push(MethodInfo {
@@ -7701,7 +7817,8 @@ pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, S
         }
     }
     // What turns the mod's values into data with its codecs.
-    for class in parsed.iter().filter(|class| &*class.this_class == "pumpkin/codecs/Payloads") {
+    // and what runs its entities.
+    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Entities")) {
         exports.extend(class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC)).map(
             |method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()),
         ));

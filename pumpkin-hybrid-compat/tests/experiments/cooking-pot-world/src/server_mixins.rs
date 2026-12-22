@@ -106,6 +106,7 @@ mod resources;
 mod saved_data;
 mod streams;
 mod texts;
+mod values;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -1020,6 +1021,9 @@ thread_local! {
 }
 
 fn add(object: Object) -> i64 {
+    if let Some(word) = values::of_server(&object) {
+        return word;
+    }
     // In the permanent arena a static may keep the object, as a config's `File`: it lasts.
     if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() && lasting(&object) {
         // A level or the server is one object, as Java's: identity-stable, so a mod's map
@@ -1124,6 +1128,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Tag(..)
             | Object::UnitCodec(_)
             | Object::FullShape
+            | Object::LevelRandom
             | Object::Shape(_)
             | Object::HeightmapType(_)
             | Object::ChunkPos(..)
@@ -1249,6 +1254,11 @@ fn trace_on() -> bool {
 
 /// The process's handle of a constant, the same object each time, as Java's.
 fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
+    if matches!(object, Object::Direction(_) | Object::Axis(_) | Object::Plane(_) | Object::AxisDirection(_))
+        && let Some(word) = values::of_server(&object)
+    {
+        return word;
+    }
     let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
     // The common constants are found by a hash of what they are, checked with `same`, so a
     // stale entry (a reclaimed run's constant, see `reclaimable`) is only a miss.
@@ -1434,7 +1444,10 @@ fn get(handle: Option<u64>) -> Option<Object> {
 }
 
 fn argument(word: i64) -> Option<Object> {
-    get(handle_of(word))
+    match handle_of(word) {
+        Some(handle) => get(Some(handle)),
+        None => values::of_module(word),
+    }
 }
 
 fn position(object: Option<Object>) -> Option<BlockPos> {
@@ -2201,7 +2214,7 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             };
             let key_id = match argument(arguments[1]) {
                 Some(Object::Identifier(id)) => Some(id),
-                _ => None,
+                _ => read_string(arguments[1]).map(|id| if id.contains(':') { id } else { format!("minecraft:{id}") }),
             };
             // An item or block that reaches here is one no model made: name what it is.
             if matches!(registry.as_str(), "minecraft:item" | "minecraft:block") {
@@ -2230,6 +2243,15 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
         (_, "class") if slot.descriptor == "()Ljava/lang/Class;" => {
             let class = slot.class.clone();
             Some(constant(Object::HostedClass(class.clone()), move |known| matches!(known, Object::HostedClass(other) if *other == class)))
+        }
+        // An attribute, whose holder the module's entities read and the server's know by key.
+        ("Registry", "registerForHolder")
+            if arguments.len() == 3 && matches!(argument(arguments[0]), Some(Object::BuiltInRegistry("minecraft:attribute"))) =>
+        {
+            let Some(Object::Identifier(key)) = argument(arguments[1]) else { return None };
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            items::record_mod_entry("minecraft:attribute", Some(key.clone()), arguments[2]);
+            Some(entities::attribute(key))
         }
         ("Registry", "registerForHolder") => Some(add(Object::Inert)),
         ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => {
@@ -2667,6 +2689,21 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         // An item tag by its field in `ItemTags`.
         ("ItemTags", field) if field.starts_with("static.") => {
             add(Object::Tag("minecraft:item", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        // The tags of what a mod's entities read, by their fields.
+        ("EntityTypeTags" | "DamageTypeTags" | "FluidTags", field) if field.starts_with("static.") => {
+            let registry = match class {
+                "EntityTypeTags" => "minecraft:entity_type",
+                "DamageTypeTags" => "minecraft:damage_type",
+                _ => "minecraft:fluid",
+            };
+            add(Object::Tag(registry, format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        ("Block", "static.BLOCK_STATE_REGISTRY") => {
+            const MAPPER: &str = "net/minecraft/core/IdMapper";
+            constant(Object::ServerConstant(MAPPER.to_owned(), name[7..].to_owned()), |known| {
+                matches!(known, Object::ServerConstant(class, _) if class == MAPPER)
+            })
         }
         // A biome tag by its field in `BiomeTags`.
         ("BiomeTags", field) if field.starts_with("static.") => {

@@ -59,6 +59,10 @@ public class BitSet {
         }
     }
 
+    public Object clone() {
+        return valueOf(words);
+    }
+
     public boolean get(int bit) {
         check(bit);
         return (bit >> 6) < words.length && (words[bit >> 6] & (1L << (bit & 63))) != 0;
@@ -81,6 +85,12 @@ public class BitSet {
     public void set(int from, int to) {
         for (int bit = from; bit < to; bit++) {
             set(bit);
+        }
+    }
+
+    public void clear(int from, int to) {
+        for (int bit = from; bit < to; bit++) {
+            clear(bit);
         }
     }
 

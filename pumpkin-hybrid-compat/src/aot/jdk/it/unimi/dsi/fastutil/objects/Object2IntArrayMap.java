@@ -34,4 +34,33 @@ public final class Object2IntArrayMap<K> implements Object2IntMap<K> {
     public void defaultReturnValue(int value) {
         missing = value;
     }
+
+    @Override
+    public int getOrDefault(Object key, int value) {
+        Integer found = values.get(key);
+        return found == null ? value : found.intValue();
+    }
+
+    @Override
+    public int removeInt(Object key) {
+        Integer found = values.remove(key);
+        return found == null ? missing : found.intValue();
+    }
+
+    @Override
+    public boolean isEmpty() {
+        return values.isEmpty();
+    }
+
+    @Override
+    public void clear() {
+        values.clear();
+    }
+
+    /** `Object2IntOpenHashMap.addTo`: adds to the key's value, and gives the one before. */
+    public int addTo(K key, int increment) {
+        int previous = getInt(key);
+        values.put(key, Integer.valueOf(previous + increment));
+        return previous;
+    }
 }

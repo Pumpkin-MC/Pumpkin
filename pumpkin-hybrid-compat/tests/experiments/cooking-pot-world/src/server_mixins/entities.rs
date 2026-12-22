@@ -1,7 +1,7 @@
 //! A code mod's entity types: what `EntityType.Builder` makes of the mod's factory, and the key
 //! `Registry.register(BuiltInRegistries.ENTITY_TYPE, …)` gives it.
 
-use super::{Object, add, argument, constant};
+use super::{Object, add, argument, constant, values};
 use pumpkin_hybrid_compat::aot::general_runtime::retain;
 use std::sync::{Mutex, PoisonError};
 
@@ -15,6 +15,10 @@ struct ModEntityType {
     size: (f32, f32),
     tracking_range: i32,
     key: Option<String>,
+    fire_immune: bool,
+    /// The module's `AttributeSupplier` of its default attributes, where the module compiles
+    /// Minecraft's (0 without one).
+    supplier: i64,
     /// Its default attributes (`FabricDefaultAttributeRegistry`): each attribute's key and the
     /// base value the mod gives, else the attribute's own default.
     attributes: Vec<(String, Option<f64>)>,
@@ -77,6 +81,8 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                 size: (0.6, 1.8),
                 tracking_range: 5,
                 key: None,
+                fire_immune: false,
+                supplier: 0,
                 attributes: Vec::new(),
             });
             Some(add(Object::ModEntityTypeBuilder(types.len() - 1)))
@@ -95,9 +101,14 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         // shortcut: not kept; keep them when Pumpkin runs a mod's entity by its type.
         (
             "EntityType$Builder",
-            "updateInterval" | "fireImmune" | "noSummon" | "noSave" | "canSpawnFarFromPlayer" | "immuneTo" | "eyeHeight"
+            "updateInterval" | "noSummon" | "noSave" | "canSpawnFarFromPlayer" | "immuneTo" | "eyeHeight"
             | "ridingOffset" | "nameTagOffset" | "passengerAttachments" | "vehicleAttachment",
         ) => Some(add(Object::ModEntityTypeBuilder(builder()?))),
+        ("EntityType$Builder", "fireImmune") => {
+            let index = builder()?;
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.fire_immune = true;
+            Some(add(Object::ModEntityTypeBuilder(index)))
+        }
         ("EntityType$Builder", "build") => Some(add(Object::ModEntityType(builder()?))),
         ("EntityDimensions", "scalable" | "fixed") if arguments.len() == 2 => {
             let (width, height) = (float(arguments[0]), float(arguments[1]));
@@ -143,6 +154,47 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             attributes.retain(|(other, _)| *other != key);
             attributes.push((key, base));
             Some(add(Object::AttributeBuilder(index)))
+        }
+        ("FabricDefaultAttributeRegistry", "register") if argument(arguments[1]).is_none() => {
+            let Some(Object::ModEntityType(kind)) = argument(arguments[0]) else { return Some(None) };
+            let Some(supplier) = values::helper("supplier", "(Ljava/lang/Object;)Ljava/lang/Object;", &[arguments[1]]) else {
+                return Some(None);
+            };
+            retain();
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(kind)?.supplier = supplier;
+            Some(0)
+        }
+        ("DefaultAttributes", "getSupplier" | "hasSupplier") => {
+            let Some(Object::ModEntityType(kind)) = argument(arguments[0]) else { return Some(None) };
+            let supplier = TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind)?.supplier;
+            Some(if name == "hasSupplier" { i64::from(supplier != 0) } else { supplier })
+        }
+        ("Holder" | "Holder$Reference", _) if matches!(this, Some(Object::Attribute(_))) => {
+            let Some(Object::Attribute(key)) = this else { return Some(None) };
+            match name {
+                "value" => super::items::lookup_mod_entry("minecraft:attribute", &key),
+                "getRegisteredName" => Some(super::string_of(&key)),
+                "isBound" | "instanceof" => Some(1),
+                "unwrapKey" => Some(add(Object::ResourceKey(key))),
+                _ => return None,
+            }
+        }
+        ("EntityType", "getDimensions" | "getWidth" | "getHeight" | "fireImmune") if matches!(this, Some(Object::ModEntityType(_))) => {
+            let Some(Object::ModEntityType(kind)) = this else { return Some(None) };
+            let types = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = types.get(kind)?;
+            let ((width, height), fire_immune) = (entry.size, entry.fire_immune);
+            drop(types);
+            match name {
+                "getWidth" => Some(width.to_bits().into()),
+                "getHeight" => Some(height.to_bits().into()),
+                "fireImmune" => Some(fire_immune.into()),
+                _ => values::helper(
+                    "dimensions",
+                    "(FFFI)Ljava/lang/Object;",
+                    &[width.to_bits().into(), height.to_bits().into(), 0, 0],
+                ),
+            }
         }
         ("FabricDefaultAttributeRegistry", "register") => {
             let (Some(Object::ModEntityType(kind)), Some(Object::AttributeBuilder(index))) = (argument(arguments[0]), argument(arguments[1])) else {
@@ -237,6 +289,11 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         _ => return None,
     };
     Some(answer)
+}
+
+/// The holder of an attribute, one for each key.
+pub(super) fn attribute(key: String) -> i64 {
+    constant(Object::Attribute(key.clone()), move |known| matches!(known, Object::Attribute(other) if *other == key))
 }
 
 /// The key of a mod's entity type, once registered.

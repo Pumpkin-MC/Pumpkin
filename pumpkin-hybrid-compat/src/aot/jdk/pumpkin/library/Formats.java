@@ -15,6 +15,11 @@ package pumpkin.library;
 public final class Formats {
     private Formats() {}
 
+    /** `String.format(locale, format, args)`: Minecraft gives `Locale.ROOT`, whose digits these are. */
+    public static String format(java.util.Locale locale, String format, Object[] args) {
+        return format(format, args);
+    }
+
     public static String format(String format, Object[] args) {
         StringBuilder out = new StringBuilder();
         int next = 0;

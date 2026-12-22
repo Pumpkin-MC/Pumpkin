@@ -127,6 +127,13 @@ impl Drop for Enter {
     }
 }
 
+/// A class's id, bytes and field offsets.
+struct Layout {
+    id: i64,
+    size: usize,
+    fields: HashMap<String, usize>,
+}
+
 /// A loaded general module.
 pub struct GeneralModule {
     library: libloading::Library,
@@ -137,6 +144,8 @@ pub struct GeneralModule {
     hosted_interfaces: HashMap<String, (String, Vec<String>)>,
     /// Each class id's name (`classes.tsv`).
     classes: HashMap<i64, String>,
+    /// The classes whose objects the server makes and reads (`layouts.tsv`).
+    layouts: HashMap<String, Layout>,
     /// Its runtime, when it has host slots.
     runtime: Option<&'static Runtime>,
 }
@@ -281,9 +290,17 @@ impl GeneralModule {
             .into_iter()
             .filter_map(|row| Some((row.first()?.clone(), (row.get(1)?.clone(), row[2..].to_vec()))))
             .collect();
+        let layouts = tsv(&directory.join("layouts.tsv"))?
+            .into_iter()
+            .filter_map(|row| {
+                let fields = row.get(3..)?.chunks_exact(2).filter_map(|field| Some((field[0].clone(), field[1].parse().ok()?)));
+                Some((row[0].clone(), Layout { id: row[1].parse().ok()?, size: row[2].parse().ok()?, fields: fields.collect() }))
+            })
+            .collect();
         Ok(Self {
             library,
             exports,
+            layouts,
             hosted_interfaces,
             lambdas,
             classes,
@@ -317,6 +334,35 @@ impl GeneralModule {
             .then(|| self.classes.get(&unsafe { *((word + 8) as *const i64) }))
             .flatten();
         Some((class, stands_for.map(String::as_str)))
+    }
+
+    /// An object of `class` with these fields, made without its constructor; `None` when the
+    /// module does not compile the class.
+    pub fn make(&self, class: &str, fields: &[(&str, i64)]) -> Option<i64> {
+        let layout = self.layouts.get(class)?;
+        let mut words = vec![0_u64; layout.size.div_ceil(8)];
+        words[0] = layout.id as u64;
+        for (field, value) in fields {
+            *words.get_mut(layout.fields.get(*field)? / 8)? = *value as u64;
+        }
+        Some(built(words))
+    }
+
+    /// Whether the module compiles this class of Minecraft.
+    pub fn compiles(&self, class: &str) -> bool {
+        self.layouts.contains_key(class)
+    }
+
+    /// The word a field of an object of `class`, or of a class that extends it, holds.
+    pub fn field(&self, word: i64, class: &str, field: &str) -> Option<i64> {
+        let offset = *self.layouts.get(class)?.fields.get(field)?;
+        // SAFETY: the caller's object is of the class, whose layout has the field.
+        (word != 0).then(|| unsafe { *((word as usize + offset) as *const i64) })
+    }
+
+    /// The name of an object of a compiled enum.
+    pub fn enum_name(&self, word: i64) -> Option<String> {
+        read_string(self.field(word, "java/lang/Enum", "name")?)
     }
 
     /// A compiled lambda's target and the values it captured, which the server may keep while

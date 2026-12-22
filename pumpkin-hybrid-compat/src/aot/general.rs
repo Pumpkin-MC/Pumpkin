@@ -175,6 +175,9 @@ pub struct Compiled {
     /// Each hosted class, its superclass and the JAR's interfaces it implements: the server
     /// answers a type test of its objects against one (`instanceof.hosted`).
     pub hosted_interfaces: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// The id, bytes and field offsets of Minecraft's classes compiled with the mods and of
+    /// `Enum`, whose objects the server makes and reads.
+    pub layouts: BTreeMap<String, (i64, i32, BTreeMap<String, i32>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -314,6 +317,10 @@ struct Plain {
     /// Interfaces of the JARs that module classes implement and the server may also pass:
     /// a call on one dispatches on the receiver, and a server object's goes to the table.
     mixed: BTreeSet<String>,
+    /// Minecraft's entity classes compiled with a mod (`remap::official`), whose objects are the
+    /// module's or the server's, as a `LivingEntity` is a mod's creature or a player: a call or
+    /// a field of a server object goes to the table.
+    shared: BTreeSet<String>,
     host_slots: BTreeMap<Key, usize>,
     /// The JAR's classes that extend a host class: their objects are the server's.
     hosted: BTreeSet<String>,
@@ -1705,6 +1712,14 @@ fn plain_classes(
         },
     );
     plain.server_mixins.clone_from(server_mixins);
+    if against_mc {
+        plain.shared = plain.classes.keys().filter(|name| host::shared_name(name)).cloned().collect();
+        // A handler's callback is the server's on its own classes, the module's on these.
+        if !server_mixins.is_empty() {
+            let callbacks = [mixins::CALLBACK, mixins::RETURNABLE].map(str::to_owned);
+            plain.shared.extend(callbacks.into_iter().filter(|name| plain.classes.contains_key(name)));
+        }
+    }
     host::host_interfaces(parsed, &mut plain, host_classes);
     plain.index_instances();
     plain
@@ -6007,6 +6022,36 @@ impl Emitter<'_> {
                         stack.push(zero(&mut b, kind));
                     }
                 }
+                // A field of an entity that may be the server's.
+                Opcode::Getfield(member) | Opcode::Putfield(member)
+                    if let Some((slot, wires, wire)) = host::shared_field(opcode, plain) =>
+                {
+                    let &(kind, _, offset) = field_of(plain, member).ok_or("campo")?;
+                    let value = matches!(opcode, Opcode::Putfield(_)).then(|| pop(&mut stack)).transpose()?;
+                    let object = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, object);
+                    let (server, module, merged) = (b.create_block(), b.create_block(), b.create_block());
+                    let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+                    let is_server = b.ins().icmp_imm_s(IntCC::Equal, id, plain.ids[host::FOREIGN]);
+                    b.ins().brif(is_server, server, &[], module, &[]);
+                    b.switch_to_block(server);
+                    let values: Vec<Value> = value.into_iter().collect();
+                    let word = self.host_word(&mut b, slot, object, &wires, &values, status, arena)?;
+                    propagate(&mut b, status, candidate.result);
+                    let read: Vec<_> = host::unwire(&mut b, wire, word).into_iter().map(Into::into).collect();
+                    b.ins().jump(merged, &read);
+                    b.switch_to_block(module);
+                    if let Some(value) = value {
+                        self.put_field(&mut b, member, plain, (object, value), (status, arena, candidate.result))?;
+                        b.ins().jump(merged, &[]);
+                    } else {
+                        b.append_block_param(merged, kind.ty());
+                        let own = b.ins().load(kind.ty(), MemFlagsData::new(), object, offset);
+                        b.ins().jump(merged, &[own.into()]);
+                    }
+                    b.switch_to_block(merged);
+                    stack.extend(b.block_params(merged).first().copied());
+                }
                 Opcode::Getfield(member) => {
                     let &(kind, _, offset) = field_of(plain, member).ok_or("campo")?;
                     let object = pop(&mut stack)?;
@@ -6014,34 +6059,10 @@ impl Emitter<'_> {
                     stack.push(b.ins().load(kind.ty(), MemFlagsData::new(), object, offset));
                 }
                 Opcode::Putfield(member) => {
-                    let &(kind, narrow, offset) = field_of(plain, member).ok_or("campo")?;
-                    let mut value = pop(&mut stack)?;
+                    let value = pop(&mut stack)?;
                     let object = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, object);
-                    if kind == Kind::Ref {
-                        let permanent = self.permanent_arena(&mut b)?;
-                        let site = self.barrier_site(&mut b, -100_003)?;
-                        write_barrier(&mut b, arena, permanent, status, candidate.result, object, site);
-                    }
-                    if kind == Kind::Int {
-                        value = match narrow {
-                            Narrow::None => value,
-                            Narrow::Boolean => b.ins().band_imm_s(value, 1),
-                            Narrow::Byte => {
-                                let small = b.ins().ireduce(types::I8, value);
-                                b.ins().sextend(types::I32, small)
-                            }
-                            Narrow::Short => {
-                                let small = b.ins().ireduce(types::I16, value);
-                                b.ins().sextend(types::I32, small)
-                            }
-                            Narrow::Char => {
-                                let small = b.ins().ireduce(types::I16, value);
-                                b.ins().uextend(types::I32, small)
-                            }
-                        };
-                    }
-                    b.ins().store(MemFlagsData::new(), value, object, offset);
+                    self.put_field(&mut b, member, plain, (object, value), (status, arena, candidate.result))?;
                 }
                 Opcode::Ifnull(delta) | Opcode::Ifnonnull(delta) => {
                     let value = pop(&mut stack)?;
@@ -6253,10 +6274,13 @@ impl Emitter<'_> {
                     // `UNSUPPORTED` without a slot); a module object's dispatches below.
                     // So is a JDK interface's whose method has a slot on the server, as a
                     // NeoForge `DeferredHolder` a mod keeps as its `Supplier`, and `Enum`'s.
-                    let mixed = (matches!(opcode, Opcode::Invokeinterface(..)) || member.class_name == "java/lang/Enum")
+                    let mixed = (matches!(opcode, Opcode::Invokeinterface(..))
+                        || member.class_name == "java/lang/Enum"
+                        || (matches!(opcode, Opcode::Invokevirtual(_)) && plain.shared.contains(member.class_name.as_ref())))
                         .then(|| member_key(member))
                         .filter(|key| {
                             plain.mixed.contains(&key.0)
+                                || plain.shared.contains(&key.0)
                                 || ((key.0 == "java/lang/Enum" || key.0.starts_with("java/util/function/")) && plain.host_slots.contains_key(key))
                         });
                     let merged = mixed.as_ref().map(|key| {
@@ -6283,16 +6307,7 @@ impl Emitter<'_> {
                         let value = if let Some((slot, (wires, wire))) = wired {
                             let values = &arguments[1..arguments.len() - 2];
                             let word = self.host_word(&mut b, slot, arguments[0], &wires, values, status, arena)?;
-                            match wire {
-                                host::Wire::Void => None,
-                                host::Wire::Int => Some(b.ins().ireduce(types::I32, word)),
-                                host::Wire::Float => {
-                                    let bits = b.ins().ireduce(types::I32, word);
-                                    Some(b.ins().bitcast(types::F32, MemFlagsData::new(), bits))
-                                }
-                                host::Wire::Double => Some(b.ins().bitcast(types::F64, MemFlagsData::new(), word)),
-                                host::Wire::Long | host::Wire::Str | host::Wire::Foreign => Some(word),
-                            }
+                            host::unwire(&mut b, wire, word)
                         } else {
                             // Only a server object's call is refused here, at run time.
                             let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
@@ -6695,6 +6710,43 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Stores a field of a module's object, which is not null.
+    fn put_field(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        member: &MemberRef<'_>,
+        plain: &Plain,
+        (object, mut value): (Value, Value),
+        (status, arena, result): (Value, Value, Kind),
+    ) -> Result<()> {
+        let &(kind, narrow, offset) = field_of(plain, member).ok_or("campo")?;
+        if kind == Kind::Ref {
+            let permanent = self.permanent_arena(b)?;
+            let site = self.barrier_site(b, -100_003)?;
+            write_barrier(b, arena, permanent, status, result, object, site);
+        }
+        if kind == Kind::Int {
+            value = match narrow {
+                Narrow::None => value,
+                Narrow::Boolean => b.ins().band_imm_s(value, 1),
+                Narrow::Byte => {
+                    let small = b.ins().ireduce(types::I8, value);
+                    b.ins().sextend(types::I32, small)
+                }
+                Narrow::Short => {
+                    let small = b.ins().ireduce(types::I16, value);
+                    b.ins().sextend(types::I32, small)
+                }
+                Narrow::Char => {
+                    let small = b.ins().ireduce(types::I16, value);
+                    b.ins().uextend(types::I32, small)
+                }
+            };
+        }
+        b.ins().store(MemFlagsData::new(), value, object, offset);
+        Ok(())
+    }
+
     /// The address of the permanent arena's header.
     fn permanent_arena(&mut self, b: &mut FunctionBuilder<'_>) -> Result<Value> {
         let data = self
@@ -7066,7 +7118,35 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 135] = [
+const LIBRARY_MODELS: [&[u8]; 162] = [
+    include_bytes!("jdk/library/AbstractIterator.class"),
+    // What Minecraft's own classes use, compiled with the mod (`remap::official`).
+    include_bytes!("jdk/library/AbstractDoubleList.class"),
+    include_bytes!("jdk/library/AbstractDoubleList$Cursor.class"),
+    include_bytes!("jdk/library/DoubleArrayList.class"),
+    include_bytes!("jdk/library/DoubleDoubleImmutablePair.class"),
+    include_bytes!("jdk/library/DoubleList.class"),
+    include_bytes!("jdk/library/DoubleListIterator.class"),
+    include_bytes!("jdk/library/DoubleLists.class"),
+    include_bytes!("jdk/library/FloatArrays.class"),
+    include_bytes!("jdk/library/FloatArraySet.class"),
+    include_bytes!("jdk/library/FloatSet.class"),
+    include_bytes!("jdk/library/Int2ObjectAVLTreeMap.class"),
+    include_bytes!("jdk/library/Int2ObjectFunction.class"),
+    include_bytes!("jdk/library/Long2ObjectFunction.class"),
+    include_bytes!("jdk/library/Object2BooleanFunction.class"),
+    include_bytes!("jdk/library/Object2BooleanMap.class"),
+    include_bytes!("jdk/library/Object2BooleanOpenHashMap.class"),
+    include_bytes!("jdk/library/Object2DoubleArrayMap.class"),
+    include_bytes!("jdk/library/Object2DoubleMap.class"),
+    include_bytes!("jdk/library/DoubleMath.class"),
+    include_bytes!("jdk/library/MoreObjects.class"),
+    include_bytes!("jdk/library/MoreObjects$ToStringHelper.class"),
+    include_bytes!("jdk/library/Predicates.class"),
+    include_bytes!("jdk/library/Iterables.class"),
+    include_bytes!("jdk/library/Iterators$Kept.class"),
+    include_bytes!("jdk/library/GuavaPredicate.class"),
+    include_bytes!("jdk/library/GuavaMaps.class"),
     include_bytes!("jdk/library/BitSet.class"),
     // What DataFixerUpper's codecs use besides collections and Gson.
     include_bytes!("jdk/library/StreamBuilder.class"),
@@ -7243,12 +7323,13 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 23] = [
+const CODEC_MODELS: [&[u8]; 24] = [
     include_bytes!("jdk/codecs/Block.class"),
     include_bytes!("jdk/codecs/BlockPos.class"),
     include_bytes!("jdk/codecs/ByteBuf.class"),
     include_bytes!("jdk/codecs/CompoundTag.class"),
     include_bytes!("jdk/codecs/DyeColor.class"),
+    include_bytes!("jdk/codecs/Entities.class"),
     include_bytes!("jdk/codecs/ExtraCodecs$1.class"),
     include_bytes!("jdk/codecs/ExtraCodecs.class"),
     include_bytes!("jdk/codecs/FriendlyByteBuf.class"),
@@ -7411,8 +7492,9 @@ const JDK_SUPERINTERFACES: [(&str, &[&str]); 15] = [
     ("java/util/SortedMap", &["java/util/SequencedMap"]),
     ("java/util/NavigableMap", &["java/util/SortedMap"]),
 ];
-/// A class only Minecraft's own JAR has: compiling it, no library model joins.
-const MINECRAFT_MARKER: &str = "net/minecraft/core/BlockPos";
+/// A class only Minecraft's own JAR has, and no mod compiles with itself (`remap::official`):
+/// compiling it, no library model joins.
+const MINECRAFT_MARKER: &str = "net/minecraft/server/MinecraftServer";
 /// The class each `@WrapOperation` copies: see `mixins::weave`.
 const OPERATION_TEMPLATE: &[u8] = include_bytes!("jdk/mixin/OperationTemplate.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
@@ -8152,6 +8234,7 @@ fn compile_woven(
     // A mod compiled against the server's classes gets the library models Minecraft's own
     // libraries would give it, unless the JAR brings the class itself.
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+        mixins::plain_collections(&mut parsed);
         mixins::minecraft_codecs(&mut parsed);
         for bytes in LIBRARY_MODELS {
             let class = cafebabe::parse_class(bytes)?;
@@ -8438,6 +8521,7 @@ fn compile_woven(
             class.this_class.to_string(),
             objects::ClassMeta {
                 simple,
+                superclass: class.super_class.as_ref().map(|name| name.to_string()),
                 enclosing,
                 is_interface: class
                     .access_flags
@@ -8790,6 +8874,15 @@ fn compile_woven(
     }
     emitter.flush()?;
     Ok(Compiled {
+        layouts: plain
+            .classes
+            .iter()
+            .filter(|(name, _)| name.starts_with("net/minecraft/") || *name == "java/lang/Enum")
+            .filter_map(|(name, layout)| {
+                let fields = layout.fields.iter().map(|(field, &(_, _, offset))| (field.clone(), offset)).collect();
+                Some((name.clone(), (*plain.ids.get(name)?, layout.size, fields)))
+            })
+            .collect(),
         hosted_interfaces: plain
             .hosted_implements
             .iter()

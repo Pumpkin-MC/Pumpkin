@@ -323,10 +323,56 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
     })
 }
 
+/// Whether the server may pass its own objects as this class of Minecraft compiled with a mod.
+pub(super) fn shared_name(name: &str) -> bool {
+    name.strip_prefix("net/minecraft/world/entity/")
+        .is_some_and(|rest| !rest.starts_with("ai/") && !rest.contains('$'))
+}
+
+/// The slot that reads or writes a field of a `shared` class on a server object.
+pub(super) fn shared_field(opcode: &Opcode<'_>, plain: &Plain) -> Option<(usize, Vec<Wire>, Wire)> {
+    let key = shared_key(opcode, plain)?;
+    let slot = *plain.host_slots.get(&key)?;
+    let (arguments, returned) = wires(&key.2, plain.object_wire_types())?;
+    Some((slot, arguments, returned))
+}
+
+/// The table key of a use of a `shared` class, for the server's objects.
+fn shared_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<Key> {
+    match opcode {
+        Opcode::Invokevirtual(call) if plain.shared.contains(call.class_name.as_ref()) => Some(super::member_key(call)),
+        Opcode::Getfield(field) if plain.shared.contains(field.class_name.as_ref()) => {
+            let (class, name, descriptor) = super::member_key(field);
+            Some((class, format!("get.{name}"), format!("(){descriptor}")))
+        }
+        Opcode::Putfield(field) if plain.shared.contains(field.class_name.as_ref()) => {
+            let (class, name, descriptor) = super::member_key(field);
+            Some((class, format!("set.{name}"), format!("({descriptor})V")))
+        }
+        _ => None,
+    }
+}
+
+/// A server's answer as the module's value of its kind.
+pub(super) fn unwire(b: &mut FunctionBuilder<'_>, wire: Wire, word: Value) -> Option<Value> {
+    match wire {
+        Wire::Void => None,
+        Wire::Int => Some(b.ins().ireduce(types::I32, word)),
+        Wire::Float => {
+            let bits = b.ins().ireduce(types::I32, word);
+            Some(b.ins().bitcast(types::F32, MemFlagsData::new(), bits))
+        }
+        Wire::Double => Some(b.ins().bitcast(types::F64, MemFlagsData::new(), word)),
+        Wire::Long | Wire::Str | Wire::Foreign => Some(word),
+    }
+}
+
 /// A type compiled with a mod that the server's enums also are, as `DyeColor` is an `Enum` and a
 /// `StringRepresentable`: the server says which of its objects are one.
 fn server_implements(class: &str, plain: &Plain) -> bool {
     (class == "net/minecraft/util/StringRepresentable" && plain.mixed.contains(class))
+        || plain.shared.contains(class)
+        || (plain.jar_interfaces.contains(class) && shared_name(class) && against_minecraft(&plain.host_classes))
         || (class == "java/lang/Enum" && against_minecraft(&plain.host_classes))
 }
 
@@ -534,6 +580,26 @@ pub(super) fn host_interfaces(
         if wires(&key.2, &mixed_types).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
             let slot = slots.len();
             slots.insert(key, slot);
+        }
+    }
+    // And for each use of a class whose objects are the module's or the server's.
+    if !plain.shared.is_empty() {
+        let types = plain.object_wire_types().clone();
+        for class in parsed {
+            for method in &class.methods {
+                let Some(code) = super::unique_code_body(method).ok().and_then(|body| body.bytecode.as_ref()) else {
+                    continue;
+                };
+                for (_, opcode) in &code.opcodes {
+                    let Some(key) = shared_key(opcode, plain).filter(|key| !slots.contains_key(key)) else {
+                        continue;
+                    };
+                    if wires(&key.2, &types).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
+                        let slot = slots.len();
+                        slots.insert(key, slot);
+                    }
+                }
+            }
         }
     }
     // A server object's text, which `String.valueOf` and concatenation ask the server for, and

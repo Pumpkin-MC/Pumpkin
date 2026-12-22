@@ -25,4 +25,34 @@ public final class Int2ObjectArrayMap<V> implements Int2ObjectMap<V> {
     public int size() {
         return values.size();
     }
+
+    @Override
+    public V remove(int key) {
+        return values.remove(Integer.valueOf(key));
+    }
+
+    @Override
+    public V computeIfAbsent(int key, Int2ObjectFunction<? extends V> mapping) {
+        V value = get(key);
+        if (value == null && !containsKey(key)) {
+            value = mapping.get(key);
+            put(key, value);
+        }
+        return value;
+    }
+
+    @Override
+    public boolean isEmpty() {
+        return values.isEmpty();
+    }
+
+    @Override
+    public void clear() {
+        values.clear();
+    }
+
+    @Override
+    public java.util.Collection<V> values() {
+        return values.values();
+    }
 }

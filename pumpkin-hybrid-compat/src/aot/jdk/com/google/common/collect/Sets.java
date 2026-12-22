@@ -19,4 +19,26 @@ public final class Sets {
         }
         return new HashSet<>();
     }
+
+    @SafeVarargs
+    public static <E> HashSet<E> newHashSet(E... elements) {
+        HashSet<E> set = new HashSet<>();
+        for (E element : elements) {
+            set.add(element);
+        }
+        return set;
+    }
+
+    public static <E> java.util.LinkedHashSet<E> newLinkedHashSet() {
+        return new java.util.LinkedHashSet<>();
+    }
+
+    /** Guava's keeps the enum's order; a sorted copy does too. */
+    public static <E extends Enum<E>> ImmutableSet<E> immutableEnumSet(Iterable<E> elements) {
+        java.util.TreeSet<E> sorted = new java.util.TreeSet<>();
+        for (E element : elements) {
+            sorted.add(element);
+        }
+        return ImmutableSet.copyOf(sorted);
+    }
 }

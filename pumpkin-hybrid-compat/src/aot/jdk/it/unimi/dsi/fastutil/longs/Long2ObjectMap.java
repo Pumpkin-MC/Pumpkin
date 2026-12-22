@@ -26,6 +26,8 @@ public interface Long2ObjectMap<V> {
 
     V compute(long key, BiFunction<? super Long, ? super V, ? extends V> remapping);
 
+    V computeIfAbsent(long key, Long2ObjectFunction<? extends V> mapping);
+
     interface Entry<V> {
         long getLongKey();
 

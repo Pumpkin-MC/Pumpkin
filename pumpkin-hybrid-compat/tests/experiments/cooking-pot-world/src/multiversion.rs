@@ -104,13 +104,15 @@ pub(super) fn registry_sync(
     for component in pumpkin_data::mod_component::registered() {
         add("data_component_type", component.to_name().to_owned(), Some(component.to_id().into()));
     }
+    let mut vanilla = vanilla_1_21_1();
     for (registry, key) in super::server_mixins::mod_entry_keys() {
-        if let Some(registry) = registry.strip_prefix("minecraft:") {
+        // Minecraft's own classes in the module register vanilla's entries too.
+        let known = vanilla.iter().any(|(name, keys)| *name == registry && keys.contains(&&*key));
+        if !known && let Some(registry) = registry.strip_prefix("minecraft:") {
             add(registry, key, None);
         }
     }
 
-    let mut vanilla = vanilla_1_21_1();
     vanilla.retain(|(registry, _)| added.contains_key(*registry));
     if vanilla.is_empty() {
         return Ok(None);

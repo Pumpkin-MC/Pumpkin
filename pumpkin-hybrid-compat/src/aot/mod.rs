@@ -431,6 +431,15 @@ fn write_module(compiled: &general::Compiled, out: &Path) -> Result<()> {
         })
         .collect();
     fs::write(out.join("hosted.tsv"), hosted)?;
+    let layouts: String = compiled
+        .layouts
+        .iter()
+        .map(|(class, (id, size, fields))| {
+            let fields: String = fields.iter().map(|(name, offset)| format!("\t{name}\t{offset}")).collect();
+            format!("{class}\t{id}\t{size}{fields}\n")
+        })
+        .collect();
+    fs::write(out.join("layouts.tsv"), layouts)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");

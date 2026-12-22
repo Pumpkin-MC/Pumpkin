@@ -274,6 +274,11 @@ public final class Lists {
         return (a, b) -> Integer.compare(key.applyAsInt(a), key.applyAsInt(b));
     }
 
+    /** `first.thenComparingInt(key)`. */
+    public static Comparator<Object> thenComparingInt(Comparator<Object> first, ToIntFunction<Object> key) {
+        return thenComparing(first, comparingInt(key));
+    }
+
     /** `first.thenComparing(then)`: `then` decides where `first` finds a tie. */
     public static Comparator<Object> thenComparing(Comparator<Object> first, Comparator<Object> then) {
         Objects.requireNonNull(then);
