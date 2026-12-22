@@ -18,7 +18,7 @@ use crate::generation::structure::structures::jigsaw::{JigsawBlock, JigsawJointT
 /// Errors that can occur when loading or saving a structure template.
 #[derive(Debug, Error)]
 pub enum TemplateError {
-    #[error("Failed to decompress NBT: {0}")]
+    #[error("Failed to read structure NBT: {0}")]
     NbtError(#[from] pumpkin_nbt::Error),
 
     #[error("Missing required field: {0}")]
@@ -1513,6 +1513,15 @@ mod tests {
     use pumpkin_data::block_properties::{Facing, Half, Property};
 
     use super::*;
+
+    #[test]
+    fn reports_nbt_read_errors_with_the_cause() {
+        let error = TemplateError::from(pumpkin_nbt::Error::LargeLength(815_936));
+        assert_eq!(
+            error.to_string(),
+            "Failed to read structure NBT: Length too large: 815936"
+        );
+    }
 
     #[test]
     fn packed_palettes_preserve_block_order_and_states() -> Result<(), TemplateError> {
