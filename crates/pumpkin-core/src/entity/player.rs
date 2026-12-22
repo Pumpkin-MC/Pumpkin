@@ -6631,8 +6631,35 @@ impl Player {
         }
     }
 
-    async fn dispatch_teleport_tracked(&self, prepared: PreparedTeleport) -> TeleportDispatch {
+    fn is_respawn_recovery_resend(&self, prepared: &PreparedTeleport, checkpoint_id: u64) -> bool {
+        let current_id = self.teleport_id_count.load(Ordering::Relaxed);
+        let recovery_matches = {
+            let state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.recovery_teleport == Some((current_id, checkpoint_id))
+        };
+        if !recovery_matches || !self.owns_respawn_checkpoint(checkpoint_id) {
+            return false;
+        }
+        self.awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|(id, position)| id.0 == current_id && position == prepared.position)
+    }
+
+    async fn dispatch_teleport_tracked(
+        &self,
+        prepared: PreparedTeleport,
+        checkpoint_id: u64,
+    ) -> TeleportDispatch {
         if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+            if matches!(self.client.as_ref(), ClientPlatform::Java(_))
+                && self.is_respawn_recovery_resend(&prepared, checkpoint_id)
+            {
+                return TeleportDispatch::Sent;
+            }
             return TeleportDispatch::Stale;
         }
         match self.client.as_ref() {
@@ -6665,12 +6692,16 @@ impl Player {
                     Enqueued::Dropped => {
                         if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
                             TeleportDispatch::Failed
+                        } else if self.is_respawn_recovery_resend(&prepared, checkpoint_id) {
+                            TeleportDispatch::Sent
                         } else {
                             TeleportDispatch::Stale
                         }
                     }
                     Enqueued::Queued => {
-                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
+                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id
+                            || self.is_respawn_recovery_resend(&prepared, checkpoint_id)
+                        {
                             TeleportDispatch::Sent
                         } else {
                             TeleportDispatch::Stale
@@ -6679,7 +6710,11 @@ impl Player {
                     Enqueued::Tracked(written) => {
                         let written = written.await.unwrap_or(false);
                         if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
-                            TeleportDispatch::Stale
+                            if self.is_respawn_recovery_resend(&prepared, checkpoint_id) {
+                                TeleportDispatch::Sent
+                            } else {
+                                TeleportDispatch::Stale
+                            }
                         } else if written {
                             TeleportDispatch::Sent
                         } else {
@@ -8203,20 +8238,25 @@ impl Player {
             self.commit_teleport_locked(position, yaw, pitch, TeleportCause::Unknown, false);
         let teleport_id = dispatch.teleport_id;
         let chunk_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        let recovery_recorded = self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch);
+        if recovery_recorded {
+            self.respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recovery_teleport = Some((teleport_id, checkpoint_id));
+        }
         drop(guard);
-        let outcome = match self.dispatch_teleport_tracked(dispatch).await {
+        let outcome = match self
+            .dispatch_teleport_tracked(dispatch, checkpoint_id)
+            .await
+        {
             TeleportDispatch::Sent => RespawnTeleport::Sent,
             TeleportDispatch::Stale => RespawnTeleport::Superseded,
             TeleportDispatch::Failed => RespawnTeleport::Failed,
         };
         match outcome {
             RespawnTeleport::Failed => {
-                if self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch) {
-                    self.respawn_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recovery_teleport = Some((teleport_id, checkpoint_id));
-                } else if self.owns_respawn_checkpoint(checkpoint_id) {
+                if !recovery_recorded && self.owns_respawn_checkpoint(checkpoint_id) {
                     self.clear_respawn_recovery();
                 }
             }
