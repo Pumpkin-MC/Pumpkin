@@ -69,7 +69,7 @@ impl JavaClient {
         // while the client stands in chunks it does not have.
         if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
             chunker::update_position(&player);
-            player.complete_respawn_teleport_recovery(position);
+            player.complete_respawn_teleport_recovery(position, confirm.teleport_id.0);
         }
     }
 }

@@ -681,6 +681,8 @@ pub struct RespawnRequestState {
     pub center_chunk_deliveries: HashMap<Vector2<i32>, (u32, u64)>,
     /// Whether chunk deliveries should be recorded for an active respawn.
     pub track_center_chunk_deliveries: bool,
+    /// Teleport id bound to an incomplete checkpoint's recovery dispatch.
+    pub recovery_teleport: Option<(i32, u64)>,
 }
 
 /// The post-effect respawn setup needed to finish an interrupted respawn.
@@ -6449,11 +6451,20 @@ impl Player {
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some((_, position)) = *awaiting else {
+                let Some((old_id, position)) = *awaiting else {
                     return;
                 };
                 let id = self.next_teleport_id();
                 *awaiting = Some((id.into(), position));
+                let mut state = self
+                    .respawn_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((recovery_id, checkpoint_id)) = state.recovery_teleport
+                    && recovery_id == old_id.0
+                {
+                    state.recovery_teleport = Some((id, checkpoint_id));
+                }
                 (id, position)
             };
             // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
@@ -7475,6 +7486,7 @@ impl Player {
         self.clear_respawn_anchor_debit();
         state.incomplete = false;
         state.awaiting_center_chunk = None;
+        state.recovery_teleport = None;
         Some(checkpoint)
     }
 
@@ -7545,6 +7557,34 @@ impl Player {
         state.awaiting_center_chunk = None;
         state.center_chunk_deliveries.clear();
         state.track_center_chunk_deliveries = false;
+        state.recovery_teleport = None;
+    }
+
+    fn clear_respawn_recovery_if_checkpoint(&self, checkpoint_id: u64) -> bool {
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut checkpoint = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if checkpoint
+            .as_ref()
+            .is_none_or(|checkpoint| checkpoint.id != checkpoint_id)
+        {
+            return false;
+        }
+        *checkpoint = None;
+        state.incomplete = false;
+        state.awaiting_center_chunk = None;
+        state.center_chunk_deliveries.clear();
+        state.track_center_chunk_deliveries = false;
+        state.recovery_teleport = None;
+        drop(checkpoint);
+        drop(state);
+        self.release_retained_respawn_chunks();
+        true
     }
 
     pub(crate) fn start_respawn_chunk_tracking(&self) {
@@ -7580,6 +7620,7 @@ impl Player {
         state.awaiting_center_chunk = None;
         state.center_chunk_deliveries.clear();
         state.track_center_chunk_deliveries = false;
+        state.recovery_teleport = None;
         *self
             .respawn_checkpoint
             .lock()
@@ -7998,28 +8039,36 @@ impl Player {
         drop(task);
     }
 
-    pub(crate) fn complete_respawn_teleport_recovery(self: &Arc<Self>, position: Vector3<f64>) {
-        if !self
-            .respawn_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .incomplete
-        {
-            return;
-        }
+    pub(crate) fn complete_respawn_teleport_recovery(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        teleport_id: i32,
+    ) {
+        let checkpoint_id = {
+            let state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.incomplete {
+                return;
+            }
+            match state.recovery_teleport {
+                Some((recovery_id, checkpoint_id)) if recovery_id == teleport_id => checkpoint_id,
+                _ => return,
+            }
+        };
         let Some(checkpoint) = self.respawn_checkpoint() else {
             return;
         };
-        if !Arc::ptr_eq(&checkpoint.world, &self.world()) {
+        if checkpoint.id != checkpoint_id || !Arc::ptr_eq(&checkpoint.world, &self.world()) {
             return;
         }
         let Some((target, _, _)) = checkpoint.teleport_target else {
             return;
         };
-        if target != position {
+        if target != position || !self.clear_respawn_recovery_if_checkpoint(checkpoint_id) {
             return;
         }
-        self.clear_respawn_recovery();
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.living_entity,
             vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
@@ -8163,6 +8212,7 @@ impl Player {
             return RespawnTeleport::Superseded;
         }
         let dispatch = self.commit_teleport_locked(position, yaw, pitch, false);
+        let teleport_id = dispatch.teleport_id;
         let chunk_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         drop(guard);
         let outcome = match self.dispatch_teleport_tracked(dispatch).await {
@@ -8172,9 +8222,12 @@ impl Player {
         };
         match outcome {
             RespawnTeleport::Failed => {
-                if !self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch)
-                    && self.owns_respawn_checkpoint(checkpoint_id)
-                {
+                if self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch) {
+                    self.respawn_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recovery_teleport = Some((teleport_id, checkpoint_id));
+                } else if self.owns_respawn_checkpoint(checkpoint_id) {
                     self.clear_respawn_recovery();
                 }
             }
