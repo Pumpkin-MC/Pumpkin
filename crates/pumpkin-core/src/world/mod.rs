@@ -1074,7 +1074,12 @@ impl World {
         }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
-                crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
+                let unchecked =
+                    crate::block::entities::creaking_heart::recover_generated_hearts(chunk);
+                (
+                    chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks(),
+                    unchecked,
+                )
             }) else {
                 continue;
             };
@@ -3499,6 +3504,7 @@ impl World {
                 pumpkin_fluid.on_scheduled_tick(self, fluid, &pos);
             }
         }
+        tick_data.finish_scheduled_ticks(&self.level);
         drop(unloads);
 
         // 3. Parallel Random Ticks via Rayon

@@ -2039,7 +2039,7 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     let pos = BlockPos::new(15, 64, 8);
     let chunk_pos = pos.chunk_position();
     let log = PaleOakWoodLikeProperties { axis: Axis::X }.to_state_id(&Block::PALE_OAK_LOG);
-    let (drained, saved) = {
+    let (drained, dispatching, saved) = {
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let chunk = ChunkData::empty_sync(0, 0);
@@ -2050,6 +2050,13 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         };
         chunk.set_block_absolute_y(14, 64, 8, log);
         chunk.set_block_absolute_y(15, 64, 8, heart.to_state_id(&Block::CREAKING_HEART));
+        // Older saves could contain the heart without its drained check.
+        let drained = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
+        assert!(
+            !drained
+                .block_ticks
+                .is_scheduled(pos, &Block::CREAKING_HEART)
+        );
         world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
         load_entities(&world, chunk_pos);
         chunk.mark_dirty(false);
@@ -2071,11 +2078,10 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         assert_eq!(check.position, pos);
         assert_eq!(check.value, &Block::CREAKING_HEART);
 
-        // The save worker clears dirty before serializing. Pause dispatch until
-        // this snapshot has missed the drained check.
+        // A save during dispatch must retain the check until its callback runs.
         chunk.mark_dirty(false);
         let snapshot = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
-        assert!(!snapshot.block_ticks.is_scheduled(pos, check.value));
+        assert!(snapshot.block_ticks.is_scheduled(pos, check.value));
         assert!(!chunk.is_dirty());
         world
             .block_registry
@@ -2090,11 +2096,12 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         assert!(world.is_block_tick_scheduled(&pos, check.value));
         assert!(
             chunk.is_dirty(),
-            "the retry must supersede the empty snapshot"
+            "the retry must supersede the in-flight snapshot"
         );
+        due.finish_scheduled_ticks(&world.level);
         let saved = chunk.to_pump_bytes()?;
         world.level.shutdown().await;
-        (snapshot, saved)
+        (drained, snapshot, saved)
     };
 
     let retried = ChunkData::from_bytes(&saved, chunk_pos)?;
@@ -2103,32 +2110,8 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
             .block_ticks
             .is_scheduled(pos, &Block::CREAKING_HEART)
     );
-    for chunk in [drained, retried] {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        world
-            .level
-            .loaded_chunks
-            .insert(chunk_pos, std::sync::Arc::new(chunk));
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk_pos);
-        world.update_active_chunks();
-        load_entities(&world, chunk_pos);
-        let neighbor = ChunkData::empty_sync(1, 0);
-        neighbor.set_block_absolute_y(0, 64, 8, log);
-        world
-            .level
-            .loaded_chunks
-            .insert(pos.east().chunk_position(), neighbor);
-        for _ in 0..20 {
-            world.tick_chunks();
-        }
-        let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
-        assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
-        world.level.shutdown().await;
+    for chunk in [drained, dispatching, retried] {
+        assert_reloaded_heart_becomes_dormant(chunk, pos, log).await?;
     }
     Ok(())
 }
@@ -3188,6 +3171,44 @@ async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+async fn assert_reloaded_heart_becomes_dormant(
+    chunk: pumpkin_world::chunk::ChunkData,
+    pos: BlockPos,
+    log: pumpkin_data::BlockStateId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::load_entities;
+    use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+    use pumpkin_world::chunk::ChunkData;
+
+    let chunk_pos = pos.chunk_position();
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk_pos, std::sync::Arc::new(chunk));
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk_pos);
+    world.update_active_chunks();
+    load_entities(&world, chunk_pos);
+    let neighbor = ChunkData::empty_sync(1, 0);
+    neighbor.set_block_absolute_y(0, 64, 8, log);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.east().chunk_position(), neighbor);
+    for _ in 0..20 {
+        world.tick_chunks();
+    }
+    let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn chest_items_persist_on_autosave_when_only_chest_modified()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3259,6 +3280,126 @@ async fn chest_items_persist_on_autosave_when_only_chest_modified()
     assert_eq!(stack.item_count, 7);
 
     reopened.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn activation_restores_an_ordinary_block_tick_without_fluid_ticks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_world::{
+        chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
+        tick::TickPriority,
+    };
+
+    use crate::entity::ai::test_support::load_entities;
+    use pumpkin_world::level::TickData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    let home = pos.chunk_position();
+    let chunk = ChunkData::empty_sync(0, 0);
+    world.level.loaded_chunks.insert(home, chunk.clone());
+    chunk.set_block_absolute_y(8, 64, 8, Block::SAND.default_state.id);
+    chunk.mark_dirty(false);
+    world.schedule_block_tick(&Block::SAND, pos, 1, TickPriority::Normal);
+    let inactive = rustc_hash::FxHashSet::default();
+    let mut ticks = TickData::default();
+    world.level.get_tick_data(&mut ticks, &inactive, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &inactive);
+    assert!(ticks.block_ticks.is_empty());
+    assert!(chunk.is_dirty(), "unload must save the pending block tick");
+    let saved = chunk.to_pump_bytes()?;
+    world.level.loaded_chunks.remove(&home);
+    world.level.get_tick_data(&mut ticks, &inactive, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &inactive);
+    let restored = std::sync::Arc::new(ChunkData::from_bytes(&saved, home)?);
+    world.level.loaded_chunks.insert(home, restored.clone());
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(home);
+    world.update_active_chunks();
+    let active = rustc_hash::FxHashSet::from_iter([home]);
+    load_entities(&world, home);
+    world.level.get_tick_data(&mut ticks, &active, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &active);
+    restored.mark_dirty(false);
+    let during_dispatch = ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?;
+    assert!(during_dispatch.block_ticks.is_scheduled(pos, &Block::SAND));
+    ticks.finish_scheduled_ticks(&world.level);
+    assert!(restored.is_dirty());
+    assert!(
+        !ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?
+            .block_ticks
+            .has_ticks()
+    );
+    world.level.shutdown().await;
+    assert_eq!(ticks.block_ticks.len(), 1);
+    assert_eq!(ticks.block_ticks[0].position, pos);
+    assert_eq!(ticks.block_ticks[0].value.id, Block::SAND.id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn inactive_fluid_tick_survives_reload_and_is_consumed_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::fluid::Fluid;
+    use pumpkin_world::{
+        chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
+        tick::TickPriority,
+    };
+
+    use crate::entity::ai::test_support::load_entities;
+    use pumpkin_world::level::TickData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    let home = pos.chunk_position();
+    let chunk = ChunkData::empty_sync(0, 0);
+    world.level.loaded_chunks.insert(home, chunk.clone());
+    chunk.mark_dirty(false);
+    world.schedule_fluid_tick(&Fluid::WATER, pos, 1, TickPriority::Normal);
+    let inactive = rustc_hash::FxHashSet::default();
+    let mut ticks = TickData::default();
+    world.level.get_tick_data(&mut ticks, &inactive, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &inactive);
+    assert!(ticks.fluid_ticks.is_empty());
+    assert!(chunk.is_dirty(), "unload must save the pending tick");
+    let saved = chunk.to_pump_bytes()?;
+    world.level.loaded_chunks.remove(&home);
+    world.level.get_tick_data(&mut ticks, &inactive, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &inactive);
+    let restored = std::sync::Arc::new(ChunkData::from_bytes(&saved, home)?);
+    restored.mark_dirty(false);
+    world.level.loaded_chunks.insert(home, restored.clone());
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(home);
+    world.update_active_chunks();
+    let active = rustc_hash::FxHashSet::from_iter([home]);
+    load_entities(&world, home);
+    world.level.get_tick_data(&mut ticks, &active, 0);
+    world.level.collect_fluid_ticks(&mut ticks, &active);
+    assert_eq!(ticks.fluid_ticks.len(), 1);
+    assert_eq!(ticks.fluid_ticks[0].position, pos);
+    assert_eq!(ticks.fluid_ticks[0].value.id, Fluid::WATER.id);
+    // A save can run between collection and the fluid callbacks.
+    restored.mark_dirty(false);
+    let during_dispatch = ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?;
+    assert!(during_dispatch.fluid_ticks.is_scheduled(pos, &Fluid::WATER));
+    ticks.finish_scheduled_ticks(&world.level);
+    assert!(restored.is_dirty(), "save the removal of the consumed tick");
+    assert!(
+        !ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?
+            .fluid_ticks
+            .has_ticks()
+    );
+    world.level.shutdown().await;
     Ok(())
 }
 

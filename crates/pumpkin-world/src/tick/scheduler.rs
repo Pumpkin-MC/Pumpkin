@@ -90,11 +90,9 @@
 //!   comes into block ticking range (vanilla `unpack`), so time spent unloaded or out of
 //!   range doesn't count. Ticks scheduled later count down from the start, as in vanilla.
 //! - Saved ticks outside the chunk are dropped (vanilla `filterTickListForChunk`).
-//! - Running, skipping or waiting on ticks does not mark the chunk dirty. Like vanilla
-//!   (`LevelChunkTicks` never calls `markUnsaved`), the ticks are only written when
-//!   something else marks the chunk unsaved, usually the block change a tick makes.
-//!   Persistent ticks (`schedule_persistent_block_tick`) are a Pumpkin addition that
-//!   marks the chunk dirty when scheduled.
+//! - Scheduling and finishing dispatch mark the destination chunk dirty. A save
+//!   during dispatch retains the collected tick unless a callback has already
+//!   scheduled a successor for the same position and type.
 //!
 //! # Locks
 //! - Always lock in this order: a `loaded_chunks` shard, then `scheduled_chunks`, then
@@ -122,6 +120,7 @@ pub struct ChunkTickScheduler<T> {
 struct ChunkTickSchedulerInner<T> {
     queue: BinaryHeap<Reverse<OrderedTick<T>>>,
     queued_ticks: FxHashSet<(BlockPos, T)>,
+    dispatching: Vec<OrderedTick<T>>,
     /// Loaded ticks waiting for the level tick, vanilla `LevelChunkTicks.pendingTicks`.
     pending: Vec<ScheduledTick<T>>,
     /// Level tick of the last schedule or step, used to save delays. Under the same lock
@@ -182,6 +181,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             }
             let Reverse(tick) = inner.queue.pop()?;
             inner.queued_ticks.remove(&(tick.position, tick.value));
+            inner.dispatching.push(tick.clone());
             out.push(tick);
         }
         None
@@ -222,6 +222,10 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         self.lock().queued_ticks.contains(&(pos, value))
     }
 
+    pub(crate) fn finish_dispatch(&self) {
+        self.lock().dispatching.clear();
+    }
+
     pub fn clear_area(&self, min: &BlockPos, max: &BlockPos) {
         let contains = |position: &BlockPos| {
             position.0.x >= min.0.x
@@ -237,6 +241,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .queue
             .retain(|Reverse(tick)| !contains(&tick.position));
         inner.pending.retain(|tick| !contains(&tick.position));
+        inner.dispatching.retain(|tick| !contains(&tick.position));
         inner
             .queued_ticks
             .retain(|(position, _)| !contains(position));
@@ -256,7 +261,11 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         ticks.sort_unstable_by_key(|tick| tick.sub_tick_order);
 
         let mut res = inner.pending.clone();
-        res.extend(ticks.into_iter().map(|tick| ScheduledTick {
+        let dispatching = inner
+            .dispatching
+            .iter()
+            .filter(|tick| !inner.queued_ticks.contains(&(tick.position, tick.value)));
+        res.extend(dispatching.chain(ticks).map(|tick| ScheduledTick {
             // Like vanilla `SavedTick`: negative when overdue, so the trigger order survives.
             delay: (tick.trigger_tick - now).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
             priority: tick.priority,
@@ -291,6 +300,7 @@ impl<T> Default for ChunkTickScheduler<T> {
             inner: Mutex::new(ChunkTickSchedulerInner {
                 queue: BinaryHeap::new(),
                 queued_ticks: FxHashSet::default(),
+                dispatching: Vec::new(),
                 pending: Vec::new(),
                 now: 0,
             }),
@@ -322,6 +332,7 @@ mod tests {
         let mut out = Vec::new();
         scheduler.due_head(now);
         scheduler.drain_due(now, None, &mut out);
+        scheduler.finish_dispatch();
         out.iter().map(|t| t.position.0.x).collect()
     }
 

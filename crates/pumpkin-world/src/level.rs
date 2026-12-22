@@ -28,7 +28,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -153,11 +153,27 @@ pub struct TickData {
     pub random_ticks: Vec<RandomTickSample>,
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
     scheduled_chunks: Vec<Vector2<i32>>,
+    scheduled_sources: FxHashMap<Vector2<i32>, SyncChunk>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
 }
 
 impl TickData {
+    /// Acknowledge only the chunk that supplied the ticks, so an unloaded
+    /// chunk's pending save can still retain the ticks for reactivation.
+    pub fn finish_scheduled_ticks(&mut self, level: &Level) {
+        for (pos, chunk) in self.scheduled_sources.drain() {
+            level.read_chunk_sync(&pos, |loaded| {
+                if Arc::ptr_eq(loaded, &chunk) {
+                    chunk.block_ticks.finish_dispatch();
+                    chunk.fluid_ticks.finish_dispatch();
+                    // A callback can finish without changing any blocks.
+                    chunk.mark_dirty(true);
+                }
+            });
+        }
+    }
+
     pub fn clear(&mut self) {
         self.block_ticks.clear();
         self.fluid_ticks.clear();
@@ -834,7 +850,7 @@ impl Level {
                 }
                 &chunk.block_ticks
             },
-            &mut ticks.block_ticks,
+            (&mut ticks.block_ticks, &mut ticks.scheduled_sources),
             &mut ticks.merge,
         );
     }
@@ -855,7 +871,7 @@ impl Level {
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
-            &mut ticks.fluid_ticks,
+            (&mut ticks.fluid_ticks, &mut ticks.scheduled_sources),
             &mut ticks.merge,
         );
 
@@ -903,7 +919,10 @@ impl Level {
         waiting_for_entities: &mut Vec<Vector2<i32>>,
         chunks: &[Vector2<i32>],
         queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
-        out: &mut Vec<OrderedTick<&'static T>>,
+        (out, sources): (
+            &mut Vec<OrderedTick<&'static T>>,
+            &mut FxHashMap<Vector2<i32>, SyncChunk>,
+        ),
         merge: &mut ChunkTickMerge,
     ) {
         let now = self.tick_clock.load(Ordering::Relaxed);
@@ -925,8 +944,14 @@ impl Level {
         }
         drop(entity_ready);
         merge.merge(out, |index, next, ticks| {
-            let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(now, next, ticks)
+            let pos = chunks[index];
+            let chunk = self.loaded_chunks.get(&pos)?;
+            let before = ticks.len();
+            let next = queue(chunk.value(), None).drain_due(now, next, ticks);
+            if ticks.len() != before {
+                sources.entry(pos).or_insert_with(|| chunk.value().clone());
+            }
+            next
         });
     }
 
@@ -1678,18 +1703,7 @@ impl Level {
     ) {
         // SAFETY: Existing callers pass blocks from the static registry.
         let block = unsafe { &*std::ptr::from_ref::<Block>(block) };
-        self.schedule_block_tick_inner(block, block_pos, delay, priority, false);
-    }
-
-    /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
-    pub fn schedule_persistent_block_tick(
-        &self,
-        block: &'static Block,
-        block_pos: BlockPos,
-        delay: u8,
-        priority: TickPriority,
-    ) {
-        self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
+        self.schedule_persistent_block_tick(block, block_pos, delay, priority);
     }
 
     /// Vanilla `subTickOrder`: one counter per level, taken from the ticking entity if any.
@@ -1699,13 +1713,13 @@ impl Level {
         i64::try_from(order).unwrap_or(i64::MAX)
     }
 
-    fn schedule_block_tick_inner(
+    /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
+    pub fn schedule_persistent_block_tick(
         &self,
         block: &'static Block,
         block_pos: BlockPos,
         delay: u8,
         priority: TickPriority,
-        persist: bool,
     ) {
         let tick_order = self.next_tick_order();
         let now = self.tick_clock.load(Ordering::Relaxed);
@@ -1722,9 +1736,7 @@ impl Level {
                 chunk
                     .block_ticks
                     .schedule_tick(&scheduled_tick, now, tick_order);
-                if persist {
-                    chunk.mark_dirty(true);
-                }
+                chunk.mark_dirty(true);
             })
             .is_some()
         {
@@ -1754,6 +1766,8 @@ impl Level {
                 chunk
                     .fluid_ticks
                     .schedule_tick(&scheduled_tick, now, tick_order);
+                // The neighbor that triggered this tick may be in another chunk.
+                chunk.mark_dirty(true);
             })
             .is_some()
         {
@@ -1888,6 +1902,7 @@ mod tests {
     fn tick_level(level: &Level, ticks: &mut TickData, active: &FxHashSet<Vector2<i32>>) {
         level.get_tick_data(ticks, active, 0);
         level.collect_fluid_ticks(ticks, active);
+        ticks.finish_scheduled_ticks(level);
     }
 
     fn tick_test_level(folder: &TempDir, chunks: &[Vector2<i32>]) -> Arc<Level> {
@@ -1975,6 +1990,46 @@ mod tests {
         tick_level(&level, &mut ticks, &std::iter::once(pos).collect());
         assert_eq!(ticks.block_ticks.len(), 1);
         assert!(!level.lock_scheduled_chunks().contains(&pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn scheduled_ticks_save_during_dispatch_and_keep_their_successors() {
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(5, 5);
+        let block_pos = BlockPos::new(80, 64, 80);
+        let level = tick_test_level(&folder, &[pos]);
+        let active = FxHashSet::from_iter([pos]);
+        let mut ticks = TickData::default();
+        level.schedule_block_tick(&Block::STONE, block_pos, 0, TickPriority::Normal);
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 0, TickPriority::Normal);
+        level.get_tick_data(&mut ticks, &active, 0);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        replacement.mark_dirty(false);
+        let old = level
+            .loaded_chunks
+            .insert(pos, replacement.clone())
+            .unwrap();
+        ticks.finish_scheduled_ticks(&level);
+        assert_eq!(old.block_ticks.to_vec().len(), 1);
+        assert_eq!(old.block_ticks.to_vec()[0].delay, -1);
+        assert_eq!(old.fluid_ticks.to_vec().len(), 1);
+        assert!(!replacement.is_dirty());
+
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 1, TickPriority::Normal);
+        level.get_tick_data(&mut ticks, &active, 0);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
+        let snapshot = replacement.fluid_ticks.to_vec();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].delay, 5);
+        ticks.finish_scheduled_ticks(&level);
+        assert_eq!(replacement.fluid_ticks.to_vec()[0].delay, 5);
         level.shutdown().await;
     }
 
