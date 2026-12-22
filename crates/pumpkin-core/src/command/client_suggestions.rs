@@ -276,13 +276,7 @@ fn bedrock_commands(
             enums: &mut enums,
         };
 
-        // Bedrock needs explicit overloads even for aliases. Keep the alias's
-        // own visibility and wire name, but read the primary's argument tree.
-        let parent = dispatcher
-            .alias_target(name)
-            .and_then(|primary| tree.get(primary))
-            .map_or(id, Into::into);
-        let overloads = build_overloads_from_attached_nodes(tree, parent, is_executable, &mut ctx);
+        let overloads = build_overloads_from_attached_nodes(tree, id, is_executable, &mut ctx);
 
         commands.push(CommandData {
             name: name.to_string(),
@@ -399,7 +393,6 @@ fn collect_overloads_from_attached(
                     continue;
                 };
                 let parser = callbacks.parser().client_side_parser();
-                drop(callbacks);
                 let mut params = current_params.to_vec();
                 params.push(ParamData {
                     name: arg.meta.name.to_string(),
@@ -651,15 +644,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn command_send_event_filters_root_commands_without_adding_unpermitted_ones()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_command::{dispatcher::CommandOwner, node::registration::CommandScope};
+        use pumpkin_command::node::registration::CommandScope;
 
         let (_dir, server, player, peer) = test_server_and_player().await?;
         let mut dispatcher = CommandDispatcher::default();
-        let owner = CommandOwner {
-            manager: 1,
-            token: 7,
-        };
-        let scope = Arc::new(CommandScope::new(owner));
+        let scope = Arc::new(CommandScope::default());
         dispatcher
             .register_owned(
                 &scope,
@@ -679,7 +668,7 @@ mod tests {
         );
 
         // Removing earlier nodes must also renumber the surviving Java root children.
-        assert!(dispatcher.unregister_owner(owner));
+        assert!(dispatcher.unregister_owner(&scope));
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         server.plugin_manager.register_blocking(
@@ -717,11 +706,7 @@ mod tests {
 
         let bedrock = super::bedrock_commands(&player, &server, &server.command_dispatcher.load());
         assert_eq!(bedrock.commands.len(), 1);
-        let alias = &bedrock.commands[0];
-        assert_eq!(alias.name, "allowed_cmd");
-        let params = &alias.overloads[0].parameter_data;
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0].name, "run");
+        assert_eq!(bedrock.commands[0].name, "allowed_cmd");
 
         if let Some(client) = player.client.java() {
             client.close();

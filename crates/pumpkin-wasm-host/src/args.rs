@@ -4,12 +4,20 @@ use pumpkin_util::text::TextComponent;
 
 use pumpkin_core::{
     command::{
+        CommandSource,
         argument_types::{
-            argument_type::JavaClientArgumentType, coordinates::Coordinates,
-            entity_anchor::EntityAnchor, game_profile::GameProfileResult,
+            argument_type::{ArgumentType, JavaClientArgumentType},
+            coordinates::{
+                Coordinates, block_pos::BlockPosArgumentType, rotation::RotationArgumentType,
+                vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
+            },
+            entity_anchor::EntityAnchor,
+            game_profile::GameProfileResult,
         },
         context::command_context::CommandContext,
-        node::attached::AttachedNode,
+        errors::command_syntax_error::CommandSyntaxError,
+        string_reader::StringReader,
+        suggestion::suggestions::{Suggestions, SuggestionsBuilder},
     },
     entity::player::Player,
 };
@@ -98,12 +106,8 @@ pub fn build_consumed_args_from_context(context: &CommandContext) -> HashMap<Str
             map.insert(name.clone(), OwnedArg::TextComponent(t.clone()));
         } else if let Some(&anchor) = res.downcast_ref::<EntityAnchor>() {
             map.insert(name.clone(), OwnedArg::EntityAnchor(anchor));
-        } else if let Some(&coords) = res.downcast_ref::<Coordinates>() {
-            // `block_pos`, `column_pos`, `vec2`, `vec3` and `rotation` all parse
-            // to `Coordinates` and the original type cannot be detected here
-            if let Some(arg) = coordinates_to_owned_arg(context, name, coords) {
-                map.insert(name.clone(), arg);
-            }
+        } else if let Some(&(kind, coords)) = res.downcast_ref::<(CoordinateArgument, Coordinates)>() {
+            map.insert(name.clone(), kind.resolve(&context.source, coords));
         } else if let Some(selector) =
             res.downcast_ref::<pumpkin_core::command::argument_types::entity_selector::EntitySelector>()
         {
@@ -121,55 +125,68 @@ pub fn build_consumed_args_from_context(context: &CommandContext) -> HashMap<Str
     map
 }
 
-/// The Java client-side parser declared for argument `name`
-fn declared_parser(context: &CommandContext, name: &str) -> Option<JavaClientArgumentType> {
-    context
-        .nodes
-        .iter()
-        .find_map(|parsed| match &context.tree[parsed.node] {
-            AttachedNode::Argument(argument) if argument.meta.name == name => {
-                Some(argument.meta.callbacks()?.parser().client_side_parser())
-            }
-            _ => None,
-        })
+// Retain the declared shape with the parsed value. An admitted command can
+// outlive its registration, and redirects can change the execution source.
+#[derive(Clone, Copy)]
+pub(crate) enum CoordinateArgument {
+    BlockPos,
+    Position3d,
+    Position2d,
+    Rotation,
 }
 
-/// Converts a parsed `Coordinates` into the `OwnedArg` shape matching the
-/// argument type it was declared as
-fn coordinates_to_owned_arg(
-    context: &CommandContext,
-    name: &str,
-    coords: Coordinates,
-) -> Option<OwnedArg> {
-    let source = context.source.as_ref();
-    match declared_parser(context, name)? {
-        JavaClientArgumentType::BlockPos => {
-            let resolved: Vector3<f64> = coords.resolve(source);
-            Some(OwnedArg::BlockPos(BlockPos::floored_v(resolved)))
+impl CoordinateArgument {
+    fn parser(self) -> &'static dyn ArgumentType<CommandSource, Item = Coordinates> {
+        match self {
+            Self::BlockPos => &BlockPosArgumentType,
+            Self::Position3d => &Vec3ArgumentType::Default,
+            Self::Position2d => &Vec2ArgumentType::Default,
+            Self::Rotation => &RotationArgumentType,
         }
-        JavaClientArgumentType::ColumnPos => {
-            let resolved: Vector3<f64> = coords.resolve(source);
-            let pos = BlockPos::floored_v(resolved);
-            Some(OwnedArg::Pos2D(Vector2::new(
-                f64::from(pos.0.x),
-                f64::from(pos.0.z),
-            )))
+    }
+
+    fn resolve(self, source: &CommandSource, coords: Coordinates) -> OwnedArg {
+        match self {
+            Self::BlockPos => OwnedArg::BlockPos(BlockPos::floored_v(coords.resolve(source))),
+            Self::Position3d => OwnedArg::Pos3D(coords.resolve(source)),
+            Self::Position2d => {
+                let pos: Vector3<f64> = coords.resolve(source);
+                OwnedArg::Pos2D(Vector2::new(pos.x, pos.z))
+            }
+            Self::Rotation => {
+                let rotation = coords.rotation(source);
+                OwnedArg::Rotation(
+                    rotation.x,
+                    coords.is_relative(Axis::X),
+                    rotation.y,
+                    coords.is_relative(Axis::Y),
+                )
+            }
         }
-        JavaClientArgumentType::Vec3 { .. } => Some(OwnedArg::Pos3D(coords.resolve(source))),
-        JavaClientArgumentType::Vec2 { .. } => {
-            let resolved: Vector3<f64> = coords.resolve(source);
-            Some(OwnedArg::Pos2D(Vector2::new(resolved.x, resolved.z)))
-        }
-        JavaClientArgumentType::Rotation => {
-            let rotation = coords.rotation(source);
-            Some(OwnedArg::Rotation(
-                rotation.x,
-                coords.is_relative(Axis::X),
-                rotation.y,
-                coords.is_relative(Axis::Y),
-            ))
-        }
-        _ => None,
+    }
+}
+
+impl ArgumentType<CommandSource> for CoordinateArgument {
+    type Item = (Self, Coordinates);
+
+    fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+        self.parser().parse(reader).map(|coords| (*self, coords))
+    }
+
+    fn client_side_parser(&self) -> JavaClientArgumentType {
+        self.parser().client_side_parser()
+    }
+
+    fn list_suggestions(
+        &self,
+        context: &CommandContext,
+        builder: SuggestionsBuilder,
+    ) -> Suggestions {
+        self.parser().list_suggestions(context, builder)
+    }
+
+    fn examples(&self) -> Vec<String> {
+        self.parser().examples()
     }
 }
 
@@ -226,6 +243,36 @@ mod tests {
             .register(command("profile", "").then(argument("target", GameProfileArgumentType)));
         let parsed = dispatcher.parse_input(input, &source());
         build_consumed_args_from_context(&parsed.context.build(input)).remove("target")
+    }
+
+    #[test]
+    fn admitted_command_keeps_relative_coordinates_after_retirement() {
+        use pumpkin_core::command::node::{
+            CommandExecutor, CommandExecutorResult, registration::CommandScope,
+        };
+
+        struct Execute(Arc<CommandScope>);
+        impl CommandExecutor for Execute {
+            fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+                self.0.close();
+                let args = build_consumed_args_from_context(context);
+                assert!(
+                    matches!(args.get("pos"), Some(OwnedArg::BlockPos(pos)) if pos.0 == Vector3::new(9, 64, 3))
+                );
+                Ok(1)
+            }
+        }
+
+        let scope = Arc::new(CommandScope::default());
+        let mut dispatcher = CommandDispatcher::new();
+        let node = command("place", "")
+            .then(argument("pos", CoordinateArgument::BlockPos).executes(Execute(scope.clone())));
+        dispatcher
+            .register_owned(&scope, node.build(), &[], None)
+            .unwrap();
+        let mut sender = source();
+        Arc::make_mut(&mut sender).position = Vector3::new(10.5, 64.0, 0.0);
+        assert_eq!(dispatcher.execute_input("place ~-1 ~ 3", &sender), Ok(1));
     }
 
     #[test]

@@ -1011,7 +1011,9 @@ impl PluginManager {
 
         // Claiming the name and inserting the record: two loads of
         // the same plugin would otherwise both initialize and register handlers
-        let token = context.command_owner().token;
+        let token = self
+            .next_plugin_token
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // `None`: taken off already, or its owner is closed. The owner goes by token, a
         // same-named replacement must not vouch for a retired loader. Looked up under the
         // loaders lock: the owner's record keeps its name until its loader is off
@@ -1206,37 +1208,31 @@ impl PluginManager {
                     // failing partway through, leaving them would block every future load.
                     // Closed first: it can't add a loader the children snapshot misses
                     context.close();
-                    let commands_removed = context.retire_commands();
-                    let commands_drained = context.drain_commands().await;
+                    context.retire_commands();
                     let children_unloading =
                         !self_ref_clone.unload_children(&plugin_name).await;
                     let owner = self_ref_clone.loader_owner(&loader_clone).await;
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
-                    if commands_drained {
-                        // Unloading too: an owner unload its on_unload waits on gives up right away
-                        let mut unloading =
-                            UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
-                        unloading.push((manager_id, token));
-                        let _ = UNLOADING_PLUGINS
-                            .scope(
-                                unloading,
-                                AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
-                                    .catch_unwind(),
-                            )
-                            .await;
-                    } else {
-                        warn!("Skipping on_unload for {plugin_name}: command callbacks still running");
-                    }
+                    // Unloading too: an owner unload its on_unload waits on gives up right away
+                    let mut unloading =
+                        UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+                    unloading.push((manager_id, token));
+                    let _ = UNLOADING_PLUGINS
+                        .scope(
+                            unloading,
+                            AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
+                                .catch_unwind(),
+                        )
+                        .await;
                     // on_unload can still register handlers directly through PluginManager.
                     registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
+                    // Last sweep: the plugin's own tasks can't register past it
                     context.seal();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
-                    if commands_removed || registrations.removed_command_filter {
-                        context.reload_commands_for_everyone();
-                    }
+                    context.reload_commands_for_everyone();
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -2261,26 +2257,16 @@ impl PluginManager {
     }
 
     /// Takes a plugin's handlers off the map and returns them.
-    pub(crate) fn unregister_handlers(
-        &self,
-        source: &str,
-    ) -> (Vec<Arc<dyn DynEventHandler>>, bool) {
-        let command_filters = [
-            player::player_command_send::PlayerCommandSendEvent::get_name_static(),
-            server::packet::PacketSentEvent::get_name_static(),
-        ];
-        let mut removed_command_filter = false;
+    pub(crate) fn unregister_handlers(&self, source: &str) -> Vec<Arc<dyn DynEventHandler>> {
         let mut removed = Vec::new();
         self.handlers.rcu(|handlers| {
             // rcu retries on a concurrent change, only the last attempt counts
             removed.clear();
-            removed_command_filter = false;
             let mut new_handlers = (**handlers).clone();
-            new_handlers.retain(|event, handlers| {
+            new_handlers.retain(|_, handlers| {
                 handlers.retain(|handler| {
                     let keep = handler.source() != Some(source);
                     if !keep {
-                        removed_command_filter |= command_filters.contains(event);
                         removed.push(Arc::clone(handler));
                     }
                     keep
@@ -2289,7 +2275,7 @@ impl PluginManager {
             });
             Arc::new(new_handlers)
         });
-        (removed, removed_command_filter)
+        removed
     }
 
     /// Get all plugins that are currently loading

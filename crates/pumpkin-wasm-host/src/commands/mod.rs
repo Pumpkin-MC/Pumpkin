@@ -1,6 +1,7 @@
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use super::{AccessorExt, run_blocking};
+use crate::args::CoordinateArgument;
 use crate::state::{PluginHostState, WasmCommand, WasmCommandNode};
 use crate::{
     commands::executor::{WasmCommandExecutor, WasmCommandSuggestionProvider},
@@ -24,10 +25,6 @@ use pumpkin_core::command::{
         block::BlockArgumentType,
         block_predicate::BlockPredicateArgumentType,
         component::ComponentArgumentType,
-        coordinates::{
-            block_pos::BlockPosArgumentType, rotation::RotationArgumentType,
-            vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
-        },
         core::{
             bool::BoolArgumentType, double::DoubleArgumentType, float::FloatArgumentType,
             integer::IntegerArgumentType, long::LongArgumentType, string::StringArgumentType,
@@ -507,13 +504,13 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
                 WasmCommandNode::Argument(argument(name, GameProfileArgumentType))
             }
             ArgumentType::BlockPos => {
-                WasmCommandNode::Argument(argument(name, BlockPosArgumentType))
+                WasmCommandNode::Argument(argument(name, CoordinateArgument::BlockPos))
             }
             ArgumentType::Position3d => {
-                WasmCommandNode::Argument(argument(name, Vec3ArgumentType::Default))
+                WasmCommandNode::Argument(argument(name, CoordinateArgument::Position3d))
             }
             ArgumentType::Position2d => {
-                WasmCommandNode::Argument(argument(name, Vec2ArgumentType::Default))
+                WasmCommandNode::Argument(argument(name, CoordinateArgument::Position2d))
             }
             ArgumentType::BlockState => {
                 WasmCommandNode::Argument(argument(name, BlockArgumentType))
@@ -529,7 +526,7 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
                 WasmCommandNode::Argument(argument(name, ComponentArgumentType))
             }
             ArgumentType::Rotation => {
-                WasmCommandNode::Argument(argument(name, RotationArgumentType))
+                WasmCommandNode::Argument(argument(name, CoordinateArgument::Rotation))
             }
             ArgumentType::ResourceLocation | ArgumentType::Resource(_) => {
                 WasmCommandNode::Argument(argument(name, IdentifierArgumentType))

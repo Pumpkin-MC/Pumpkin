@@ -66,13 +66,6 @@ impl<S: CommandSource> ResultConsumer<S> for ResultDeferrer {
     }
 }
 
-/// One load of a plugin. Names may be reused after an unload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandOwner {
-    pub manager: u64,
-    pub token: u64,
-}
-
 /// The core command dispatcher, used to register, parse and execute commands.
 ///
 /// Internally, this dispatcher stores a [`Tree`]. Refer to its documentation
@@ -156,6 +149,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Revoke old snapshots only after successfully publishing a removal.
     /// Losing a compare-and-swap must never retire a live registration.
     pub fn retire_removed(&self, published: &Self) {
+        self.tree.retire_removed_redirects(&published.tree);
         for (name, family) in &self.tree.owners {
             if !published
                 .tree
@@ -169,13 +163,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
     }
 
     /// Remove one family by its primary name or an actual alias.
-    pub fn unregister_owned(&mut self, owner: CommandOwner, name: &str) -> bool {
+    pub fn unregister_owned(&mut self, scope: &Arc<CommandScope>, name: &str) -> bool {
         let primary = self.primary_command_name(name);
         if self
             .tree
             .owners
             .get(primary.as_str())
-            .is_some_and(|family| family.registration.scope.owner == owner)
+            .is_some_and(|family| Arc::ptr_eq(&family.registration.scope, scope))
             && let Some(id) = self.tree.get(&primary)
         {
             self.tree.remove_roots(vec![id.into()])
@@ -185,12 +179,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
     }
 
     /// Remove all registrations of this load in one pass.
-    pub fn unregister_owner(&mut self, owner: CommandOwner) -> bool {
+    pub fn unregister_owner(&mut self, scope: &Arc<CommandScope>) -> bool {
         let roots = self
             .tree
             .owners
             .iter()
-            .filter(|(_, family)| family.registration.scope.owner == owner)
+            .filter(|(_, family)| Arc::ptr_eq(&family.registration.scope, scope))
             .filter_map(|(name, _)| self.tree.get(name).map(NodeId::from))
             .collect();
         self.tree.remove_roots(roots)
@@ -499,7 +493,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
             let child_node = &self.tree[child];
             context.with_command(child_node.command().clone());
-            let redirect = self.tree[child].redirect();
+            let redirect = self.tree[child]
+                .redirect()
+                .filter(|_| !self.tree.redirect_retired(child));
             if reader.can_read_chars(if redirect.is_some() { 2 } else { 1 }) {
                 reader.skip();
                 if let Some(redirect) = redirect {
@@ -650,30 +646,35 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.get_completion_suggestions(parsing_result, length)
     }
 
-    // Redirects start a new context. A retired prefix invalidates the entire
-    // completion, even if the last stage belongs to a different, live command.
-    fn has_retired_command(&self, context: &CommandContext<S>) -> bool {
+    fn retired_root(&self, id: NodeId) -> bool {
+        let AttachedNode::Command(command) = &self.tree[id] else {
+            return false;
+        };
+        let name = command.meta.literal.as_ref();
+        self.tree
+            .owners
+            .get(self.alias_target(name).unwrap_or(name))
+            .is_some_and(|family| family.registration.is_retired())
+    }
+
+    // A trailing space can follow a redirect without a child context.
+    fn retired_path(&self, context: &CommandContext<S>, parent: NodeId) -> bool {
         if self.tree.owners.is_empty() {
             return false;
         }
-        std::iter::successors(Some(context), |stage| stage.child.as_deref()).any(|stage| {
-            let id = if stage.root == ROOT_NODE_ID {
-                let Some(first) = stage.nodes.first() else {
-                    return false;
+        self.tree.redirect_retired(parent)
+            || std::iter::successors(Some(context), |stage| stage.child.as_deref()).any(|stage| {
+                let root = if stage.root == ROOT_NODE_ID {
+                    stage.nodes.first().map_or(ROOT_NODE_ID, |first| first.node)
+                } else {
+                    stage.root
                 };
-                first.node
-            } else {
-                stage.root
-            };
-            let AttachedNode::Command(command) = &self.tree[id] else {
-                return false;
-            };
-            let name = command.meta.literal.as_ref();
-            self.tree
-                .owners
-                .get(self.alias_target(name).unwrap_or(name))
-                .is_some_and(|family| family.registration.is_retired())
-        })
+                self.retired_root(root)
+                    || stage
+                        .nodes
+                        .last()
+                        .is_some_and(|last| self.tree.redirect_retired(last.node))
+            })
     }
 
     /// Complete an input parsed against this dispatcher at the given cursor.
@@ -704,7 +705,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .and_then(|redirect| self.tree.resolve(redirect))
             .unwrap_or(parent);
         let context = context.build(truncated_input);
-        if self.has_retired_command(&context) {
+        if self.retired_path(&context, parent) {
             return Suggestions::empty();
         }
         let children = self.tree[suggestion_parent].children_ref();
@@ -729,11 +730,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
                         continue;
                     };
                     let builder = SuggestionsBuilder::new(truncated_input, start);
-                    suggestions.push(if let Some(provider) = callbacks.provider() {
-                        provider.suggest(&context, builder)
-                    } else {
-                        callbacks.parser().list_suggestions(&context, builder)
-                    });
+                    suggestions.push((
+                        child,
+                        if let Some(provider) = callbacks.provider() {
+                            provider.suggest(&context, builder)
+                        } else {
+                            callbacks.parser().list_suggestions(&context, builder)
+                        },
+                    ));
                     continue;
                 }
             };
@@ -742,21 +746,29 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 continue;
             }
             if name == remaining {
-                suggestions.push(Suggestions::empty());
+                suggestions.push((child, Suggestions::empty()));
             } else {
                 let suggestion = Suggestion::without_tooltip(range, name.as_ref());
-                suggestions.push(Suggestions::new(range, vec![suggestion]));
+                suggestions.push((child, Suggestions::new(range, vec![suggestion])));
             }
         }
 
         // A provider can unregister its command while producing suggestions.
-        if self.has_retired_command(&context) {
+        if self.retired_path(&context, parent) {
             return Suggestions::empty();
         }
-        if suggestions.len() == 1 {
-            return suggestions.pop().unwrap();
+        // A later predicate can remove an earlier candidate. Do not rerun predicates.
+        if !self.tree.owners.is_empty() {
+            suggestions
+                .retain(|(id, _)| !self.retired_root(*id) && self.tree.redirect_available(*id));
         }
-        Suggestions::merge(full_input, suggestions)
+        if suggestions.len() == 1 {
+            return suggestions.pop().unwrap().1;
+        }
+        Suggestions::merge(
+            full_input,
+            suggestions.into_iter().map(|(_, result)| result),
+        )
     }
 
     /// Gets all the suggestions as a [`Vec`] of [`CommandSuggestion`].
@@ -968,7 +980,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let child_optional = self.tree[node].command().is_some();
 
         if !deep {
-            if let Some(redirect) = self.tree[node].redirect() {
+            if let Some(redirect) = self.tree[node]
+                .redirect()
+                .filter(|_| !self.tree.redirect_retired(node))
+            {
                 if let Some(target) = self.tree.resolve(redirect) {
                     let target_usage = if target == node {
                         "...".to_string()
@@ -1195,19 +1210,11 @@ mod test {
 
     #[test]
     fn removing_a_family_preserves_other_owners_and_redirects() {
-        use super::{Arc, CommandOwner, CommandScope};
+        use super::{Arc, CommandScope};
         use crate::node::Redirection;
         let mut dispatcher = CommandDispatcher::<DummySource>::new();
-        let a = CommandOwner {
-            manager: 1,
-            token: 1,
-        };
-        let b = CommandOwner {
-            manager: 1,
-            token: 2,
-        };
-        let scope_a = Arc::new(CommandScope::new(a));
-        let scope_b = Arc::new(CommandScope::new(b));
+        let scope_a = Arc::new(CommandScope::default());
+        let scope_b = Arc::new(CommandScope::default());
         let command = |name| CommandArgumentBuilder::new(name, "").build();
         dispatcher.register(command("builtin"));
         dispatcher.tree.freeze_builtins();
@@ -1232,7 +1239,7 @@ mod test {
         );
         let mut dispatcher = CommandDispatcher::from_existing_tree(dispatcher.tree);
         assert_eq!(dispatcher.primary_command_name("x"), "//first");
-        assert!(!dispatcher.unregister_owned(b, "x"));
+        assert!(!dispatcher.unregister_owned(&scope_b, "x"));
         let first = dispatcher.tree.get("//first").unwrap();
         let global = dispatcher.tree[first].owned.global_id;
         dispatcher
@@ -1250,7 +1257,7 @@ mod test {
             dispatcher.tree.resolve(Redirection::Local(last)),
             Some(last)
         );
-        assert!(dispatcher.unregister_owned(a, "X"));
+        assert!(dispatcher.unregister_owned(&scope_a, "X"));
         for name in ["/first", "//first", "x", "dependent"] {
             assert!(!dispatcher.has_command(name));
         }
@@ -1262,7 +1269,7 @@ mod test {
                 .resolve(dispatcher.tree[alias].redirect.unwrap()),
             dispatcher.tree.get("second").map(Into::into)
         );
-        assert!(dispatcher.unregister_owner(b));
+        assert!(dispatcher.unregister_owner(&scope_b));
         assert_eq!(dispatcher.tree.len(), 2);
         assert!(dispatcher.has_command("builtin"));
     }

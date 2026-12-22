@@ -1,45 +1,28 @@
 //! Callback admission is independent of the lifetime of a dispatcher snapshot.
 //! An old parse can keep an executor alive without retaining permission to run it.
 use super::detached::{CommandDetachedNode, DetachedNode};
-use super::dispatcher::CommandOwner;
 use super::{OwnedNodeData, RedirectModifier, Requirement};
 use crate::context::command_context::CommandContext;
 use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
 use crate::source::CommandSource;
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-const CLOSED: usize = 1 << (usize::BITS - 1);
-
-/// Shared by all command families of a single plugin load.
+/// Shared by exactly one plugin load. Registrations compare scopes by Arc identity.
+#[derive(Default)]
 pub struct CommandScope {
-    pub(super) owner: CommandOwner,
-    state: AtomicUsize,
+    closed: AtomicBool,
 }
 
 impl CommandScope {
-    #[must_use]
-    pub const fn new(owner: CommandOwner) -> Self {
-        Self {
-            owner,
-            state: AtomicUsize::new(0),
-        }
-    }
-
-    #[must_use]
-    pub const fn owner(&self) -> CommandOwner {
-        self.owner
-    }
-
-    /// Linearizes with admission. Existing permits remain valid until dropped.
     pub fn close(&self) {
-        self.state.fetch_or(CLOSED, Ordering::AcqRel);
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     #[must_use]
-    pub fn is_drained(&self) -> bool {
-        self.state.load(Ordering::Acquire) == CLOSED
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 }
 
@@ -91,14 +74,6 @@ pub(super) struct Registration {
     retired: AtomicBool,
 }
 
-pub(super) struct Permit<'a>(&'a CommandScope);
-
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        self.0.state.fetch_sub(1, Ordering::Release);
-    }
-}
-
 impl Registration {
     const fn new(scope: Arc<CommandScope>) -> Self {
         Self {
@@ -108,23 +83,11 @@ impl Registration {
     }
 
     pub(super) fn is_retired(&self) -> bool {
-        self.retired.load(Ordering::Acquire)
-            || self.scope.state.load(Ordering::Acquire) & CLOSED != 0
+        self.retired.load(Ordering::Acquire) || self.scope.is_closed()
     }
 
     pub(super) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
-    }
-
-    pub(super) fn enter(&self) -> Option<Permit<'_>> {
-        self.scope
-            .state
-            .try_update(Ordering::Acquire, Ordering::Relaxed, |count| {
-                (count < CLOSED - 1).then_some(count.wrapping_add(1))
-            })
-            .ok()?;
-        let permit = Permit(&self.scope);
-        (!self.retired.load(Ordering::Acquire)).then_some(permit)
     }
 
     fn bind<S: CommandSource>(self: &Arc<Self>, node: &mut CommandDetachedNode<S>, merging: bool) {
@@ -135,9 +98,7 @@ impl Registration {
             node.owned
                 .requirements
                 .0
-                .push(Requirement(Arc::new(move |_| {
-                    registration.enter().is_some()
-                })));
+                .push(Requirement(Arc::new(move |_| !registration.is_retired())));
         }
         for child in node.children.values_mut() {
             self.bind_child(child);
@@ -174,16 +135,25 @@ impl Registration {
         if let Some(command) = data.command.take() {
             let registration = self.clone();
             data.command = Some(Arc::new(move |ctx: &CommandContext<S>| {
-                let _permit = registration.enter().ok_or_else(|| unavailable(ctx))?;
+                if registration.is_retired() {
+                    return Err(unavailable(ctx));
+                }
                 command.execute(ctx)
             }));
         }
         // A parsed redirect can reach a different owner's live executor.
         if redirects {
             let registration = self.clone();
-            let original = data.modifier.clone();
+            let original = std::mem::replace(&mut data.modifier, RedirectModifier::KeepSource);
             data.modifier = RedirectModifier::Custom(Arc::new(move |ctx| {
-                let _permit = registration.enter().ok_or_else(|| unavailable(ctx))?;
+                if registration.is_retired()
+                    || ctx
+                        .nodes
+                        .last()
+                        .is_some_and(|n| ctx.tree.redirect_retired(n.node))
+                {
+                    return Err(unavailable(ctx));
+                }
                 original.sources(ctx)
             }));
         }
@@ -191,9 +161,7 @@ impl Registration {
             let registration = self.clone();
             let original = predicate.clone();
             *predicate = Requirement(Arc::new(move |source| {
-                registration
-                    .enter()
-                    .is_some_and(|_permit| original.evaluate(source))
+                !registration.is_retired() && original.evaluate(source)
             }));
         }
     }
@@ -215,16 +183,12 @@ mod tests {
     use crate::node::attached::AttachedNode;
     use crate::node::dispatcher::CommandDispatcher;
     use crate::source::DummySource;
-    use std::sync::mpsc;
+    use std::sync::{atomic::AtomicUsize, mpsc};
     use std::time::Duration;
 
     #[test]
-    fn retirement_drains_callbacks_and_releases_executors() {
-        let owner = CommandOwner {
-            manager: 2,
-            token: 5,
-        };
-        let scope = Arc::new(CommandScope::new(owner));
+    fn retirement_allows_running_callbacks_to_finish() {
+        let scope = Arc::new(CommandScope::default());
         let (entered, started) = mpsc::channel();
         let marker = Arc::new(41);
         let weak = Arc::downgrade(&marker);
@@ -247,14 +211,12 @@ mod tests {
             let finish = started.recv_timeout(Duration::from_secs(10)).unwrap();
             drop(started);
             scope.close();
-            assert!(!scope.is_drained());
-            assert!(next.unregister_owner(owner));
+            assert!(old.execute(pending).is_err());
+            assert!(next.unregister_owner(&scope));
             old.retire_removed(&next);
             finish.send(()).unwrap();
             assert_eq!(running.join().unwrap(), Ok(41));
         });
-        assert!(scope.is_drained());
-        assert!(old.execute(pending).is_err());
         assert!(weak.upgrade().is_some());
         drop(old);
         assert!(weak.upgrade().is_none());
@@ -262,12 +224,64 @@ mod tests {
     }
 
     #[test]
+    fn retiring_a_nested_target_keeps_the_redirects_own_executor() {
+        let mut old = CommandDispatcher::new();
+        let target = Arc::new(CommandScope::default());
+        let caller = Arc::new(CommandScope::default());
+        let source = DummySource::dummy();
+        let sub = literal("sub").then(literal("run").executes(|_: &CommandContext| Ok(1)));
+        let id = sub.id();
+        let remote = CommandArgumentBuilder::new("remote", "").then(sub);
+        old.register_owned(&target, remote.build(), &[], None)
+            .unwrap();
+        let local = CommandArgumentBuilder::new("local", "")
+            .then(
+                literal("via")
+                    .executes(|_: &CommandContext| Ok(2))
+                    .redirect(id),
+            )
+            .then(literal("only").redirect(id));
+        old.register_owned(&caller, local.build(), &[], None)
+            .unwrap();
+        assert_eq!(old.execute_input("local via run", &source), Ok(1));
+        let pending = old.parse_input("local via ", &source);
+        let mut next = old.clone();
+        assert!(next.unregister_owned(&target, "remote"));
+        assert_eq!(old.suggest("local via ", &source)[0].suggestion, "run");
+        old.retire_removed(&next);
+        assert!(old.get_completion_suggestions_at_end(pending).is_empty());
+        for dispatcher in [&old, &next] {
+            assert_eq!(dispatcher.execute_input("local via", &source), Ok(2));
+            assert!(dispatcher.execute_input("local via run", &source).is_err());
+            assert!(dispatcher.suggest("local o", &source).is_empty());
+        }
+    }
+
+    #[test]
+    fn completion_omits_commands_retired_by_a_later_predicate() {
+        let mut dispatcher = CommandDispatcher::new();
+        let scope = Arc::new(CommandScope::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        for name in ["one", "two"] {
+            let close = Arc::clone(&scope);
+            let seen = Arc::clone(&calls);
+            let command = CommandArgumentBuilder::new(name, "").requires(move |_: &DummySource| {
+                if seen.fetch_add(1, Ordering::Relaxed) == 1 {
+                    close.close();
+                }
+                true
+            });
+            dispatcher
+                .register_owned(&scope, command.build(), &[], None)
+                .unwrap();
+        }
+        assert!(dispatcher.suggest("", &DummySource::dummy()).is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn publishing_removal_revokes_only_that_family() {
-        let owner = CommandOwner {
-            manager: 1,
-            token: 1,
-        };
-        let scope = Arc::new(CommandScope::new(owner));
+        let scope = Arc::new(CommandScope::default());
         let mut old = CommandDispatcher::new();
         let source = DummySource::dummy();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -296,7 +310,7 @@ mod tests {
         let pending = old.parse_input("first 3", &source);
         let completion = old.parse_input("f ", &source);
         let mut next = old.clone();
-        assert!(next.unregister_owned(owner, "first"));
+        assert!(next.unregister_owned(&scope, "first"));
         // A speculative removal has no effect until its publication succeeds.
         assert_eq!(old.execute_input("first 2", &source), Ok(1));
         assert!(!old.suggest("f ", &source).is_empty());

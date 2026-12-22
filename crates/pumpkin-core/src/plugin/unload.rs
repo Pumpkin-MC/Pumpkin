@@ -19,7 +19,6 @@ use super::{
 /// Handlers, services and loaders taken off a plugin. Their code lives in its library.
 pub(super) struct Registrations {
     pub(super) handlers: Vec<Arc<dyn DynEventHandler>>,
-    pub(super) removed_command_filter: bool,
     pub(super) services: Vec<Arc<dyn Payload>>,
     pub(super) loaders: Vec<Arc<dyn PluginLoader>>,
 }
@@ -35,7 +34,6 @@ impl Registrations {
     }
 
     pub(super) fn extend(&mut self, other: Self) {
-        self.removed_command_filter |= other.removed_command_filter;
         self.handlers.extend(other.handlers);
         self.services.extend(other.services);
         self.loaders.extend(other.loaders);
@@ -401,17 +399,14 @@ impl PluginManager {
 
         // Closed first: the owner can't add a loader the children snapshot misses
         context.close();
-        let commands_removed = context.retire_commands();
-        let commands_drained = context.drain_commands().await;
+        context.retire_commands();
         let children_unloading = !self.unload_children(name).await;
         let owner = self.loader_owner(&loader).await;
         let mut registrations = self.take_registrations(name).await;
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
 
-        if !commands_drained {
-            warn!("Skipping on_unload for {name}: command callbacks still running");
-        } else if let Some(instance) = &instance {
+        if let Some(instance) = &instance {
             let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
             unloading.push((self.id, token));
             match UNLOADING_PLUGINS
@@ -432,9 +427,7 @@ impl PluginManager {
         context.seal();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
-        if commands_removed || registrations.removed_command_filter {
-            context.reload_commands_for_everyone();
-        }
+        context.reload_commands_for_everyone();
         self.pin_owner(&context, owner.as_deref());
 
         // The loader keeps the library, so the record stays as an inactive copy until restart
@@ -603,10 +596,8 @@ impl PluginManager {
             }
             keep
         });
-        let (handlers, removed_command_filter) = self.unregister_handlers(source);
         Registrations {
-            handlers,
-            removed_command_filter,
+            handlers: self.unregister_handlers(source),
             services,
             loaders,
         }

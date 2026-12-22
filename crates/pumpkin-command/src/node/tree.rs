@@ -16,6 +16,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::num::NonZero;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The constant local ID occupied by the root node.
 pub const ROOT_NODE_ID: NodeId = NodeId(NonZero::new(1).expect("1 is non-zero"));
@@ -89,6 +90,9 @@ pub struct Tree<S: CommandSource = DummySource> {
     builtin_ids: Arc<FxHashMap<GlobalNodeId, NodeId>>,
     nodes: Vec<AttachedNode<S>>,
 
+    // A plugin redirect can disappear independently of its source command.
+    retired_redirects: FxHashMap<GlobalNodeId, Arc<AtomicBool>>,
+
     /// Keys linking [`GlobalNodeId`] to the [`NodeId`] for this tree.
     /// Useful for redirecting.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
@@ -118,6 +122,7 @@ impl<S: CommandSource> Tree<S> {
             builtins: Arc::default(),
             builtin_ids: Arc::default(),
             nodes: Vec::new(),
+            retired_redirects: FxHashMap::default(),
             ids_map,
         }
     }
@@ -130,7 +135,27 @@ impl<S: CommandSource> Tree<S> {
         self.builtin_ids = Arc::new(std::mem::take(&mut self.ids_map));
     }
 
-    /// Remove whole branches and any redirects which would point into them.
+    pub(super) fn retire_removed_redirects(&self, published: &Self) {
+        for (id, flag) in &self.retired_redirects {
+            if !published
+                .retired_redirects
+                .get(id)
+                .is_some_and(|next| Arc::ptr_eq(flag, next))
+            {
+                flag.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(super) fn redirect_retired(&self, id: NodeId) -> bool {
+        self[id].redirect().is_some()
+            && self
+                .retired_redirects
+                .get(&self[id].global_id())
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    /// Remove whole branches and detach redirects to the removed nodes.
     /// IDs are snapshot-local. The root and built-ins retain their positions.
     /// Registered aliases are local redirects and follow their primary here.
     pub(super) fn remove_roots(&mut self, mut pending: Vec<NodeId>) -> bool {
@@ -159,9 +184,26 @@ impl<S: CommandSource> Tree<S> {
             if std::mem::replace(&mut removed[index], true) {
                 continue;
             }
+            self.retired_redirects
+                .remove(&self.nodes[index].global_id());
             pending.extend(self.nodes[index].children_ref().values().copied());
             if let Some(dependents) = incoming.remove(&id) {
-                pending.extend(dependents);
+                for source in dependents {
+                    let node = &mut self.nodes[source.0.get() - fixed - 1];
+                    // Aliases copy their primary's executor. Only an ordinary
+                    // redirect can still have independent behaviour.
+                    let alias = matches!(node, AttachedNode::Command(cmd)
+                        if self.aliases.contains_key(cmd.meta.literal.as_ref()));
+                    if alias || (node.command().is_none() && node.children_ref().is_empty()) {
+                        pending.push(source);
+                    } else {
+                        self.retired_redirects.remove(&node.global_id());
+                        node.set_redirect(None);
+                        let data = node.owned_node_data_mut_ref();
+                        data.modifier = super::RedirectModifier::KeepSource;
+                        data.forks = false;
+                    }
+                }
             }
         }
 
@@ -267,6 +309,15 @@ impl<S: CommandSource> Tree<S> {
         for (name, child) in node.children {
             children.insert(name, self.attach(child, None, owned));
         }
+        if owned
+            && matches!(
+                node.redirect,
+                Some(Redirection::Global(_) | Redirection::Local(_))
+            )
+        {
+            self.retired_redirects
+                .insert(node.owned.global_id, Arc::new(AtomicBool::new(false)));
+        }
         self.add(AttachedNode::from_parts(
             node.owned,
             children,
@@ -339,7 +390,13 @@ impl<S: CommandSource> Tree<S> {
     /// Returns whether the given node is able to be used by a given source.
     #[must_use]
     pub fn can_use(&self, node: NodeId, source: &S) -> bool {
-        self[node].requirements().evaluate(source)
+        self.redirect_available(node) && self[node].requirements().evaluate(source)
+    }
+
+    pub(super) fn redirect_available(&self, node: NodeId) -> bool {
+        !self.redirect_retired(node)
+            || self[node].command().is_some()
+            || !self[node].children_ref().is_empty()
     }
 
     /// Finds ambiguities of input and gives them to the [`AmbiguityConsumer`].
@@ -385,30 +442,46 @@ impl<S: CommandSource> Tree<S> {
 
     #[must_use]
     pub fn get_relevant_nodes(&self, reader: &mut StringReader, node: NodeId) -> Vec<NodeId> {
-        let children = self[node].children_ref();
-        let token = reader
-            .remaining_part()
-            .split(' ')
-            .next()
-            .unwrap_or_default();
-        if let Some(&id) = children.get(token)
-            && matches!(
-                self[id],
-                AttachedNode::Command(_) | AttachedNode::Literal(_)
-            )
-        {
-            return vec![id];
+        let children = self.get_children(node);
+        let mut literals = Vec::new();
+        let mut commands = Vec::new();
+        let mut arguments = Vec::new();
+        for child in children {
+            let id = self.classify_id(child);
+            match id {
+                NodeIdClassification::Root => {}
+                NodeIdClassification::Literal(literal) => literals.push(literal),
+                NodeIdClassification::Command(command) => commands.push(command),
+                NodeIdClassification::Argument(arg) => arguments.push(arg),
+            }
         }
-        // Only commands can be root children. In particular, do not walk all
-        // installed plugins when an unknown command is entered.
-        if node == ROOT_NODE_ID {
-            return Vec::new();
+
+        // Priority order:
+        // 1. Commands > Literals
+        // 2. Arguments
+
+        if !literals.is_empty() || !commands.is_empty() {
+            let cursor = reader.cursor();
+            while !matches!(reader.peek(), None | Some(' ')) {
+                reader.skip();
+            }
+            let new_cursor = reader.cursor();
+            reader.set_cursor(cursor);
+            let text = &reader.string()[cursor..new_cursor];
+
+            for command in commands {
+                if self[command].meta.literal == text {
+                    return vec![command.into()];
+                }
+            }
+            for literal in literals {
+                if self[literal].meta.literal == text {
+                    return vec![literal.into()];
+                }
+            }
         }
-        children
-            .values()
-            .copied()
-            .filter(|id| matches!(self[*id], AttachedNode::Argument(_)))
-            .collect()
+
+        arguments.into_iter().map(ArgumentNodeId::into).collect()
     }
 
     /// Parses the given node, returning an error on failure.
@@ -456,39 +529,41 @@ impl<S: CommandSource> Tree<S> {
         Ok(())
     }
 
-    /// Capture local targets before publishing a command through a retrying
-    /// update. A concurrent removal can reuse the same local ID for another
-    /// command. Global targets remain stable across compaction.
-    pub fn stabilize_redirects(
+    /// Look up a redirect target that survives renumbering of the command tree.
+    #[must_use]
+    pub fn command_global_id(&self, name: &str) -> Option<GlobalNodeId> {
+        self.get(name).map(|id| self[id].owned.global_id)
+    }
+
+    /// Dynamic local IDs may already have been reused before registration.
+    /// Only global references which have not yet resolved can be forward references.
+    pub fn plugin_redirect_targets(
         &self,
-        node: &mut CommandDetachedNode<S>,
+        node: &CommandDetachedNode<S>,
     ) -> Result<Vec<GlobalNodeId>, NodeId> {
         let mut targets = Vec::new();
-        self.stabilize_branch(&mut node.redirect, &mut node.children, &mut targets)?;
+        self.collect_targets(node.redirect, &node.children, &mut targets)?;
         Ok(targets)
     }
 
-    fn stabilize_branch(
+    fn collect_targets(
         &self,
-        redirect: &mut Option<Redirection>,
-        children: &mut FxHashMap<String, DetachedNode<S>>,
+        redirect: Option<Redirection>,
+        children: &FxHashMap<String, DetachedNode<S>>,
         targets: &mut Vec<GlobalNodeId>,
     ) -> Result<(), NodeId> {
-        if let Some(Redirection::Local(id)) = *redirect {
-            if id.0.get() > self.len() {
-                return Err(id);
-            }
-            let target = self[id].global_id();
-            targets.push(target);
-            *redirect = Some(Redirection::Global(target));
+        match redirect {
+            Some(Redirection::Local(id)) if id.0.get() > 1 + self.builtins.len() => return Err(id),
+            Some(Redirection::Global(id)) if self.ids_map.contains_key(&id) => targets.push(id),
+            _ => {}
         }
-        for child in children.values_mut() {
+        for child in children.values() {
             let (redirect, children) = match child {
-                DetachedNode::Command(n) => (&mut n.redirect, &mut n.children),
-                DetachedNode::Literal(n) => (&mut n.redirect, &mut n.children),
-                DetachedNode::Argument(n) => (&mut n.redirect, &mut n.children),
+                DetachedNode::Command(n) => (n.redirect, &n.children),
+                DetachedNode::Literal(n) => (n.redirect, &n.children),
+                DetachedNode::Argument(n) => (n.redirect, &n.children),
             };
-            self.stabilize_branch(redirect, children, targets)?;
+            self.collect_targets(redirect, children, targets)?;
         }
         Ok(())
     }
@@ -615,17 +690,28 @@ mod test {
     use crate::source::DummySource;
 
     #[test]
-    fn a_retried_redirect_cannot_follow_a_reused_local_id() {
+    fn plugin_redirect_cannot_follow_a_reused_local_id() {
         let mut tree = Tree::<DummySource>::new();
+        let builtin = tree.add_child_to_root(CommandArgumentBuilder::new("builtin", ""));
+        tree.freeze_builtins();
         let first = tree.add_child_to_root(CommandArgumentBuilder::new("first", ""));
         tree.add_child_to_root(CommandArgumentBuilder::new("second", ""));
-        let mut command = CommandArgumentBuilder::new("dependent", "")
-            .redirect(first)
+        let stable = tree.command_global_id("first").unwrap();
+        let local = CommandArgumentBuilder::new("dependent", "")
+            .then(LiteralArgumentBuilder::new("via").redirect(first))
             .build();
-        tree.stabilize_redirects(&mut command).unwrap();
+        let command = CommandArgumentBuilder::new("stable", "")
+            .redirect(stable)
+            .build();
+        assert_eq!(tree.plugin_redirect_targets(&command).unwrap(), [stable]);
         tree.remove_roots(vec![first.into()]);
         assert_eq!(tree.get("second"), Some(first));
+        assert_eq!(tree.plugin_redirect_targets(&local), Err(first.into()));
         assert_eq!(tree.resolve(command.redirect.unwrap()), None);
+        let fixed = CommandArgumentBuilder::new("fixed", "")
+            .redirect(builtin)
+            .build();
+        assert!(tree.plugin_redirect_targets(&fixed).is_ok());
     }
 
     #[test]

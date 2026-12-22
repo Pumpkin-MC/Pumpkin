@@ -211,12 +211,13 @@ pub struct ArgumentNodeMetadata<S: CommandSource = DummySource> {
     pub name: Cow<'static, str>,
     pub(crate) argument_type: Arc<dyn AnyArgumentType<S>>,
     registration: Option<Arc<registration::Registration>>,
+    // An admitted executor can still read its parsed resource after retirement.
+    pub(crate) resource_registry: Option<&'static pumpkin_util::identifier::Identifier>,
     pub(crate) suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
 }
 
 /// Borrowed access to plugin callbacks for a single invocation.
 pub struct ArgumentCallbacks<'a, S: CommandSource> {
-    _permit: Option<registration::Permit<'a>>,
     meta: &'a ArgumentNodeMetadata<S>,
 }
 
@@ -236,14 +237,10 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
     /// Retired arguments must not call plugin code, including client metadata.
     #[must_use]
     pub fn callbacks(&self) -> Option<ArgumentCallbacks<'_, S>> {
-        let permit = match &self.registration {
-            Some(registration) => Some(registration.enter()?),
-            None => None,
-        };
-        Some(ArgumentCallbacks {
-            _permit: permit,
-            meta: self,
-        })
+        if self.registration.as_ref().is_some_and(|r| r.is_retired()) {
+            return None;
+        }
+        Some(ArgumentCallbacks { meta: self })
     }
 
     pub fn new(
@@ -253,6 +250,10 @@ impl<S: CommandSource> ArgumentNodeMetadata<S> {
     ) -> Self {
         Self {
             name: name.into(),
+            resource_registry: argument_type
+                .as_any()
+                .downcast_ref::<crate::argument_types::resource::ResourceArgument>()
+                .map(|resource| resource.0),
             argument_type,
             registration: None,
             suggestion_provider,

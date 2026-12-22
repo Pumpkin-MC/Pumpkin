@@ -147,7 +147,6 @@ fn service_under_two_names_is_drained_once() {
 
     let registrations = Registrations {
         handlers: Vec::new(),
-        removed_command_filter: false,
         services: services.take_owned("p"),
         loaders: Vec::new(),
     };

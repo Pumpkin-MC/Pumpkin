@@ -9,10 +9,7 @@ use std::{
 
 use crate::{
     LoggerOption,
-    command::{
-        client_suggestions,
-        node::{dispatcher::CommandOwner, registration::CommandScope},
-    },
+    command::{client_suggestions, node::registration::CommandScope},
     entity::player::Player,
     plugin::{
         DynEventHandler, EventRoHandler, EventRwHandler, PluginManager, PluginMetadata,
@@ -46,7 +43,6 @@ pub struct Context {
     pub permission_manager: Arc<PermissionManager>,
     pub logger: Arc<OnceLock<LoggerOption>>,
     /// Set when unload begins, before removing registrations.
-    closed: AtomicBool,
     command_scope: Arc<CommandScope>,
     /// Stays set after removal because an old snapshot can still hold plugin code.
     commands: AtomicBool,
@@ -71,20 +67,13 @@ impl Context {
         logger: Arc<OnceLock<LoggerOption>>,
     ) -> Self {
         let permission_manager = server.permission_manager.clone();
-        let command_scope = Arc::new(CommandScope::new(CommandOwner {
-            manager: plugin_manager.id,
-            token: plugin_manager
-                .next_plugin_token
-                .fetch_add(1, Ordering::Relaxed),
-        }));
         Self {
             metadata,
             server,
             plugin_manager,
             permission_manager,
             logger,
-            closed: AtomicBool::new(false),
-            command_scope,
+            command_scope: Arc::new(CommandScope::default()),
             commands: AtomicBool::new(false),
             sealed: RwLock::new(false),
         }
@@ -97,12 +86,11 @@ impl Context {
         // old snapshots or send packets while holding this lock.
         let _exclusive = self.sealed.write().unwrap_or_else(PoisonError::into_inner);
         self.command_scope.close();
-        self.closed.store(true, Ordering::SeqCst);
     }
 
     #[must_use]
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.command_scope.is_closed()
     }
 
     /// Closes permission and worldgen overlay registration before final cleanup.
@@ -113,10 +101,6 @@ impl Context {
     #[must_use]
     pub fn is_sealed(&self) -> bool {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn command_owner(&self) -> CommandOwner {
-        self.command_scope.owner()
     }
 
     /// Old snapshots and parsed values can outlive the current tree.
@@ -253,8 +237,13 @@ impl Context {
         self.register_command_with_aliases(node, &[], permission);
     }
 
-    /// Registers a command and its aliases. Extending the same primary keeps all
-    /// distinct permissions and custom requirements. Unregister it first to replace them.
+    /// Registers a command and its aliases. Extensions of the same command require
+    /// every distinct root permission and all custom requirements. For example,
+    /// register both `/shop list` and `/shop edit` with `shop:use`, then add
+    /// `.requires("shop:edit")` to the `edit` child.
+    ///
+    /// For redirects to plugin commands, use `tree.command_global_id(name)` on
+    /// the original snapshot. Local IDs are valid only for the root and built-ins.
     pub fn register_command_with_aliases<P: Into<String>>(
         &self,
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
@@ -272,10 +261,10 @@ impl Context {
         let mut node = node.into();
         node.meta.source = Some(self.metadata.name.clone());
         let dispatcher = &self.server.command_dispatcher;
-        let targets = match dispatcher.load().tree.stabilize_redirects(&mut node) {
+        let targets = match dispatcher.load().tree.plugin_redirect_targets(&node) {
             Ok(targets) => targets,
             Err(target) => {
-                tracing::warn!(plugin = %self.metadata.name, ?target, "Invalid local command redirect");
+                tracing::warn!(plugin = %self.metadata.name, ?target, "Use a global ID for a dynamic command redirect");
                 return;
             }
         };
@@ -337,13 +326,12 @@ impl Context {
 
     fn remove_commands(&self, name: Option<&str>) -> bool {
         let dispatcher = &self.server.command_dispatcher;
-        let owner = self.command_owner();
         loop {
             let current = dispatcher.load_full();
             let mut next = (*current).clone();
             let changed = match name {
-                Some(name) => next.unregister_owned(owner, name),
-                None => next.unregister_owner(owner),
+                Some(name) => next.unregister_owned(&self.command_scope, name),
+                None => next.unregister_owner(&self.command_scope),
             };
             if !changed {
                 return false;
@@ -357,18 +345,10 @@ impl Context {
         }
     }
 
-    pub(crate) fn retire_commands(&self) -> bool {
-        self.has_commands() && self.remove_commands(None)
-    }
-
-    pub(crate) async fn drain_commands(&self) -> bool {
-        tokio::time::timeout(crate::plugin::HANDLER_DRAIN_TIMEOUT, async {
-            while !self.command_scope.is_drained() {
-                tokio::time::sleep(crate::plugin::HANDLER_DRAIN_POLL).await;
-            }
-        })
-        .await
-        .is_ok()
+    pub(crate) fn retire_commands(&self) {
+        if self.has_commands() {
+            self.remove_commands(None);
+        }
     }
 
     /// Removes every permission node this plugin registered, so it is free again
