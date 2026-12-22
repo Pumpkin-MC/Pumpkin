@@ -18,8 +18,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 pub(crate) fn record_item_use(player: &Player, item: &Item) {
-    // FishingRodItem awards the statistic only when casting.
-    if item.id != Item::FISHING_ROD.id {
+    // Rods and filled maps award the statistic only after a successful cast or banner use.
+    if item.id != Item::FISHING_ROD.id && item.id != Item::FILLED_MAP.id {
         player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Used,
             i32::from(item.id),

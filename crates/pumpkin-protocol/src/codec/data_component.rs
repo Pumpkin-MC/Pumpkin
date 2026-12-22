@@ -3146,14 +3146,18 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            if let Some(pattern) =
-                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
-            {
-                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
-            } else {
-                seq.write_var_int(&VarInt(0))?;
-                seq.write_string(&layer.pattern)?;
-                seq.write_string("")?;
+            match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => {
+                    seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+                }
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => {
+                    seq.write_var_int(&VarInt(0))?;
+                    seq.write_string(&asset_id.to_string())?;
+                    seq.write_string(translation_key)?;
+                }
             }
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
@@ -3161,15 +3165,17 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_LAYERS: usize = 64;
-        let len = read_count(seq, MAX_LAYERS)?;
-        let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
+        // A layer requires at least one byte each for the holder and dye.
+        let len = read_count(seq, crate::MAX_PACKET_DATA_SIZE / 2)?;
+        let mut layers = Vec::new();
         for _ in 0..len {
             let holder_id = seq.get_var_int()?.0;
             let pattern = if holder_id == 0 {
-                let asset_id = seq.get_str()?.to_string();
-                let _translation_key = seq.get_str()?;
-                asset_id
+                BannerPatternHolder::Inline {
+                    asset_id: pumpkin_util::identifier::Identifier::parse(&seq.get_str()?)
+                        .map_err(|err| ReadingError::Message(err.to_string()))?,
+                    translation_key: seq.get_str()?.to_string(),
+                }
             } else {
                 let registry_id = holder_id
                     .checked_sub(1)
@@ -3181,7 +3187,8 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                     })?;
                 pumpkin_data::banner_pattern::BannerPattern::all()
                     .get(registry_id)
-                    .map(|p| p.asset_id().to_string())
+                    .copied()
+                    .map(BannerPatternHolder::Reference)
                     .ok_or_else(|| {
                         ReadingError::Message(format!(
                             "Unknown BannerPattern registry id {registry_id}"
@@ -4287,15 +4294,15 @@ mod tests {
         let banner_patterns = BannerPatternsImpl {
             layers: vec![
                 pumpkin_data::data_component_impl::BannerPatternLayer {
-                    pattern: pumpkin_data::banner_pattern::BannerPattern::Rhombus
-                        .asset_id()
-                        .to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::Rhombus,
+                    ),
                     color: pumpkin_data::dye_color::DyeColor::Cyan,
                 },
                 pumpkin_data::data_component_impl::BannerPatternLayer {
-                    pattern: pumpkin_data::banner_pattern::BannerPattern::Border
-                        .asset_id()
-                        .to_string(),
+                    pattern: BannerPatternHolder::Reference(
+                        pumpkin_data::banner_pattern::BannerPattern::Border,
+                    ),
                     color: pumpkin_data::dye_color::DyeColor::Black,
                 },
             ],
@@ -4305,5 +4312,34 @@ mod tests {
         banner_patterns.serialize(&mut banner_bytes).unwrap();
         // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
         assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
+    }
+
+    #[test]
+    fn banner_inline_layers_preserve_holder_and_translation_key() {
+        // An inline holder can use the same asset as a registered pattern.
+        let inline = BannerPatternsImpl {
+            layers: vec![
+                BannerPatternLayer {
+                    pattern: BannerPatternHolder::Inline {
+                        asset_id: pumpkin_util::identifier::Identifier::parse("minecraft:base")
+                            .unwrap(),
+                        translation_key: "test.pattern".into(),
+                    },
+                    color: pumpkin_data::dye_color::DyeColor::Red,
+                };
+                65
+            ],
+        };
+        let mut bytes = Vec::new();
+        inline.serialize(&mut bytes).unwrap();
+        assert_eq!(&bytes[..2], &[65, 0]);
+        assert_eq!(
+            BannerPatternsImpl::deserialize(&mut bytes.as_slice()).unwrap(),
+            inline
+        );
+        assert_eq!(
+            BannerPatternsImpl::read_data(&inline.write_data()),
+            Some(inline)
+        );
     }
 }
