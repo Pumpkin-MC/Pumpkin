@@ -2864,16 +2864,79 @@ fn is_no_arg_new_instance(opcodes: &[(usize, Opcode<'_>)], i: usize) -> bool {
         && new_inst.name_and_type.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"
 }
 
+/// `type.getConstructor(A.class, B.class).newInstance(a, b)` whose parameter classes are literals:
+/// where both calls are and the constructor's descriptor. The constructor stays on the stack.
+fn literal_constructors(opcodes: &[(usize, Opcode<'_>)]) -> Vec<(usize, usize, String)> {
+    let mut found = Vec::new();
+    let mut parameters: Option<(usize, String)> = None;
+    let mut pending: Option<(usize, String)> = None;
+    for (i, (_, opcode)) in opcodes.iter().enumerate() {
+        match opcode {
+            Opcode::Anewarray(ObjectArrayType::BinaryName(class)) if class == "java/lang/Class" => {
+                let length = match i.checked_sub(1).map(|before| &opcodes[before].1) {
+                    Some(Opcode::Iconst0) => 0,
+                    Some(Opcode::Iconst1) => 1,
+                    Some(Opcode::Iconst2) => 2,
+                    Some(Opcode::Iconst3) => 3,
+                    _ => {
+                        parameters = None;
+                        continue;
+                    }
+                };
+                parameters = Some((length, String::new()));
+            }
+            Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name)) => {
+                if let Some((left, types)) = &mut parameters {
+                    if *left == 0 || name.starts_with('[') {
+                        parameters = None;
+                    } else {
+                        *left -= 1;
+                        types.push_str(&format!("L{name};"));
+                    }
+                }
+            }
+            Opcode::Invokevirtual(call)
+                if call.class_name == "java/lang/Class"
+                    && matches!(call.name_and_type.name.as_ref(), "getConstructor" | "getDeclaredConstructor") =>
+            {
+                pending = parameters.take().filter(|(left, _)| *left == 0).map(|(_, types)| (i, format!("({types})V")));
+            }
+            Opcode::Invokevirtual(call)
+                if call.class_name == "java/lang/reflect/Constructor" && call.name_and_type.name == "newInstance" =>
+            {
+                if let Some((at, descriptor)) = pending.take() {
+                    found.push((at, i, descriptor));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The method of `Classes` that runs the constructors of `descriptor`.
+fn constructor_helper(descriptor: &str) -> String {
+    let types: Vec<String> = descriptor[1..descriptor.len() - 2]
+        .split_terminator(';')
+        .map(|name| name[1..].replace('/', "_"))
+        .collect();
+    format!("newWith${}", types.join("$"))
+}
+
 /// `Class.cast` and `Class.isInstance` in a mod's classes become the library's `Classes`, whose
 /// `isInstance` gets a body here: `if (type == C.class) return value instanceof C;` for each
 /// class of the JARs that a class literal names, then the unsupported `unknown`. Also rewrites
 /// 0-argument `Class.getConstructor().newInstance()` and `getDeclaredConstructor().newInstance()`
-/// into `Classes.newNoArg(Class)` over literal plain classes with a 0-arg constructor. Whether
+/// into `Classes.newNoArg(Class)` over literal plain classes with a 0-arg constructor, and those of
+/// `literal_constructors` into a method for each parameter list, over the literal classes with
+/// such a constructor: there the class itself stands for the constructor. Whether
 /// any class called them (the caller adds `Classes` first when so; see `uses_class_casts`).
 pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     const CLASSES: &str = "pumpkin/library/Classes";
     const NEW_DESC: &str = "(Ljava/lang/Class;)Ljava/lang/Object;";
     const CHUNK: usize = 64;
+    const CONSTRUCTOR_DESC: &str = "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/Class;";
+    const NEW_WITH_DESC: &str = "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;";
     // An interface has no `Class` object in the module: a cast to one stays unsupported. A
     // server class's literal is the module's too, and its test the server's `instanceof`.
     let mut defined: BTreeSet<String> = parsed
@@ -2883,7 +2946,7 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
         .map(|class| class.this_class.to_string())
         .collect();
     defined.extend(host.iter().cloned());
-    let class_meta: HashMap<String, (Option<String>, bool, bool)> = parsed
+    let class_meta: HashMap<String, (Option<String>, bool, BTreeSet<String>)> = parsed
         .iter()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
         .map(|class| {
@@ -2891,18 +2954,20 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
             let non_concrete = class
                 .access_flags
                 .intersects(cafebabe::ClassAccessFlags::INTERFACE | cafebabe::ClassAccessFlags::ABSTRACT);
-            let no_arg_ctor = class
+            let constructors = class
                 .methods
                 .iter()
-                .any(|method| method.name == "<init>" && method.descriptor.parameters.is_empty());
-            (class.this_class.to_string(), (super_class, non_concrete, no_arg_ctor))
+                .filter(|method| method.name == "<init>")
+                .map(|method| method.descriptor.to_string())
+                .collect();
+            (class.this_class.to_string(), (super_class, non_concrete, constructors))
         })
         .collect();
-    let is_plain_concrete_no_arg = |start: &str| -> bool {
-        let Some((_, non_concrete, no_arg_ctor)) = class_meta.get(start) else {
+    let is_plain_concrete = |start: &str, constructor: &str| -> bool {
+        let Some((_, non_concrete, constructors)) = class_meta.get(start) else {
             return false;
         };
-        if *non_concrete || !*no_arg_ctor {
+        if *non_concrete || !constructors.contains(constructor) {
             return false;
         }
         let mut current = start;
@@ -2922,6 +2987,7 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
     };
     let mut literals: BTreeSet<String> = BTreeSet::new();
     let mut used_new_no_arg = false;
+    let mut signatures: BTreeSet<String> = BTreeSet::new();
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -2931,6 +2997,16 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
                 continue;
             };
             for bytecode in code.bytecode.iter_mut() {
+                for (constructor, instance, descriptor) in literal_constructors(&bytecode.opcodes) {
+                    if constructor >= 2 && is_no_arg_new_instance(&bytecode.opcodes, constructor - 2) {
+                        continue;
+                    }
+                    bytecode.opcodes[constructor].1 =
+                        Opcode::Invokestatic(member_ref(CLASSES, "constructor", CONSTRUCTOR_DESC));
+                    bytecode.opcodes[instance].1 =
+                        Opcode::Invokestatic(member_ref(CLASSES, &constructor_helper(&descriptor), NEW_WITH_DESC));
+                    signatures.insert(descriptor);
+                }
                 let mut i = 0;
                 while i < bytecode.opcodes.len() {
                     if is_no_arg_new_instance(&bytecode.opcodes, i) {
@@ -3006,10 +3082,45 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
             method.attributes = vec![code_attribute(ops.clone(), 2)];
         }
     }
+    for signature in &signatures {
+        let types: Vec<&str> = signature[1..signature.len() - 2].split_terminator(';').map(|name| &name[1..]).collect();
+        let mut ops: Vec<Opcode<'static>> = Vec::new();
+        for class in literals.iter().filter(|name| is_plain_concrete(name, signature)) {
+            ops.extend([
+                Opcode::Aload(0),
+                Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(class.clone()))),
+                Opcode::IfAcmpne(((5 + 4 * types.len()) * STEP) as i32),
+                Opcode::New(Cow::Owned(class.clone())),
+                Opcode::Dup,
+            ]);
+            for (index, name) in types.iter().enumerate() {
+                ops.extend([
+                    Opcode::Aload(1),
+                    [Opcode::Iconst0, Opcode::Iconst1, Opcode::Iconst2][index].clone(),
+                    Opcode::Aaload,
+                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned((*name).to_owned()))),
+                ]);
+            }
+            ops.extend([Opcode::Invokespecial(member_ref(class, "<init>", signature)), Opcode::Areturn]);
+        }
+        ops.extend([
+            Opcode::Aload(0),
+            Opcode::Invokestatic(member_ref(CLASSES, "unknownNew", NEW_DESC)),
+            Opcode::Areturn,
+        ]);
+        if let Some(descriptor) = method_descriptor(NEW_WITH_DESC) {
+            target.methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Owned(constructor_helper(signature)),
+                descriptor,
+                attributes: vec![code_attribute(ops, 2)],
+            });
+        }
+    }
     if used_new_no_arg {
         let eligible: Vec<String> = literals
             .iter()
-            .filter(|name| is_plain_concrete_no_arg(name))
+            .filter(|name| is_plain_concrete(name, "()V"))
             .cloned()
             .collect();
         let build_new_entries = |chunk: &[String]| {
@@ -3082,7 +3193,7 @@ pub(super) fn uses_class_casts(parsed: &[ClassFile<'_>]) -> bool {
                         is_no_arg_new_instance(&code.opcodes, i)
                             || matches!(opcode, Opcode::Invokevirtual(call)
                                 if call.class_name == "java/lang/Class"
-                                    && (matches!(call.name_and_type.name.as_ref(), "cast" | "isInstance")
+                                    && (matches!(call.name_and_type.name.as_ref(), "cast" | "isInstance" | "getConstructor" | "getDeclaredConstructor")
                                         || (call.name_and_type.name == "newInstance"
                                             && call.name_and_type.descriptor == "()Ljava/lang/Object;")))
                     })

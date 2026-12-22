@@ -1,0 +1,19 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+index af9620b..9be7ced 100644
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -630,7 +630,13 @@ impl TemplatePool {
+     ) -> Arc<PoolElement> {
+         let total_weight: u32 = self.elements.iter().map(|e| e.weight).sum();
+         if total_weight == 0 {
+-            return Arc::clone(&self.elements[0]);
++            // Vanilla `EmptyPoolElement.INSTANCE`.
++            return Arc::new(PoolElement {
++                kind: PoolElementKind::Empty,
++                projection: JigsawProjection::TerrainMatching,
++                weight: 0,
++                ground_level_delta: None,
++            });
+         }
+         let mut r = random.next_bounded_i32(total_weight as i32) as u32;
+         for element in &self.elements {

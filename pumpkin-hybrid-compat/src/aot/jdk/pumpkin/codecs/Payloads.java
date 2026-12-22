@@ -12,9 +12,14 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 public final class Payloads {
     private Payloads() {}
+
+    public static CustomPacketPayload.Type<?> type(CustomPacketPayload payload) {
+        return payload.type();
+    }
 
     public static byte[] encode(StreamCodec<ByteBuf, Object> codec, Object payload, RegistryAccess registries) {
         ByteBuf bytes = Unpooled.buffer();

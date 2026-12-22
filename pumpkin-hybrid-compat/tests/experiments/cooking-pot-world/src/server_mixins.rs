@@ -40,7 +40,7 @@ use pumpkin_core::{
             Context, EventPriority, Plugin, PluginFuture,
             events::{
                 block::block_break::BlockBreakEvent,
-                player::{player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent},
+                player::{player_changed_world::PlayerChangedWorldEvent, player_custom_payload::PlayerCustomPayloadEvent, player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent},
                 server::{server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent},
             },
         },
@@ -100,6 +100,8 @@ mod futures;
 mod block_entities;
 mod deferred;
 mod neoforge;
+mod files;
+mod networking;
 mod resources;
 mod saved_data;
 mod streams;
@@ -834,6 +836,9 @@ enum Object {
     /// What an item's `use` sees: the player, a hand and the stack in it, a stack of the call,
     /// the level's random, a sound and its source, an orb to add and what `use` returned.
     Player(Arc<Player>),
+    /// A player's connection: its packet listener, its `Connection`, its packet sender and the
+    /// context of a payload it sent.
+    Connection(Arc<Player>),
     /// A Bukkit plugin's `main` object, by its index in load order.
     BukkitPlugin(usize),
     BukkitServer,
@@ -1877,7 +1882,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
                 .ok_or_else(|| format!("{}: {}.onInitialize falló", member.display(), method.0))?;
         }
     }
-    let (to_client, to_server, receivers) = fabric_registries::counts();
+    let (to_client, to_server, receivers) = networking::counts();
     if to_client + to_server + receivers > 0 {
         println!("Red de los mods: {to_client} paquetes al cliente, {to_server} al servidor, {receivers} receptores");
     }
@@ -2448,6 +2453,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = entities::serve(class, name, this.clone(), arguments) {
         return answer;
     }
+    if let Some(answer) = files::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = networking::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
     if let Some(answer) = fabric_registries::serve(class, name, this.clone(), arguments) {
         return answer;
     }
@@ -2555,6 +2566,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
+        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "registryAccess") => match this? {
+            Object::Player(_) | Object::Entity(_) => {
+                constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess))
+            }
+            _ => return None,
+        },
         // shortcut: static registry access shares the host's empty/built-in RegistryAccess view.
         ("RegistryAccess", "fromRegistryOfRegistries") => {
             constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess))
@@ -2732,8 +2749,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             "Entity" | "LivingEntity" | "Mob" | "PathfinderMob" | "AgeableMob" | "AbstractVillager"
             | "Villager" | "WanderingTrader" | "Merchant" | "Npc" | "Player" | "ServerPlayer",
             "instanceof",
-        ) if matches!(this, Some(Object::Entity(_))) => {
-            let Some(Object::Entity(entity)) = this else { return None };
+        ) if matches!(this, Some(Object::Entity(_) | Object::Player(_))) => {
+            // A player is none of the classes left here.
+            let Some(Object::Entity(entity)) = this else { return Some(0) };
             let kind = entity.get_entity().entity_type.resource_name;
             let living = entity.get_living_entity().is_some();
             i64::from(match class {
@@ -2783,6 +2801,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             1
         }
         ("MinecraftServer", "isSingleplayer") => 0,
+        ("MinecraftServer", "isStopped") => match this? {
+            // Its listeners run before Pumpkin ends the process: none sees it stopped.
+            Object::Server(_) => 0,
+            _ => return None,
+        },
         ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "getStringUUID") => match this? {
             Object::Player(player) => string(&player.gameprofile.id.to_string()),
             Object::Entity(entity) => string(&entity.get_entity().entity_uuid.to_string()),
@@ -4847,10 +4870,27 @@ impl Plugin for CodeCommands {
             let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
             context.register_event_blocking::<PlayerJoinEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
             context.register_event_blocking::<ServerTickStartEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
-            if neoforge::installed() {
+            // Each only where a mod listens to what it fires.
+            let listens = |event| {
+                neoforge::installed()
+                    || LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(kind, _)| *kind == event)
+            };
+            if listens(Lifecycle::ServerTickEnd) {
                 context.register_event_blocking::<ServerTickEndEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+            }
+            if listens(Lifecycle::ConnectionDisconnect) {
                 context.register_event_blocking::<PlayerLeaveEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+            }
+            if listens(Lifecycle::AfterRespawn) {
                 context.register_event_blocking::<PlayerRespawnEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+            }
+            if listens(Lifecycle::ChangeWorld) {
+                context.register_event_blocking::<PlayerChangedWorldEvent, _>(Arc::new(networking::Receiver), EventPriority::Normal);
+            }
+            if networking::receives() {
+                context.register_event_blocking::<PlayerCustomPayloadEvent, _>(Arc::new(networking::Receiver), EventPriority::Normal);
+            }
+            if neoforge::installed() {
                 context.register_event_blocking::<BlockBreakEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
             }
             // `Commands`' constructor, where a mixin registers on its dispatcher and Fabric API
@@ -4935,11 +4975,12 @@ struct CodeEvents;
 impl EventRwHandler<PlayerJoinEvent> for CodeEvents {
     fn handle<'a>(
         &'a self,
-        _server: &'a Arc<Server>,
+        server: &'a Arc<Server>,
         event: &'a mut PlayerJoinEvent,
     ) -> BoxFuture<'a, ()> {
         let player = event.player.clone();
         Box::pin(async move {
+            networking::joined(server, &player);
             fire(Lifecycle::PlayerJoin, &|| vec![add(Object::Player(player.clone()))]);
             neoforge::player_joined(&player);
         })
@@ -4984,10 +5025,13 @@ impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
 impl EventRwHandler<PlayerLeaveEvent> for CodeEvents {
     fn handle<'a>(
         &'a self,
-        _server: &'a Arc<Server>,
+        server: &'a Arc<Server>,
         event: &'a mut PlayerLeaveEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { neoforge::player_left(&event.player) })
+        Box::pin(async move {
+            networking::left(server, &event.player);
+            neoforge::player_left(&event.player);
+        })
     }
 }
 
@@ -4997,7 +5041,14 @@ impl EventRwHandler<PlayerRespawnEvent> for CodeEvents {
         _server: &'a Arc<Server>,
         event: &'a mut PlayerRespawnEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { neoforge::player_respawned(&event.player, event.alive) })
+        Box::pin(async move {
+            // Pumpkin keeps the player's object, where Minecraft makes another.
+            fire(Lifecycle::AfterRespawn, &|| {
+                let player = || add(Object::Player(event.player.clone()));
+                vec![player(), player(), event.alive.into()]
+            });
+            neoforge::player_respawned(&event.player, event.alive);
+        })
     }
 }
 
@@ -5030,10 +5081,10 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
     }
     if let Some(call) = spec.requires.clone() {
         builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
-            let arg = add(Object::Source(source));
+            // One scope for the source and every call a composed predicate makes of it.
             MODULE
                 .get()
-                .is_some_and(|module| call.eval(module, arg))
+                .is_some_and(|module| together(|| call.eval(module, add(Object::Source(source)))))
         })));
     }
     if let Some(target) = spec.executes.clone() {
@@ -5640,6 +5691,36 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                     return None;
                 };
                 source.send_feedback(TextComponent::text(text), arguments[1] != 0);
+            }
+            0
+        }
+        // 1.21.1's: the console has every level.
+        ("CommandSourceStack", "hasPermission") => source(this)?
+            .player_or_none()
+            .is_none_or(|player| i64::from(player.permission_lvl.load() as u8) >= arguments[0])
+            .into(),
+        ("CommandSourceStack", "getPlayer" | "getPlayerOrException" | "getEntity") => {
+            let source = source(this)?;
+            let player = source.player_or_none().and_then(|player| player.world().get_player_by_uuid(player.gameprofile.id));
+            match (player, &source.entity) {
+                (Some(player), _) => add(Object::Player(player)),
+                (None, Some(entity)) if name == "getEntity" => add(Object::Entity(entity.clone())),
+                // The exception of a command run without a player.
+                _ if name == "getPlayerOrException" => return None,
+                _ => 0,
+            }
+        }
+        ("CommandSourceStack", "getPosition") => {
+            let at = source(this)?.position;
+            add(Object::Vec3(at.x, at.y, at.z))
+        }
+        ("CommandSourceStack", "sendSystemMessage" | "sendFailure") => {
+            let Some(Object::Text(text)) = argument(arguments[0]) else { return None };
+            let source = source(this)?;
+            if name == "sendFailure" {
+                source.send_error(TextComponent::text(text));
+            } else {
+                source.send_message(TextComponent::text(text));
             }
             0
         }

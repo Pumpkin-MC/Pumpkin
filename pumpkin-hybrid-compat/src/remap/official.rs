@@ -15,8 +15,10 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 use super::{java_descriptor, remap_descriptor};
 use crate::Result;
 
-/// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package.
-const MINECRAFT: [&str; 13] = [
+/// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
+/// and one that ends in `;` leaves its nested ones to the host.
+const MINECRAFT: [&str; 14] = [
+    "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
     "net/minecraft/util/ByIdMap",
@@ -41,6 +43,9 @@ const DATA_FIXER_UPPER: [&str; 4] = [
 
 fn selected(name: &str, among: &[&str]) -> bool {
     among.iter().any(|one| {
+        if let Some(alone) = one.strip_suffix(';') {
+            return name == alone;
+        }
         name.strip_prefix(one)
             .is_some_and(|rest| one.ends_with('/') || rest.is_empty() || rest.starts_with('$'))
     })

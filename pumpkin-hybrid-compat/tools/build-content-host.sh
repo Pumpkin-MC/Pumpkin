@@ -229,6 +229,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/neoforge-entity-join-h
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-player-equipment-nbt.patch"
 # The registry sync's channel and payloads are the host's: 1.21.1's are not 26.3's.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-registry-sync-versions.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-empty-template-pool.patch"
 # A mod component of the mod's own codec, kept as the NBT it writes.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-data.patch"
 # Optional 32-bit BlockStateId storage gated by `pumpkin-data/wide-block-state-ids` (off by default);

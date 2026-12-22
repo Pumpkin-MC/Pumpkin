@@ -10194,7 +10194,7 @@ public final class GsonBuilder {
             ),
             (
                 "PolySub2.java",
-                "public class PolySub2 extends PolySub { public String extra; public PolySub2() {} }\n".to_owned(),
+                "public class PolySub2 extends PolySub { public String extra; public PolySub2() {} public PolySub2(String tag, java.util.UUID id) { this.tag = tag; this.extra = id.toString(); } }\n".to_owned(),
             ),
             (
                 "PolyColor.java",
@@ -10257,6 +10257,10 @@ public class PolyRegistry {
     public static Class<?> lookup(String kind) { return TYPES.get(kind); }
     public static Object makeNoArg(Class<?> c) throws Exception { return c.getConstructor().newInstance(); }
     public static Object makeDeclared(Class<?> c) throws Exception { return c.getDeclaredConstructor().newInstance(); }
+    public static Object makeWith(Class<?> c, String tag, java.util.UUID id) throws Exception {
+        java.lang.reflect.Constructor<?> made = c.getConstructor(String.class, java.util.UUID.class);
+        return made == null ? null : made.newInstance(tag, id);
+    }
 }
 "#,
         );
@@ -10330,6 +10334,8 @@ public class PolyGsonTest {
         if (!(n1 instanceof PolySub)) return 14;
         Object n2 = PolyRegistry.makeDeclared(PolyExtra69.class);
         if (!(n2 instanceof PolyExtra69)) return 15;
+        java.util.UUID made = new java.util.UUID(1L, 2L);
+        if (!(PolyRegistry.makeWith(PolySub2.class, "with", made) instanceof PolySub2 w) || !"with".equals(w.tag) || !made.toString().equals(w.extra)) return 84;
         String holderJson = "{\"nested\":{\"kind\":\"sub\",\"tag\":\"hn\",\"count\":3},"
             + "\"items\":[{\"kind\":\"sub2\",\"tag\":\"hi\",\"count\":4,\"extra\":\"item\"}],"
             + "\"scores\":{\"a\":5},"

@@ -1,10 +1,11 @@
 /*
- * A plugin's background executor (`ScheduledThreadPoolExecutor`, `ScheduledExecutorService`),
- * as bStats' telemetry builds one: it takes its tasks and never runs them, so nothing is sent
- * from the server. `Math.random` for the same code. Compiled into `library/` by
+ * A mod's or plugin's background executor (`ScheduledThreadPoolExecutor`,
+ * `ScheduledExecutorService`, `ExecutorService`): what it is given to run now, as a save, runs
+ * at once on the caller's thread. The timed tasks bStats' telemetry schedules never run, so
+ * nothing is sent from the server. `Math.random` for the same code. Compiled into `library/` by
  *   javac --release 25 -d <out> -sourcepath src/aot/jdk src/aot/jdk/pumpkin/library/InertExecutor.java
- * shortcut: a plugin whose own work runs on an executor would not get it done; run the tasks on
- * the scheduler's tick when one needs that.
+ * shortcut: a plugin's own timed work would not get done; run it on the scheduler's tick when
+ * one needs that. `submit`'s future is null.
  */
 package pumpkin.library;
 
@@ -61,7 +62,14 @@ public final class InertExecutor {
         return null;
     }
 
-    public void execute(Runnable task) {}
+    public void execute(Runnable task) {
+        task.run();
+    }
+
+    public Object submit(Runnable task) {
+        task.run();
+        return null;
+    }
 
     public void shutdown() {}
 

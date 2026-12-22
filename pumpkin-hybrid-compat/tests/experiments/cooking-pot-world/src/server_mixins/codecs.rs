@@ -94,7 +94,7 @@ fn text(tag: &NbtTag) -> Option<String> {
     })
 }
 
-fn new_compound(tag: NbtCompound) -> i64 {
+pub(super) fn new_compound(tag: NbtCompound) -> i64 {
     add(Object::Compound(Rc::new(RefCell::new(tag))))
 }
 

@@ -92,6 +92,11 @@ public final class Classes {
     /** A class with no literal in the JARs: no body, so unsupported. */
     private static native boolean unknown(Class<?> type, Object value);
 
+    /** `type.getConstructor(parameters)`: the class stands for its constructor. */
+    public static Class<?> constructor(Class<?> type, Class<?>[] parameters) {
+        return type;
+    }
+
     public static Object newNoArg(Class<?> type) {
         return unknownNew(type);
     }
