@@ -1489,7 +1489,7 @@ impl ChunkData {
         if version > PUMP_CHUNK_VERSION {
             return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
         }
-        
+
         if version == 0 {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid pump chunk version 0".into(),
