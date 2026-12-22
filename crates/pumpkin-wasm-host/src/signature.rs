@@ -207,7 +207,8 @@ pub struct VerificationResult {
 /// # Errors
 ///
 /// Returns an error if the public key cache lock cannot be acquired, if the HTTP request fails,
-/// if the response body cannot be read, or if the returned key is empty.
+/// if the response body cannot be read, or if the returned key is empty, is not valid hex, or
+/// does not decode to 32 bytes.
 pub fn fetch_market_public_key() -> Result<String, String> {
     let mut guard = MARKET_PUBLIC_KEY_CACHE
         .lock()
@@ -283,10 +284,17 @@ fn parse_market_public_key(body: &str) -> Result<String, String> {
         .trim()
         .to_string();
     if key.is_empty() {
-        Err("Fetched public key is empty".into())
-    } else {
-        Ok(key)
+        return Err("Fetched public key is empty".into());
     }
+    let decoded =
+        hex::decode(&key).map_err(|e| format!("Fetched public key is not valid hex: {e}"))?;
+    if decoded.len() != 32 {
+        return Err(format!(
+            "Fetched public key has invalid length: expected 32 bytes, got {}",
+            decoded.len()
+        ));
+    }
+    Ok(key)
 }
 
 /// Verifies a WASM binary's pumpkin custom sections against a public key using `wasmsign2`.
@@ -587,6 +595,19 @@ mod tests {
             parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"   "}"#).is_err()
         );
         assert!(parse_market_public_key("   ").is_err());
+        assert!(
+            parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"not-hex"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_market_public_key(r#"{"algorithm":"Ed25519","public_key_hex":"abcd"}"#).is_err()
+        );
+        assert!(
+            parse_market_public_key(
+                r#"{"algorithm":"Ed25519","public_key_hex":"714d50b42cc7c56dabf"}"#
+            )
+            .is_err()
+        );
     }
 
     fn test_metadata() -> PumpkinMetadata {
