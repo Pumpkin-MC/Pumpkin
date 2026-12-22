@@ -15,7 +15,8 @@ static PLUGIN_METHODS: LazyLock<Mutex<HashMap<String, String>>> =
 
 /// Marks a function as a plugin method, wrapping it to return a `PluginFuture`.
 ///
-/// The function body will be executed asynchronously using the global runtime.
+/// The function body is polled inside the plugin's global runtime, so it can use Tokio I/O,
+/// timers and `tokio::spawn` even though the server drives the returned future.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn plugin_method(_attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -30,14 +31,18 @@ pub fn plugin_method(_attr: TokenStream, item: TokenStream) -> TokenStream {
         syn::ReturnType::Type(_, ty) => quote! { #ty },
     };
 
+    // The plugin links its own copy of Tokio, so the server's runtime context is not visible to
+    // it. Enter the plugin's runtime for every poll instead of only while building the future.
     let method = quote! {
         #[expect(unused_mut)]
         fn #fn_name(#fn_inputs) -> PluginFuture<'_, #output_type> {
-            crate::GLOBAL_RUNTIME.block_on(async move {
-                Box::pin(async move {
-                    #fn_body
-                })
-            })
+            let mut future = Box::pin(async move {
+                #fn_body
+            });
+            Box::pin(std::future::poll_fn(move |cx| {
+                let _runtime = crate::GLOBAL_RUNTIME.enter();
+                std::future::Future::poll(future.as_mut(), cx)
+            }))
         }
     }
     .to_string();
