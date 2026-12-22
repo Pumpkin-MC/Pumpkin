@@ -8,7 +8,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
-use crate::entity::boss::ender_dragon::EnderDragonEntity;
+use crate::entity::boss::ender_dragon::{EnderDragonEntity, EnderDragonPart};
 use crate::entity::boss::wither::WitherEntity;
 use crate::entity::decoration::{
     armor_stand::ArmorStandEntity,
@@ -33,7 +33,6 @@ use crate::entity::mob::breeze::BreezeEntity;
 use crate::entity::mob::cave_spider::CaveSpiderEntity;
 use crate::entity::mob::creaking::CreakingEntity;
 use crate::entity::mob::creeper::CreeperEntity;
-use crate::entity::mob::elder_guardian::ElderGuardianEntity;
 use crate::entity::mob::enderman::EndermanEntity;
 use crate::entity::mob::endermite::EndermiteEntity;
 use crate::entity::mob::evoker::EvokerEntity;
@@ -142,6 +141,15 @@ use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
 use tracing::{debug, warn};
 
+/// Reserve the parent and all client-assigned part IDs in one atomic operation.
+pub(super) const fn entity_id_count(entity_type: &EntityType) -> i32 {
+    if entity_type.id == EntityType::ENDER_DRAGON.id {
+        1 + EnderDragonPart::COUNT
+    } else {
+        1
+    }
+}
+
 #[expect(clippy::too_many_lines)]
 pub fn from_type(
     entity_type: &'static EntityType,
@@ -192,8 +200,9 @@ pub fn from_type(
         id if id == EntityType::VINDICATOR.id => VindicatorEntity::new(entity),
         id if id == EntityType::EVOKER.id => EvokerEntity::new(entity),
         id if id == EntityType::RAVAGER.id => RavagerEntity::new(entity),
-        id if id == EntityType::GUARDIAN.id => GuardianEntity::new(entity),
-        id if id == EntityType::ELDER_GUARDIAN.id => ElderGuardianEntity::new(entity),
+        id if id == EntityType::GUARDIAN.id || id == EntityType::ELDER_GUARDIAN.id => {
+            GuardianEntity::new(entity)
+        }
         id if id == EntityType::WARDEN.id => WardenEntity::new(entity),
         id if id == EntityType::HOGLIN.id => HoglinEntity::new(entity),
         id if id == EntityType::ZOGLIN.id => ZoglinEntity::new(entity),
@@ -596,10 +605,7 @@ pub fn check_spawn_rules(
 
     // Magma Cube
     if id == EntityType::MAGMA_CUBE.id {
-        if world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+        return world.world().level_info.load().difficulty != pumpkin_util::Difficulty::Peaceful;
     }
 
     // Sulfur Cube
@@ -789,12 +795,12 @@ pub fn check_spawn_rules(
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
             && world.get_block(&pos.up()) == &pumpkin_data::Block::WATER;
     }
+    let water = |pos: &BlockPos| {
+        world
+            .get_fluid(pos)
+            .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
+    };
     if id == EntityType::DROWNED.id {
-        let water = |pos: &BlockPos| {
-            world
-                .get_fluid(pos)
-                .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-        };
         if !water(&pos.down()) && !reason.is_spawner() {
             return false;
         }
@@ -817,20 +823,9 @@ pub fn check_spawn_rules(
             && can_monster_spawn;
     }
     if id == EntityType::GUARDIAN.id || id == EntityType::ELDER_GUARDIAN.id {
-        if world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        if !world
-            .get_fluid(&pos.down())
-            .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            || !(reason.is_spawner()
-                || world
-                    .get_fluid(pos)
-                    .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER))
-        {
-            return false;
-        }
-        return rand::random_range(0..20) == 0 || !world.can_see_sky(pos);
+        return (rand::random_range(0..20) == 0 || !world.can_see_sky_from_below_water(pos))
+            && (reason.is_spawner() || water(pos))
+            && water(&pos.down());
     }
 
     // Mobs registered with `Mob::checkMobSpawnRules` in vanilla `SpawnPlacements`.

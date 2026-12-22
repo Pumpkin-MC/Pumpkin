@@ -121,6 +121,10 @@ impl BlockEntity for JukeboxBlockEntity {
         }
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.world.get_or_init(|| Arc::downgrade(world));
         let state = world.get_block_state_id(&self.position);
@@ -183,6 +187,10 @@ impl BlockEntity for JukeboxBlockEntity {
 
     fn set_world(&self, world: Weak<World>) {
         let _ = self.world.set(world);
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.playback_position_changed(saved)
     }
 
     fn as_any(&self) -> &dyn Any {

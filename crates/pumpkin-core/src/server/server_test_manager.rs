@@ -2125,6 +2125,7 @@ impl GameTestWorld for ServerGameTestWorld {
             pumpkin_block.random_tick(crate::block::RandomTickArgs {
                 world: &self.world,
                 block,
+                state_id,
                 position,
             });
         }
@@ -2247,7 +2248,7 @@ mod tests {
             .await?;
         assert_eq!(world.entities.load().len(), 1);
         drop(adapter);
-        world.shutdown().await;
+        world.shutdown().await?;
         drop(world);
 
         let world = create_world(&folder);
@@ -2274,7 +2275,7 @@ mod tests {
         adapter.clear_non_player_entities(&min, &max).await?;
         assert!(world.entities.load().is_empty());
         drop(adapter);
-        world.shutdown().await;
+        world.shutdown().await?;
         drop(world);
 
         let world = create_world(&folder);

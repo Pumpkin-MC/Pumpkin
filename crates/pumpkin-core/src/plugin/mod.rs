@@ -1,6 +1,7 @@
 use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
-use loader::{LoaderError, PluginLoader, native::NativePluginLoader};
+use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
+use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
     borrow::Cow,
@@ -63,9 +64,11 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 13;
+pub const PLUGIN_API_VERSION: u32 = 14;
 
 const PLUGIN_DIR: &str = "./plugins";
+// Older decisions were keyed by a declared name or a separate read of the path.
+const PERMISSION_CACHE_DIR: &str = "permission_cache/loaded";
 
 /// Access to an event whose handler can continue running after its caller stops waiting.
 pub struct QueuedEvent(QueuedEventInner);
@@ -492,13 +495,19 @@ async fn discard_loaded(
 struct PendingLibrary {
     loader: Arc<dyn PluginLoader>,
     data: Option<Box<dyn Any + Send + Sync>>,
+    artifact_hash: Option<String>,
 }
 
 impl PendingLibrary {
     fn new(loader: &Arc<dyn PluginLoader>, data: Box<dyn Any + Send + Sync>) -> Self {
+        let (data, artifact_hash) = match data.downcast::<HashedPluginData>() {
+            Ok(hashed) => (hashed.data, Some(hashed.hash)),
+            Err(data) => (data, None),
+        };
         Self {
             loader: Arc::clone(loader),
             data: Some(data),
+            artifact_hash,
         }
     }
 
@@ -1205,6 +1214,7 @@ impl PluginManager {
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
                     context.unregister_commands();
                     context.unregister_permissions();
+                    context.unregister_worldgen_overlays();
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1222,6 +1232,7 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
+                    context.unregister_worldgen_overlays();
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -1312,9 +1323,6 @@ impl PluginManager {
             std::fs::create_dir(path)?;
             return Ok(std::time::Duration::ZERO);
         }
-
-        let cache_path = path.join("permission_cache.json");
-        let mut cache = cache::PermissionCache::load(&cache_path).await;
 
         let mut prepared_plugins = Vec::new();
         let loaders = self.usable_loaders().await;
@@ -1519,7 +1527,12 @@ impl PluginManager {
 
                 let (granted, wait_time) = self
                     .clone()
-                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(
+                        &library,
+                        &metadata,
+                        Path::new(PLUGIN_DIR),
+                        &server.advanced_config.plugins,
+                    )
                     .await;
 
                 total_wait_time += wait_time;
@@ -1571,16 +1584,16 @@ impl PluginManager {
     }
 
     /// Works out which of the plugin's requested permissions it gets, asking the operator about
-    /// each one that was never decided before. Returns `None` for the permissions when the
-    /// plugin must not load.
+    /// each one that was never decided for this exact binary. Returns `None` for the permissions
+    /// when the plugin must not load.
+    #[allow(clippy::too_many_lines)]
     async fn check_permissions_cached(
         &self,
+        library: &PendingLibrary,
         metadata: &PluginMetadata,
-        cache: &mut cache::PermissionCache,
-        cache_path: &Path,
-        server: &Arc<Server>,
+        plugin_dir: &Path,
+        plugin_config: &PluginsConfig,
     ) -> (Option<Vec<String>>, std::time::Duration) {
-        let plugin_config = &server.advanced_config.plugins;
         let plugin_override = plugin_config.overrides.get(&metadata.name);
 
         let is_blocked = |p: &str| {
@@ -1603,11 +1616,33 @@ impl PluginManager {
         // A restriction, not a capability: dropping it would widen the plugin's network access
         let is_restriction = |p: &str| p == permissions::NETWORK_LOOPBACK;
 
-        let mut entry = cache.entries.get(&metadata.name).cloned();
-        // Dropping the loopback restriction widens every network grant given under it
+        // Same rule as the runtime: the config or the permission limits sockets to loopback
+        let loopback_restricted = plugin_override
+            .and_then(|o| o.loopback_only)
+            .unwrap_or(plugin_config.loopback_only)
+            || requested.iter().any(|p| is_restriction(p));
+
+        let cache_path = library.artifact_hash.as_deref().map(|hash| {
+            cache::PermissionCacheEntry::path(&plugin_dir.join(PERMISSION_CACHE_DIR), hash)
+        });
+        let mut entry = if let Some(cache_path) = &cache_path {
+            match cache::PermissionCacheEntry::load(cache_path).await {
+                Ok(entry) => entry,
+                Err(error) => {
+                    warn!(
+                        "Could not read permission cache for plugin \"{}\": {error}",
+                        metadata.name
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // Network grants given under the restriction don't carry over once it is gone
         if let Some(entry) = entry.as_mut()
             && entry.loopback_restricted
-            && !requested.iter().any(|p| is_restriction(p))
+            && !loopback_restricted
         {
             entry.granted.retain(|p| !p.starts_with("network."));
         }
@@ -1665,14 +1700,18 @@ impl PluginManager {
             )
         };
 
-        if cacheable {
+        if cacheable && let Some(cache_path) = cache_path {
             let mut updated = entry.clone().unwrap_or_default();
             updated.granted.extend(decision.granted.iter().cloned());
             updated.denied.extend(decision.denied.iter().cloned());
             updated.load = decision.load;
-            updated.loopback_restricted = requested.iter().any(|p| is_restriction(p));
-            cache.entries.insert(metadata.name.clone(), updated);
-            let _ = cache.save(cache_path).await;
+            updated.loopback_restricted = loopback_restricted;
+            if let Err(error) = updated.save(&cache_path).await {
+                warn!(
+                    "Could not save permission cache for plugin \"{}\": {error}",
+                    metadata.name
+                );
+            }
         }
 
         let granted = granted_from(&decision.granted);
@@ -1778,11 +1817,13 @@ impl PluginManager {
                     )));
                 }
 
-                let cache_path = Path::new(PLUGIN_DIR).join("permission_cache.json");
-                let mut cache = cache::PermissionCache::load(&cache_path).await;
-
                 let (granted, _) = self
-                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(
+                        &library,
+                        &metadata,
+                        Path::new(PLUGIN_DIR),
+                        &server.advanced_config.plugins,
+                    )
                     .await;
 
                 let Some(granted) = granted else {
@@ -2013,6 +2054,21 @@ impl PluginManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins.iter().any(|p| p.metadata.name == name)
+    }
+
+    /// Returns the live `Context` for `name` if it is loaded and not past its unload's last
+    /// cleanup sweep. Holding the returned `Context` lets callers check `is_sealed()` on that
+    /// exact plugin instance even if the plugin unloads and reloads while async work runs.
+    #[must_use]
+    pub fn active_plugin_context(&self, name: &str) -> Option<Arc<Context>> {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins
+            .iter()
+            .find(|p| p.metadata.name == name && !p.context.is_sealed())
+            .map(|p| Arc::clone(&p.context))
     }
 
     /// Get list of loaded plugins

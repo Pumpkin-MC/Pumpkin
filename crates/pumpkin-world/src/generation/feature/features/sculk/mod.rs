@@ -6,13 +6,12 @@
 //! - [`vein`]     — multiface (sculk vein) spreading via support faces.
 //! - [`growth`]   — sculk sensor / shrieker placement rules.
 
+#[cfg(test)]
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::BlockId;
 use pumpkin_data::BlockState;
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::GlowLichenLikeProperties;
-use pumpkin_data::block_properties::is_air;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Block::MINECRAFT_SCULK_REPLACEABLE;
 use pumpkin_data::tag::Block::MINECRAFT_SCULK_REPLACEABLE_WORLD_GEN;
@@ -28,34 +27,30 @@ pub mod vein;
 /// Every offset in the 3×3×3 cube that shares at least one zero-axis
 /// (i.e. is NOT a corner) and is not the centre itself.
 pub const NON_CORNER_NEIGHBOURS: [Vector3<i32>; 18] = [
-    // Face-adjacent — 6
+    // BlockPos.betweenClosedStream advances X first, then Y, then Z.
+    Vector3::new(0, -1, -1),
+    Vector3::new(-1, 0, -1),
+    Vector3::new(0, 0, -1),
+    Vector3::new(1, 0, -1),
+    Vector3::new(0, 1, -1),
+    Vector3::new(-1, -1, 0),
+    Vector3::new(0, -1, 0),
+    Vector3::new(1, -1, 0),
     Vector3::new(-1, 0, 0),
     Vector3::new(1, 0, 0),
-    Vector3::new(0, -1, 0),
-    Vector3::new(0, 1, 0),
-    Vector3::new(0, 0, -1),
-    Vector3::new(0, 0, 1),
-    // Edge-adjacent (same Y plane) — 4
-    Vector3::new(-1, 0, -1),
-    Vector3::new(-1, 0, 1),
-    Vector3::new(1, 0, -1),
-    Vector3::new(1, 0, 1),
-    // Edge-adjacent (vertical X) — 4
-    Vector3::new(-1, -1, 0),
     Vector3::new(-1, 1, 0),
-    Vector3::new(1, -1, 0),
+    Vector3::new(0, 1, 0),
     Vector3::new(1, 1, 0),
-    // Edge-adjacent (vertical Z) — 4
-    Vector3::new(0, -1, -1),
     Vector3::new(0, -1, 1),
-    Vector3::new(0, 1, -1),
+    Vector3::new(-1, 0, 1),
+    Vector3::new(0, 0, 1),
+    Vector3::new(1, 0, 1),
     Vector3::new(0, 1, 1),
 ];
 
 /// Abstraction over the level that the sculk spreader reads and writes.
 ///
-/// Implemented for `T: GenerationCache` (post-terrain) via a blanket impl,
-/// and for proto-chunk generation through [`ProtoChunkSculkView`].
+/// Implemented for both regional and single-chunk generation caches.
 pub trait SculkLevel {
     /// Returns the block state at `pos`, or `None` if the position is
     /// unwritable (out of the generating chunk). A `None` is treated as a
@@ -65,6 +60,9 @@ pub trait SculkLevel {
     /// Sets the block state at `pos`. No-op if the position is unwritable.
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState);
 
+    /// Recheck a spread face once neighboring chunks have finished decoration.
+    fn sculk_mark_vein(&mut self, _pos: BlockPos) {}
+
     /// Whether the position is completely empty (air or void).
     fn sculk_is_air(&self, pos: BlockPos) -> bool;
 
@@ -72,8 +70,6 @@ pub trait SculkLevel {
     fn sculk_is_water_source(&self, pos: BlockPos) -> bool;
 
     /// Whether the position holds water (any water fluid state).
-    // TODO: vanilla waterlogs growths and leaves water behind veins on any non-empty fluid
-    // (`!getFluidState().isEmpty()`); only `canPlaceGrowth` and `stateCanBeReplaced` use exact `is(Fluids.WATER)`.
     fn sculk_is_water(&self, pos: BlockPos) -> bool;
 
     /// Whether the face of the block at `pos` in the given direction is
@@ -99,14 +95,6 @@ pub const fn is_sculk_behaviour(id: BlockId) -> bool {
 #[must_use]
 pub fn is_sculk_replaceable(id: BlockId) -> bool {
     id.has_tag(MINECRAFT_SCULK_REPLACEABLE)
-}
-
-/// Returns `true` if the state is a waterlogged sculk vein: it holds
-/// water fluid despite not being a water block.
-#[must_use]
-fn is_waterlogged_vein(state: BlockStateId) -> bool {
-    state.to_block_id() == BlockId::SCULK_VEIN
-        && GlowLichenLikeProperties::from_state_id(state).waterlogged
 }
 
 /// Returns `true` if the block id is tagged
@@ -137,17 +125,6 @@ pub fn can_spread_from(level: &dyn SculkLevel, pos: BlockPos) -> bool {
         .any(|dir| level.sculk_is_full_cube(pos.offset(dir.to_offset())))
 }
 
-/// Builds the shrieker block state used by the extra-rare-growths pass
-/// (with `can_summon` set when world-gen).
-#[must_use]
-pub fn shrieker_state(can_summon: bool) -> &'static BlockState {
-    let mut properties = pumpkin_data::block_properties::SculkShriekerLikeProperties::default(
-        &Block::SCULK_SHRIEKER,
-    );
-    properties.r#can_summon = can_summon;
-    BlockState::from_id(properties.to_state_id(&Block::SCULK_SHRIEKER))
-}
-
 /// Convenience: resolve the block id at a position, defaulting to air when
 /// unwritable.
 pub fn sculk_block_id(level: &dyn SculkLevel, pos: BlockPos) -> BlockId {
@@ -165,11 +142,28 @@ use crate::generation::proto_chunk::GenerationCache;
 /// feature generation.
 impl<T: GenerationCache> SculkLevel for T {
     fn sculk_get(&self, pos: BlockPos) -> Option<BlockStateId> {
-        Some(GenerationCache::get_block_state(self, &pos.0))
+        self.contains_feature_position(pos)
+            .then(|| GenerationCache::get_block_state(self, &pos.0))
     }
 
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        GenerationCache::set_block_state(self, &pos.0, state);
+        if self.contains_feature_position(pos) {
+            GenerationCache::set_block_state(self, &pos.0, state);
+            if matches!(
+                state.id.to_block_id(),
+                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
+            ) && let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
+                && chunk.get_block_state(&pos.0) == state.id
+            {
+                chunk.ensure_sculk_block_entity(pos, state);
+            }
+        }
+    }
+
+    fn sculk_mark_vein(&mut self, pos: BlockPos) {
+        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) {
+            vein::VeinRules::mark_for_postprocessing(chunk, pos);
+        }
     }
 
     fn sculk_is_air(&self, pos: BlockPos) -> bool {
@@ -184,88 +178,6 @@ impl<T: GenerationCache> SculkLevel for T {
     fn sculk_is_water(&self, pos: BlockPos) -> bool {
         let (fluid, _fluid_state) = GenerationCache::get_fluid_and_fluid_state(self, &pos.0);
         *fluid == Fluid::WATER
-    }
-
-    fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool {
-        GenerationCache::get_block_state(self, &pos.0)
-            .to_state()
-            .is_side_solid(face)
-    }
-
-    fn sculk_is_full_cube(&self, pos: BlockPos) -> bool {
-        GenerationCache::get_block_state(self, &pos.0)
-            .to_state()
-            .is_full_cube()
-    }
-}
-
-// ProtoChunk wrapper for world-gen (bounds-aware) case.
-
-use crate::ProtoChunk;
-
-/// A bounds-checked view over a [`ProtoChunk`] that implements [`SculkLevel`].
-///
-/// Unlike the blanket `GenerationCache` impl (which reads any chunk in the
-/// cache), this wrapper returns `None` for positions outside the proto
-/// chunk's XZ bounds or height range, correctly modelling them as solid
-/// obstacles for the spreader.
-pub struct ProtoChunkSculkView<'a> {
-    chunk: &'a mut ProtoChunk,
-}
-
-impl<'a> ProtoChunkSculkView<'a> {
-    /// Creates an exclusive, bounds-aware view over the supplied
-    /// [`ProtoChunk`]. Out-of-bounds positions return `None` from reads
-    /// and are no-ops on writes, modelling them as solid obstacles for
-    /// the spreader.
-    pub const fn new(chunk: &'a mut ProtoChunk) -> Self {
-        Self { chunk }
-    }
-
-    const fn in_bounds(&self, pos: BlockPos) -> bool {
-        if pos.0.x >> 4 != self.chunk.x || pos.0.z >> 4 != self.chunk.z {
-            return false;
-        }
-        let local_y = pos.0.y - self.chunk.bottom_y() as i32;
-        local_y >= 0 && local_y < self.chunk.height() as i32
-    }
-}
-
-impl SculkLevel for ProtoChunkSculkView<'_> {
-    fn sculk_get(&self, pos: BlockPos) -> Option<BlockStateId> {
-        if !self.in_bounds(pos) {
-            return None;
-        }
-        let local_x = pos.0.x & 15;
-        let local_y = pos.0.y - self.chunk.bottom_y() as i32;
-        let local_z = pos.0.z & 15;
-        Some(self.chunk.get_block_state_raw(local_x, local_y, local_z))
-    }
-
-    fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        if !self.in_bounds(pos) {
-            return;
-        }
-        let local_x = pos.0.x & 15;
-        let local_z = pos.0.z & 15;
-        self.chunk.set_block_state(local_x, pos.0.y, local_z, state);
-    }
-
-    fn sculk_is_air(&self, pos: BlockPos) -> bool {
-        self.sculk_get(pos).is_none_or(is_air)
-    }
-
-    fn sculk_is_water_source(&self, pos: BlockPos) -> bool {
-        // Proto chunks have no fluid simulation; water is stored as a block
-        // state, where water blocks are (by convention) sources, so a
-        // WATER block state is treated as a water source.
-        self.sculk_get(pos)
-            .is_some_and(|s| s.to_block_id() == BlockId::WATER)
-    }
-
-    fn sculk_is_water(&self, pos: BlockPos) -> bool {
-        self.sculk_get(pos)
-            .is_some_and(|s| s.to_block_id() == BlockId::WATER || is_waterlogged_vein(s))
     }
 
     fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool {
@@ -317,13 +229,15 @@ pub mod test_utils {
         }
 
         fn sculk_is_water_source(&self, pos: BlockPos) -> bool {
-            self.sculk_get(pos)
-                .is_some_and(|s| s.to_block_id() == BlockId::WATER)
+            self.sculk_get(pos).is_some_and(|state| {
+                let (fluid, state) = Fluid::fluid_state_of(state);
+                *fluid == Fluid::WATER && state.is_source
+            })
         }
 
         fn sculk_is_water(&self, pos: BlockPos) -> bool {
             self.sculk_get(pos)
-                .is_some_and(|s| s.to_block_id() == BlockId::WATER || is_waterlogged_vein(s))
+                .is_some_and(|s| *Fluid::of_block_state(s) == Fluid::WATER)
         }
 
         fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool {
@@ -352,6 +266,9 @@ mod tests {
         level.set_id(origin, Block::WATER.default_state.id);
         level.set_id(origin.up(), Block::STONE.default_state.id);
         assert!(can_spread_from(&level, origin));
+        let flowing = pumpkin_data::block_properties::WaterLikeProperties { level: 1 };
+        level.set_id(origin, flowing.to_state_id(&Block::WATER));
+        assert!(!can_spread_from(&level, origin));
     }
 
     #[test]
@@ -378,44 +295,13 @@ mod tests {
         // Spreading requires air or an actual water block; a waterlogged
         // slab (water fluid, non-water block) with a full-cube neighbour
         // must not start spreading.
-        struct WaterloggedSlabLevel {
-            inner: MockSculkLevel,
-            slab: BlockPos,
-        }
-        impl SculkLevel for WaterloggedSlabLevel {
-            fn sculk_get(&self, pos: BlockPos) -> Option<BlockStateId> {
-                self.inner.sculk_get(pos)
-            }
-            fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-                self.inner.sculk_set(pos, state);
-            }
-            fn sculk_is_air(&self, pos: BlockPos) -> bool {
-                self.inner.sculk_is_air(pos)
-            }
-            fn sculk_is_water_source(&self, pos: BlockPos) -> bool {
-                // Models the `GenerationCache` view: the slab holds a water
-                // source fluid despite not being a water block.
-                pos == self.slab || self.inner.sculk_is_water_source(pos)
-            }
-            fn sculk_is_water(&self, pos: BlockPos) -> bool {
-                pos == self.slab || self.inner.sculk_is_water(pos)
-            }
-            fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool {
-                self.inner.sculk_is_face_sturdy(pos, face)
-            }
-            fn sculk_is_full_cube(&self, pos: BlockPos) -> bool {
-                self.inner.sculk_is_full_cube(pos)
-            }
-        }
-
         let origin = BlockPos::new(0, 60, 0);
-        let mut inner = MockSculkLevel::new();
-        inner.set_id(origin, Block::OAK_SLAB.default_state.id);
-        inner.set_id(origin.up(), Block::STONE.default_state.id);
-        let level = WaterloggedSlabLevel {
-            inner,
-            slab: origin,
-        };
+        let mut level = MockSculkLevel::new();
+        let mut slab =
+            pumpkin_data::block_properties::WhiteWoolSlabLikeProperties::default(&Block::OAK_SLAB);
+        slab.waterlogged = true;
+        level.set_id(origin, slab.to_state_id(&Block::OAK_SLAB));
+        level.set_id(origin.up(), Block::STONE.default_state.id);
         assert!(level.sculk_is_water_source(origin));
         assert!(!can_spread_from(&level, origin));
     }

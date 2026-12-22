@@ -57,6 +57,51 @@ impl PiglinSpecificSensor {
     }
 }
 
+fn nearby_adult_piglins(tick: &BrainTick<'_>) -> Vec<Arc<dyn EntityBase>> {
+    tick.state
+        .get(types::NEAREST_LIVING_ENTITIES)
+        .map(|entities| {
+            entities
+                .iter()
+                .filter(|entity| PiglinSpecificSensor::is_adult_piglin(entity))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_nemesis(entity_type: &EntityType) -> bool {
+    entity_type == &EntityType::WITHER_SKELETON || entity_type == &EntityType::WITHER
+}
+
+pub struct PiglinBruteSpecificSensor;
+
+impl Sensor for PiglinBruteSpecificSensor {
+    fn requires(&self) -> &'static [MemoryModuleId] {
+        const REQUIRED: [MemoryModuleId; 3] = [
+            types::NEAREST_VISIBLE_LIVING_ENTITIES.id(),
+            types::NEAREST_VISIBLE_NEMESIS.id(),
+            types::NEARBY_ADULT_PIGLINS.id(),
+        ];
+        &REQUIRED
+    }
+
+    fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
+        let nemesis = tick
+            .state
+            .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
+            .and_then(|visible| {
+                visible.find_closest(&tick.visibility(), |entity| {
+                    is_nemesis(entity.get_entity().entity_type)
+                })
+            });
+        let nearby = nearby_adult_piglins(tick);
+        tick.state
+            .set_optional(types::NEAREST_VISIBLE_NEMESIS, nemesis);
+        tick.state.set(types::NEARBY_ADULT_PIGLINS, nearby);
+    }
+}
+
 impl Sensor for PiglinSpecificSensor {
     fn requires(&self) -> &'static [MemoryModuleId] {
         &REQUIRES
@@ -113,10 +158,7 @@ impl Sensor for PiglinSpecificSensor {
                                 player_holding_wanted_item = Some(player);
                             }
                         }
-                    } else if nemesis.is_none()
-                        && (entity_type == &EntityType::WITHER_SKELETON
-                            || entity_type == &EntityType::WITHER)
-                    {
+                    } else if nemesis.is_none() && is_nemesis(entity_type) {
                         nemesis = Some(Arc::clone(entity));
                     } else if zombified.is_none() && PiglinAi::is_zombified(entity_type) {
                         zombified = Some(Arc::clone(entity));
@@ -125,18 +167,7 @@ impl Sensor for PiglinSpecificSensor {
             }
         }
 
-        let nearby_adult_piglins: Vec<Arc<dyn EntityBase>> = tick
-            .state
-            .get(types::NEAREST_LIVING_ENTITIES)
-            .map(|entities| {
-                entities
-                    .iter()
-                    .filter(|entity| Self::is_adult_piglin(entity))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-
+        let nearby_adult_piglins = nearby_adult_piglins(tick);
         let visible_adult_piglin_count = visible_adult_piglins.len() as i32;
         tick.state
             .set_optional(types::NEAREST_VISIBLE_NEMESIS, nemesis);

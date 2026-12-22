@@ -14,6 +14,8 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::xoroshiro128::Xoroshiro;
+use pumpkin_util::random::{RandomImpl, get_seed};
 use pumpkin_util::{GameMode, Hand};
 
 pub struct CrossbowItem;
@@ -114,7 +116,23 @@ impl CrossbowItem {
     pub const USE_DURATION: i32 = 72000;
     pub const ARROW_POWER: f32 = 3.15;
     pub const FIREWORK_POWER: f32 = 1.6;
+    const HIGH_SHOT_PITCH: f32 = 0.63;
+    const LOW_SHOT_PITCH: f32 = 0.43;
     pub const MOB_ARROW_POWER: f32 = 1.6;
+
+    fn shot_rotation(pitch: f32, yaw: f32, angle: f32) -> (f32, f32) {
+        if angle == 0.0 {
+            return (pitch, yaw);
+        }
+        let view = Vector3::rotation_vector(pitch, yaw);
+        let up = Vector3::rotation_vector(pitch - 90.0, yaw);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let shot = view * cos + up.cross(&view) * sin;
+        (
+            -shot.y.clamp(-1.0, 1.0).asin().to_degrees(),
+            (-shot.x).atan2(shot.z).to_degrees(),
+        )
+    }
 
     #[must_use]
     pub fn get_charge_duration(stack: &ItemStack) -> i32 {
@@ -417,6 +435,18 @@ impl CrossbowItem {
         !event.cancelled
     }
 
+    fn shot_sound_pitch(index: usize) -> f32 {
+        if index == 0 {
+            return 1.0;
+        }
+        let base = if index & 1 == 1 {
+            Self::HIGH_SHOT_PITCH
+        } else {
+            Self::LOW_SHOT_PITCH
+        };
+        1.0 / (Xoroshiro::from_seed(get_seed()).next_f32() * 0.5 + 1.8) + base
+    }
+
     /// Fires a mob's crossbow toward `target`, matching vanilla `CrossbowItem.performShooting`
     /// and `CrossbowAttackMob.performCrossbowAttack`.
     pub fn perform_mob_crossbow_attack(mob: &dyn Mob, target: &dyn EntityBase, power: f32) {
@@ -471,13 +501,7 @@ impl CrossbowItem {
                 power,
                 uncertainty,
             );
-            let pitch = if i == 0 {
-                1.0
-            } else {
-                let high = (i & 1) == 1;
-                let range_decider = if high { 0.63 } else { 0.43 };
-                1.0 / (rand::random::<f32>() * 0.5 + 1.8) + range_decider
-            };
+            let pitch = Self::shot_sound_pitch(i);
             world.play_sound_fine(
                 Sound::ItemCrossbowShoot,
                 mob.sound_source(),
@@ -548,7 +572,7 @@ impl CrossbowItem {
                 .set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
             Arc::new(rocket)
         } else {
-            let mut arrow = ProjectileWeaponItem::create_projectile(
+            let arrow = ProjectileWeaponItem::create_projectile(
                 world.clone(),
                 shooter,
                 weapon,
@@ -557,8 +581,10 @@ impl CrossbowItem {
                 false,
             );
             // Mob-shot arrows are non-collectible by survival players (vanilla `Pickup.DISALLOWED`).
-            if arrow.pickup == crate::entity::projectile::arrow::ArrowPickup::Allowed {
-                arrow.pickup = crate::entity::projectile::arrow::ArrowPickup::Disallowed;
+            if arrow.pickup.load() == crate::entity::projectile::arrow::ArrowPickup::Allowed {
+                arrow
+                    .pickup
+                    .store(crate::entity::projectile::arrow::ArrowPickup::Disallowed);
             }
             let dy = target_y - arrow.entity.pos.load().y + horizontal_distance * 0.2;
             let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
@@ -655,11 +681,16 @@ impl CrossbowItem {
 
             if !projectiles.is_empty() {
                 let world = player.world();
-                world.play_sound(
-                    Sound::ItemCrossbowShoot,
-                    SoundCategory::Players,
-                    &player.position(),
-                );
+                for index in 0..projectiles.len() {
+                    let pitch = Self::shot_sound_pitch(index);
+                    world.play_sound_fine(
+                        Sound::ItemCrossbowShoot,
+                        SoundCategory::Players,
+                        &player.position(),
+                        1.0,
+                        pitch,
+                    );
+                }
 
                 let has_firework = projectiles
                     .iter()
@@ -680,6 +711,7 @@ impl CrossbowItem {
                     1.0,
                     true,
                     is_creative,
+                    Self::shot_rotation,
                 );
 
                 player.trigger_advancement(
@@ -719,6 +751,14 @@ mod tests {
     use crate::entity::passive::cow::CowEntity;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn side_shots_still_spread_when_aiming_straight_down() {
+        let (left_pitch, left_yaw) = CrossbowItem::shot_rotation(90.0, 0.0, -10.0);
+        let (right_pitch, right_yaw) = CrossbowItem::shot_rotation(90.0, 0.0, 10.0);
+        assert!((left_pitch - 80.0).abs() < 0.01 && (right_pitch - 80.0).abs() < 0.01);
+        assert!(((left_yaw - right_yaw).abs() - 180.0).abs() < 0.01);
+    }
 
     #[tokio::test]
     async fn mob_crossbow_attack_damages_slot_per_projectile_and_aborts_on_break() -> TestResult {
@@ -774,7 +814,7 @@ mod tests {
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .ok_or("Expected ArrowEntity")?;
             assert_eq!(
-                arrow.pickup,
+                arrow.pickup.load(),
                 crate::entity::projectile::arrow::ArrowPickup::Disallowed
             );
         }

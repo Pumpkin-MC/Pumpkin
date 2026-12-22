@@ -12,6 +12,44 @@ use pumpkin_inventory::{
 };
 use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
 
+/// Whether `slot` may give up its stack and accept `incoming`, like a vanilla slot click.
+fn can_swap_into(
+    player: &Arc<Player>,
+    screen_handler: &dyn ScreenHandler,
+    slot: &ItemStackRequestSlotInfo,
+    incoming: &ItemStack,
+) -> bool {
+    let Some(screen_slot) = map_bedrock_container_slot(
+        screen_handler,
+        slot.container_name.container_name,
+        slot.slot_id,
+    ) else {
+        return true;
+    };
+    let slot = &screen_handler.get_behaviour().slots[screen_slot];
+    slot.can_take_items(player.as_ref()) && (incoming.is_empty() || slot.can_insert(incoming))
+}
+
+/// Takes the output once per repetition, stopping when the ingredients no longer produce it.
+/// Returns how many crafts happened.
+fn take_crafted_output(
+    player: &Player,
+    output_slot: &Arc<dyn pumpkin_inventory::slot::Slot>,
+    output_stack: &ItemStack,
+    repetitions: u8,
+) -> u8 {
+    let mut crafted = 0;
+    for _ in 0..repetitions {
+        let current = output_slot.get_cloned_stack();
+        if current.is_empty() || !current.are_items_and_components_equal(output_stack) {
+            break;
+        }
+        output_slot.on_take_item(player, output_stack);
+        crafted += 1;
+    }
+    crafted
+}
+
 impl BedrockClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_item_stack_request(
@@ -61,6 +99,13 @@ impl BedrockClient {
                             creative_item_id,
                             repetitions,
                         } => {
+                            if player.gamemode.load() != GameMode::Creative {
+                                tracing::debug!(
+                                    "Non-creative player attempted CraftCreative item stack request"
+                                );
+                                result = 1;
+                                break;
+                            }
                             let index = (creative_item_id.0.saturating_sub(1)) as usize;
                             if index < pumpkin_data::bedrock_creative::CREATIVE_ENTRIES.len() {
                                 let entry = pumpkin_data::bedrock_creative::CREATIVE_ENTRIES[index];
@@ -107,6 +152,14 @@ impl BedrockClient {
                             source,
                             destination,
                         } => {
+                            if source.container_name.container_name
+                                == destination.container_name.container_name
+                                && source.slot_id == destination.slot_id
+                            {
+                                tracing::debug!("Take/Place with identical source and destination");
+                                result = 1;
+                                break;
+                            }
                             let mut source_stack =
                                 get_slot_stack(&*screen_handler, &source, created_item.as_ref());
                             if source_stack.is_empty() && created_item.is_none() {
@@ -124,8 +177,12 @@ impl BedrockClient {
                                 if dest_stack.is_empty() {
                                     dest_stack = source_stack.copy_with_count(count);
                                 } else if dest_stack.are_items_and_components_equal(&source_stack) {
-                                    dest_stack.item_count =
-                                        dest_stack.item_count.saturating_add(count);
+                                    let merged = dest_stack.item_count.saturating_add(count);
+                                    if merged > dest_stack.get_max_stack_size() {
+                                        result = 1;
+                                        break;
+                                    }
+                                    dest_stack.item_count = merged;
                                 } else {
                                     tracing::debug!(
                                         "Destination stack is not compatible with source stack"
@@ -282,6 +339,13 @@ impl BedrockClient {
                                 get_slot_stack(&*screen_handler, &slot1, created_item.as_ref());
                             let stack2 =
                                 get_slot_stack(&*screen_handler, &slot2, created_item.as_ref());
+
+                            if !can_swap_into(player, &*screen_handler, &slot1, &stack2)
+                                || !can_swap_into(player, &*screen_handler, &slot2, &stack1)
+                            {
+                                result = 1;
+                                break;
+                            }
 
                             update_slot_stack(player, &mut *screen_handler, &slot1, stack2.clone());
                             update_slot_stack(player, &mut *screen_handler, &slot2, stack1.clone());
@@ -520,15 +584,20 @@ impl BedrockClient {
                                     break;
                                 }
 
-                                let reps = repetitions.max(1);
+                                let crafted = take_crafted_output(
+                                    player.as_ref(),
+                                    &output_slot,
+                                    &output_stack,
+                                    repetitions.max(1),
+                                );
+                                if crafted == 0 {
+                                    result = 1;
+                                    break;
+                                }
                                 let mut total_crafted = output_stack.clone();
                                 total_crafted.item_count =
-                                    total_crafted.item_count.saturating_mul(reps);
+                                    total_crafted.item_count.saturating_mul(crafted);
                                 created_item = Some(total_crafted);
-
-                                for _ in 0..reps {
-                                    output_slot.on_take_item(player.as_ref(), &output_stack);
-                                }
                                 crafting_inputs_consumed = true;
 
                                 record_specialized_container_input_updates(
@@ -614,14 +683,20 @@ impl BedrockClient {
                                     break;
                                 }
 
-                                let mut total_crafted = output_stack.clone();
-                                total_crafted.item_count =
-                                    total_crafted.item_count.saturating_mul(repetitions);
-                                created_item = Some(total_crafted);
-
-                                for _ in 0..repetitions {
-                                    output_slot.on_take_item(player.as_ref(), &output_stack);
+                                let crafted = take_crafted_output(
+                                    player.as_ref(),
+                                    &output_slot,
+                                    &output_stack,
+                                    repetitions,
+                                );
+                                if crafted == 0 {
+                                    result = 1;
+                                    break;
                                 }
+                                let mut total_crafted = output_stack;
+                                total_crafted.item_count =
+                                    total_crafted.item_count.saturating_mul(crafted);
+                                created_item = Some(total_crafted);
                                 crafting_inputs_consumed = true;
 
                                 // Record updates for all grid slots so Bedrock client is notified of consumed ingredients!

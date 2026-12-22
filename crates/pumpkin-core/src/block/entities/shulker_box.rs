@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -76,6 +77,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -199,11 +204,12 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
 
     fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, old: u16, new: u16) {
         // Viewer changes are batched per tick. Both sides need the first open event.
+        let block = world.get_block(position);
         if old == 0 && new > 1 {
-            world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
+            world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
         }
         let count = u8::try_from(new).unwrap_or(u8::MAX);
-        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, count);
+        world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, count);
     }
 }
 
@@ -289,7 +295,7 @@ impl ShulkerBoxBlockEntity {
                 size.z + PUSH_MARGIN,
             );
             for other in world.get_all_at_box(&area) {
-                if other.is_spectator() || other.ignores_piston_push() {
+                if other.is_spectator() || other.piston_push_reaction() == PistonBehavior::Ignore {
                     continue;
                 }
                 if let Some(shulker) = other.cast_any().downcast_ref::<ShulkerEntity>() {

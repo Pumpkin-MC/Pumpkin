@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
@@ -691,8 +692,8 @@ impl BlockDisplayEntity {
 }
 
 impl EntityBase for BlockDisplayEntity {
-    fn ignores_piston_push(&self) -> bool {
-        true
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -808,8 +809,8 @@ impl ItemDisplayEntity {
 }
 
 impl EntityBase for ItemDisplayEntity {
-    fn ignores_piston_push(&self) -> bool {
-        true
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -1065,8 +1066,8 @@ impl TextDisplayEntity {
 }
 
 impl EntityBase for TextDisplayEntity {
-    fn ignores_piston_push(&self) -> bool {
-        true
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {

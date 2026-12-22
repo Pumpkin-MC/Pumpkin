@@ -22,7 +22,7 @@ use crate::entity::{
         control::smooth_swimming_move_control::SmoothSwimmingMoveControl,
         pathfinder::{Navigator, node::PathType},
     },
-    mob::{Mob, MobEntity, magma_cube::MagmaCubeEntity, slime::SlimeEntity},
+    mob::{Mob, MobEntity},
     passive::animal::Animal,
     player::Player,
 };
@@ -43,17 +43,11 @@ const NO_TONGUE_TARGET: i32 = -1;
 /// Whether a frog can catch and eat `entity`: frog food, and only the smallest slimes.
 #[must_use]
 pub fn can_eat(entity: &dyn EntityBase) -> bool {
-    let cube_size = entity
-        .cast_any()
-        .downcast_ref::<SlimeEntity>()
-        .map(SlimeEntity::get_size)
-        .or_else(|| {
-            entity
-                .cast_any()
-                .downcast_ref::<MagmaCubeEntity>()
-                .map(|cube| cube.slime.get_size())
-        });
-    if cube_size.is_some_and(|size| size != 1) {
+    if entity
+        .get_mob()
+        .and_then(|mob| mob.as_cube_mob())
+        .is_some_and(|cube| cube.get_size() != 1)
+    {
         return false;
     }
     entity

@@ -1,7 +1,8 @@
 use crossbeam::atomic::AtomicCell;
+use rand::RngExt;
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
 use uuid::Uuid;
 
@@ -9,8 +10,10 @@ use pumpkin_data::{
     Block,
     damage::DamageType,
     entity::EntityType,
+    game_event::GameEvent,
     item::Item,
     item_stack::ItemStack,
+    sound::Sound,
     tag::{self, Taggable},
     tracked_data,
     world::WorldEvent,
@@ -28,19 +31,24 @@ use crate::{
     entity::{
         Entity, EntityBase,
         ai::behavior::hunting::{self, Hunt},
+        ai::control::flying_move_control::FlyingMoveControl,
         ai::goal::{
-            look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
-            revenge::RevengeGoal,
+            Controls, Goal, look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
+            ranged_attack::RangedAttackGoal, revenge::RevengeGoal,
+            water_avoiding_random_flying::WaterAvoidingRandomFlyingGoal,
         },
+        ai::pathfinder::Navigator,
         ai::target_match::TargetMatch,
         ai::target_predicate::TargetPredicate,
         living::LivingEntity,
-        mob::{Mob, MobEntity},
+        mob::{Mob, MobEntity, RangedAttackMob},
+        player::Player,
         projectile::wither_skull::WitherSkullEntity,
     },
     world::{
         ExplosionInteraction,
         bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
+        game_event::GameEventContext,
     },
 };
 
@@ -66,16 +74,29 @@ pub struct WitherEntity {
     pub next_head_update: [AtomicI32; 2],
     pub idle_head_updates: [AtomicI32; 2],
     pub alternative_targets: [AtomicI32; 3],
-    pub main_attack_timer: AtomicI32,
     pub bossbar_uuid: Uuid,
-    pub bossbar_players: Mutex<Vec<Uuid>>,
+    // A viewer can leave the world before the next tick removes its bar.
+    pub(crate) bossbar_players: Mutex<Vec<Weak<Player>>>,
     bossbar_progress: AtomicCell<f32>,
-    pub dropped_loot: AtomicBool,
+    last_bossbar: Mutex<(Arc<Option<TextComponent>>, f32)>,
 }
 
 impl WitherEntity {
-    pub fn new(entity: Entity) -> Arc<Self> {
-        let mob_entity = MobEntity::new(entity);
+    pub fn new(mut entity: Entity) -> Arc<Self> {
+        entity.behavior = Some(Arc::new(super::BossBehavior::Wither));
+        let mut mob_entity = MobEntity::new(entity);
+        *mob_entity
+            .move_control
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Box::new(FlyingMoveControl::new(10, false));
+        let navigator = mob_entity
+            .navigator
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *navigator = Navigator::flying();
+        navigator.set_can_open_doors(false);
+        navigator.set_can_float(true);
         let wither = Self {
             mob_entity,
             invulnerable_ticks: AtomicI32::new(0),
@@ -83,11 +104,10 @@ impl WitherEntity {
             next_head_update: [AtomicI32::new(0), AtomicI32::new(0)],
             idle_head_updates: [AtomicI32::new(0), AtomicI32::new(0)],
             alternative_targets: [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)],
-            main_attack_timer: AtomicI32::new(0),
             bossbar_uuid: Uuid::new_v4(),
             bossbar_players: Mutex::new(Vec::new()),
             bossbar_progress: AtomicCell::new(1.0),
-            dropped_loot: AtomicBool::new(false),
+            last_bossbar: Mutex::new((Arc::new(None), 1.0)),
         };
         let mob_arc = Arc::new(wither);
         let mob_weak: Weak<dyn Mob> = {
@@ -99,6 +119,18 @@ impl WitherEntity {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
             let target_selector = &mob_arc.mob_entity.target_selector;
 
+            let ranged: Arc<dyn RangedAttackMob> = mob_arc.clone();
+            goal_selector.add_goal(0, Box::new(WitherDoNothingGoal(Arc::downgrade(&mob_arc))));
+            goal_selector.add_goal(
+                2,
+                Box::new(RangedAttackGoal::new(
+                    Arc::downgrade(&ranged),
+                    1.0,
+                    40,
+                    20.0,
+                )),
+            );
+            goal_selector.add_goal(5, Box::new(WaterAvoidingRandomFlyingGoal::new(1.0)));
             goal_selector.add_goal(
                 6,
                 LookAtEntityGoal::with_default(mob_weak, &EntityType::PLAYER, 8.0),
@@ -167,47 +199,36 @@ impl WitherEntity {
 
     #[must_use]
     pub fn can_destroy(block: &Block) -> bool {
-        block != &Block::AIR && !block.has_tag(&tag::Block::MINECRAFT_WITHER_IMMUNE)
+        !block.is_air() && !block.has_tag(&tag::Block::MINECRAFT_WITHER_IMMUNE)
     }
 
-    #[must_use]
-    pub fn get_head_x(&self, head: usize) -> f64 {
+    fn head_position(&self, head: usize) -> Vector3<f64> {
+        let entity = self.get_entity();
+        let pos = entity.pos.load();
+        let scale = f64::from(entity.scale.load());
         if head == 0 {
-            return self.mob_entity.living_entity.entity.pos.load().x;
+            return Vector3::new(pos.x, pos.y + 3.0 * scale, pos.z);
         }
-        let yaw = self.mob_entity.living_entity.entity.yaw.load();
-        let angle = (yaw + 180.0 * (head as f32 - 1.0)).to_radians();
-        self.mob_entity.living_entity.entity.pos.load().x + (angle.cos() as f64) * 1.3
+        let angle = (entity.body_yaw.load() + 180.0 * (head - 1) as f32).to_radians();
+        let (sin, cos) = angle.sin_cos();
+        Vector3::new(
+            pos.x + f64::from(cos) * 1.3 * scale,
+            pos.y + 2.2 * scale,
+            pos.z + f64::from(sin) * 1.3 * scale,
+        )
     }
 
-    #[must_use]
-    pub fn get_head_y(&self, head: usize) -> f64 {
-        let base_y = self.mob_entity.living_entity.entity.pos.load().y;
-        if head == 0 {
-            base_y + 3.0
-        } else {
-            base_y + 2.2
-        }
+    fn shoot_at(&self, head: usize, target: &Entity) {
+        let mut pos = target.pos.load();
+        pos.y += target.get_eye_height() * 0.5;
+        self.shoot_skull(
+            head,
+            pos,
+            head == 0 && self.get_random().random::<f32>() < 0.001,
+        );
     }
 
-    #[must_use]
-    pub fn get_head_z(&self, head: usize) -> f64 {
-        if head == 0 {
-            return self.mob_entity.living_entity.entity.pos.load().z;
-        }
-        let yaw = self.mob_entity.living_entity.entity.yaw.load();
-        let angle = (yaw + 180.0 * (head as f32 - 1.0)).to_radians();
-        self.mob_entity.living_entity.entity.pos.load().z + (angle.sin() as f64) * 1.3
-    }
-
-    pub fn perform_ranged_attack(
-        &self,
-        head: usize,
-        target_x: f64,
-        target_y: f64,
-        target_z: f64,
-        dangerous: bool,
-    ) {
+    fn shoot_skull(&self, head: usize, target: Vector3<f64>, dangerous: bool) {
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
 
@@ -215,18 +236,8 @@ impl WitherEntity {
             world.sync_world_event(WorldEvent::SoundWitherBossShoot, entity.block_pos.load(), 0);
         }
 
-        let hx = self.get_head_x(head);
-        let hy = self.get_head_y(head);
-        let hz = self.get_head_z(head);
-        let head_pos = Vector3::new(hx, hy, hz);
-
-        let dir = Vector3::new(target_x - hx, target_y - hy, target_z - hz);
-        let normalized_dir = if dir.length_squared() > 1e-6 {
-            dir.normalize()
-        } else {
-            Vector3::new(0.0, 0.0, 1.0)
-        };
-
+        let head_pos = self.head_position(head);
+        let normalized_dir = (target - head_pos).normalize();
         let skull_entity = Entity::from_uuid(
             Uuid::new_v4(),
             (*world).clone(),
@@ -243,25 +254,10 @@ impl WitherEntity {
     }
 
     fn make_bossbar(&self) -> Bossbar {
-        let title = self
-            .mob_entity
-            .living_entity
-            .entity
-            .custom_name
-            .load()
-            .as_ref()
-            .clone()
-            .unwrap_or_else(|| {
-                TextComponent::translate_cross(
-                    "entity.minecraft.wither",
-                    "entity.minecraft.wither",
-                    [],
-                )
-            });
-
         Bossbar {
             uuid: self.bossbar_uuid,
-            title,
+            // Vanilla names the boss event after `getDisplayName()`.
+            title: self.get_display_name(),
             health: 1.0,
             color: BossbarColor::Purple,
             division: BossbarDivisions::NoDivision,
@@ -270,67 +266,86 @@ impl WitherEntity {
     }
 
     fn update_bossbar(&self, world: &Arc<crate::world::World>, progress: f32) {
-        let pos = self.mob_entity.living_entity.entity.pos.load();
-        let tracking_radius_sq = 50.0 * 50.0;
+        let entity = self.get_entity();
+        let tracked = world.entity_tracker.get_tracked_entity(entity.entity_id);
         let players = world.players.load();
-
-        let current: Vec<Uuid> = players
+        let name = entity.custom_name.load_full();
+        let (name_changed, progress_changed) = {
+            let mut last = self
+                .last_bossbar
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changes = (!Arc::ptr_eq(&last.0, &name), last.1 != progress);
+            *last = (name, progress);
+            changes
+        };
+        let current: Vec<_> = players
             .iter()
             .filter(|p| {
-                let p_pos = p.living_entity.entity.pos.load();
-                (p_pos - pos).length_squared() < tracking_radius_sq
+                tracked
+                    .as_ref()
+                    .is_some_and(|tracked| tracked.is_seen_by(&p.gameprofile.id))
             })
-            .map(|p| p.gameprofile.id)
             .collect();
-
-        let mut bossbar_players = self
+        let mut viewers = self
             .bossbar_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        for &uid in &current {
-            if !bossbar_players.contains(&uid) {
-                if let Some(p) = players.iter().find(|p| p.gameprofile.id == uid) {
+        let unchanged = current
+            .iter()
+            .copied()
+            .map(Arc::as_ptr)
+            .eq(viewers.iter().map(Weak::as_ptr));
+        let mut departed = if unchanged {
+            if !name_changed && !progress_changed {
+                return;
+            }
+            None
+        } else {
+            Some(std::mem::replace(
+                &mut *viewers,
+                current.iter().copied().map(Arc::downgrade).collect(),
+            ))
+        };
+        drop(viewers);
+        for player in current {
+            if let Some(previous) = &mut departed {
+                if let Some(index) = previous
+                    .iter()
+                    .position(|viewer| viewer.as_ptr() == Arc::as_ptr(player))
+                {
+                    previous.swap_remove(index);
+                } else {
                     let mut bar = self.make_bossbar();
                     bar.health = progress;
-                    p.send_bossbar(&bar);
+                    player.send_bossbar(&bar);
+                    continue;
                 }
-                bossbar_players.push(uid);
             }
-        }
-
-        let to_remove: Vec<Uuid> = bossbar_players
-            .iter()
-            .filter(|uid| !current.contains(uid))
-            .copied()
-            .collect();
-
-        for uid in &to_remove {
-            if let Some(p) = players.iter().find(|p| &p.gameprofile.id == uid) {
-                p.remove_bossbar(self.bossbar_uuid);
+            if name_changed {
+                player.update_bossbar_title(&self.bossbar_uuid, self.make_bossbar().title);
             }
-            bossbar_players.retain(|u| u != uid);
-        }
-
-        for player in players.iter() {
-            if bossbar_players.contains(&player.gameprofile.id) {
+            if progress_changed {
                 player.update_bossbar_health(&self.bossbar_uuid, progress);
+            }
+        }
+        if let Some(departed) = departed {
+            for player in departed.iter().filter_map(Weak::upgrade) {
+                player.remove_bossbar(self.bossbar_uuid);
             }
         }
     }
 
-    fn remove_all_bossbar(&self, world: &Arc<crate::world::World>) {
-        let mut bossbar_players = self
-            .bossbar_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let players = world.players.load();
-        for player in players.iter() {
-            if bossbar_players.contains(&player.gameprofile.id) {
-                player.remove_bossbar(self.bossbar_uuid);
-            }
+    fn remove_all_bossbar(&self) {
+        let previous = std::mem::take(
+            &mut *self
+                .bossbar_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for player in previous.iter().filter_map(Weak::upgrade) {
+            player.remove_bossbar(self.bossbar_uuid);
         }
-        bossbar_players.clear();
     }
 
     fn tick_wither_movement(&self) {
@@ -360,102 +375,97 @@ impl WitherEntity {
         }
     }
 
-    fn tick_main_head_attack(&self) {
-        let entity = &self.mob_entity.living_entity.entity;
-        let wither_pos = entity.pos.load();
-        if let Some(target) = self.mob_entity.get_target() {
-            if target.get_entity().is_alive() {
-                let target_pos = target.get_entity().pos.load();
-                self.set_alternative_target(0, target.get_entity().entity_id);
-
-                // Main head attack
-                let dist_sq = (wither_pos - target_pos).length_squared();
-                if dist_sq <= 400.0 {
-                    let attack_timer = self.main_attack_timer.load(Ordering::Relaxed);
-                    if attack_timer <= 0 {
-                        self.main_attack_timer.store(40, Ordering::Relaxed);
-                        let dangerous = rand::random_range(0.0..1.0) < 0.001;
-                        let eye_h = target.get_entity().get_eye_height();
-                        self.perform_ranged_attack(
-                            0,
-                            target_pos.x,
-                            target_pos.y + eye_h * 0.5,
-                            target_pos.z,
-                            dangerous,
-                        );
-                    } else {
-                        self.main_attack_timer
-                            .store(attack_timer - 1, Ordering::Relaxed);
-                    }
-                }
-            } else {
-                self.set_alternative_target(0, 0);
-                self.mob_entity.set_target(None);
-            }
-        } else {
-            self.set_alternative_target(0, 0);
-        }
-    }
-
-    fn tick_wither_lifecycle(&self) -> bool {
-        let entity = &self.mob_entity.living_entity.entity;
+    fn destroy_blocks(&self) {
+        let entity = self.get_entity();
         let world = entity.world.load();
-
-        if !entity.is_alive() || self.mob_entity.living_entity.health.load() <= 0.0 {
-            self.remove_all_bossbar(&world);
-            return false;
+        let width = (entity.width() / 2.0 + 1.0).floor() as i32;
+        let height = entity.height().floor() as i32;
+        let pos = entity.block_pos.load().0;
+        let mut destroyed = false;
+        for bpos in BlockPos::between_closed_coords(
+            pos.x - width,
+            pos.y,
+            pos.z - width,
+            pos.x + width,
+            pos.y + height,
+            pos.z + width,
+        ) {
+            let (block, state) = world.get_block_and_state(&bpos);
+            if Self::can_destroy(block)
+                && world
+                    .break_block_if_state(&bpos, state.id, BlockFlags::NOTIFY_ALL, Some(self))
+                    .is_some()
+            {
+                world.emit_game_event_with_context(
+                    GameEvent::BlockDestroy.name(),
+                    bpos.to_centered_f64(),
+                    &GameEventContext::new(Some(self), Some(state)),
+                );
+                destroyed = true;
+            }
         }
-
-        true
+        if destroyed && !entity.silent.load(Ordering::Relaxed) {
+            world.sync_world_event(
+                WorldEvent::SoundWitherBlockBreak,
+                entity.block_pos.load(),
+                0,
+            );
+        }
     }
 
-    #[expect(clippy::too_many_lines)]
+    fn tick_spawn_charge(&self, invul: i32, tick_count: i32) {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let new_count = invul - 1;
+        let progress = (1.0 - (new_count as f32) / INVULNERABLE_TICKS as f32).clamp(0.0, 1.0);
+        self.bossbar_progress.store(progress);
+
+        if new_count <= 0 {
+            let pos = entity.pos.load();
+            let eye_y = pos.y + entity.get_eye_height();
+            world.explode_from(
+                self,
+                Vector3::new(pos.x, eye_y, pos.z),
+                7.0,
+                ExplosionInteraction::Mob,
+            );
+
+            if !entity.silent.load(Ordering::Relaxed) {
+                world.sync_global_world_event(
+                    WorldEvent::SoundWitherBossSpawn,
+                    entity.block_pos.load(),
+                    0,
+                );
+            }
+        }
+
+        self.set_invulnerable_ticks(new_count);
+        if tick_count % 10 == 0 {
+            self.mob_entity.living_entity.heal_naturally(10.0);
+        }
+    }
+
     fn tick_wither(&self) {
         let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
         let invul = self.get_invulnerable_ticks();
         let tick_count = entity.tick_count.load(Ordering::Relaxed);
 
         if invul > 0 {
-            let new_count = invul - 1;
-            let progress = (1.0 - (new_count as f32) / INVULNERABLE_TICKS as f32).clamp(0.0, 1.0);
-            self.bossbar_progress.store(progress);
-
-            if new_count <= 0 {
-                let pos = entity.pos.load();
-                let eye_y = pos.y + entity.get_eye_height();
-                world.explode_from(
-                    self,
-                    Vector3::new(pos.x, eye_y, pos.z),
-                    7.0,
-                    ExplosionInteraction::Mob,
-                );
-
-                if !entity.silent.load(Ordering::Relaxed) {
-                    world.sync_global_world_event(
-                        WorldEvent::SoundWitherBossSpawn,
-                        entity.block_pos.load(),
-                        0,
-                    );
-                }
-            }
-
-            self.set_invulnerable_ticks(new_count);
-            if tick_count % 10 == 0 {
-                self.mob_entity.living_entity.heal_naturally(10.0);
-            }
+            self.tick_spawn_charge(invul, tick_count);
         } else {
+            let world = entity.world.load();
             let living = &self.mob_entity.living_entity;
-            self.tick_main_head_attack();
 
             // Side heads attack logic
             let difficulty = world.level_info.load().difficulty;
             let wither_pos = entity.pos.load();
 
+            // TODO: draws from the shared `ThreadRng`; switch to the per-entity
+            // `LegacyRand` once `Mob::get_random` provides it (see the TODO there).
             for i in 1..=2 {
                 let next_update = self.next_head_update[i - 1].load(Ordering::Relaxed);
                 if tick_count >= next_update {
-                    let rand_delay = rand::random_range(0..10);
+                    let rand_delay = self.get_random().random_range(0..10);
                     self.next_head_update[i - 1]
                         .store(tick_count + 10 + rand_delay, Ordering::Relaxed);
 
@@ -463,11 +473,11 @@ impl WitherEntity {
                         && self.idle_head_updates[i - 1].fetch_add(1, Ordering::Relaxed) > 15
                     {
                         let (xt, yt, zt) = (
-                            wither_pos.x + rand::random_range(-10.0..10.0),
-                            wither_pos.y + rand::random_range(-5.0..5.0),
-                            wither_pos.z + rand::random_range(-10.0..10.0),
+                            wither_pos.x + self.get_random().random_range(-10.0..10.0),
+                            wither_pos.y + self.get_random().random_range(-5.0..5.0),
+                            wither_pos.z + self.get_random().random_range(-10.0..10.0),
                         );
-                        self.perform_ranged_attack(i, xt, yt, zt, true);
+                        self.shoot_skull(i + 1, Vector3::new(xt, yt, zt), true);
                         self.idle_head_updates[i - 1].store(0, Ordering::Relaxed);
                     }
 
@@ -480,15 +490,9 @@ impl WitherEntity {
                                 && (wither_pos - t_pos).length_squared() <= 900.0
                                 && self.has_line_of_sight(target.get_entity())
                             {
-                                let eye_h = target.get_entity().get_eye_height();
-                                self.perform_ranged_attack(
-                                    i,
-                                    t_pos.x,
-                                    t_pos.y + eye_h * 0.5,
-                                    t_pos.z,
-                                    false,
-                                );
-                                let next_delay = 40 + rand::random_range(0..20);
+                                // Vanilla numbers side target slots 1/2 but fires from heads 2/3.
+                                self.shoot_at(i + 1, target.get_entity());
+                                let next_delay = 40 + self.get_random().random_range(0..20);
                                 self.next_head_update[i - 1]
                                     .store(tick_count + next_delay, Ordering::Relaxed);
                                 self.idle_head_updates[i - 1].store(0, Ordering::Relaxed);
@@ -520,14 +524,20 @@ impl WitherEntity {
                         });
 
                         if !candidates.is_empty() {
-                            let idx = rand::random_range(0..candidates.len());
+                            let idx = self.get_random().random_range(0..candidates.len());
                             self.set_alternative_target(i, candidates[idx].get_entity().entity_id);
                         }
                     }
                 }
             }
 
-            // Block destruction
+            self.set_alternative_target(
+                0,
+                self.mob_entity
+                    .get_target()
+                    .map_or(0, |target| target.get_entity().entity_id),
+            );
+
             let destroy_tick = self.destroy_blocks_tick.load(Ordering::Relaxed);
             if destroy_tick > 0 {
                 let next_destroy = destroy_tick - 1;
@@ -535,42 +545,7 @@ impl WitherEntity {
                     .store(next_destroy, Ordering::Relaxed);
 
                 if next_destroy == 0 && world.level_info.load().game_rules.mob_griefing {
-                    let bb = entity.bounding_box.load();
-                    let bb_width = bb.max.x - bb.min.x;
-                    let bb_height = bb.max.y - bb.min.y;
-                    let width = (bb_width as f32 / 2.0 + 1.0).floor() as i32;
-                    let height = (bb_height as f32).floor() as i32;
-                    let min_pos = entity.block_pos.load();
-                    let mut destroyed = false;
-
-                    for dx in -width..=width {
-                        for dy in 0..=height {
-                            for dz in -width..=width {
-                                let bpos = BlockPos::new(
-                                    min_pos.0.x + dx,
-                                    min_pos.0.y + dy,
-                                    min_pos.0.z + dz,
-                                );
-                                let block = world.get_block(&bpos);
-                                if Self::can_destroy(block) {
-                                    world.set_block_state(
-                                        &bpos,
-                                        Block::AIR.default_state.id,
-                                        BlockFlags::NOTIFY_ALL,
-                                    );
-                                    destroyed = true;
-                                }
-                            }
-                        }
-                    }
-
-                    if destroyed && !entity.silent.load(Ordering::Relaxed) {
-                        world.sync_world_event(
-                            WorldEvent::SoundWitherBlockBreak,
-                            entity.block_pos.load(),
-                            0,
-                        );
-                    }
+                    self.destroy_blocks();
                 }
             }
 
@@ -591,7 +566,7 @@ impl WitherEntity {
 
 impl Mob for WitherEntity {
     fn on_removed(&self) {
-        self.remove_all_bossbar(&self.get_entity().world.load());
+        self.remove_all_bossbar();
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
@@ -627,58 +602,58 @@ impl Mob for WitherEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        if self.tick_wither_lifecycle() {
-            self.tick_wither_movement();
-        }
+        // Vanilla `checkDespawn` keeps the Wither active.
+        self.mob_entity
+            .living_entity
+            .no_action_time
+            .store(0, Ordering::Relaxed);
+        // Vanilla `aiStep` keeps steering toward the last target during the death animation.
+        self.tick_wither_movement();
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.tick_wither();
     }
 
-    fn pre_damage(&self, damage_type: DamageType, source: Option<&dyn EntityBase>) -> bool {
-        if damage_type.has_tag(&tag::DamageType::MINECRAFT_WITHER_IMMUNE_TO) {
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        EntityType::WITHER.ambient_sound
+    }
+
+    fn pre_damage_with_context(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        if self.is_invulnerable_to(&damage_type, source, cause)
+            || damage_type.has_tag(&tag::DamageType::MINECRAFT_WITHER_IMMUNE_TO)
+            || (self.get_invulnerable_ticks() > 0
+                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY))
+            || cause.or(source).is_some_and(|attacker| {
+                let kind = attacker.get_entity().entity_type;
+                kind == &EntityType::WITHER
+                    || kind.has_tag(&tag::EntityType::MINECRAFT_WITHER_FRIENDS)
+            })
+        {
+            return false;
+        }
+        if self.is_powered()
+            && source.is_some_and(|direct| {
+                let kind = direct.get_entity().entity_type;
+                kind == &EntityType::ARROW
+                    || kind == &EntityType::SPECTRAL_ARROW
+                    || kind == &EntityType::TRIDENT
+                    || kind == &EntityType::WIND_CHARGE
+                    || kind == &EntityType::ICE_BALL
+            })
+        {
             return false;
         }
 
-        if let Some(src) = source {
-            let src_type = src.get_entity().entity_type;
-            if src_type == &EntityType::WITHER {
-                return false;
-            }
-            if src_type.has_tag(&tag::EntityType::MINECRAFT_WITHER_FRIENDS) {
-                return false;
-            }
-            if self.is_powered()
-                && (src_type == &EntityType::ARROW
-                    || src_type == &EntityType::SPECTRAL_ARROW
-                    || src_type == &EntityType::TRIDENT
-                    || src_type == &EntityType::WIND_CHARGE
-                    || src_type == &EntityType::BREEZE_WIND_CHARGE
-                    || src_type == &EntityType::ICE_BALL)
-            {
-                return false;
-            }
-        }
-
-        self.get_invulnerable_ticks() <= 0
-            || damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
+        true
     }
 
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
-        let living = &self.mob_entity.living_entity;
-        // Vanilla `dropCustomDeathLoot` runs from `LivingEntity.die` inside the lethal hit,
-        // only with `mob_drops` on. Dropping here instead of on a later tick means a save
-        // between the hit and that tick can't lose the star; `dead` is never persisted.
-        // Two lethal hits from parallel entity ticks can both get here, so drop once.
-        if living.dead.load(Ordering::Relaxed) && !self.dropped_loot.swap(true, Ordering::SeqCst) {
-            let world = living.entity.world.load_full();
-            if world.level_info.load().game_rules.mob_drops {
-                let pos = living.entity.block_pos.load();
-                world.drop_stack(&pos, ItemStack::new(1, &Item::NETHER_STAR));
-            }
-        }
-
+    fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {
         if self.destroy_blocks_tick.load(Ordering::Relaxed) <= 0 {
             self.destroy_blocks_tick.store(20, Ordering::Relaxed);
         }
@@ -688,12 +663,22 @@ impl Mob for WitherEntity {
         }
     }
 
+    fn pre_drop_death_loot(&self) {
+        if Mob::should_drop_loot(self) {
+            self.get_entity().spawn_at_location_with_lifetime(
+                ItemStack::new(1, &Item::NETHER_STAR),
+                Vector3::default(),
+                true,
+            );
+        }
+    }
+
     fn post_tick(&self) {
         let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() || self.mob_entity.living_entity.health.load() <= 0.0 {
-            self.remove_all_bossbar(&entity.world.load_full());
-        } else {
+        if self.mob_entity.living_entity.is_alive() {
             self.update_bossbar(&entity.world.load(), self.bossbar_progress.load());
+        } else {
+            self.remove_all_bossbar();
         }
     }
 
@@ -702,8 +687,168 @@ impl Mob for WitherEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(invul) = nbt.get_int("Invul") {
-            self.set_invulnerable_ticks(invul);
+        self.set_invulnerable_ticks(nbt.get_int("Invul").unwrap_or_default());
+    }
+}
+
+impl RangedAttackMob for WitherEntity {
+    fn perform_ranged_attack(&self, target: &Arc<dyn EntityBase>, _power: f32) {
+        self.shoot_at(0, target.get_entity());
+    }
+}
+
+struct WitherDoNothingGoal(Weak<WitherEntity>);
+
+impl Goal for WitherDoNothingGoal {
+    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|wither| wither.get_invulnerable_ticks() > 0)
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE | Controls::JUMP | Controls::LOOK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::from_type};
+    use crate::plugin::{
+        EventPriority, EventRwHandler, api::events::entity::entity_damage::EntityDamageEvent,
+    };
+    use crate::server::Server;
+    use futures::future::BoxFuture;
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::BufReader;
+
+    struct CancelFirstHit(AtomicBool);
+
+    impl EventRwHandler<EntityDamageEvent> for CancelFirstHit {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityDamageEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    event.cancelled = true;
+                }
+            })
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn immune_and_cancelled_arrows_do_not_trigger_wither_retaliation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let wither = WitherEntity::new(Entity::new(world.clone(), pos, &EntityType::WITHER));
+        assert!(world.add_entity_silent(wither.clone()));
+        let arrow = from_type(&EntityType::ARROW, pos, &world, Uuid::new_v4());
+        let skeleton = from_type(&EntityType::SKELETON, pos, &world, Uuid::new_v4());
+        let hit = |owner: Option<&dyn EntityBase>| {
+            wither.damage_with_context(
+                wither.as_ref(),
+                2.0,
+                DamageType::ARROW,
+                None,
+                Some(arrow.as_ref()),
+                owner,
+            )
+        };
+        let living = &wither.mob_entity.living_entity;
+        let half = living.get_max_health() / 2.0;
+        living.set_health(half + 1.0);
+        assert!(!hit(Some(skeleton.as_ref())));
+        living.set_health(half);
+        assert!(!hit(None));
+        living.set_health(half + 1.0);
+        server
+            .plugin_manager
+            .register_blocking::<EntityDamageEvent, _>(
+                Arc::new(CancelFirstHit(AtomicBool::new(true))),
+                EventPriority::Normal,
+                None,
+            );
+        assert!(!hit(None));
+        assert_eq!(wither.destroy_blocks_tick.load(Ordering::Relaxed), 0);
+        assert!(
+            wither
+                .idle_head_updates
+                .iter()
+                .all(|idle| idle.load(Ordering::Relaxed) == 0)
+        );
+        assert!(hit(None));
+        assert_eq!(wither.destroy_blocks_tick.load(Ordering::Relaxed), 20);
+        assert!(
+            wither
+                .idle_head_updates
+                .iter()
+                .all(|idle| idle.load(Ordering::Relaxed) == 3)
+        );
+        // Vanilla increments the counters before checking the hurt cooldown. The hit above
+        // left the Wither powered, which would reject the arrow before the counters.
+        living.set_health(half + 1.0);
+        assert!(!hit(None));
+        assert!(
+            wither
+                .idle_head_updates
+                .iter()
+                .all(|idle| idle.load(Ordering::Relaxed) == 6)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_the_world_removes_the_wither_bar() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "WitherViewer")?;
+        let client = player.client.java().ok_or("Missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let wither = WitherEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::WITHER,
+        ));
+        assert!(world.spawn_entity(wither.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(wither.get_entity().entity_id)
+            .ok_or("Missing tracked Wither")?;
+        tracked.add_pairing(&player);
+        wither.post_tick();
+        world
+            .remove_player(&player, false)
+            .await
+            .ok_or("Missing viewer")?;
+        wither.post_tick();
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1)
+                .await?;
+        let actions: Vec<_> = packets
+            .iter()
+            .filter(|packet| packet.id == pumpkin_data::packet::clientbound::play::BOSS_EVENT.0)
+            .filter_map(|packet| {
+                packet
+                    .payload
+                    .as_ref()
+                    .strip_prefix(wither.bossbar_uuid.as_bytes().as_slice())?
+                    .first()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(actions, [0, 1], "expected one Add followed by one Remove");
+        server.shutdown().await;
+        Ok(())
     }
 }

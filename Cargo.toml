@@ -9,6 +9,7 @@ members = [
     "crates/pumpkin-command",
     "crates/pumpkin-config",
     "crates/pumpkin-data",
+    "crates/pumpkin-datafix",
     "crates/pumpkin-scheduler",
     "crates/pumpkin-gametest",
     "crates/pumpkin-inventory",
@@ -17,6 +18,8 @@ members = [
     "crates/pumpkin-native-wit",
     "crates/pumpkin-native-wit-macro",
     "crates/pumpkin-plugin-api",
+    "crates/pumpkin-worldgen-api",
+    "crates/pumpkin-worldgen-math",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
     "crates/pumpkin-protocol",
@@ -118,10 +121,10 @@ unused_async_trait_impl = "allow"
 assert_is_empty = "allow"
 
 [workspace.package]
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 edition = "2024"
 rust-version = "1.97"
-license = "GPL-3.0"
+license = "GPL-3.0-only"
 
 [profile.release]
 lto = true
@@ -221,6 +224,7 @@ hkdf = { version = "0.13", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 indexmap = { version = "2.14", default-features = false, features = ["std"] }
 libc = { version = "0.2", default-features = false }
+libm = { version = "0.2", default-features = false }
 libloading = { version = "0.9", default-features = false, features = ["std"] }
 lz4-java-wrc = { version = "0.2.0", default-features = false, features = [
     "lz4_flex",
@@ -242,6 +246,7 @@ pumpkin-command = { path = "crates/pumpkin-command", default-features = false }
 pumpkin-config = { path = "crates/pumpkin-config", default-features = false }
 pumpkin-core = { path = "crates/pumpkin-core", default-features = false }
 pumpkin-data = { path = "crates/pumpkin-data", default-features = false }
+pumpkin-datafix = { path = "crates/pumpkin-datafix", default-features = false }
 pumpkin-gametest = { path = "crates/pumpkin-gametest", default-features = false }
 pumpkin-inventory = { path = "crates/pumpkin-inventory", default-features = false }
 pumpkin-macros = { path = "crates/pumpkin-macros", default-features = false }
@@ -254,12 +259,14 @@ pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false 
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
 pumpkin-wasm-host = { path = "crates/pumpkin-wasm-host", default-features = false }
 pumpkin-world = { path = "crates/pumpkin-world", default-features = false }
+pumpkin-worldgen-math = { path = "crates/pumpkin-worldgen-math", default-features = false }
 quote = { version = "1.0", default-features = false, features = ["proc-macro"] }
 rand = { version = "0.10.5", default-features = false, features = [
     "std",
     "std_rng",
     "thread_rng",
 ] }
+ringmap = { version = "0.2", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = [
     "std",
     "encoding",
