@@ -264,3 +264,48 @@ impl AsMut<NbtCompound> for Nbt {
         &mut self.root_tag
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use crate::{
+        Error, Nbt, NbtCompound,
+        deserializer::{NbtReadHelperBedrock, NbtReadHelperJava},
+    };
+
+    #[test]
+    fn modified_utf8_limit_and_bedrock_write() {
+        // 10_922 4-byte emojis encode to 65_532 Modified UTF-8 bytes.
+        let at_limit = format!("{}{}", "\u{1F600}".repeat(10_922), "aaa");
+        let mut ok_root = NbtCompound::new();
+        ok_root.put_string("text", at_limit.clone());
+        let bytes = Nbt::from(ok_root).try_write().unwrap();
+        let mut reader = NbtReadHelperJava::new(Cursor::new(bytes.as_ref()));
+        assert_eq!(
+            Nbt::read(&mut reader).unwrap().get_string("text"),
+            Some(at_limit.as_str())
+        );
+
+        let mut over_root = NbtCompound::new();
+        over_root.put_string("text", format!("{at_limit}a"));
+        assert!(matches!(
+            Nbt::from(over_root.clone()).try_write(),
+            Err(Error::LargeLength(65_536))
+        ));
+        assert!(matches!(
+            Nbt::from(over_root).try_write_unnamed(),
+            Err(Error::LargeLength(65_536))
+        ));
+
+        let long_bedrock = "x".repeat(70_000);
+        let mut bedrock_root = NbtCompound::new();
+        bedrock_root.put_string("text", long_bedrock.clone());
+        let bedrock_bytes = Nbt::from(bedrock_root).try_write_bedrock().unwrap();
+        let mut bedrock_reader = NbtReadHelperBedrock::new(Cursor::new(bedrock_bytes.as_ref()));
+        assert_eq!(
+            Nbt::read(&mut bedrock_reader).unwrap().get_string("text"),
+            Some(long_bedrock.as_str())
+        );
+    }
+}
