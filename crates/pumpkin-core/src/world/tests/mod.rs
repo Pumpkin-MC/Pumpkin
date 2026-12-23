@@ -371,6 +371,41 @@ impl EventRwHandler<PacketSentEvent> for TogglePitches {
     }
 }
 
+struct SaveEventCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl
+    EventRwHandler<
+        crate::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent,
+    > for SaveEventCounter
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut crate::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+struct CancelSaveCheckpoint(Arc<std::sync::atomic::AtomicUsize>);
+
+impl
+    EventRwHandler<
+        crate::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent,
+    > for CancelSaveCheckpoint
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        event.cancelled = true;
+        Box::pin(std::future::ready(()))
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wind_burst_block_toggles_draw_from_the_world_random()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -448,6 +483,116 @@ async fn wind_burst_block_toggles_draw_from_the_world_random()
         assert_eq!(next_draw(), expected.next_f32().to_bits());
     }
     server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_checkpoint_events_fire_once_for_periodic_and_explicit_saves()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::plugin::EventPriority;
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let calls = Arc::new(AtomicUsize::new(0));
+    server.plugin_manager.register_blocking(
+        Arc::new(SaveEventCounter(calls.clone())),
+        EventPriority::Normal,
+        Some("test:world-save".to_string()),
+    );
+
+    world
+        .level_time
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .world_age = world.level.autosave_ticks as i64 - 1;
+    world.tick_environment();
+
+    wait_until(std::time::Duration::from_secs(5), || {
+        calls.load(Ordering::SeqCst) == 1
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    world.save().await?;
+    wait_until(std::time::Duration::from_secs(5), || {
+        calls.load(Ordering::SeqCst) == 2
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    server.plugin_manager.unregister_handlers("test:world-save");
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_save_checkpoint_skips_chunk_collection() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use crate::entity::ai::test_support;
+    use crate::plugin::EventPriority;
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::chunk::io::Dirtiable;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk_pos = Vector2::new(0, 0);
+    let chest_pos = BlockPos::new(1, 64, 1);
+
+    set_test_ticket(&world, chunk_pos, true);
+    world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+    let chest = Arc::new(ChestBlockEntity::new(chest_pos));
+    world.add_block_entity(chest.clone());
+    world.save().await?;
+    wait_until(std::time::Duration::from_secs(5), || {
+        !chest.is_dirty()
+            && world
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
+                .unwrap_or(false)
+    })
+    .await?;
+
+    chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    assert!(chest.is_dirty());
+
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    server.plugin_manager.register_blocking(
+        Arc::new(CancelSaveCheckpoint(cancelled.clone())),
+        EventPriority::Normal,
+        Some("test:cancel-save-checkpoint".to_string()),
+    );
+    world.level.should_save.store(true, Ordering::Relaxed);
+    world.level.level_channel.notify();
+
+    wait_until(std::time::Duration::from_secs(5), || {
+        cancelled.load(Ordering::SeqCst) == 1
+    })
+    .await?;
+    assert!(chest.is_dirty());
+
+    server
+        .plugin_manager
+        .unregister_handlers("test:cancel-save-checkpoint");
+    world.level.should_save.store(true, Ordering::Relaxed);
+    world.level.level_channel.notify();
+    wait_until(std::time::Duration::from_secs(5), || {
+        !chest.is_dirty()
+            && world
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
+                .unwrap_or(false)
+    })
+    .await?;
+
     server.shutdown().await;
     Ok(())
 }

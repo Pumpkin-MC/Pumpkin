@@ -300,6 +300,7 @@ fn event_type_to_name(event_type: EventType) -> &'static str {
             world_init::WorldInitEvent,
             world_load::{WorldLoadEvent, WorldUnloadEvent},
             world_save::WorldSaveEvent,
+            world_save_checkpoint::WorldSaveCheckpointEvent,
         },
     };
 
@@ -620,6 +621,7 @@ fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::WorldLoad => WorldLoadEvent::get_name_static(),
         EventType::WorldUnload => WorldUnloadEvent::get_name_static(),
         EventType::WorldSave => WorldSaveEvent::get_name_static(),
+        EventType::WorldSaveCheckpoint => WorldSaveCheckpointEvent::get_name_static(),
     }
 }
 

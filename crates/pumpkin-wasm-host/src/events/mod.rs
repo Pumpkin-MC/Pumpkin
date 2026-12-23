@@ -766,6 +766,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_world_save
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::events::world::WorldSaveCheckpointEvent,
+        get_world_save_checkpoint,
+        set_world_save_checkpoint
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::events::inventory::InventoryOpenEvent,
         get_inventory_open,
         set_inventory_open

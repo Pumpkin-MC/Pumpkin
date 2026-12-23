@@ -283,6 +283,7 @@ event_kinds! {
         PortalCreateEvent => PortalCreate, get_portal_create, set_portal_create;
         StructureGrowEvent => StructureGrow, get_structure_grow, set_structure_grow;
         WorldSaveEvent => WorldSave, get_world_save, set_world_save;
+        WorldSaveCheckpointEvent => WorldSaveCheckpoint, get_world_save_checkpoint, set_world_save_checkpoint;
         FurnaceSmeltEvent => FurnaceSmelt, get_furnace_smelt, set_furnace_smelt;
         FurnaceBurnEvent => FurnaceBurn, get_furnace_burn, set_furnace_burn;
         FurnaceStartSmeltEvent => FurnaceStartSmelt, get_furnace_start_smelt, set_furnace_start_smelt;

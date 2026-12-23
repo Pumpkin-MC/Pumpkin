@@ -653,6 +653,31 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::world_save::W
 }
 
 impl ToFromWasmEvent
+    for pumpkin_core::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent
+{
+    type Wit = crate::pumpkin::plugin::event::WorldSaveCheckpointEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            world_name: self.world_name.clone(),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            world_name: data.world_name,
+            cancelled: data.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+}
+
+impl ToFromWasmEvent
     for pumpkin_core::plugin::api::events::world::lightning_strike::LightningStrikeEvent
 {
     type Wit = crate::pumpkin::plugin::event::LightningStrikeEvent;

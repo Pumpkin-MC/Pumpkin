@@ -1837,6 +1837,11 @@ interface event {
         cancelled: bool
     }
 
+    record world-save-checkpoint-event {
+        world-name: string,
+        cancelled: bool
+    }
+
     record inventory-open-event {
         target-world: %world,
         player: player,
@@ -2183,6 +2188,7 @@ interface event {
         time-skip,
         world-init,
         world-save,
+        world-save-checkpoint,
         inventory-open,
         inventory-drag,
         craft-item,
@@ -2708,6 +2714,8 @@ interface event {
 
         get-world-save: func() -> result<world-save-event>;
         set-world-save: func(data: world-save-event) -> result;
+        get-world-save-checkpoint: func() -> result<world-save-checkpoint-event>;
+        set-world-save-checkpoint: func(data: world-save-checkpoint-event) -> result;
 
         get-inventory-open: func() -> result<inventory-open-event>;
         set-inventory-open: func(data: inventory-open-event) -> result;

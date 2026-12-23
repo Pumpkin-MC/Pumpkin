@@ -1575,7 +1575,12 @@ impl GenerationSchedule {
                 }
             }
             if level.should_save.swap(false, Relaxed) {
-                self.save_all_chunk(false, level);
+                let should_save = level
+                    .world_save_hook()
+                    .is_none_or(|hook| hook.before_world_save());
+                if should_save {
+                    self.save_all_chunk(false, level);
+                }
             }
             if level.shut_down_chunk_system.load(Relaxed) {
                 info!("Saving chunks before shutdown...");

@@ -719,6 +719,10 @@ impl CleanupEvent for wit_event::WorldSaveEvent {
     fn cleanup_event(&self, _state: &mut PluginHostState) {}
 }
 
+impl CleanupEvent for wit_event::WorldSaveCheckpointEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
 impl CleanupEvent for wit_event::InventoryOpenEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
         cleanup_world(state, &self.target_world);

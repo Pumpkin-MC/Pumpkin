@@ -60,6 +60,11 @@ pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
 }
 
+/// Flushes world-owned persistent state immediately before a requested world save is collected.
+pub trait WorldSaveHook: Send + Sync {
+    fn before_world_save(&self) -> bool;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
     Loaded(Vector2<i32>),
@@ -84,6 +89,7 @@ pub struct Level {
     biome_zoom_seed: i64,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
     pub chunk_save_hook: ArcSwap<Option<Weak<dyn ChunkSaveHook>>>,
+    pub world_save_hook: ArcSwap<Option<Weak<dyn WorldSaveHook>>>,
     pub level_folder: Arc<LevelFolder>,
     pub lighting_config: LightingEngineConfig,
 
@@ -444,6 +450,7 @@ impl Level {
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
+            world_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
             level_folder,
             lighting_config: level_config.lighting,
@@ -495,6 +502,14 @@ impl Level {
 
     pub(crate) fn chunk_save_hook(&self) -> Option<Arc<dyn ChunkSaveHook>> {
         self.chunk_save_hook
+            .load()
+            .as_ref()
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    pub(crate) fn world_save_hook(&self) -> Option<Arc<dyn WorldSaveHook>> {
+        self.world_save_hook
             .load()
             .as_ref()
             .as_ref()

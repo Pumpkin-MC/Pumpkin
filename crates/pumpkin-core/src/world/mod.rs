@@ -176,7 +176,7 @@ use pumpkin_world::{
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
-    level::{ChunkSaveHook, Level},
+    level::{ChunkSaveHook, Level, WorldSaveHook},
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
@@ -1476,6 +1476,10 @@ impl World {
     pub fn attach_level_hooks(self: &Arc<Self>) {
         let hook = Arc::downgrade(self) as Weak<dyn ChunkSaveHook>;
         self.level.chunk_save_hook.store(Arc::new(Some(hook)));
+        let world_save_hook = Arc::downgrade(self) as Weak<dyn WorldSaveHook>;
+        self.level
+            .world_save_hook
+            .store(Arc::new(Some(world_save_hook)));
     }
 
     fn serialize_block_entity_nbt(&self, block_entity: &dyn BlockEntity) -> NbtCompound {
@@ -10497,7 +10501,6 @@ impl World {
             .should_save
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.level.level_channel.notify();
-
         result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
@@ -10840,6 +10843,20 @@ fn spawn_list_for_tick(
 impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
         self.sync_block_entities_to_chunk(chunk, unloading);
+    }
+}
+
+impl WorldSaveHook for World {
+    fn before_world_save(&self) -> bool {
+        let Some(server) = self.server.upgrade() else {
+            return true;
+        };
+        let save_event =
+            crate::plugin::api::events::world::world_save_checkpoint::WorldSaveCheckpointEvent::new(
+                format!("{:?}", self.dimension),
+            );
+        let event = server.plugin_manager.fire_blocking(&server, save_event);
+        !event.cancelled
     }
 }
 
