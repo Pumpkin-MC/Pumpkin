@@ -24,7 +24,9 @@ impl FoodImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let nutrition = compound.get_int("nutrition")?;
-        let saturation = compound.get_float("saturation")?;
+        let saturation = compound
+            .get_numeric_float("saturation")
+            .filter(|value| value.is_finite())?;
         let can_always_eat = compound.get_bool("can_always_eat").unwrap_or(false);
         Some(Self {
             nutrition,
@@ -333,7 +335,9 @@ impl ConsumableImpl {
     }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let consume_seconds = compound.get_float("consume_seconds")?;
+        let consume_seconds = compound
+            .get_numeric_float("consume_seconds")
+            .filter(|value| value.is_finite())?;
         let animation = compound
             .get_string("animation")?
             .parse::<ConsumeAnimation>()
@@ -427,7 +431,10 @@ impl UseEffectsImpl {
         Some(Self {
             can_sprint: compound.get_bool("can_sprint").unwrap_or(false),
             interact_vibrations: compound.get_bool("interact_vibrations").unwrap_or(true),
-            speed_multiplier: compound.get_float("speed_multiplier").unwrap_or(0.2),
+            speed_multiplier: compound
+                .get_numeric_float("speed_multiplier")
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.2),
         })
     }
 }

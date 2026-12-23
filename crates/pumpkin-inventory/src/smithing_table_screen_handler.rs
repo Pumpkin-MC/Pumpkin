@@ -169,6 +169,8 @@ impl SmithingTableScreenHandler {
             id: AtomicU8::new(0),
             recipe_provider,
             recipe_used: Mutex::new(None),
+            click_recipe: Mutex::new(None),
+            crafted_recipes: Mutex::new(Vec::new()),
             has_recipe_error: has_recipe_error.clone(),
         });
 
@@ -225,6 +227,26 @@ impl SmithingTableScreenHandler {
     pub fn update_output(&self) {
         self.output_slot.update_output();
     }
+
+    /// Restrict repeated result takes to the recipe approved by the plugin event.
+    pub fn limit_click_to_recipe(&self, recipe_id: String) {
+        *self
+            .output_slot
+            .click_recipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recipe_id);
+    }
+
+    /// Drain recipe awards after releasing the menu lock.
+    pub fn take_crafted_recipes(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .output_slot
+                .crafted_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 impl ScreenHandler for SmithingTableScreenHandler {
@@ -262,6 +284,11 @@ impl ScreenHandler for SmithingTableScreenHandler {
                     SlotActionType::PickupAll | SlotActionType::QuickCraft
                 ));
         self.internal_on_slot_click(slot_index, button, action_type, player);
+        self.output_slot
+            .click_recipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if may_change_inputs {
             self.update_output();
         }
@@ -271,7 +298,7 @@ impl ScreenHandler for SmithingTableScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
+        if !slot.has_stack() || (slot_index == 3 && !slot.can_take_items(player)) {
             return ItemStack::EMPTY.clone();
         }
 
@@ -337,6 +364,8 @@ struct SmithingOutputSlot {
     id: AtomicU8,
     recipe_provider: Option<Arc<dyn RecipeProvider>>,
     recipe_used: Mutex<Option<String>>,
+    click_recipe: Mutex<Option<String>>,
+    crafted_recipes: Mutex<Vec<String>>,
     has_recipe_error: Arc<AtomicI32>,
 }
 
@@ -508,7 +537,10 @@ impl Slot for SmithingOutputSlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(id) = recipe {
-            player.on_recipe_crafted_by_id(id);
+            self.crafted_recipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(id);
         }
         for slot in 0..3 {
             if !self.input_inventory.get_stack(slot).is_empty() {
@@ -522,6 +554,20 @@ impl Slot for SmithingOutputSlot {
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {
         false
+    }
+
+    fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
+        let approved = self
+            .click_recipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        approved.as_ref().is_none_or(|id| {
+            self.recipe_used
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                == Some(id)
+        })
     }
 
     fn take_stack(&self, _amount: u8) -> ItemStack {
@@ -554,7 +600,6 @@ mod tests {
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         drops: Mutex<Vec<u8>>,
-        recipes: Mutex<Vec<String>>,
     }
 
     impl InventoryPlayer for TestPlayer {
@@ -565,9 +610,6 @@ mod tests {
             self.drops.lock().unwrap().push(item.item_count);
         }
 
-        fn on_recipe_crafted_by_id(&self, id: String) {
-            self.recipes.lock().unwrap().push(id);
-        }
         fn get_inventory(&self) -> Arc<PlayerInventory> {
             self.inventory.clone()
         }
@@ -629,7 +671,6 @@ mod tests {
         TestPlayer {
             inventory,
             drops: Mutex::default(),
-            recipes: Mutex::default(),
         }
     }
 
@@ -672,7 +713,7 @@ mod tests {
             assert_eq!(handler.recipe_used().as_deref(), Some(id));
             handler.on_slot_click(3, 0, SlotActionType::QuickMove, &player);
             assert!(handler.recipe_used().is_none());
-            assert_eq!(*player.recipes.lock().unwrap(), [id]);
+            assert_eq!(handler.take_crafted_recipes(), [id]);
             assert!(handler.input_inventory.is_empty());
             handler
                 .input_inventory
@@ -712,7 +753,58 @@ mod tests {
         handler.on_slot_click(3, 1, SlotActionType::Throw, &player);
         assert_eq!(*player.drops.lock().unwrap(), [4, 4, 4]);
         assert!(handler.input_inventory.is_empty());
-        assert_eq!(*player.recipes.lock().unwrap(), ["test:planks"; 4]);
+        assert_eq!(handler.take_crafted_recipes(), ["test:planks"; 4]);
+    }
+
+    #[test]
+    fn smithing_bulk_click_stops_when_recipe_changes() {
+        for action in [SlotActionType::QuickMove, SlotActionType::Throw] {
+            let player = player();
+            let first = OwnedSmithingTransformRecipe {
+                recipe_id: "test:with_addition".into(),
+                template: None,
+                base: ingredient("stick"),
+                addition: Some(ingredient("gold_ingot")),
+                result: ItemStack::new(4, &Item::OAK_PLANKS),
+            };
+            let mut handler = SmithingTableScreenHandler::new(
+                1,
+                &player.inventory,
+                Some(Arc::new(Recipes(Mutex::new(vec![
+                    DynamicRecipe::SmithingTransform(first),
+                    planks(),
+                ])))),
+            );
+            handler
+                .input_inventory
+                .set_stack(1, ItemStack::new(3, &Item::STICK));
+            handler
+                .input_inventory
+                .set_stack(2, ItemStack::new(1, &Item::GOLD_INGOT));
+            handler.update_output();
+            handler.limit_click_to_recipe("test:with_addition".into());
+            handler.on_slot_click(3, 1, action.clone(), &player);
+            assert_eq!(handler.take_crafted_recipes(), ["test:with_addition"]);
+            assert_eq!(handler.input_inventory.get_stack(1).item_count, 2);
+            assert_eq!(handler.recipe_used().as_deref(), Some("test:planks"));
+            handler.limit_click_to_recipe("test:planks".into());
+            handler.on_slot_click(3, 1, action.clone(), &player);
+            assert_eq!(handler.take_crafted_recipes(), ["test:planks"; 2]);
+
+            // With no SmithItemEvent handler, vanilla's same-output repetition is preserved.
+            handler
+                .input_inventory
+                .set_stack(1, ItemStack::new(3, &Item::STICK));
+            handler
+                .input_inventory
+                .set_stack(2, ItemStack::new(1, &Item::GOLD_INGOT));
+            handler.update_output();
+            handler.on_slot_click(3, 1, action, &player);
+            assert_eq!(
+                handler.take_crafted_recipes(),
+                ["test:with_addition", "test:planks", "test:planks"]
+            );
+        }
     }
 
     #[test]

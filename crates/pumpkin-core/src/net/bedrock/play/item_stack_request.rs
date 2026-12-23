@@ -71,7 +71,7 @@ impl BedrockClient {
         };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
-        let (responses, inventory_updated) = {
+        let (responses, inventory_updated, crafted) = {
             let current_screen_handler = player
                 .current_screen_handler
                 .lock()
@@ -931,11 +931,21 @@ impl BedrockClient {
                 }
             }
 
-            (responses, inventory_updated)
+            let crafted = screen_handler
+                .as_any()
+                .downcast_ref::<SmithingTableScreenHandler>()
+                .map_or_else(Vec::new, SmithingTableScreenHandler::take_crafted_recipes);
+            (responses, inventory_updated, crafted)
         };
 
         // Send Bedrock specific responses and updates
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
+        for recipe in crafted {
+            pumpkin_inventory::screen_handler::InventoryPlayer::on_recipe_crafted_by_id(
+                player.as_ref(),
+                recipe,
+            );
+        }
 
         if inventory_updated {
             player.update_bedrock_shield_sneaking();

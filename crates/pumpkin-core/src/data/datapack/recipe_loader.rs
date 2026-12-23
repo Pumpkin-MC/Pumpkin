@@ -1,4 +1,5 @@
 use super::dynamic_registry_loader::json_to_nbt_tag;
+use super::tag_loader::DynamicTagEntry;
 use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::TrimImpl,
@@ -15,6 +16,7 @@ use pumpkin_protocol::codec::recipe::{
     OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
 };
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<DynamicRecipe> {
     let value: Value = serde_json::from_str(json_str).ok()?;
@@ -395,14 +397,104 @@ fn parse_smithing_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
     };
     if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
         let tag = normalize_id(tag);
-        return (!get_tag_ids(RegistryKey::Item, &tag)?.is_empty())
-            .then_some(OwnedRecipeIngredient::Tagged(tag));
+        return Some(OwnedRecipeIngredient::Tagged(tag));
     }
     if let Some(items) = value.as_array() {
         let ids = items.iter().map(item_id).collect::<Option<Vec<_>>>()?;
         return (!ids.is_empty()).then_some(OwnedRecipeIngredient::OneOf(ids));
     }
     item_id(value).map(OwnedRecipeIngredient::Simple)
+}
+
+// Resolve after every enabled pack has contributed its tags.
+pub(super) fn resolve_smithing_tags(
+    recipes: &mut Vec<DynamicRecipe>,
+    tags: Option<&HashMap<String, DynamicTagEntry>>,
+) {
+    fn resolve_tag(
+        tags: Option<&HashMap<String, DynamicTagEntry>>,
+        tag: &str,
+        visiting: &mut HashSet<String>,
+        cache: &mut HashMap<String, Vec<String>>,
+        cycle_seen: &mut bool,
+    ) -> Option<Vec<String>> {
+        if let Some(items) = cache.get(tag) {
+            return Some(items.clone());
+        }
+        if !visiting.insert(tag.to_owned()) {
+            *cycle_seen = true;
+            return None;
+        }
+        let dynamic = tags.and_then(|tags| tags.get(tag));
+        let vanilla = get_tag_ids(RegistryKey::Item, tag);
+        let mut values = Vec::new();
+        if dynamic.is_none_or(|entry| !entry.replace) {
+            values.extend(
+                vanilla.into_iter().flatten().filter_map(|id| {
+                    Item::from_id(*id).map(|item| normalize_id(item.registry_key))
+                }),
+            );
+        }
+        if let Some(entry) = dynamic {
+            for id in &entry.values {
+                let resolved = id.strip_prefix('#').map_or_else(
+                    || {
+                        Item::from_registry_key(id)
+                            .map(|item| vec![normalize_id(item.registry_key)])
+                    },
+                    |nested| resolve_tag(tags, &normalize_id(nested), visiting, cache, cycle_seen),
+                );
+                match resolved {
+                    Some(items) => values.extend(items),
+                    None if entry.required_values.contains(id) => {
+                        visiting.remove(tag);
+                        return None;
+                    }
+                    None => {}
+                }
+            }
+        } else if vanilla.is_none() {
+            visiting.remove(tag);
+            return None;
+        }
+        visiting.remove(tag);
+        values.sort_unstable();
+        values.dedup();
+        // A cycle ignored through an optional reference can depend on the active path.
+        if !*cycle_seen {
+            cache.insert(tag.to_owned(), values.clone());
+        }
+        Some(values)
+    }
+
+    let mut cache = HashMap::new();
+    let mut resolve = |ingredient: &mut OwnedRecipeIngredient| {
+        if let OwnedRecipeIngredient::Tagged(tag) = ingredient {
+            let mut cycle_seen = false;
+            if let Some(items) =
+                resolve_tag(tags, tag, &mut HashSet::new(), &mut cache, &mut cycle_seen)
+                    .filter(|items| !items.is_empty())
+            {
+                *ingredient = OwnedRecipeIngredient::OneOf(items);
+            } else {
+                return false;
+            }
+        }
+        true
+    };
+
+    recipes.retain_mut(|recipe| match recipe {
+        DynamicRecipe::SmithingTransform(r) => {
+            [r.template.as_mut(), Some(&mut r.base), r.addition.as_mut()]
+                .into_iter()
+                .flatten()
+                .all(&mut resolve)
+        }
+        DynamicRecipe::SmithingTrim(r) => [&mut r.template, &mut r.base, &mut r.addition]
+            .into_iter()
+            .all(&mut resolve),
+        _ => true,
+    });
 }
 
 fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
@@ -537,6 +629,80 @@ mod tests {
             .get_data_component::<CustomModelDataImpl>()
             .expect("custom model data");
         assert_eq!(model.floats, [1.5, 2.0]);
+    }
+
+    #[test]
+    fn smithing_resolves_shared_nested_tags() {
+        let mut tags = HashMap::new();
+        for level in 0..25 {
+            let values = if level == 0 {
+                vec!["minecraft:stick".into()]
+            } else {
+                vec![
+                    format!("#test:a{}", level - 1),
+                    format!("#test:b{}", level - 1),
+                ]
+            };
+            for prefix in ["a", "b"] {
+                tags.insert(
+                    format!("test:{prefix}{level}"),
+                    DynamicTagEntry {
+                        required_values: values.clone(),
+                        values: values.clone(),
+                        ..DynamicTagEntry::default()
+                    },
+                );
+            }
+        }
+        let input = r##"{"type":"smithing_transform","base":"#test:a24","result":{"id":"minecraft:gold_ingot"}}"##;
+        let mut recipes = vec![parse_recipe("test", "shared_tags", input).unwrap()];
+        resolve_smithing_tags(&mut recipes, Some(&tags));
+        let [DynamicRecipe::SmithingTransform(recipe)] = recipes.as_slice() else {
+            panic!("expected resolved smithing recipe");
+        };
+        assert!(recipe.base.match_item(&Item::STICK));
+        assert!(!recipe.base.match_item(&Item::CARROT));
+    }
+
+    #[test]
+    fn smithing_preserves_float_components() {
+        use pumpkin_data::data_component_impl::{ConsumableImpl, FoodImpl, UseEffectsImpl};
+
+        let recipe = serde_json::json!({
+            "type": "smithing_transform", "base": "stick",
+            "result": {"id": "apple", "components": {
+                "minecraft:food": {"nutrition": 1, "saturation": 0.6},
+                "minecraft:consumable": {"animation": "eat", "consume_seconds": 0.5},
+                "minecraft:use_effects": {"speed_multiplier": 0.75}
+            }}
+        });
+        let Some(DynamicRecipe::SmithingTransform(recipe)) =
+            parse_recipe("test", "food", &recipe.to_string())
+        else {
+            panic!("expected smithing recipe with food");
+        };
+        let food = recipe
+            .result
+            .get_data_component::<FoodImpl>()
+            .expect("food component");
+        assert_eq!(food.nutrition, 1);
+        assert_eq!(food.saturation, 0.6f32);
+        assert_eq!(
+            recipe
+                .result
+                .get_data_component::<ConsumableImpl>()
+                .expect("consumable")
+                .consume_seconds,
+            0.5
+        );
+        assert_eq!(
+            recipe
+                .result
+                .get_data_component::<UseEffectsImpl>()
+                .expect("use effects")
+                .speed_multiplier,
+            0.75
+        );
     }
 
     #[test]
