@@ -1406,4 +1406,8 @@ interface %world {
 
     /// Returns all entity type tags that `entity-type-name` belongs to.
     get-entity-type-tags: func(entity-type-name: string) -> list<string>;
+
+    /// Returns the protocol id of `entity-type-name`, for spawning client-only entities with `send-packet`.
+    @since(version = 0.2.1)
+    get-entity-type-network-id: func(entity-type-name: string) -> option<s32>;
 }
