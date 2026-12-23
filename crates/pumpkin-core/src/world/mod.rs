@@ -34,6 +34,7 @@ pub mod entities;
 pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
 mod block_update;
+mod broadcast;
 mod collision;
 mod effects;
 pub mod explosion;
@@ -95,11 +96,7 @@ use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
 use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{
-    Block, BlockStateId,
-    entity::{EntityStatus, EntityType},
-    fluid::Fluid,
-    item_stack::ItemStack,
-    world::{RAW, WorldEvent},
+    Block, BlockStateId, entity::EntityType, fluid::Fluid, item_stack::ItemStack, world::WorldEvent,
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
 use pumpkin_inventory::Clearable;
@@ -113,46 +110,37 @@ use pumpkin_protocol::bedrock::client::start_game::{
     BlockProperty, CStartGame, ServerTelemetryData,
 };
 use pumpkin_protocol::java::client::play::{
-    CBlockUpdate, CDisguisedChatMessage, CExplosion, CRespawn, CSetBlockDestroyStage, CWorldEvent,
-    PlayerSpawnData,
+    CBlockUpdate, CExplosion, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
 use pumpkin_protocol::java::client::play::{
     CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
 };
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
-    BClientPacket, ClientPacket, IdOr, SoundEvent,
-    bedrock::{
-        client::{
-            block_event::CBlockEvent as CBedrockBlockEvent,
-            creative_content::{
-                CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
-                CreativeItemEntryPayload,
-            },
-            player_list::CPlayerList,
-            remove_actor::CRemoveActor,
-            start_game::{Experiments, GamePublishSetting, LevelSettings},
-            update_attributes::{AttributeData, CUpdateAttributes},
+    IdOr, SoundEvent,
+    bedrock::client::{
+        block_event::CBlockEvent as CBedrockBlockEvent,
+        creative_content::{
+            CCreativeContent, CreativeCategory, CreativeGroupInfoPayload, CreativeItemEntryPayload,
         },
-        server::{
-            actor_event::{ActorEventID, SActorEvent},
-            text::SText,
-        },
+        player_list::CPlayerList,
+        remove_actor::CRemoveActor,
+        start_game::{Experiments, GamePublishSetting, LevelSettings},
+        update_attributes::{AttributeData, CUpdateAttributes},
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     java::{
         self,
         client::play::{
-            CBlockEntityData, CDamageEvent, CEntityStatus, CGameEvent, CLogin, CMultiBlockUpdate,
-            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, GameEvent,
-            InitChat, PlayerAction, PlayerInfoFlags,
+            CBlockEntityData, CGameEvent, CLogin, CMultiBlockUpdate, CPlayerInfoUpdate,
+            CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, GameEvent, InitChat,
+            PlayerAction, PlayerInfoFlags,
         },
-        server::play::SChatMessage,
     },
 };
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{CBlockEvent, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect},
+    java::client::play::{CBlockEvent, CSetEquipment},
 };
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -199,7 +187,6 @@ pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType;
 use uuid::Uuid;
 use weather::Weather;
@@ -1524,198 +1511,6 @@ impl World {
         });
     }
 
-    /// Broadcasts an entity status update / event to all players tracking the specified entity,
-    /// and to the entity itself if it is a player.
-    /// Matching Vanilla's `ServerLevel.broadcastEntityEvent(entity, event)`.
-    pub fn broadcast_entity_event(
-        &self,
-        entity: &Entity,
-        java_status: EntityStatus,
-        bedrock_status: ActorEventID,
-    ) {
-        let je_packet = CEntityStatus::new(entity.entity_id, java_status as i8);
-        if bedrock_status == ActorEventID::None {
-            self.send_to_tracking_players_and_self(entity, &je_packet);
-        } else {
-            let be_packet = SActorEvent {
-                target_runtime_id: VarULong(entity.entity_id as u64),
-                event_id: bedrock_status,
-                data: VarInt(0),
-                fire_at_position: None,
-            };
-            self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-        }
-    }
-
-    /// Broadcasts a damage event to all players tracking the specified entity,
-    /// and to the entity itself if it is a player.
-    /// Matching Vanilla's `ServerLevel.broadcastDamageEvent(entity, source)`.
-    pub fn broadcast_damage_event(
-        &self,
-        entity: &Entity,
-        damage_type_id: i32,
-        source_entity_id: Option<i32>,
-        cause_entity_id: Option<i32>,
-        position: Option<Vector3<f64>>,
-    ) {
-        let je_packet = CDamageEvent::new(
-            entity.entity_id.into(),
-            damage_type_id.into(),
-            cause_entity_id.map(Into::into),
-            source_entity_id.map(Into::into),
-            position,
-        );
-        self.send_to_tracking_players_and_self(entity, &je_packet);
-    }
-
-    /// Sends an entity status update to all players tracking the specified entity.
-    pub fn send_entity_status(
-        &self,
-        entity: &Entity,
-        java_status: EntityStatus,
-        bedrock_status: ActorEventID,
-    ) {
-        self.broadcast_entity_event(entity, java_status, bedrock_status);
-    }
-
-    pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
-        let je_packet =
-            CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_REMOVE,
-            effect_id: VarInt(effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(0),
-            show_particles: false,
-            effect_duration_ticks: VarInt(0),
-            tick: VarULong(0),
-            ambient: false,
-        };
-        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-    }
-
-    // TODO: unused; use `effect::effect_update_packets` or remove it.
-    pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
-        let mut flags: i8 = 0;
-        if effect.ambient {
-            flags |= 0x01;
-        }
-        if effect.show_particles {
-            flags |= 0x02;
-        }
-        if effect.show_icon {
-            flags |= 0x04;
-        }
-
-        let je_packet = CUpdateMobEffect::new(
-            VarInt(entity.entity_id),
-            VarInt(i32::from(effect.effect_type.id)),
-            VarInt(i32::from(effect.amplifier)),
-            VarInt(effect.duration),
-            flags,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
-
-        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-    }
-
-    pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, entity: &Entity, packet: &P) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players(packet, self);
-        }
-    }
-
-    pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(
-        &self,
-        entity: &Entity,
-        packet: &P,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_bedrock(packet, self);
-        }
-    }
-
-    pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
-        &self,
-        entity: &Entity,
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_editioned(je_packet, be_packet, self);
-        }
-    }
-
-    pub fn send_to_tracking_players_and_self<P: ClientPacket + Sync>(
-        &self,
-        entity: &Entity,
-        packet: &P,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_and_self(packet, self);
-        }
-    }
-
-    pub fn send_to_tracking_players_and_self_editioned<
-        J: ClientPacket + Sync,
-        B: BClientPacket + Sync,
-    >(
-        &self,
-        entity: &Entity,
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_and_self_editioned(je_packet, be_packet, self);
-        } else if let Some(player) = self.get_player_by_id(entity.entity_id) {
-            player.try_enqueue_packet_editioned(je_packet, be_packet);
-        }
-    }
-
-    pub fn send_to_tracking_players_filtered<P: ClientPacket + Sync, F: Fn(&Player) -> bool>(
-        &self,
-        entity: &Entity,
-        packet: &P,
-        filter: F,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_filtered(packet, self, filter);
-        }
-    }
-
-    pub fn send_to_tracking_players_filtered_editioned<
-        J: ClientPacket + Sync,
-        B: BClientPacket + Sync,
-        F: Fn(&Player) -> bool,
-    >(
-        &self,
-        entity: &Entity,
-        je_packet: &J,
-        be_packet: &B,
-        filter: F,
-    ) {
-        if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.send_to_tracking_players_filtered_editioned(je_packet, be_packet, self, filter);
-        }
-    }
-
-    #[must_use]
-    pub fn is_tracked_by_any_player(&self, entity: &Entity) -> bool {
-        self.entity_tracker
-            .is_tracked_by_any_player(entity.entity_id)
-    }
-
     /// Returns true from the end of packet handling through block events,
     /// matching vanilla `ServerLevel.isHandlingTick`.
     #[must_use]
@@ -1804,357 +1599,6 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(to_reschedule);
-    }
-
-    pub fn broadcast_java_clients<'a, P: ClientPacket>(
-        packet: &P,
-        recipients: impl Iterator<Item = &'a JavaClient>,
-    ) {
-        let mut packet_data = None;
-        for recipient in recipients {
-            let data = match &packet_data {
-                Some(data) => data,
-                None => match JavaClient::encode_packet(packet) {
-                    Ok(data) => packet_data.insert(data),
-                    Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => return,
-                    Err(err) => {
-                        error!(
-                            "Failed to serialize packet {}: {}",
-                            std::any::type_name::<P>(),
-                            err
-                        );
-                        return;
-                    }
-                },
-            };
-            recipient.try_enqueue_packet(data.clone());
-        }
-    }
-
-    pub(crate) fn broadcast_java_players<'a, P: ClientPacket>(
-        packet: &P,
-        players: impl Iterator<Item = &'a Arc<Player>>,
-    ) {
-        Self::broadcast_java_clients(
-            packet,
-            players.filter_map(|player| match player.client.as_ref() {
-                ClientPlatform::Java(java_client) => Some(java_client),
-                ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => None,
-            }),
-        );
-    }
-
-    fn broadcast_bedrock_grouped<'a, P: BClientPacket>(
-        packet: &P,
-        recipients: impl Iterator<Item = &'a Arc<BedrockClient>>,
-    ) {
-        for recipient in recipients {
-            match recipient.serialize_packet(packet) {
-                Ok(packet_data) => recipient.try_enqueue_packet(packet_data),
-                Err(err) => {
-                    error!(
-                        "Failed to serialize bedrock packet {}: {}",
-                        std::any::type_name::<P>(),
-                        err
-                    );
-                }
-            }
-        }
-    }
-
-    /// Broadcasts a packet to all connected players within the world.
-    /// Please avoid this as we want to replace it with `broadcast_editioned`
-    ///
-    /// Sends the specified packet to every player currently logged in to the world.
-    ///
-    /// **Note:** This function acquires a lock on the `current_players` map, ensuring thread safety.
-    pub fn broadcast_packet_all<P: ClientPacket>(&self, packet: &P) {
-        let players = self.players.load();
-        Self::broadcast_java_players(packet, players.iter());
-    }
-
-    pub fn broadcast_bedrock_all<P: BClientPacket>(&self, packet: &P) {
-        let players = self.players.load();
-        Self::broadcast_bedrock_grouped(
-            packet,
-            players.iter().filter_map(|p| match p.client.as_ref() {
-                ClientPlatform::Bedrock(be) => Some(be),
-                ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-            }),
-        );
-    }
-
-    pub fn broadcast_system_message(&self, message: &TextComponent, overlay: bool) {
-        let je_packet = CSystemChatMessage::new(message, overlay);
-        let be_packet =
-            Self::component_to_bedrock_text(message, pumpkin_util::translation::Locale::EnUs);
-        self.broadcast_editioned(&je_packet, &be_packet);
-    }
-
-    pub(crate) fn component_to_bedrock_text(
-        message: &TextComponent,
-        locale: pumpkin_util::translation::Locale,
-    ) -> SText<'static> {
-        match &*message.0.content {
-            pumpkin_util::text::TextContent::Translate {
-                translate,
-                bedrock_translate,
-                with,
-            } => {
-                let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                if pumpkin_util::translation::has_bedrock_translation(key) {
-                    let parameters = with
-                        .iter()
-                        .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                        .collect();
-                    SText::translation(message.0.to_bedrock_translation_message(key), parameters)
-                } else {
-                    SText::system_message(message.0.to_bedrock_legacy(locale))
-                }
-            }
-            _ => SText::system_message(message.0.to_bedrock_legacy(locale)),
-        }
-    }
-
-    pub fn broadcast_message(
-        &self,
-        message: &TextComponent,
-        sender_name: &TextComponent,
-        chat_type: u8,
-        target_name: Option<&TextComponent>,
-    ) {
-        let be_packet = SText::new(message.clone().get_text(), sender_name.clone().get_text());
-        let je_packet =
-            CDisguisedChatMessage::new(message, (chat_type + 1).into(), sender_name, target_name);
-
-        let players = self.players.load();
-        let credits = self.players_in_credits.load();
-        Self::broadcast_editioned_to(&je_packet, &be_packet, players.iter().chain(credits.iter()));
-    }
-
-    // This should replace broadcast_packet_all at some point
-    pub fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        Self::broadcast_editioned_to(je_packet, be_packet, self.players.load().iter());
-    }
-
-    pub(crate) fn broadcast_editioned_to<'a, J: ClientPacket, B: BClientPacket>(
-        je_packet: &J,
-        be_packet: &B,
-        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
-    ) {
-        Self::broadcast_java_players(je_packet, players.clone());
-        Self::broadcast_bedrock_grouped(
-            be_packet,
-            players.filter_map(|player| player.client.bedrock()),
-        );
-    }
-
-    pub fn broadcast_chat_message(
-        &self,
-        message: &crate::net::chat::PlayerChatMessage,
-        is_filtered: impl Fn(&Player) -> bool,
-        sender_player: Option<&Arc<Player>>,
-        chat_type: VarInt,
-        sender_name: &TextComponent,
-        target_name: Option<&TextComponent>,
-    ) {
-        let players = self.players.load();
-        let credits = self.players_in_credits.load();
-        Self::send_chat_message_to(
-            players.iter().chain(credits.iter()),
-            message,
-            is_filtered,
-            sender_player,
-            chat_type,
-            sender_name,
-            target_name,
-        );
-    }
-
-    pub(crate) fn send_chat_message_to<'a>(
-        players: impl Iterator<Item = &'a Arc<Player>>,
-        message: &crate::net::chat::PlayerChatMessage,
-        is_filtered: impl Fn(&Player) -> bool,
-        sender_player: Option<&Arc<Player>>,
-        chat_type: VarInt,
-        sender_name: &TextComponent,
-        target_name: Option<&TextComponent>,
-    ) {
-        let tracked = crate::net::chat::OutgoingChatMessage::create(message.clone());
-        let mut was_fully_filtered = false;
-
-        for player in players {
-            let filtered = is_filtered(player);
-            tracked.send_to_player(player, filtered, chat_type, sender_name, target_name);
-            was_fully_filtered |= filtered && message.is_fully_filtered();
-        }
-
-        if was_fully_filtered && let Some(sender) = sender_player {
-            let filter_notice =
-                TextComponent::translate(pumpkin_data::translation::java::CHAT_FILTERED_FULL, [])
-                    .color_named(pumpkin_util::text::color::NamedColor::Red)
-                    .italic();
-            sender.send_system_message(&filter_notice);
-        }
-    }
-
-    pub fn broadcast_secure_player_chat(
-        &self,
-        sender: &Arc<Player>,
-        chat_message: &SChatMessage<'_>,
-        decorated_message: &TextComponent,
-    ) {
-        let messages_sent: i32 = sender
-            .chat_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .messages_sent;
-        let sender_last_seen = {
-            let cache = sender
-                .signature_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.last_seen.as_ref().to_vec()
-        };
-
-        let link = crate::net::chat::SignedMessageLink::new(
-            messages_sent,
-            sender.gameprofile.id,
-            Uuid::nil(),
-        );
-        let signed_body = crate::net::chat::SignedMessageBody::new(
-            chat_message.message.to_string(),
-            chat_message.timestamp,
-            chat_message.salt,
-            sender_last_seen,
-        );
-        let player_chat_msg = crate::net::chat::PlayerChatMessage::new(
-            link,
-            chat_message.signature.map(std::convert::Into::into),
-            signed_body,
-            Some(decorated_message.clone()),
-            crate::net::chat::FilterMask::PassThrough,
-        );
-
-        let sender_name = TextComponent::empty();
-        if let Some(server) = self.server.upgrade() {
-            server.broadcast_chat_message(
-                &player_chat_msg,
-                Player::is_text_filtering_enabled,
-                Some(sender),
-                (RAW + 1).into(),
-                &sender_name,
-                None,
-            );
-        } else {
-            self.broadcast_chat_message(
-                &player_chat_msg,
-                Player::is_text_filtering_enabled,
-                Some(sender),
-                (RAW + 1).into(),
-                &sender_name,
-                None,
-            );
-        }
-
-        sender
-            .chat_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .messages_sent += 1;
-    }
-
-    pub fn broadcast_packet_except_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        except: &[uuid::Uuid],
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        let players = self.players.load();
-        Self::broadcast_java_players(
-            je_packet,
-            players
-                .iter()
-                .filter(|p| !except.contains(&p.gameprofile.id)),
-        );
-        Self::broadcast_bedrock_grouped(
-            be_packet,
-            players.iter().filter_map(|p| {
-                if except.contains(&p.gameprofile.id) {
-                    return None;
-                }
-                match p.client.as_ref() {
-                    ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-                }
-            }),
-        );
-    }
-
-    /// Broadcasts the skin layers of a player, encoding the metadata for each Java client's own
-    /// protocol version since the tracked data index differs between versions.
-    fn broadcast_skin_parts<B: BClientPacket>(
-        &self,
-        except: &[uuid::Uuid],
-        entity_id: i32,
-        skin_parts: u8,
-        be_packet: &B,
-    ) {
-        let players = self.players.load();
-        let mut java_recipients = Vec::new();
-        let mut bedrock_recipients = Vec::new();
-
-        for p in players.iter() {
-            if except.contains(&p.gameprofile.id) {
-                continue;
-            }
-            match p.client.as_ref() {
-                ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
-        }
-
-        if !java_recipients.is_empty() {
-            let version = CURRENT_MC_VERSION;
-            let mut buf = Vec::new();
-            for meta in [
-                Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMISATION,
-                    skin_parts,
-                ),
-                Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMIZATION_ID,
-                    skin_parts,
-                ),
-            ] {
-                let _ = meta.write(&mut buf, &version);
-            }
-            buf.put_u8(255);
-            let packet = CSetEntityMetadata::new(entity_id.into(), buf.into());
-            Self::broadcast_java_clients(&packet, java_recipients.into_iter());
-        }
-
-        Self::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
-    }
-
-    /// Broadcasts a packet to all connected players within the world, excluding the specified players.
-    ///
-    /// Sends the specified packet to every player currently logged in to the world, excluding the players listed in the `except` parameter.
-    ///
-    /// **Note:** This function acquires a lock on the `current_players` map, ensuring thread safety.
-    pub fn broadcast_packet_except<P: ClientPacket>(&self, except: &[uuid::Uuid], packet: &P) {
-        let players = self.players.load();
-        Self::broadcast_java_players(
-            packet,
-            players
-                .iter()
-                .filter(|candidate| !except.contains(&candidate.gameprofile.id)),
-        );
     }
 
     fn tickable_entities<'a>(
@@ -7431,120 +6875,6 @@ impl World {
             }
             self.spawn_entity(entity);
         }
-    }
-
-    /// Broadcasts a packet to all players who currently have the target chunk loaded.
-    pub fn broadcast_to_chunk<P: ClientPacket>(&self, chunk_pos: Vector2<i32>, packet: &P) {
-        let players = self.players.load();
-
-        let recipients = players.iter().filter(|p| {
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        Self::broadcast_java_players(packet, recipients);
-    }
-
-    pub fn broadcast_to_chunk_bedrock<P: BClientPacket>(
-        &self,
-        chunk_pos: Vector2<i32>,
-        packet: &P,
-    ) {
-        let players = self.players.load();
-        let recipients = players.iter().filter_map(|player| {
-            if player
-                .watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-            {
-                return Some(client);
-            }
-            None
-        });
-        Self::broadcast_bedrock_grouped(packet, recipients);
-    }
-
-    pub fn broadcast_to_chunk_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        chunk_pos: Vector2<i32>,
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        let players = self.players.load();
-        let mut java_recipients = Vec::new();
-        let mut bedrock_recipients = Vec::new();
-
-        let recipients = players.iter().filter(|p| {
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        for p in recipients {
-            match p.client.as_ref() {
-                ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
-        }
-
-        Self::broadcast_java_clients(je_packet, java_recipients.into_iter());
-        Self::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
-    }
-
-    /// Broadcasts a packet to chunk watchers, excluding specific players.
-    pub fn broadcast_to_chunk_except<P: ClientPacket>(
-        &self,
-        chunk_pos: Vector2<i32>,
-        except: &[uuid::Uuid],
-        packet: &P,
-    ) {
-        let players = self.players.load();
-
-        let recipients = players.iter().filter(|p| {
-            if except.contains(&p.get_entity().entity_uuid) {
-                return false;
-            }
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        Self::broadcast_java_players(packet, recipients);
-    }
-
-    pub fn broadcast_to_chunk_except_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        chunk_pos: Vector2<i32>,
-        except: &[uuid::Uuid],
-        je_packet: &J,
-        be_packet: &B,
-    ) {
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            if except.contains(&p.get_entity().entity_uuid) {
-                return false;
-            }
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        let mut java_recipients = Vec::new();
-        let mut bedrock_recipients = Vec::new();
-
-        for p in recipients {
-            match p.client.as_ref() {
-                ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
-        }
-
-        Self::broadcast_java_clients(je_packet, java_recipients.into_iter());
-        Self::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
     }
 
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
