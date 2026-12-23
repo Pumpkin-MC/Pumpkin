@@ -46,7 +46,7 @@ impl TickSchedule {
 }
 
 impl Server {
-        /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
+    /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
     fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
         let mut suspended = Vec::new();
         self.for_each_player(|player| {
