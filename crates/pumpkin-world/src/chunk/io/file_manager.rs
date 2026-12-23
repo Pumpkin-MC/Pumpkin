@@ -234,13 +234,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut error = None;
-                    let mut staged = false;
                     for chunk in encoded {
                         match chunk {
                             Ok(Some((index, hash, chunk))) => {
                                 state.file.stage_chunk(index, chunk);
                                 entry.hashes[index].store(hash, Ordering::Relaxed);
-                                staged = true;
                             }
                             Ok(None) => {}
                             Err(err) => {
@@ -248,7 +246,8 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                             }
                         }
                     }
-                    if staged {
+                    // A failed flush leaves staged chunks even if every retry hash matched.
+                    if state.file.has_staged() {
                         state.needs_sync = true;
                         state.staged_since.get_or_insert_with(Instant::now);
                         if R::FLUSH_DELAY.is_zero() {
@@ -806,7 +805,20 @@ mod tests {
 
     struct FallibleChunk {
         chunk: ChunkEntityData,
+        bytes: Bytes,
         fail: AtomicBool,
+    }
+
+    impl FallibleChunk {
+        fn new(x: i32, fail: bool) -> Self {
+            let chunk = entity_chunk(x);
+            Self {
+                // Reuse identical bytes across retries regardless of NBT compound key order.
+                bytes: chunk.to_bytes().unwrap(),
+                chunk,
+                fail: AtomicBool::new(fail),
+            }
+        }
     }
 
     impl Dirtiable for FallibleChunk {
@@ -832,12 +844,13 @@ mod tests {
                     pumpkin_nbt::Error::SerdeError("serialization failed".into()),
                 ));
             }
-            self.chunk.to_bytes()
+            Ok(self.bytes.clone())
         }
 
         fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
             Ok(Self {
                 chunk: ChunkEntityData::from_bytes(bytes, pos)?,
+                bytes: bytes.clone(),
                 fail: AtomicBool::new(false),
             })
         }
@@ -901,6 +914,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_flushes_unchanged_staged_chunks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
+        // Block file creation after open so only the flush fails.
+        manager.entry(pos, path.clone()).open().await.unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let chunk = Arc::new(FallibleChunk::new(0, false));
+        let save = || manager.save_chunks(&folder, vec![(pos, chunk.clone())]);
+        assert!(save().await.is_err());
+        assert!(chunk.is_dirty());
+        assert!(save().await.is_err());
+
+        std::fs::remove_dir(&path).unwrap();
+        save().await.unwrap();
+        assert!(!chunk.is_dirty());
+        let reopened = AnvilRegion::open(&path, pos).unwrap();
+        let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
+        assert_eq!(nbt, chunk.bytes);
+    }
+
+    #[tokio::test]
     async fn failed_region_open_retries_unloaded_chunks() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
@@ -949,12 +987,7 @@ mod tests {
         let folder = folder(dir.path());
         let manager =
             ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
-        let chunks = [false, true].map(|fail| {
-            Arc::new(FallibleChunk {
-                chunk: entity_chunk(i32::from(fail)),
-                fail: AtomicBool::new(fail),
-            })
-        });
+        let chunks = [false, true].map(|fail| Arc::new(FallibleChunk::new(i32::from(fail), fail)));
         assert!(
             manager
                 .save_chunks(
