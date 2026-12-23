@@ -666,3 +666,42 @@ pub(super) async fn test_skull_placement_and_power(test: GameTestContext) -> Gam
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_chiseled_bookshelf_contents(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::{
+        block_properties::ChiseledBookshelfLikeProperties, data_component_impl::ContainerImpl,
+    };
+    use pumpkin_util::Hand;
+
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let player = Placer::spawn(&test).await?.simulated;
+    let shelf = BlockPos::new(2, 1, 2);
+    let pos = test.absolute_pos(&shelf);
+    let mut stack = ItemStack::new(1, &Item::CHISELED_BOOKSHELF);
+    stack.set_data_component(ContainerImpl {
+        items: vec![(0, ItemStack::new(1, &Item::BOOK))],
+    });
+    player.set_held_item(Hand::Right, stack)?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_container_contains_count(&shelf, "minecraft:book", 1)
+        .await?;
+    test.assert_block_state(&shelf, Block::CHISELED_BOOKSHELF.default_state.id)
+        .await?;
+
+    // The first interaction also reveals the book placed via the container component.
+    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::ENCHANTED_BOOK))?;
+    player.use_block(&pos, Hand::Right)?;
+    let state = ChiseledBookshelfLikeProperties::from_state_id(test.block_state_id(&shelf).await);
+    test.assert_true(
+        state.slot_0_occupied && state.slot_4_occupied,
+        "Expected both books to be visible",
+    )?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(
+        player.inventory_count(&Item::ENCHANTED_BOOK) == 2,
+        "Expected the creative player to keep and retrieve the book",
+    )?;
+    test.succeed();
+    Ok(())
+}
