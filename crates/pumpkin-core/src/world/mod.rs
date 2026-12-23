@@ -10479,25 +10479,34 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
-            let _ = portal_poi.save_all();
+        if let Ok(mut portal_poi) = self.portal_poi.try_lock()
+            && let Err(error) = portal_poi.save_all()
+        {
+            error!("Failed to save POI: {error}");
         }
 
-        {
+        let custom_result = {
             let custom_data = self
                 .custom_data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !custom_data.is_empty() {
+            if custom_data.is_empty() {
+                Ok(())
+            } else {
                 let custom_data_path = self
                     .level
                     .level_folder
                     .root_folder
                     .join("pumpkin_custom_data.nbt");
                 let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let _ = std::fs::write(custom_data_path, nbt.write());
+                nbt.try_write()
+                    .map_err(|e| format!("Failed to serialize world custom data: {e}"))
+                    .and_then(|bytes| {
+                        std::fs::write(custom_data_path, bytes)
+                            .map_err(|e| format!("Failed to save world custom data: {e}"))
+                    })
             }
-        }
+        };
 
         self.level
             .should_save
@@ -10511,7 +10520,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, save_event).await;
         }
-        Ok(())
+        custom_result
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {

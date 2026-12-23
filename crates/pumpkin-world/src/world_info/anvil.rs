@@ -483,7 +483,7 @@ fn update_level_dat(
     replace_compound(&path, root, Some(&path_old))
 }
 
-fn replace_compound(
+pub(super) fn replace_compound(
     path: &Path,
     root: NbtCompound,
     backup: Option<&Path>,

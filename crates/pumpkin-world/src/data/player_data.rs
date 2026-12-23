@@ -1,4 +1,4 @@
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes};
 use std::fs::{File, create_dir_all};
 use std::io;
 use std::path::PathBuf;
@@ -137,21 +137,14 @@ impl PlayerDataStorage {
             return Err(PlayerDataError::Io(e));
         }
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file) {
-                    error!("Failed to write compressed player data for {uuid}: {e}");
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    debug!("Saved player data for {uuid} to disk");
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                error!("Failed to create player data file for {uuid}: {e}");
-                Err(PlayerDataError::Io(e))
-            }
-        }
+        let bytes = write_gzip_compound_tag_to_bytes(data).map_err(|e| {
+            error!("Failed to serialize player data for {uuid}: {e}");
+            PlayerDataError::Nbt(e.to_string())
+        })?;
+        std::fs::write(path, bytes).inspect_err(|e| {
+            error!("Failed to write player data for {uuid}: {e}");
+        })?;
+        debug!("Saved player data for {uuid} to disk");
+        Ok(())
     }
 }
