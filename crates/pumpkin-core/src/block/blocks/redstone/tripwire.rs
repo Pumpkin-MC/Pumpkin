@@ -105,7 +105,9 @@ impl BlockBehaviour for TripwireBlock {
                 pumpkin_data::game_event::GameEvent::Shear.name(),
                 args.position.to_centered_f64(),
             );
-            // TODO: Deduct 1 durability from held shears (skip in Creative mode).
+            if !args.player.is_creative() {
+                args.player.damage_held_item(1);
+            }
         }
     }
 
@@ -145,7 +147,7 @@ impl BlockBehaviour for TripwireBlock {
                 .world
                 .get_players_at_box(&aabb)
                 .iter()
-                .any(|p| !p.get_entity().is_spectator());
+                .any(|p| !p.is_spectator() && !p.is_ignoring_block_triggers());
         if has_entity {
             args.world
                 .schedule_block_tick(args.block, *args.position, 10, TickPriority::Normal);
