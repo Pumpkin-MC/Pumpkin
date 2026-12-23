@@ -5,6 +5,7 @@ use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::{
     anvil::anvil_screen_handler::AnvilScreenHandler, beacon_screen_handler::BeaconScreenHandler,
     cartography_table_screen_handler::CartographyTableScreenHandler,
+    enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     grindstone_screen_handler::GrindstoneScreenHandler, loom_screen_handler::LoomScreenHandler,
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
@@ -1636,6 +1637,14 @@ fn refresh_specialized_screen_results(
         return;
     };
     match window_type {
+        WindowType::Enchantment => {
+            if let Some(enchanting) = screen_handler
+                .as_any_mut()
+                .downcast_mut::<EnchantingTableScreenHandler>()
+            {
+                enchanting.update_enchantments(player);
+            }
+        }
         WindowType::Anvil => {
             if let Some(anvil) = screen_handler
                 .as_any_mut()

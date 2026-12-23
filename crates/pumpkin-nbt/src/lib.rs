@@ -14,7 +14,9 @@ use std::{
 
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
-use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
+use serializer::{
+    NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperBedrockLe, NbtWriteHelperJava,
+};
 use tag::NbtTag;
 use thiserror::Error;
 
@@ -205,6 +207,28 @@ impl Nbt {
     /// Writes this document in the Bedrock network representation.
     pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
         writer.write_all(&self.write_bedrock())?;
+        Ok(())
+    }
+
+    /// Serializes this document using standard little-endian fixed-width NBT encoding.
+    #[must_use]
+    pub fn write_bedrock_le(self) -> Bytes {
+        let mut bytes = Vec::new();
+        let mut writer = NbtWriteHelperBedrockLe::new(&mut bytes);
+        if writer.write_u8(COMPOUND_ID).is_ok()
+            && NbtTag::String(self.name.into())
+                .serialize_data(&mut writer)
+                .is_ok()
+        {
+            let _ = self.root_tag.serialize_content(&mut writer);
+        }
+
+        bytes.into()
+    }
+
+    /// Writes this document using standard little-endian fixed-width NBT encoding.
+    pub fn write_to_writer_bedrock_le<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
+        writer.write_all(&self.write_bedrock_le())?;
         Ok(())
     }
 

@@ -196,6 +196,15 @@ pub trait InventoryPlayer: Send + Sync {
         window_type: Option<WindowType>,
     );
 
+    /// Sends the current enchanting table options (`level_requirements`, `enchantment_id`, `enchantment_level`).
+    fn enqueue_enchant_options(
+        &self,
+        _level_requirements: &[i32; 3],
+        _enchantment_id: &[i32; 3],
+        _enchantment_level: &[i32; 3],
+    ) {
+    }
+
     /// Sends a player inventory slot update.
     fn enqueue_slot_set_packet(&self, packet: &CSetPlayerInventory);
 
