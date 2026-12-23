@@ -33,8 +33,14 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:ban_ip_rejects_simulated_players" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ban_ip_rejects_simulated_players.json"
         )),
+        "pumpkin:banner_placement_and_drops" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/banner_placement_and_drops.json"
+        )),
         "pumpkin:barrel_and_trapped_chest_store_items" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/barrel_and_trapped_chest_store_items.json"
+        )),
+        "pumpkin:beacon_payment" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/beacon_payment.json"
         )),
         "pumpkin:birch_and_jungle_doors_redstone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/birch_and_jungle_doors_redstone.json"
@@ -42,11 +48,20 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:blast_furnace_smelts_raw_iron" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/blast_furnace_smelts_raw_iron.json"
         )),
+        "pumpkin:block_entity_replacement" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/block_entity_replacement.json"
+        )),
+        "pumpkin:block_entity_replacement_side_effects" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/block_entity_replacement_side_effects.json"
+        )),
         "pumpkin:block_tuning_and_invert" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/block_tuning_and_invert.json"
         )),
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/brewing_returns_glass_bottle_from_dragon_breath.json"
+        )),
+        "pumpkin:bubble_column_forms_under_existing_water" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_forms_under_existing_water.json"
         )),
         "pumpkin:bubble_column_upward_and_downward" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_upward_and_downward.json"
@@ -234,6 +249,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:end_portal_frame_and_respawn_anchor_comparators" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/end_portal_frame_and_respawn_anchor_comparators.json"
         )),
+        "pumpkin:end_portal_frame_ring" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/end_portal_frame_ring.json"
+        )),
         "pumpkin:falling_concrete_powder_and_anvil_land" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/falling_concrete_powder_and_anvil_land.json"
         )),
@@ -399,6 +417,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:mining_infested_stone_releases_silverfish" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_infested_stone_releases_silverfish.json"
         )),
+        "pumpkin:mining_snow_layers_drops_loot" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_snow_layers_drops_loot.json"
+        )),
         "pumpkin:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/note_block_instrument_and_power.json"
         )),
@@ -462,6 +483,15 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:piston_pushes_west_and_east" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_pushes_west_and_east.json"
         )),
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_retracts_in_the_tick_its_repeater_turns_off.json"
+        )),
+        "pumpkin:placement_obstruction_and_game_modes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/placement_obstruction_and_game_modes.json"
+        )),
+        "pumpkin:placement_replaces_like_vanilla" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/placement_replaces_like_vanilla.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
@@ -507,8 +537,38 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:redstone_nor_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_nor_gate.json"
         )),
+        "pumpkin:redstone_observer_chain" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chain.json"
+        )),
+        "pumpkin:redstone_observer_chunk_border" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chunk_border.json"
+        )),
+        "pumpkin:redstone_observer_clock" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock.json"
+        )),
+        "pumpkin:redstone_observer_clock_bench" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock_bench.json"
+        )),
+        "pumpkin:redstone_observer_ignores_other_sides" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_ignores_other_sides.json"
+        )),
+        "pumpkin:redstone_observer_indirect_changes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_indirect_changes.json"
+        )),
+        "pumpkin:redstone_observer_output_source" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_source.json"
+        )),
+        "pumpkin:redstone_observer_output_through_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_output_through_block.json"
+        )),
         "pumpkin:redstone_observer_pulse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse.json"
+        )),
+        "pumpkin:redstone_observer_pulse_length" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse_length.json"
+        )),
+        "pumpkin:redstone_observer_rapid_changes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_rapid_changes.json"
         )),
         "pumpkin:redstone_or_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_or_gate.json"
@@ -723,8 +783,26 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:simulated_player_slot_change_stops_item_use" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_slot_change_stops_item_use.json"
         )),
+        "pumpkin:skull_placement_and_power" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/skull_placement_and_power.json"
+        )),
+        "pumpkin:slab_placement_follows_the_click" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slab_placement_follows_the_click.json"
+        )),
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
+        )),
+        "pumpkin:sleeper_wakes_at_daytime" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_at_daytime.json"
+        )),
+        "pumpkin:sleeper_wakes_when_bed_is_removed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_bed_is_removed.json"
+        )),
+        "pumpkin:sleeper_wakes_when_hurt" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_hurt.json"
+        )),
+        "pumpkin:sleeping_spectator_wakes_up" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeping_spectator_wakes_up.json"
         )),
         "pumpkin:slime_hurts_iron_golem_on_contact" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_hurts_iron_golem_on_contact.json"
@@ -753,6 +831,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:snow_golem_snow_trail_support" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/snow_golem_snow_trail_support.json"
         )),
+        "pumpkin:spawner_egg_and_mining" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spawner_egg_and_mining.json"
+        )),
         "pumpkin:sponge_absorbs_multi_block_water_pool" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sponge_absorbs_multi_block_water_pool.json"
         )),
@@ -764,6 +845,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:spreadplayers_lands_under_height_limit" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_lands_under_height_limit.json"
+        )),
+        "pumpkin:spreadplayers_respects_teams" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_respects_teams.json"
         )),
         "pumpkin:stairs_inner_left_and_inner_right_shapes" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/stairs_inner_left_and_inner_right_shapes.json"
@@ -804,6 +888,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:summon_command_regression" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/summon_command_regression.json"
         )),
+        "pumpkin:suspicious_blocks_break_when_they_land" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/suspicious_blocks_break_when_they_land.json"
+        )),
         "pumpkin:target_block_egg_hit_emits_pulse_and_clears" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/target_block_egg_hit_emits_pulse_and_clears.json"
         )),
@@ -824,6 +911,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:torch_and_soul_torch_break_without_support" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/torch_and_soul_torch_break_without_support.json"
+        )),
+        "pumpkin:trapdoor_placement_follows_the_click" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/trapdoor_placement_follows_the_click.json"
         )),
         "pumpkin:trapdoor_wooden_variants_redstone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/trapdoor_wooden_variants_redstone.json"
@@ -848,6 +938,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_without_johnny_name_leaves_mobs_alone.json"
+        )),
+        "pumpkin:wake_up_stands_beside_bed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wake_up_stands_beside_bed.json"
         )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
@@ -925,11 +1018,16 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:auto_command_block_executes_without_redstone",
         "pumpkin:bamboo_crimson_warped_doors_redstone",
         "pumpkin:ban_ip_rejects_simulated_players",
+        "pumpkin:banner_placement_and_drops",
         "pumpkin:barrel_and_trapped_chest_store_items",
+        "pumpkin:beacon_payment",
         "pumpkin:birch_and_jungle_doors_redstone",
         "pumpkin:blast_furnace_smelts_raw_iron",
+        "pumpkin:block_entity_replacement",
+        "pumpkin:block_entity_replacement_side_effects",
         "pumpkin:block_tuning_and_invert",
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath",
+        "pumpkin:bubble_column_forms_under_existing_water",
         "pumpkin:bubble_column_upward_and_downward",
         "pumpkin:button_breaks_when_support_removed",
         "pumpkin:button_floor_and_ceiling_power",
@@ -992,6 +1090,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:dropper_drops_bucket_as_item_entity",
         "pumpkin:dropper_transfers_into_hopper_and_barrel",
         "pumpkin:end_portal_frame_and_respawn_anchor_comparators",
+        "pumpkin:end_portal_frame_ring",
         "pumpkin:falling_concrete_powder_and_anvil_land",
         "pumpkin:falling_gravel_and_red_sand_land",
         "pumpkin:falling_sand_lands",
@@ -1047,6 +1146,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:minecart_carries_chest_boat_to_hopper",
         "pumpkin:minecart_dismounts_beside_its_motion",
         "pumpkin:mining_infested_stone_releases_silverfish",
+        "pumpkin:mining_snow_layers_drops_loot",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
         "pumpkin:note_block_instruments_clay_gold_wool_ice",
@@ -1068,6 +1168,9 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_pushes_north_and_south",
         "pumpkin:piston_pushes_upward_and_retracts",
         "pumpkin:piston_pushes_west_and_east",
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
+        "pumpkin:placement_obstruction_and_game_modes",
+        "pumpkin:placement_replaces_like_vanilla",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:powered_rail_bidirectional_boost_from_center",
@@ -1083,7 +1186,17 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_lamp_stays_lit_while_powered",
         "pumpkin:redstone_nand_gate_two_torches",
         "pumpkin:redstone_nor_gate",
+        "pumpkin:redstone_observer_chain",
+        "pumpkin:redstone_observer_chunk_border",
+        "pumpkin:redstone_observer_clock",
+        "pumpkin:redstone_observer_clock_bench",
+        "pumpkin:redstone_observer_ignores_other_sides",
+        "pumpkin:redstone_observer_indirect_changes",
+        "pumpkin:redstone_observer_output_source",
+        "pumpkin:redstone_observer_output_through_block",
         "pumpkin:redstone_observer_pulse",
+        "pumpkin:redstone_observer_pulse_length",
+        "pumpkin:redstone_observer_rapid_changes",
         "pumpkin:redstone_or_gate",
         "pumpkin:redstone_parity_2to4_binary_decoder",
         "pumpkin:redstone_parity_4bit_shift_register",
@@ -1155,7 +1268,13 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_is_ephemeral",
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:simulated_player_slot_change_stops_item_use",
+        "pumpkin:skull_placement_and_power",
+        "pumpkin:slab_placement_follows_the_click",
         "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:sleeper_wakes_at_daytime",
+        "pumpkin:sleeper_wakes_when_bed_is_removed",
+        "pumpkin:sleeper_wakes_when_hurt",
+        "pumpkin:sleeping_spectator_wakes_up",
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_pushed_up_launches_entities",
         "pumpkin:slime_scales_in_place",
@@ -1165,10 +1284,12 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:snow_golem_pattern_spawns",
         "pumpkin:snow_golem_shearing_leash_and_snow_formation",
         "pumpkin:snow_golem_snow_trail_support",
+        "pumpkin:spawner_egg_and_mining",
         "pumpkin:sponge_absorbs_multi_block_water_pool",
         "pumpkin:sponge_absorbs_water",
         "pumpkin:sponge_does_not_absorb_lava",
         "pumpkin:spreadplayers_lands_under_height_limit",
+        "pumpkin:spreadplayers_respects_teams",
         "pumpkin:stairs_inner_left_and_inner_right_shapes",
         "pumpkin:stairs_outer_left_and_outer_right_shapes",
         "pumpkin:stairs_revert_to_straight_when_neighbor_removed",
@@ -1182,6 +1303,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:sugar_cane_breaks_when_water_removed",
         "pumpkin:sugar_cane_tall_column_cascades_break",
         "pumpkin:summon_command_regression",
+        "pumpkin:suspicious_blocks_break_when_they_land",
         "pumpkin:target_block_egg_hit_emits_pulse_and_clears",
         "pumpkin:target_block_projectile_hit",
         "pumpkin:team_join_moves_membership",
@@ -1189,6 +1311,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:tnt_primed_by_redstone_torch",
         "pumpkin:tnt_redstone_ignites",
         "pumpkin:torch_and_soul_torch_break_without_support",
+        "pumpkin:trapdoor_placement_follows_the_click",
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:trial_spawner_loads_slime_data",
         "pumpkin:tripwire_entity_collision",
@@ -1197,6 +1320,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:vindicator_ignores_dropped_items",
         "pumpkin:vindicator_johnny_attacks_non_player_mobs",
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
+        "pumpkin:wake_up_stands_beside_bed",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",

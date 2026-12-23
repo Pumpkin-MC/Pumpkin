@@ -46,7 +46,7 @@ impl TickSchedule {
 }
 
 impl Server {
-    /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
+        /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
     fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
         let mut suspended = Vec::new();
         self.for_each_player(|player| {
@@ -100,12 +100,14 @@ impl Server {
 
         for world in worlds.iter() {
             world.flush_block_updates();
-            world.flush_synced_block_events();
 
             let players = world.players.load();
             players.par_iter().for_each(|player| {
                 player.process_inbound_packets();
             });
+            for player in world.players_in_credits.load().iter() {
+                player.process_inbound_packets();
+            }
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });
@@ -122,8 +124,10 @@ impl Server {
             .execute_function(self, &source, "#minecraft:tick");
 
         self.plugin_manager.tick_loaders(self);
-        self.scheduled_functions
-            .tick(self, self.tick_count.load(Ordering::Relaxed) as u64);
+        self.scheduled_functions.tick(
+            self,
+            self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
+        );
 
         self.sync_game_time();
 
@@ -174,7 +178,10 @@ impl Server {
             0,
             idle_nanos,
         ];
-        let packet = CDebugSample::new(&sample_slice, VarInt(0));
+        let packet = pumpkin_protocol::java::client::play::CDebugSample::new(
+            &sample_slice,
+            pumpkin_protocol::codec::var_int::VarInt(0),
+        );
         for world in self.worlds.load().iter() {
             let players = world.players.load();
             let recipients = players
@@ -201,6 +208,7 @@ impl Server {
     /// Returns the average Milliseconds Per Tick (MSPT).
     pub fn get_mspt(&self) -> f64 {
         let avg_nanos = self.get_average_tick_time_nanos();
+        // Convert nanoseconds to decimal milliseconds
         avg_nanos as f64 / 1_000_000.0
     }
 
@@ -225,6 +233,18 @@ impl Server {
 pub struct Ticker;
 
 impl Ticker {
+    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
+        // Register before spawning so shutdown cannot miss the last tick.
+        let token = server.tasks.token();
+        std::thread::Builder::new()
+            .name("Server-Ticker".into())
+            .spawn(move || {
+                let _token = token;
+                Self::run(&server);
+            })?;
+        Ok(())
+    }
+
     /// Runs the main server tick loop on a dedicated thread.
     pub fn run(server: &Arc<Server>) {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
