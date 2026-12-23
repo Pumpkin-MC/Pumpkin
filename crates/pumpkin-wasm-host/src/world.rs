@@ -1341,6 +1341,22 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         }))
     }
 
+    fn is_line_occluded(
+        &mut self,
+        world: Resource<World>,
+        start: WitPosition,
+        end: WitPosition,
+    ) -> wasmtime::Result<bool> {
+        let world_provider = self.get(&world)?.clone();
+        let start_pos = super::events::from_wasm_position(start);
+        let end_pos = super::events::from_wasm_position(end);
+        Ok(world_provider
+            .raycast(start_pos, end_pos, |pos, w| {
+                w.get_block_state(pos).is_solid_render()
+            })
+            .is_some())
+    }
+
     fn ray_trace_block(
         &mut self,
         world: Resource<World>,
