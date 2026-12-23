@@ -1077,11 +1077,15 @@ impl Server {
                 }
             }
         }
+        let snapshot = self.datapack_manager.advancement_definitions.load_full();
         drop(reload);
         let source = crate::command::CommandSender::Console.into_source(server);
-        let _ = self
-            .datapack_manager
-            .execute_function(server, &source, "#minecraft:load");
+        let _ = DatapackManager::execute_function_in_snapshot(
+            server,
+            &source,
+            "#minecraft:load",
+            &snapshot,
+        );
 
         Ok(())
     }

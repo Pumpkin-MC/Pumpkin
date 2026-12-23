@@ -3101,9 +3101,6 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if let Some(player) = caller.get_player() {
-                player.finish_advancement_fall();
-            }
             if !prevent_fall_damage && fall_distance > 0.0 {
                 self.entity.land_on_block(caller, fall_distance);
             } else if !reset
@@ -3114,6 +3111,9 @@ impl LivingEntity {
                 let world = self.entity.world.load_full();
                 let state = world.get_block_state(&self.entity.get_on_pos_legacy());
                 self.entity.emit_hit_ground(caller, &world, state);
+            }
+            if let Some(player) = caller.get_player() {
+                player.finish_advancement_fall();
             }
         }
     }

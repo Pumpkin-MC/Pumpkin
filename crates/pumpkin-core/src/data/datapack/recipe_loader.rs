@@ -99,6 +99,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
                 .and_then(Value::as_str)?;
             let count = map
                 .get("count")
+                .filter(|value| !value.is_null())
                 .map_or(Ok(1), pumpkin_util::json::deserialize_java_int)
                 .ok()?;
             let count = u8::try_from(count.min(99)).ok()?;
@@ -235,8 +236,12 @@ fn parse_cooking(
         .map(ToString::to_string);
     let cooking_time = value
         .get("cookingtime")
-        .and_then(Value::as_i64)
-        .map_or(default_cooking_time, |t| t as i32);
+        .filter(|value| !value.is_null())
+        .map_or(
+            Ok(default_cooking_time),
+            pumpkin_util::json::deserialize_java_int,
+        )
+        .ok()?;
     let experience = value
         .get("experience")
         .and_then(Value::as_f64)
@@ -420,6 +425,12 @@ mod tests {
         let value: Value =
             serde_json::from_str(r#"{"id":"minecraft:diamond","count":2.0}"#).unwrap();
         assert_eq!(parse_result(&value).unwrap().count, 2);
+        assert_eq!(
+            parse_result(&serde_json::json!({"id":"minecraft:diamond","count":null}))
+                .unwrap()
+                .count,
+            1
+        );
         assert!(
             parse_result(&serde_json::json!({"id":"minecraft:diamond","count":false})).is_none()
         );

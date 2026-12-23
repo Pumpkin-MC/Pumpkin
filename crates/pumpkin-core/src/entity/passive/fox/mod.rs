@@ -657,11 +657,14 @@ impl Mob for FoxEntity {
                 (taken, remainder)
             },
             |(taken, remainder), _| {
-                self.drop_item_stack(remainder);
-                self.spit_out_item(self.main_hand_item());
-                living.on_item_pickup(item, &taken);
                 self.mob_entity
-                    .set_item_slot_and_drop_when_killed(&EquipmentSlot::MAIN_HAND, taken);
+                    .set_guaranteed_drop(&EquipmentSlot::MAIN_HAND);
+                let previous = self
+                    .mob_entity
+                    .set_item_slot(&EquipmentSlot::MAIN_HAND, taken.clone());
+                self.drop_item_stack(remainder);
+                self.spit_out_item(previous);
+                living.on_item_pickup(item, &taken);
                 self.ticks_since_eaten.store(0, Ordering::Relaxed);
             },
         );

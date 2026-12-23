@@ -163,6 +163,8 @@ impl VehicleEntity {
                     seed,
                     &crate::world::loot::LootContextParameters {
                         world: Some(&world),
+                        this_entity: Some(&self.entity),
+                        position: Some(self.entity.pos.load()),
                         ..Default::default()
                     },
                 ) {

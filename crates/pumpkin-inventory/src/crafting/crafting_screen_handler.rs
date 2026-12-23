@@ -1041,7 +1041,13 @@ pub fn match_crafting_recipe_with_id(
     let input_width = bottom_x + 1 - top_x;
     let input_height = bottom_y + 1 - top_y;
 
+    let dynamic = provider
+        .map(|provider| provider.get_dynamic_recipes())
+        .unwrap_or_default();
     for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
+        if dynamic.iter().any(|recipe| recipe.recipe_id() == Some(*id)) {
+            continue;
+        }
         if let Some(result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
             input_height,
@@ -1055,25 +1061,21 @@ pub fn match_crafting_recipe_with_id(
         }
     }
 
-    if let Some(provider) = provider {
-        let dynamic = provider.get_dynamic_recipes();
-        for recipe in &dynamic {
-            if let DynamicRecipe::Crafting(crafting) = recipe
-                && let Some(result) = recipe_matches(
-                    GenericRecipe::Dynamic(crafting),
-                    input_height,
-                    input_width,
-                    top_x,
-                    top_y,
-                    count,
-                    inventory,
-                )
-            {
-                return Some((recipe.recipe_id().map(str::to_owned), result));
-            }
+    for recipe in &dynamic {
+        if let DynamicRecipe::Crafting(crafting) = recipe
+            && let Some(result) = recipe_matches(
+                GenericRecipe::Dynamic(crafting),
+                input_height,
+                input_width,
+                top_x,
+                top_y,
+                count,
+                inventory,
+            )
+        {
+            return Some((recipe.recipe_id().map(str::to_owned), result));
         }
     }
-
     None
 }
 
@@ -1368,6 +1370,51 @@ mod tests {
 
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
+
+    #[test]
+    fn runtime_recipe_override_replaces_static_crafting_result() {
+        struct Provider(Vec<DynamicRecipe>);
+        impl RecipeProvider for Provider {
+            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+                self.0.clone()
+            }
+        }
+        let inventory = CraftingInventory::new(2, 2);
+        inventory.set_stack(0, ItemStack::new(1, &Item::OAK_LOG));
+        let (id, original) = match_crafting_recipe_with_id(&inventory, None).unwrap();
+        assert_eq!(original.item_id, "minecraft:oak_planks");
+        let provider = Provider(vec![DynamicRecipe::Crafting(
+            OwnedCraftingRecipe::Shapeless {
+                recipe_id: id,
+                category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+                group: None,
+                ingredients: vec![
+                    pumpkin_protocol::codec::recipe::OwnedRecipeIngredient::Simple(
+                        "minecraft:oak_log".to_owned(),
+                    ),
+                ],
+                result: pumpkin_protocol::codec::recipe::OwnedRecipeResult {
+                    item_id: "minecraft:diamond".to_owned(),
+                    count: 1,
+                },
+            },
+        )]);
+        assert_eq!(
+            match_crafting_recipe_with_id(&inventory, Some(&provider))
+                .unwrap()
+                .1
+                .item_id,
+            "minecraft:diamond"
+        );
+        inventory.set_stack(0, ItemStack::new(1, &Item::BIRCH_LOG));
+        assert_eq!(
+            match_crafting_recipe_with_id(&inventory, Some(&provider))
+                .unwrap()
+                .1
+                .item_id,
+            "minecraft:birch_planks"
+        );
+    }
 
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,

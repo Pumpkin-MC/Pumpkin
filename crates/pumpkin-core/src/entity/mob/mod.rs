@@ -2399,9 +2399,8 @@ pub trait Mob: EntityBase + Send + Sync {
             &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
         let offset = super::average_passenger_attachment(self);
-        if entity.spawn_at_location_with_lifetime(stack.clone(), offset, false)
-            && let Some(subject) = world.get_entity_by_id(entity.entity_id)
-        {
+        entity.spawn_at_location_with_lifetime(stack.clone(), offset, false);
+        if let Some(subject) = world.get_entity_by_id(entity.entity_id) {
             player.trigger_entity_item_event(
                 "minecraft:player_sheared_equipment",
                 subject.as_ref(),

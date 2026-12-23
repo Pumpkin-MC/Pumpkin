@@ -875,3 +875,40 @@ fn builtin_advancements_have_no_unsupported_conditions() -> Result<(), Box<dyn s
     assert!(unsupported.is_empty(), "{unsupported:#?}");
     Ok(())
 }
+
+#[test]
+fn legacy_registry_alias_uses_canonical_registry() -> Result<(), Box<dyn std::error::Error>> {
+    let (registry, id) = resource_identity(&Identifier::parse("example:instruments/horn.json")?)?
+        .ok_or("missing identity")?;
+    assert_eq!(registry, "minecraft:instrument");
+    assert_eq!(id.to_string(), "example:horn");
+    Ok(())
+}
+
+#[test]
+fn unresolved_runtime_modifier_reference_fails_explicitly() -> Result<(), Box<dyn std::error::Error>>
+{
+    let world = tempfile::tempdir()?;
+    pack(
+        world.path(),
+        "modifiers",
+        META,
+        &[
+            (
+                "data/example/item_modifier/boost.json",
+                r#"{"type":"minecraft:discard"}"#,
+            ),
+            (
+                "data/example/loot_table/reward.json",
+                r#"{"pools":[{"rolls":1,"entries":[{"type":"item","name":"minecraft:diamond","modifier":"example:boost"}]}]}"#,
+            ),
+        ],
+    )?;
+    let result = prepare(world.path(), &["file/modifiers".to_owned()]);
+    let error = result.err().ok_or("runtime modifier silently ignored")?;
+    assert!(
+        error.contains("cannot be represented at runtime"),
+        "{error}"
+    );
+    Ok(())
+}

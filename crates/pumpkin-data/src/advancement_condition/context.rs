@@ -539,38 +539,51 @@ impl ContextPredicate {
         &self,
         lookup: &impl Fn(&Identifier) -> Option<std::borrow::Cow<'a, Self>>,
     ) -> bool {
+        const MAX_PREDICATE_WORK: usize = 65_536;
+
         fn visit<'a>(
             predicate: &ContextPredicate,
             lookup: &impl Fn(&Identifier) -> Option<std::borrow::Cow<'a, ContextPredicate>>,
             active: &mut Vec<Identifier>,
-            validated: &mut std::collections::HashMap<Identifier, usize>,
-        ) -> Option<usize> {
-            match predicate {
+            validated: &mut std::collections::HashMap<Identifier, (usize, usize)>,
+        ) -> Option<(usize, usize)> {
+            let (height, work) = match predicate {
                 ContextPredicate::Reference(id) => {
                     if active.len() >= 64 || active.contains(id) {
                         return None;
                     }
-                    if let Some(&height) = validated.get(id) {
-                        return (active.len() + height <= 64).then_some(height);
+                    if let Some(&(height, work)) = validated.get(id) {
+                        return (active.len() + height <= 64).then_some((height, work));
                     }
                     let predicate = lookup(id)?;
                     active.push(id.clone());
-                    let height = visit(predicate.as_ref(), lookup, active, validated);
+                    let result = visit(predicate.as_ref(), lookup, active, validated);
                     active.pop();
-                    let height = height? + 1;
-                    validated.insert(id.clone(), height);
-                    Some(height)
+                    let (height, work) = result?;
+                    let result = (height + 1, work.checked_add(1)?);
+                    validated.insert(id.clone(), result);
+                    result
                 }
                 ContextPredicate::AllOf(terms) | ContextPredicate::AnyOf(terms) => {
                     let mut height = 0;
+                    let mut work = 1usize;
                     for term in terms {
-                        height = height.max(visit(term, lookup, active, validated)?);
+                        let (term_height, term_work) = visit(term, lookup, active, validated)?;
+                        height = height.max(term_height);
+                        work = work.checked_add(term_work)?;
+                        if work > MAX_PREDICATE_WORK {
+                            return None;
+                        }
                     }
-                    Some(height)
+                    (height, work)
                 }
-                ContextPredicate::Inverted(term) => visit(term, lookup, active, validated),
-                _ => Some(0),
-            }
+                ContextPredicate::Inverted(term) => {
+                    let (height, work) = visit(term, lookup, active, validated)?;
+                    (height, work.checked_add(1)?)
+                }
+                _ => (0, 1),
+            };
+            (work <= MAX_PREDICATE_WORK).then_some((height, work))
         }
         visit(
             self,
@@ -1438,9 +1451,9 @@ mod regression_tests {
     fn shared_predicate_graph_is_validated_once_and_cycles_fail()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut graph = std::collections::BTreeMap::new();
-        for index in 0..20 {
+        for index in 0..10 {
             let id = Identifier::parse(&format!("test:p{index}"))?;
-            let predicate = if index == 19 {
+            let predicate = if index == 9 {
                 ContextPredicate::Constant(true)
             } else {
                 let next = ContextPredicate::Reference(Identifier::parse(&format!(
@@ -1457,8 +1470,28 @@ mod regression_tests {
             reads.set(reads.get() + 1);
             graph.get(id).map(std::borrow::Cow::Borrowed)
         }));
-        assert_eq!(reads.get(), 20);
-        graph.insert(Identifier::parse("test:p19")?, root.clone());
+        assert_eq!(reads.get(), 10);
+        graph.insert(Identifier::parse("test:p9")?, root.clone());
+        assert!(!root.validate_references(&|id| graph.get(id).map(std::borrow::Cow::Borrowed)));
+        Ok(())
+    }
+
+    #[test]
+    fn exponentially_expanded_predicates_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let mut graph = std::collections::BTreeMap::new();
+        for index in (0..20).rev() {
+            let next =
+                ContextPredicate::Reference(Identifier::parse(&format!("test:p{}", index + 1))?);
+            graph.insert(
+                Identifier::parse(&format!("test:p{index}"))?,
+                ContextPredicate::AllOf(vec![next.clone(), next]),
+            );
+        }
+        graph.insert(
+            Identifier::parse("test:p20")?,
+            ContextPredicate::Constant(true),
+        );
+        let root = ContextPredicate::Reference(Identifier::parse("test:p0")?);
         assert!(!root.validate_references(&|id| graph.get(id).map(std::borrow::Cow::Borrowed)));
         Ok(())
     }

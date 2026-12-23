@@ -524,6 +524,24 @@ async fn entity_predicates_match_tick_movement_effects_and_tags()
     let origin = player.position();
     let compile = |value| ContextEntity::compile(&value).expect("entity predicate compiles");
 
+    assert!(!matches_entity(
+        &compile(json!({"minecraft:type_specific/fishing_hook": {}})),
+        player.as_ref(),
+        &world,
+        origin,
+    ));
+    let hook = crate::entity::Entity::new(
+        world.clone(),
+        origin,
+        &pumpkin_data::entity::EntityType::FISHING_BOBBER,
+    );
+    assert!(matches_entity(
+        &compile(json!({"minecraft:type_specific/fishing_hook": {}})),
+        &hook,
+        &world,
+        origin,
+    ));
+
     player.get_entity().tick_count.store(10, Ordering::Relaxed);
     assert!(matches_entity(
         &compile(json!({"minecraft:periodic_tick": 5})),

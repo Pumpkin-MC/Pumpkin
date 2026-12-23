@@ -427,7 +427,9 @@ pub(crate) fn matches_entity_with_snapshot(
                     .as_ref()
                     .is_none_or(|none_of| !none_of.iter().any(|tag| tags.contains(tag)))
         }
-        EntityPart::FishingHook => true,
+        EntityPart::FishingHook => {
+            entity.get_entity().entity_type == &pumpkin_data::entity::EntityType::FISHING_BOBBER
+        }
         EntityPart::Player(predicate) => entity.get_player().is_some_and(|player| {
             matches_player(predicate, player)
                 && matches_looking_at(predicate.looking_at.as_deref(), player, world)
@@ -509,9 +511,13 @@ fn slot_stack(
             return Some(player.ender_chest_inventory.get_stack(index));
         }
         if get_slot_range("player.cursor")?.contains(&slot) {
+            let handler = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             return Some(
-                player
-                    .player_screen_handler
+                handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get_behaviour()

@@ -149,6 +149,8 @@ impl ItemRegistry {
             return BlockActionResult::Pass;
         }
 
+        let before = stack.clone();
+        let world = player.world();
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
             pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
@@ -168,6 +170,10 @@ impl ItemRegistry {
         } else {
             BlockActionResult::Pass
         };
+
+        if result.consumes_action() && Arc::ptr_eq(&world, &player.world()) {
+            player.trigger_block_location("minecraft:item_used_on_block", location, &before);
+        }
 
         if matches!(
             result,

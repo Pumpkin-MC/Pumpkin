@@ -102,7 +102,6 @@ impl ItemBehaviour for AxeItem {
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
-            player.trigger_block_location("minecraft:item_used_on_block", location, item);
             world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
 
             let _ = player.damage_item_stack(item, i32::from(result.entry.item_damage_per_use));

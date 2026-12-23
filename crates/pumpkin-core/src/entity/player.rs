@@ -1017,15 +1017,17 @@ impl Player {
                 slot: u8,
                 stack: ItemStack,
             ) {
-                if screen_handler
-                    .slots
-                    .get(usize::from(slot))
-                    .is_some_and(|slot| slot.get_inventory().as_any().is::<PlayerInventory>())
-                {
+                if let Some(slot) = screen_handler.slots.get(usize::from(slot)) {
+                    let inventory = slot.get_inventory();
+                    let Some(inventory) = inventory.as_any().downcast_ref::<PlayerInventory>()
+                    else {
+                        return;
+                    };
+                    let snapshot = Player::inventory_advancement_snapshot(inventory);
                     self.0
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(InventoryAdvancementEvent::SlotChanged(stack));
+                        .push(InventoryAdvancementEvent::SlotChanged(stack, snapshot));
                 }
             }
         }
@@ -9306,8 +9308,8 @@ impl Player {
         );
         for change in changed {
             match change {
-                InventoryAdvancementEvent::SlotChanged(stack) => {
-                    self.trigger_inventory_changed(std::slice::from_ref(&stack));
+                InventoryAdvancementEvent::SlotChanged(stack, inventory) => {
+                    self.trigger_inventory_changed(std::slice::from_ref(&stack), &inventory);
                 }
                 InventoryAdvancementEvent::Enchanted(stack, levels) => {
                     self.trigger_enchanted_item(Some(&stack), levels);

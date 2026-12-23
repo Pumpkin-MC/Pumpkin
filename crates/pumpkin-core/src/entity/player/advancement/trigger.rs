@@ -9,7 +9,7 @@ use pumpkin_data::{
 use pumpkin_util::math::position::BlockPos;
 
 pub(crate) enum InventoryAdvancementEvent {
-    SlotChanged(ItemStack),
+    SlotChanged(ItemStack, Vec<ItemStack>),
     Enchanted(ItemStack, i32),
     Crafted(String, Vec<ItemStack>),
     Brewed(pumpkin_data::data_component_impl::PotionContentsImpl),
@@ -568,30 +568,31 @@ impl Player {
         });
     }
 
-    pub(crate) fn trigger_inventory_changed(&self, changed: &[ItemStack]) {
-        let inventory = {
-            let main = self
-                .inventory
-                .main_inventory
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let equipment = self
-                .inventory
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let equipment_slots = [
-                EquipmentSlot::FEET,
-                EquipmentSlot::LEGS,
-                EquipmentSlot::CHEST,
-                EquipmentSlot::HEAD,
-                EquipmentSlot::OFF_HAND,
-            ];
-            main.iter()
-                .cloned()
-                .chain(equipment_slots.iter().map(|slot| equipment.get(slot)))
-                .collect::<Vec<_>>()
-        };
+    pub(crate) fn inventory_advancement_snapshot(
+        inventory: &pumpkin_inventory::player::player_inventory::PlayerInventory,
+    ) -> Vec<ItemStack> {
+        let main = inventory
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let equipment = inventory
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let equipment_slots = [
+            EquipmentSlot::FEET,
+            EquipmentSlot::LEGS,
+            EquipmentSlot::CHEST,
+            EquipmentSlot::HEAD,
+            EquipmentSlot::OFF_HAND,
+        ];
+        main.iter()
+            .cloned()
+            .chain(equipment_slots.iter().map(|slot| equipment.get(slot)))
+            .collect()
+    }
+
+    pub(crate) fn trigger_inventory_changed(&self, changed: &[ItemStack], inventory: &[ItemStack]) {
         let empty = inventory.iter().filter(|stack| stack.is_empty()).count() as i64;
         let full = inventory
             .iter()
@@ -784,7 +785,10 @@ impl Player {
 
     pub(crate) fn trigger_arrow_kills(
         &self,
-        victims: &[std::sync::Arc<dyn EntityBase>],
+        victims: &[(
+            std::sync::Arc<dyn EntityBase>,
+            Option<crate::world::loot::EntityPredicateSnapshot>,
+        )],
         weapon: Option<&pumpkin_data::item_stack::ItemStack>,
     ) {
         self.trigger_criterion_event("minecraft:killed_by_arrow", |condition| match condition {
@@ -801,8 +805,14 @@ impl Player {
                 }
                 let mut unmatched: Vec<_> = victims.iter().collect();
                 for predicate in required {
-                    let Some(index) = unmatched.iter().position(|victim| {
-                        predicate::matches_event_entity(predicate, self, victim.as_ref())
+                    let Some(index) = unmatched.iter().position(|(victim, snapshot)| {
+                        predicate::matches_event_entity_at(
+                            predicate,
+                            self,
+                            victim.as_ref(),
+                            self.position(),
+                            snapshot.as_ref(),
+                        )
                     }) else {
                         return false;
                     };
@@ -811,7 +821,7 @@ impl Player {
                 unique_types.as_ref().is_none_or(|bounds| {
                     let count = victims
                         .iter()
-                        .map(|victim| victim.get_entity().entity_type.id)
+                        .map(|(victim, _)| victim.get_entity().entity_type.id)
                         .collect::<rustc_hash::FxHashSet<_>>()
                         .len();
                     i64::try_from(count).is_ok_and(|count| bounds.matches(count))
@@ -2582,7 +2592,10 @@ async fn multiple_inventory_item_predicates_can_match_one_stack()
     player
         .inventory
         .set_stack_in_hand(Hand::Right, apple.clone());
-    player.trigger_inventory_changed(std::slice::from_ref(&apple));
+    player.trigger_inventory_changed(
+        std::slice::from_ref(&apple),
+        &Player::inventory_advancement_snapshot(&player.inventory),
+    );
     assert!(done());
 
     server.stop();
@@ -2623,7 +2636,10 @@ async fn inventory_slot_counts_cover_the_vanilla_player_container()
         ));
     };
 
-    player.trigger_inventory_changed(std::slice::from_ref(ItemStack::EMPTY));
+    player.trigger_inventory_changed(
+        std::slice::from_ref(ItemStack::EMPTY),
+        &Player::inventory_advancement_snapshot(&player.inventory),
+    );
     assert!(
         player
             .advancements
@@ -2635,6 +2651,56 @@ async fn inventory_slot_counts_cover_the_vanilla_player_container()
             .is_some_and(super::AdvancementProgress::is_done)
     );
 
+    server.stop();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn queued_inventory_event_keeps_its_original_slot_counts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        data::datapack::definition_codec::DefinitionCodecContext, entity::ai::test_support,
+    };
+    use pumpkin_data::{
+        advancement_definition::AdvancementDefinitions, dimension::Dimension, item::Item,
+    };
+    use pumpkin_util::identifier::Identifier;
+    use std::sync::Arc;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Snapshot")?;
+    let id = Identifier::parse("example:impossible_inventory")?;
+    let definition = Arc::new(DefinitionCodecContext::new()?.decode_advancement(id.clone(),
+        r#"{"criteria":{"a":{"trigger":"inventory_changed","conditions":{"items":[{"items":"minecraft:apple"}],"slots":{"occupied":0}}}}}"#)?);
+    {
+        let mut state = player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.set_player(&player);
+        state.rebind(Arc::new(
+            AdvancementDefinitions::new([(id.clone(), definition)].into()).into(),
+        ));
+    }
+    let apple = ItemStack::new(1, &Item::APPLE);
+    player.inventory.set_slot(0, apple.clone());
+    let snapshot = Player::inventory_advancement_snapshot(&player.inventory);
+    player.queue_inventory_advancement(InventoryAdvancementEvent::SlotChanged(apple, snapshot));
+    player.inventory.set_slot(0, ItemStack::EMPTY.clone());
+    player.check_inventory_advancements();
+    assert!(
+        !player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .progress
+            .map
+            .get(&id)
+            .is_some_and(super::AdvancementProgress::is_done)
+    );
     server.stop();
     server.shutdown().await;
     Ok(())

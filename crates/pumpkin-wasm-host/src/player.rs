@@ -2736,12 +2736,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<Option<pumpkin::plugin::advancement::AdvancementProgress>> {
         let player = self.get(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(None);
         };
         let guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id) else {
+            return Ok(None);
+        };
         let progress = guard.progress.map.get(&advancement.id).map_or_else(
             || pumpkin::plugin::advancement::AdvancementProgress {
                 advancement_id: advancement.id.to_string(),
@@ -2820,12 +2822,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) =
-            crate::advancement::find_player_advancement(player, &advancement_id)
+        let Ok(advancement_id) = pumpkin_util::identifier::Identifier::parse(&advancement_id)
         else {
             return Ok(false);
         };
         let guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.definitions.definitions.get(&advancement_id) else {
+            return Ok(false);
+        };
         let done =
             guard.progress.map.get(&advancement.id).is_some_and(
                 pumpkin_core::entity::player::advancement::AdvancementProgress::is_done,

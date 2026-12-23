@@ -67,9 +67,6 @@ pub(crate) fn try_wax_block(
     let Some(replacement) = get_waxed(block.id) else {
         return false;
     };
-    if let Some((player, item)) = source {
-        player.trigger_block_location("minecraft:item_used_on_block", location, item);
-    }
     let source = source.map(|(player, _)| player);
     let new_block = replacement.to_block();
     let current_state_id = world.get_block_state_id(&location);

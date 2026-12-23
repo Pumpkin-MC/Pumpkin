@@ -69,7 +69,14 @@ pub struct ArrowEntity {
     pub pierce_level: AtomicU8,
     pub flight: ArrowFlight,
     pub weapon: RwLock<Option<ItemStack>>,
-    pierced_and_killed: Mutex<Option<Vec<Arc<dyn EntityBase>>>>,
+    pierced_and_killed: Mutex<
+        Option<
+            Vec<(
+                Arc<dyn EntityBase>,
+                Option<crate::world::loot::EntityPredicateSnapshot>,
+            )>,
+        >,
+    >,
     pub sound_event: AtomicCell<Sound>,
     /// Remaining ticks of Glowing applied by a spectral arrow (`Duration` in NBT).
     pub duration: AtomicI32,
@@ -919,6 +926,7 @@ impl ArrowEntity {
         }
 
         let shooter = self.owner.get_player(&world);
+        let victim_snapshot = crate::world::loot::EntityPredicateSnapshot::capture(target.as_ref());
         let hurt = target.damage_with_context(
             target.as_ref(),
             damage as f32,
@@ -965,14 +973,15 @@ impl ArrowEntity {
                 if pierced.is_some() || pierce > 0 {
                     let victims = pierced.get_or_insert_with(Vec::new);
                     if killed {
-                        victims.push(target.clone());
+                        victims.push((target.clone(), victim_snapshot));
                     }
                     let victims = victims.clone();
                     drop(pierced);
                     player.trigger_arrow_kills(&victims, weapon.as_ref());
                 } else if killed {
                     drop(pierced);
-                    player.trigger_arrow_kills(std::slice::from_ref(target), weapon.as_ref());
+                    player
+                        .trigger_arrow_kills(&[(target.clone(), victim_snapshot)], weapon.as_ref());
                 }
             }
             self.play_entity_sound(

@@ -222,7 +222,9 @@ impl JavaClient {
         // placement events may also have moved the player
         let consumed = item_result.consumes_action() || should_try_decrement;
         if Arc::ptr_eq(&player.world(), &world) && consumed {
-            player.trigger_block_location("minecraft:item_used_on_block", position, &before);
+            if should_try_decrement {
+                player.trigger_block_location("minecraft:item_used_on_block", position, &before);
+            }
             player.trigger_block_use("minecraft:any_block_use", position, Some(&before));
         }
 

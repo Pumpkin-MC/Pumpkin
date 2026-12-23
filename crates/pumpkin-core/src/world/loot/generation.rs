@@ -741,7 +741,7 @@ impl Generator<'_, '_> {
                                         &pumpkin_util::math::position::BlockPos::floored_v(pos),
                                     )
                                 });
-                        if let Some(entity) = self.params.block_entity.or_else(|| live.as_deref()) {
+                        if let Some(entity) = self.params.block_entity.or(live.as_deref()) {
                             let mut source =
                                 pumpkin_data::item_stack::ItemStack::new(1, stack.item);
                             entity.collect_pick_item_components(&mut source);

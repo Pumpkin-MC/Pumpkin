@@ -2085,106 +2085,130 @@ fn load_pack_contents(
             }
         };
     }
-    let data_dir = pack_path.join("data");
+    let prefixes = if !pack_path.join("pack.mcmeta").exists() {
+        vec!["data/".to_owned()]
+    } else {
+        match advancement_resources::read_metadata(pack_path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|metadata| advancement_resources::resource_prefixes(&metadata))
+        {
+            Ok(prefixes) => prefixes,
+            Err(error) => {
+                warn!(
+                    "Skipping unreadable data pack {}: {error}",
+                    pack_path.display()
+                );
+                return PackContentCounts::default();
+            }
+        }
+    };
     let mut counts = PackContentCounts::default();
 
-    if data_dir.is_dir()
-        && let Ok(ns_entries) = fs::read_dir(&data_dir)
-    {
-        for ns_entry in ns_entries.flatten() {
-            let ns_path = ns_entry.path();
-            if !ns_path.is_dir() {
-                continue;
-            }
-            let namespace = ns_entry.file_name().to_string_lossy().to_string();
+    for prefix in prefixes {
+        let data_dir = pack_path.join(prefix);
+        if data_dir.is_dir()
+            && let Ok(ns_entries) = fs::read_dir(&data_dir)
+        {
+            for ns_entry in ns_entries.flatten() {
+                let ns_path = ns_entry.path();
+                if !ns_path.is_dir() {
+                    continue;
+                }
+                let namespace = ns_entry.file_name().to_string_lossy().to_string();
 
-            // Load game test instances
-            let test_instance_dir = ns_path.join("test_instance");
-            if test_instance_dir.is_dir() {
-                counts.test_instances += load_test_instances_from_dir(
-                    &namespace,
-                    &test_instance_dir,
-                    acc.test_instances,
-                );
-            }
-
-            // Load damage types
-            for dt_sub in ["damage_type", "damage_types"] {
-                let dt_dir = ns_path.join(dt_sub);
-                if dt_dir.is_dir() {
-                    counts.damage_types += damage_type_loader::load_damage_types_from_dir(
+                // Load game test instances
+                let test_instance_dir = ns_path.join("test_instance");
+                if test_instance_dir.is_dir() {
+                    counts.test_instances += load_test_instances_from_dir(
                         &namespace,
-                        &dt_dir,
-                        acc.damage_types,
+                        &test_instance_dir,
+                        acc.test_instances,
                     );
                 }
-            }
 
-            // Load structure templates
-            for st_sub in ["structure", "structures"] {
-                let st_dir = ns_path.join(st_sub);
-                if st_dir.is_dir() {
-                    acc.worldgen.structures.push((namespace.clone(), st_dir));
-                }
-            }
-
-            // Load worldgen template pools and processor lists
-            let worldgen_dir = ns_path.join("worldgen");
-            if worldgen_dir.is_dir() {
-                let pool_dir = worldgen_dir.join("template_pool");
-                if pool_dir.is_dir() {
-                    acc.worldgen.pools.push((namespace.clone(), pool_dir));
-                }
-                let proc_dir = worldgen_dir.join("processor_list");
-                if proc_dir.is_dir() {
-                    acc.worldgen.processors.push((namespace.clone(), proc_dir));
-                }
-            }
-
-            // Load dynamic registry entries (wolf_variant, cat_variant, frog_variant, instrument,
-            // trim_material, trim_pattern, banner_pattern, decorated_pot_pattern, chat_type, etc.)
-            counts.dynamic_registries += dynamic_registry_loader::load_dynamic_registries_from_ns(
-                &namespace,
-                &ns_path,
-                acc.dynamic_registries,
-                acc.dimension_definitions.as_deref_mut(),
-            );
-
-            // Load trade sets
-            for ts_sub in ["trade_set", "trade_sets"] {
-                let ts_dir = ns_path.join(ts_sub);
-                if ts_dir.is_dir() {
-                    counts.trade_sets += trade_loader::load_trade_sets_from_dir(
-                        &namespace,
-                        &ts_dir,
-                        &mut acc.trade_registry.trade_sets,
-                    );
-                }
-            }
-
-            // Load villager trades
-            for vt_sub in ["villager_trade", "villager_trades"] {
-                let vt_dir = ns_path.join(vt_sub);
-                if vt_dir.is_dir() {
-                    counts.trades += trade_loader::load_trades_from_dir(
-                        &namespace,
-                        &vt_dir,
-                        &mut acc.trade_registry.trades,
-                    );
-                }
-            }
-
-            // Load villager trade tags
-            let tags_dir = ns_path.join("tags");
-            if tags_dir.is_dir() {
-                for vt_tag_sub in ["villager_trade", "villager_trades"] {
-                    let vt_tag_dir = tags_dir.join(vt_tag_sub);
-                    if vt_tag_dir.is_dir() {
-                        counts.trade_tags += trade_loader::load_trade_tags_from_dir(
+                // Load damage types
+                for dt_sub in ["damage_type", "damage_types"] {
+                    let dt_dir = ns_path.join(dt_sub);
+                    if dt_dir.is_dir() {
+                        counts.damage_types += damage_type_loader::load_damage_types_from_dir(
                             &namespace,
-                            &vt_tag_dir,
-                            &mut acc.trade_registry.trade_tags,
+                            &dt_dir,
+                            acc.damage_types,
                         );
+                    }
+                }
+
+                // Load structure templates
+                for st_sub in ["structure", "structures"] {
+                    let st_dir = ns_path.join(st_sub);
+                    if st_dir.is_dir() {
+                        acc.worldgen.structures.push((namespace.clone(), st_dir));
+                    }
+                }
+
+                // Load worldgen template pools and processor lists
+                let worldgen_dir = ns_path.join("worldgen");
+                if worldgen_dir.is_dir() {
+                    let pool_dir = worldgen_dir.join("template_pool");
+                    if pool_dir.is_dir() {
+                        acc.worldgen.pools.push((namespace.clone(), pool_dir));
+                    }
+                    let proc_dir = worldgen_dir.join("processor_list");
+                    if proc_dir.is_dir() {
+                        acc.worldgen.processors.push((namespace.clone(), proc_dir));
+                    }
+                }
+
+                // Load dynamic registry entries (wolf_variant, cat_variant, frog_variant, instrument,
+                // trim_material, trim_pattern, banner_pattern, decorated_pot_pattern, chat_type, etc.)
+                counts.dynamic_registries +=
+                    dynamic_registry_loader::load_dynamic_registries_from_ns(
+                        &namespace,
+                        &ns_path,
+                        acc.dynamic_registries,
+                        acc.dimension_definitions.as_deref_mut(),
+                    );
+
+                // Load trade sets
+                for ts_sub in ["trade_set", "trade_sets"] {
+                    let ts_dir = ns_path.join(ts_sub);
+                    if ts_dir.is_dir() {
+                        counts.trade_sets += trade_loader::load_trade_sets_from_dir(
+                            &namespace,
+                            &ts_dir,
+                            &mut acc.trade_registry.trade_sets,
+                        );
+                    }
+                }
+
+                // Load villager trades
+                for vt_sub in ["villager_trade", "villager_trades"] {
+                    let vt_dir = ns_path.join(vt_sub);
+                    if vt_dir.is_dir() {
+                        counts.trades += trade_loader::load_trades_from_dir(
+                            &namespace,
+                            &vt_dir,
+                            &mut acc.trade_registry.trades,
+                        );
+                    }
+                }
+
+                // Load villager trade tags
+                let tags_dir = ns_path.join("tags");
+                if tags_dir.is_dir() {
+                    for vt_tag_sub in ["villager_trade", "villager_trades"] {
+                        let vt_tag_dir = tags_dir.join(vt_tag_sub);
+                        if vt_tag_dir.is_dir() {
+                            counts.trade_tags += trade_loader::load_trade_tags_from_dir(
+                                &namespace,
+                                &vt_tag_dir,
+                                &mut acc.trade_registry.trade_tags,
+                            );
+                        }
                     }
                 }
             }
@@ -3368,6 +3392,49 @@ mod tests {
             b"staged template"
         );
         assert!(!path.join("data").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn directory_worldgen_overlays_follow_metadata_order() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let pack = tempfile::tempdir()?;
+        std::fs::write(
+            pack.path().join("pack.mcmeta"),
+            r#"{"pack":{"description":"test"},"overlays":{"entries":[{"directory":"active","formats":{"min_inclusive":129,"max_inclusive":129}}]}}"#,
+        )?;
+        for prefix in ["", "active/"] {
+            for directory in [
+                "structure",
+                "worldgen/template_pool",
+                "worldgen/processor_list",
+            ] {
+                std::fs::create_dir_all(
+                    pack.path().join(format!("{prefix}data/test/{directory}")),
+                )?;
+            }
+        }
+        let mut tests = std::collections::HashMap::new();
+        let mut damage = std::collections::HashMap::new();
+        let mut registries = std::collections::HashMap::new();
+        let mut trades = super::TradeRegistry::new();
+        let mut worldgen = super::WorldgenPaths::default();
+        super::load_pack_contents(
+            pack.path(),
+            &mut super::PackContentAccumulators {
+                worldgen: &mut worldgen,
+                test_instances: &mut tests,
+                damage_types: &mut damage,
+                dynamic_registries: &mut registries,
+                dimension_definitions: None,
+                trade_registry: &mut trades,
+            },
+        );
+        for paths in [&worldgen.structures, &worldgen.pools, &worldgen.processors] {
+            assert_eq!(paths.len(), 2);
+            assert!(paths[0].1.starts_with(pack.path().join("data")));
+            assert!(paths[1].1.starts_with(pack.path().join("active/data")));
+        }
         Ok(())
     }
 

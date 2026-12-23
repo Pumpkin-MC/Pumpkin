@@ -784,7 +784,14 @@ fn resource_identity(path: &Identifier) -> Result<Option<(String, Identifier)>, 
         if matches!(kind, "tags" | "datapacks") {
             return Ok(None);
         }
-        (format!("minecraft:{kind}"), name)
+        let registry = super::dynamic_registry_loader::DYNAMIC_REGISTRIES
+            .iter()
+            .find(|(_, directories)| directories.contains(&kind))
+            .map_or_else(
+                || format!("minecraft:{kind}"),
+                |(registry, _)| (*registry).to_owned(),
+            );
+        (registry, name)
     };
     Ok(Some((
         registry,
