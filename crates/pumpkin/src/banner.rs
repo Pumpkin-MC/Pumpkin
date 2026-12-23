@@ -17,12 +17,10 @@ use crate::dedicated_server::{CARGO_PKG_VERSION, DISCORD_URL, DONATE_URL, ISSUES
 const ART: &str = include_str!("banner.ans");
 /// Columns the art takes up, including the space in front of it.
 const ART_WIDTH: usize = 31;
-/// Columns of the longest info line, the issues link.
-const INFO_WIDTH: usize = "Issues   ".len() + ISSUES_URL.len();
+/// Leaves spare room, because terminals wrap printed lines again when they are made narrower.
+const SIDE_BY_SIDE_WIDTH: usize = 120;
 /// Art line the info starts next to.
 const INFO_ROW: usize = 3;
-const MIN_GAP: usize = 2;
-const MAX_GAP: usize = 6;
 const ORANGE: RGBColor = RGBColor::new(255, 135, 20);
 
 /// The art is unreadable without colors or when its lines wrap.
@@ -38,28 +36,17 @@ fn console_width() -> Option<usize> {
     terminal_size().map(|(Width(width), _)| width.into())
 }
 
-/// Returns the space between the art and the info, or `None` if they do not fit side by side.
-fn side_by_side_gap() -> Option<usize> {
-    let Some(width) = console_width() else {
-        return Some(MAX_GAP);
-    };
-    width
-        .checked_sub(ART_WIDTH + INFO_WIDTH)
-        .filter(|gap| *gap >= MIN_GAP)
-        .map(|gap| gap.min(MAX_GAP))
-}
-
 pub fn print() {
     let info = info_lines();
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout);
-    if let Some(gap) = side_by_side_gap() {
+    if console_width().is_some_and(|width| width >= SIDE_BY_SIDE_WIDTH) {
         for (index, art) in ART.lines().enumerate() {
             let text = index
                 .checked_sub(INFO_ROW)
                 .and_then(|row| info.get(row))
                 .map_or("", String::as_str);
-            let _ = writeln!(stdout, " {art}{:gap$}{text}", "");
+            let _ = writeln!(stdout, " {art}      {text}");
         }
     } else {
         for art in ART.lines() {
