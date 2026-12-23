@@ -473,7 +473,7 @@ impl Mob for AllayEntity {
         })
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(&self, stack: &ItemStack, _brain: Option<&BrainState>) -> bool {
         let sample = self.sample();
         !sample.is_empty()
             && !stack.is_empty()

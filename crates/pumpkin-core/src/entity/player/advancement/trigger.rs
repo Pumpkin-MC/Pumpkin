@@ -1,17 +1,28 @@
+use crate::entity::Entity;
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
-use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+use crate::entity::player::advancement::predicate::{self, CriterionConditions, KilledArrowVictim};
+use pumpkin_data::damage::DamageType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
+use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AdvancementTrigger {
     InventoryChanged,
     PlayerKilledEntity {
         entity_type_resource: String,
+        horizontal_distance: f64,
+        absolute_distance: f64,
+        damage_type: DamageType,
+        direct_entity_type: Option<&'static str>,
     },
-    SniperDuel,
-    TwoBirdsOneArrow,
-    Arbalistic,
+    KilledByArrow {
+        origin: pumpkin_util::math::vector3::Vector3<f64>,
+        victims: Vec<KilledArrowVictim>,
+        fired_from_weapon: Option<ItemStack>,
+    },
     EnterDimension {
         dimension: String,
     },
@@ -120,6 +131,7 @@ pub enum AdvancementTrigger {
     AvoidVibration,
     BeeNestDestroyed {
         block_id: String,
+        tool: ItemStack,
         num_bees_inside: i32,
     },
     ChanneledLightning {
@@ -174,11 +186,17 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        let to_finish = {
-            let Ok(mut adv) = self.advancements.try_lock() else {
-                return;
-            };
+        if let Ok(adv) = self.advancements.try_lock() {
+            Self::evaluate_criteria(adv, trigger_type, predicate_matcher);
+        }
+    }
 
+    fn evaluate_criteria(
+        mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger_type: &str,
+        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+    ) {
+        let to_finish = {
             let Some(listeners) = adv.active_listeners.get(trigger_type) else {
                 return;
             };
@@ -212,6 +230,7 @@ impl Player {
             awards
         };
 
+        drop(adv);
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
         }
@@ -234,6 +253,117 @@ impl Player {
             }
             CriterionConditions::Custom { .. } => true,
             _ => false,
+        });
+    }
+
+    pub(in crate::entity) fn begin_kill_credit(
+        &self,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, crate::entity::player::PendingKills>> {
+        let pending = self.pending_kills.try_read().ok()?;
+        (!self.living_entity.entity.is_removed()).then_some(pending)
+    }
+
+    pub(in crate::entity) fn credit_kill(
+        &self,
+        pending: &crate::entity::player::PendingKills,
+        trigger: AdvancementTrigger,
+    ) {
+        if let Some(adv) = self.try_kill_advancements() {
+            self.award_kill(adv, trigger);
+        } else {
+            pending.push(trigger);
+        }
+    }
+
+    fn try_kill_advancements(&self) -> Option<std::sync::MutexGuard<'_, PlayerAdvancement>> {
+        match self.advancements.try_lock() {
+            Ok(adv) => Some(adv),
+            Err(std::sync::TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(in crate::entity::player) fn retry_pending_kills(&self) {
+        let Ok(pending) = self.pending_kills.try_read() else {
+            return;
+        };
+        for _ in 0..pending.len() {
+            let Some(adv) = self.try_kill_advancements() else {
+                break;
+            };
+            if let Some(trigger) = pending.pop() {
+                self.award_kill(adv, trigger);
+            }
+        }
+    }
+
+    pub(in crate::entity::player) fn award_kill(
+        &self,
+        adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger: AdvancementTrigger,
+    ) {
+        match trigger {
+            AdvancementTrigger::KilledByArrow {
+                origin,
+                victims,
+                fired_from_weapon,
+            } => {
+                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |cond| match cond {
+                    CriterionConditions::KilledByArrow(pred) => {
+                        pred.matches(origin, &victims, fired_from_weapon.as_ref())
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+
+            AdvancementTrigger::KillMobNearSculkCatalyst => {
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
+                    let pos = self.position().to_block_pos();
+                    let world = self.world();
+                    for dx in -8..=8 {
+                        for dy in -8..=8 {
+                            for dz in -8..=8 {
+                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
+                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    false
+                });
+            }
+
+            AdvancementTrigger::PlayerKilledEntity {
+                entity_type_resource,
+                horizontal_distance,
+                absolute_distance,
+                damage_type,
+                direct_entity_type,
+            } => {
+                Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
+                    CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
+                        &entity_type_resource,
+                        horizontal_distance,
+                        absolute_distance,
+                        damage_type,
+                        direct_entity_type,
+                    ),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+            _ => (),
+        }
+    }
+
+    pub(crate) fn trigger_interacted_with_entity(&self, entity: &Entity, stack: &ItemStack) {
+        self.trigger_advancement(AdvancementTrigger::PlayerInteractedWithEntity {
+            entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
+            item_id: stack.item.registry_key.to_string(),
+            is_baby: entity.age.load(Ordering::Relaxed) < 0,
+            player_wearing_safe_armor: PiglinAi::is_wearing_safe_armor(&self.living_entity),
         });
     }
 
@@ -338,30 +468,12 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::PlayerKilledEntity {
-                entity_type_resource,
-            } => {
-                self.trigger_criterion_event("minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::PlayerKilledEntity(pred) => {
-                        pred.matches(&entity_type_resource, None, None)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
-            }
-
-            AdvancementTrigger::SniperDuel => {
-                self.trigger_criterion_event("minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::PlayerKilledEntity(pred) => {
-                        pred.matches("minecraft:skeleton", Some(50.0), None)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
-            }
-
-            AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
-                self.trigger_criterion_event("minecraft:killed_by_arrow", |_cond| true);
+            AdvancementTrigger::PlayerKilledEntity { .. }
+            | AdvancementTrigger::KilledByArrow { .. }
+            | AdvancementTrigger::KillMobNearSculkCatalyst => {
+                if let Some(pending) = self.begin_kill_credit() {
+                    self.credit_kill(&pending, trigger);
+                }
             }
 
             AdvancementTrigger::EnterDimension { dimension } => {
@@ -778,17 +890,38 @@ impl Player {
 
             AdvancementTrigger::BeeNestDestroyed {
                 block_id,
+                tool,
                 num_bees_inside,
             } => {
+                let enchants: Vec<(&str, u32)> = tool
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .map_or_else(Vec::new, |e| {
+                        e.enchantment
+                            .iter()
+                            .filter_map(|(ench, lvl)| {
+                                u32::try_from(*lvl).ok().map(|l| (ench.name, l))
+                            })
+                            .collect()
+                    });
                 self.trigger_criterion_event("minecraft:bee_nest_destroyed", |cond| match cond {
                     CriterionConditions::BeeNestDestroyed {
                         block,
+                        item,
                         num_bees_inside: req_bees,
                     } => {
                         block
                             .as_ref()
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
-                            && req_bees.is_none_or(|r| num_bees_inside >= r)
+                            && item.as_ref().is_none_or(|pred| {
+                                pred.matches(
+                                    tool.item.registry_key,
+                                    u32::from(tool.item_count),
+                                    &enchants,
+                                )
+                            })
+                            && req_bees
+                                .as_ref()
+                                .is_none_or(|r| r.matches(i64::from(num_bees_inside)))
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
@@ -838,24 +971,6 @@ impl Player {
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
-                });
-            }
-
-            AdvancementTrigger::KillMobNearSculkCatalyst => {
-                self.trigger_criterion_event("minecraft:kill_mob_near_sculk_catalyst", |_cond| {
-                    let pos = self.position().to_block_pos();
-                    let world = self.world();
-                    for dx in -8..=8 {
-                        for dy in -8..=8 {
-                            for dz in -8..=8 {
-                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
                 });
             }
 
@@ -1014,4 +1129,62 @@ impl Player {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{Advancement, dimension::Dimension};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    for disconnect in [false, true] {
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
+        let blowback = Advancement::ADVENTURE_BLOWBACK;
+        let pending_count = {
+            let mut adv = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            adv.set_player(&player);
+            player.trigger_advancement(AdvancementTrigger::PlayerKilledEntity {
+                entity_type_resource: "minecraft:breeze".into(),
+                horizontal_distance: 3.0,
+                absolute_distance: 3.0,
+                damage_type: DamageType::WIND_CHARGE,
+                direct_entity_type: Some("breeze_wind_charge"),
+            });
+            player.retry_pending_kills();
+            player.pending_kills.try_read()?.len()
+        };
+        assert_eq!(pending_count, 1);
+        assert!(!player.has_advancement(blowback));
+        if disconnect {
+            // A plugin can remove the player from inside an award callback.
+            let permit = player.pending_kills.try_read()?;
+            tokio::time::timeout(std::time::Duration::from_secs(3), player.remove()).await?;
+            drop(permit);
+            player.save_on_disconnect(&server).await;
+            let mut saved = server
+                .advancement_manager
+                .clone()
+                .new_player_advancement(player.gameprofile.id);
+            saved.load()?;
+            assert!(saved.progress.get_mut_or_start_progress(blowback).is_done());
+        } else {
+            player.tick(&server);
+        }
+        assert!(player.pending_kills.try_read()?.is_empty());
+        assert!(player.has_advancement(blowback));
+        assert_eq!(
+            (player.get_experience_level(), player.get_total_experience()),
+            pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
+        );
+    }
+    server.stop();
+    server.shutdown().await;
+    Ok(())
 }

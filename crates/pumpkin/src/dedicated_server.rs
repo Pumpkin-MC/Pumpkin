@@ -15,7 +15,13 @@ use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
 
-const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::banner;
+
+pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DEVELOPMENT_NOTICE: &str = "Pumpkin is currently under heavy development!";
+pub const ISSUES_URL: &str = "https://github.com/Pumpkin-MC/Pumpkin/issues";
+pub const DISCORD_URL: &str = "https://discord.gg/wT8XjrjKkf";
+pub const DONATE_URL: &str = "https://pumpkinmc.org/donate/";
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
@@ -72,6 +78,8 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
+    let banner_shown = banner::try_print(&config.advanced.logging);
+
     info!(
         "{}",
         TextComponent::text(format!(
@@ -111,11 +119,64 @@ pub async fn run(options: DedicatedServerOptions) {
             "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
-    print_support_links_and_warning();
+    if !banner_shown {
+        print_support_links_and_warning();
+    }
 
-    let upgrade_started = Instant::now();
-    crate::world_upgrade::check(&exec_dir.join(config.basic.get_world_path()));
-    let upgrade_time = upgrade_started.elapsed();
+    let world_dir = exec_dir.join(config.basic.get_world_path());
+    if options.force_upgrade {
+        let anvil_cfg = match &config.advanced.world.chunk {
+            pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
+            _ => pumpkin_config::chunk::AnvilChunkConfig::default(),
+        };
+        let upgrade_dir = world_dir.clone();
+        info!("Forcing world upgrade for {}...", upgrade_dir.display());
+        let upgrade_started = Instant::now();
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
+        })
+        .await
+        {
+            Ok(Ok(stats)) => {
+                info!(
+                    "Force-upgraded {} chunk(s) across {} region(s) in {}ms",
+                    stats.chunks_converted,
+                    stats.regions_converted,
+                    upgrade_started.elapsed().as_millis()
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::error!("World force-upgrade failed: {err}");
+                exit(1);
+            }
+            Err(err) => {
+                tracing::error!("World force-upgrade task panicked: {err}");
+                exit(1);
+            }
+        }
+    } else {
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::chunk::io::converter::upgrade_pump_world(&world_dir)
+        })
+        .await
+        {
+            Ok(Ok(stats)) if stats.chunks_converted > 0 => {
+                info!(
+                    "Upgraded {} legacy .pump chunk(s) across {} region(s) to PUMP 1.1",
+                    stats.chunks_converted, stats.regions_converted
+                );
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::error!("Failed to upgrade legacy .pump chunks: {err}");
+                exit(1);
+            }
+            Err(err) => {
+                tracing::error!("Legacy .pump upgrade task panicked: {err}");
+                exit(1);
+            }
+        }
+    }
 
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
@@ -138,10 +199,7 @@ pub async fn run(options: DedicatedServerOptions) {
     });
     let plugin_wait_time = pumpkin_server.init_plugins().await;
 
-    let time_elapsed = time
-        .elapsed()
-        .saturating_sub(plugin_wait_time)
-        .saturating_sub(upgrade_time);
+    let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
     info!(
         "Started server; took {}",
@@ -203,13 +261,13 @@ pub async fn run(options: DedicatedServerOptions) {
 fn print_support_links_and_warning() {
     warn!(
         "{}",
-        TextComponent::text("Pumpkin is currently under heavy development!")
+        TextComponent::text(DEVELOPMENT_NOTICE)
             .color_named(NamedColor::DarkRed)
             .to_pretty_console(),
     );
     info!(
         "Report issues on {}",
-        TextComponent::text("https://github.com/Pumpkin-MC/Pumpkin/issues")
+        TextComponent::text(ISSUES_URL)
             .color_named(NamedColor::DarkAqua)
             .to_pretty_console()
     );
@@ -218,7 +276,7 @@ fn print_support_links_and_warning() {
         TextComponent::text("Discord")
             .color_named(NamedColor::DarkBlue)
             .to_pretty_console(),
-        TextComponent::text("https://discord.gg/wT8XjrjKkf")
+        TextComponent::text(DISCORD_URL)
             .color_named(NamedColor::Aqua)
             .to_pretty_console()
     );
@@ -227,7 +285,7 @@ fn print_support_links_and_warning() {
         TextComponent::text("Donating")
             .color_named(NamedColor::DarkPurple)
             .to_pretty_console(),
-        TextComponent::text("https://pumpkinmc.org/donate/")
+        TextComponent::text(DONATE_URL)
             .color_named(NamedColor::Gold)
             .to_pretty_console()
     );

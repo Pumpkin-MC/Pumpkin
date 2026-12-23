@@ -26,6 +26,7 @@ use crate::{
     uuid::UuidExt,
 };
 use pumpkin_core::entity::ai::goal::Goal;
+use pumpkin_core::entity::mob::cube_mob::CubeMob;
 use pumpkin_core::entity::mob::{Flight, Mob as InternalMob, Steering};
 use pumpkin_core::entity::passive::tamable::TamableAnimal;
 use pumpkin_core::server::Server;

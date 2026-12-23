@@ -85,6 +85,14 @@ impl<'de> Deserialize<'de> for &'static Biome {
         deserializer.deserialize_str(BiomeVisitor)
     }
 }
+impl SpawnCosts {
+    pub fn applies_to(entity_type: &EntityType) -> bool {
+        matches!(
+            entity_type.resource_name,
+            "enderman" | "ghast" | "skeleton" | "strider"
+        )
+    }
+}
 impl Biome {
     pub const BADLANDS: Biome = Biome {
         id: 0,

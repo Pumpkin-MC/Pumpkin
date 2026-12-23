@@ -1,22 +1,18 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
-use pumpkin_data::game_version::WORLD_VERSION;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use thiserror::Error;
 use tracing::warn;
 
 use crate::chunk::{
-    ChunkData, ChunkReadingError, ChunkWritingError,
+    ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkSerializingError,
+    ChunkWritingError,
     format::{
-        anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE},
-        legacy,
+        PUMP_CHUNK_VERSION,
+        anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE, SingleChunkDataSerializer},
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
@@ -31,8 +27,12 @@ pub enum ChunkConversionError {
     Write(#[from] ChunkWritingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
-    #[error("Chunk saved by unknown data version {0}")]
-    UnknownVersion(i32),
+}
+
+impl From<ChunkSerializingError> for ChunkConversionError {
+    fn from(error: ChunkSerializingError) -> Self {
+        Self::Write(ChunkWritingError::ChunkSerializingError(error.to_string()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,20 +105,30 @@ fn transcode_payload(
     payload: Bytes,
     chunk_pos: Vector2<i32>,
     dst_format: RegionFormat,
-) -> Result<Bytes, ChunkReadingError> {
+) -> Result<Bytes, ChunkConversionError> {
     match dst_format {
         RegionFormat::Pump => {
-            if !payload.starts_with(&PUMP_CHUNK_MAGIC)
-                && let Ok(chunk) = ChunkData::internal_from_bytes(&payload, chunk_pos)
-            {
-                return Ok(chunk.internal_to_pump_bytes());
+            if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
+                match ChunkData::internal_from_bytes(&payload, chunk_pos) {
+                    Ok(chunk) => {
+                        return chunk.internal_to_pump_bytes().map_err(Into::into);
+                    }
+                    Err(err @ ChunkParsingError::UnsupportedDataVersion(_)) => {
+                        return Err(ChunkReadingError::ParsingError(err).into());
+                    }
+                    Err(_) => {
+                        if let Err(err) = ChunkEntityData::from_bytes(&payload, chunk_pos)
+                            && err.is_unsupported_version()
+                        {
+                            return Err(err.into());
+                        }
+                    }
+                }
             }
         }
         RegionFormat::Anvil | RegionFormat::Linear => {
             if payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                let chunk = ChunkData::internal_from_pump_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?;
-                return Ok(chunk.internal_to_bytes());
+                return ChunkData::pump_to_anvil_bytes(&payload, chunk_pos);
             }
         }
     }
@@ -290,100 +300,37 @@ pub fn convert_region(
     }
 }
 
-/// Converts all region files in `folder` (such as a dimension's `region/` or `entities/` folder)
-/// that are in another format into `target`.
-pub fn convert_folder(
-    folder: &Path,
-    target: &ChunkConfig,
-    remove_source: bool,
-) -> Result<ConversionStats, ChunkConversionError> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConversionStats::default());
-        }
-        Err(err) => return Err(ChunkConversionError::Io(err)),
-    };
+fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
+    payload.starts_with(&PUMP_CHUNK_MAGIC)
+        && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
+}
 
-    let target_format = RegionFormat::from_config(target);
-    let mut to_convert: Vec<(PathBuf, Vector2<i32>, RegionFormat)> = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        let Some(name_str) = file_name.to_str() else {
-            continue;
-        };
-        if let Some((region, format)) = parse_region_file_name(name_str)
-            && format != target_format
-        {
-            to_convert.push((entry.path(), region, format));
+fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
+    let mut file = PumpFile::open(path, region)?;
+    let mut raw_chunks = Vec::new();
+    for index in 0..CHUNK_COUNT {
+        if let Some(raw) = file.read_chunk(index)? {
+            raw_chunks.push((index, raw));
         }
     }
 
-    if to_convert.is_empty() {
-        return Ok(ConversionStats::default());
-    }
-
-    let results: Result<Vec<usize>, ChunkConversionError> = to_convert
+    let upgraded: Result<Vec<Option<(usize, Bytes)>>, ChunkConversionError> = raw_chunks
         .into_par_iter()
-        .map(|(path, region, src_format)| {
-            convert_region(&path, src_format, region, target, remove_source)
+        .map(|(index, raw)| {
+            let payload = PumpFile::decode_chunk(raw)?;
+            if !is_legacy_pump_chunk(&payload) {
+                return Ok(None);
+            }
+            let chunk_pos = Vector2::new(
+                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
+                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+            );
+            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)?;
+            let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
+            Ok(Some((index, encoded)))
         })
         .collect();
-    let counts = results?;
-
-    Ok(ConversionStats {
-        regions_converted: counts.len(),
-        chunks_converted: counts.into_iter().sum(),
-    })
-}
-
-#[derive(Debug, Default)]
-pub struct UpgradeProgress {
-    pub regions_done: AtomicUsize,
-    pub chunks_upgraded: AtomicUsize,
-}
-
-fn pump_data_version(payload: &[u8]) -> Option<i32> {
-    payload
-        .strip_prefix(&PUMP_CHUNK_MAGIC)
-        .and_then(|rest| rest.get(1..5))
-        .map(|bytes| i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-fn upgrade_pump_region(
-    path: &Path,
-    region: Vector2<i32>,
-    progress: &UpgradeProgress,
-) -> Result<usize, ChunkConversionError> {
-    let mut file = PumpFile::open(path, region)?;
-    let mut upgraded = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        let Some(raw) = file.read_chunk(index)? else {
-            continue;
-        };
-        let payload = PumpFile::decode_chunk(raw)?;
-        let Some(data_version) = pump_data_version(&payload) else {
-            continue;
-        };
-        if data_version == WORLD_VERSION {
-            continue;
-        }
-        if legacy::remap_for(data_version).is_none() {
-            return Err(ChunkConversionError::UnknownVersion(data_version));
-        }
-        let chunk_pos = Vector2::new(
-            region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-            region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-        );
-        let chunk = ChunkData::internal_from_pump_bytes(&payload, chunk_pos)
-            .map_err(ChunkReadingError::ParsingError)?;
-        upgraded.push((
-            index,
-            PumpFile::encode_chunk(chunk.internal_to_pump_bytes(), &())?,
-        ));
-        progress.chunks_upgraded.fetch_add(1, Ordering::Relaxed);
-    }
+    let upgraded: Vec<(usize, Bytes)> = upgraded?.into_iter().flatten().collect();
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
@@ -391,24 +338,10 @@ fn upgrade_pump_region(
     if file.has_staged() {
         file.flush(true).map_err(ChunkWritingError::IoError)?;
     }
-    progress.regions_done.fetch_add(1, Ordering::Relaxed);
     Ok(count)
 }
 
-fn pump_files_in(folder: &Path) -> std::io::Result<Vec<(PathBuf, Vector2<i32>)>> {
-    let mut regions = Vec::new();
-    for entry in std::fs::read_dir(folder)? {
-        let entry = entry?;
-        if let Some((region, RegionFormat::Pump)) =
-            entry.file_name().to_str().and_then(parse_region_file_name)
-        {
-            regions.push((entry.path(), region));
-        }
-    }
-    Ok(regions)
-}
-
-fn dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
+fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
     let mut dim_folders = vec![
         root_folder.to_path_buf(),
         root_folder.join("DIM-1"),
@@ -428,63 +361,233 @@ fn dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
     dim_folders
 }
 
-/// Lists the `.pump` region files of every dimension of the world in `root_folder`.
-pub fn pump_region_files(root_folder: &Path) -> std::io::Result<Vec<(PathBuf, Vector2<i32>)>> {
-    let mut files = Vec::new();
-    for dim_folder in dimension_folders(root_folder) {
-        for subfolder in ["region", "entities"] {
-            let folder = dim_folder.join(subfolder);
-            if folder.is_dir() {
-                files.extend(pump_files_in(&folder)?);
+/// Upgrades any legacy `PCHK` v1/v2 chunks in `.pump` region files under `root_folder` to v3.
+pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
+    let mut pump_regions = Vec::new();
+    for dim_folder in discover_dimension_folders(root_folder) {
+        let region_dir = dim_folder.join("region");
+        let Ok(entries) = std::fs::read_dir(&region_dir) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if let Some(name_str) = file_name.to_str()
+                && let Some((region, RegionFormat::Pump)) = parse_region_file_name(name_str)
+            {
+                pump_regions.push((entry.path(), region));
             }
         }
     }
-    Ok(files)
-}
 
-/// Counts the chunks of each data version in `files`.
-pub fn pump_chunk_versions(
-    files: &[(PathBuf, Vector2<i32>)],
-    progress: &UpgradeProgress,
-) -> Result<BTreeMap<i32, usize>, ChunkConversionError> {
-    files
-        .par_iter()
-        .map(|(path, region)| {
-            let file = PumpFile::open(path, *region)?;
-            let mut versions = BTreeMap::new();
-            for index in 0..CHUNK_COUNT {
-                let Some(raw) = file.read_chunk(index)? else {
-                    continue;
-                };
-                if let Some(version) = pump_data_version(&PumpFile::decode_chunk(raw)?) {
-                    *versions.entry(version).or_insert(0) += 1;
-                }
-            }
-            progress.regions_done.fetch_add(1, Ordering::Relaxed);
-            Ok(versions)
-        })
-        .try_reduce(BTreeMap::new, |mut total, versions| {
-            for (version, count) in versions {
-                *total.entry(version).or_insert(0) += count;
-            }
-            Ok(total)
-        })
-}
+    if pump_regions.is_empty() {
+        return Ok(ConversionStats::default());
+    }
 
-/// Rewrites every chunk in `files` saved by an older data version in the current one.
-pub fn upgrade_pump_files(
-    files: &[(PathBuf, Vector2<i32>)],
-    progress: &UpgradeProgress,
-) -> Result<ConversionStats, ChunkConversionError> {
-    let counts: Result<Vec<usize>, ChunkConversionError> = files
-        .par_iter()
-        .map(|(path, region)| upgrade_pump_region(path, *region, progress))
+    let counts: Result<Vec<usize>, ChunkConversionError> = pump_regions
+        .into_par_iter()
+        .map(|(path, region)| upgrade_pump_region(&path, region))
         .collect();
     let counts = counts?;
+
     Ok(ConversionStats {
-        regions_converted: counts.iter().filter(|&&count| count > 0).count(),
+        regions_converted: counts.iter().filter(|&&c| c > 0).count(),
         chunks_converted: counts.into_iter().sum(),
     })
+}
+
+fn force_upgrade_region_file<R: RegionFile>(
+    path: &Path,
+    region: Vector2<i32>,
+    config: &R::Config,
+    is_entities: bool,
+    is_pump: bool,
+) -> Result<usize, ChunkConversionError> {
+    let mut file = R::open(path, region)?;
+    let mut raw_chunks = Vec::new();
+    for index in 0..CHUNK_COUNT {
+        if let Some(raw) = file.read_chunk(index)? {
+            raw_chunks.push((index, raw));
+        }
+    }
+
+    let upgraded: Result<Vec<(usize, R::Encoded)>, ChunkConversionError> = raw_chunks
+        .into_par_iter()
+        .map(|(index, raw)| {
+            let chunk_pos = Vector2::new(
+                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
+                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+            );
+            let payload = R::decode_chunk(raw)?;
+            let out_payload = if is_entities {
+                let entity_chunk = ChunkEntityData::from_bytes(&payload, chunk_pos)?;
+                entity_chunk.to_bytes()?
+            } else if is_pump && payload.starts_with(&PUMP_CHUNK_MAGIC) {
+                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)?
+            } else {
+                let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
+                    .map_err(ChunkReadingError::ParsingError)?;
+                if is_pump {
+                    chunk.internal_to_pump_bytes()
+                } else {
+                    chunk.internal_to_bytes()
+                }?
+            };
+            let encoded = R::encode_chunk(out_payload, config)?;
+            Ok((index, encoded))
+        })
+        .collect();
+    let upgraded = upgraded?;
+    let count = upgraded.len();
+    for (index, chunk) in upgraded {
+        file.stage_chunk(index, chunk);
+    }
+    if file.has_staged() {
+        file.flush(true).map_err(ChunkWritingError::IoError)?;
+    }
+    Ok(count)
+}
+
+/// Eagerly upgrades `level.dat` and all terrain and entity chunks across every dimension in
+/// `root_folder` to the current data version (matching vanilla `--forceUpgrade`).
+pub fn force_upgrade_world(
+    root_folder: &Path,
+    anvil_config: &AnvilChunkConfig,
+) -> Result<ConversionStats, ChunkConversionError> {
+    use crate::world_info::{
+        WorldInfoError, WorldInfoReader, WorldInfoWriter, anvil::AnvilLevelInfo,
+    };
+
+    match AnvilLevelInfo.read_world_info(root_folder) {
+        Ok(level_data) => {
+            pumpkin_datafix::file_fixes::upgrade_world_layout(
+                root_folder,
+                level_data.world_version.id,
+            )?;
+            AnvilLevelInfo
+                .write_world_info(&level_data, root_folder)
+                .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
+        }
+        Err(WorldInfoError::InfoNotFound) => {}
+        Err(err) => {
+            return Err(ChunkConversionError::Io(std::io::Error::other(
+                err.to_string(),
+            )));
+        }
+    }
+
+    let mut targets: Vec<(PathBuf, Vector2<i32>, RegionFormat, bool)> = Vec::new();
+    for dim_folder in discover_dimension_folders(root_folder) {
+        for (subfolder, is_entities) in [("region", false), ("entities", true)] {
+            let folder = dim_folder.join(subfolder);
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries {
+                let entry = entry?;
+                let file_name = entry.file_name();
+                if let Some(name_str) = file_name.to_str()
+                    && let Some((region, format)) = parse_region_file_name(name_str)
+                {
+                    targets.push((entry.path(), region, format, is_entities));
+                }
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return Ok(ConversionStats::default());
+    }
+
+    let counts: Result<Vec<usize>, ChunkConversionError> = targets
+        .into_par_iter()
+        .map(|(path, region, format, is_entities)| match format {
+            RegionFormat::Anvil => force_upgrade_region_file::<AnvilRegion>(
+                &path,
+                region,
+                anvil_config,
+                is_entities,
+                false,
+            ),
+            RegionFormat::Linear => {
+                force_upgrade_region_file::<LinearV2File>(&path, region, &(), is_entities, false)
+            }
+            RegionFormat::Pump => {
+                force_upgrade_region_file::<PumpFile>(&path, region, &(), is_entities, true)
+            }
+        })
+        .collect();
+    let counts = counts?;
+
+    Ok(ConversionStats {
+        regions_converted: counts.iter().filter(|&&c| c > 0).count(),
+        chunks_converted: counts.into_iter().sum(),
+    })
+}
+
+/// Converts all region files in `folder` (such as a dimension's `region/` or `entities/` folder)
+/// that are in another format into `target`, and upgrades legacy `.pump` chunks when targeting
+/// `Pump`.
+pub fn convert_folder(
+    folder: &Path,
+    target: &ChunkConfig,
+    remove_source: bool,
+) -> Result<ConversionStats, ChunkConversionError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ConversionStats::default());
+        }
+        Err(err) => return Err(ChunkConversionError::Io(err)),
+    };
+
+    let target_format = RegionFormat::from_config(target);
+    let mut to_convert: Vec<(PathBuf, Vector2<i32>, RegionFormat)> = Vec::new();
+    let mut to_upgrade: Vec<(PathBuf, Vector2<i32>)> = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if let Some((region, format)) = parse_region_file_name(name_str) {
+            if format != target_format {
+                to_convert.push((entry.path(), region, format));
+            } else if format == RegionFormat::Pump {
+                to_upgrade.push((entry.path(), region));
+            }
+        }
+    }
+
+    let mut total = ConversionStats::default();
+
+    if !to_convert.is_empty() {
+        let results: Result<Vec<usize>, ChunkConversionError> = to_convert
+            .into_par_iter()
+            .map(|(path, region, src_format)| {
+                convert_region(&path, src_format, region, target, remove_source)
+            })
+            .collect();
+        let counts = results?;
+        total.add(ConversionStats {
+            regions_converted: counts.len(),
+            chunks_converted: counts.into_iter().sum(),
+        });
+    }
+
+    if !to_upgrade.is_empty() {
+        let results: Result<Vec<usize>, ChunkConversionError> = to_upgrade
+            .into_par_iter()
+            .map(|(path, region)| upgrade_pump_region(&path, region))
+            .collect();
+        let counts = results?;
+        total.add(ConversionStats {
+            regions_converted: counts.iter().filter(|&&c| c > 0).count(),
+            chunks_converted: counts.into_iter().sum(),
+        });
+    }
+
+    Ok(total)
 }
 
 /// Discovers all dimension folders under `root_folder` (both 26.2 `dimensions/<ns>/<name>` and
@@ -496,17 +599,11 @@ pub fn convert_world(
     remove_source: bool,
 ) -> Result<ConversionStats, ChunkConversionError> {
     let mut total = ConversionStats::default();
-    for dim_folder in dimension_folders(root_folder) {
+    for dim_folder in discover_dimension_folders(root_folder) {
         for subfolder in ["region", "entities"] {
             let folder = dim_folder.join(subfolder);
             if folder.is_dir() {
                 total.add(convert_folder(&folder, target, remove_source)?);
-                if matches!(target, ChunkConfig::Pump) {
-                    total.add(upgrade_pump_files(
-                        &pump_files_in(&folder)?,
-                        &UpgradeProgress::default(),
-                    )?);
-                }
             }
         }
     }
@@ -599,104 +696,6 @@ mod tests {
     }
 
     #[test]
-    fn convert_world_upgrades_26_3_pump_chunks() {
-        use pumpkin_data::{Block, BlockStateId};
-
-        let dir = TempDir::new().unwrap();
-        let region_dir = dir.path().join("region");
-        std::fs::create_dir_all(&region_dir).unwrap();
-        let coords = Vector2::new(0, 0);
-
-        let chunk = ChunkData::empty_sync(0, 0);
-        let cactus_26_3 = BlockStateId::new_or_air(8599);
-        chunk.section.set_block_absolute_y(1, 64, 1, cactus_26_3);
-        let mut payload = chunk.internal_to_pump_bytes().to_vec();
-        payload[5..9].copy_from_slice(&5023i32.to_be_bytes());
-
-        let path = region_dir.join(PumpFile::file_name(coords));
-        let mut pump = PumpFile::open(&path, coords).unwrap();
-        pump.stage_chunk(
-            0,
-            PumpFile::encode_chunk(Bytes::from(payload), &()).unwrap(),
-        );
-        pump.flush(true).unwrap();
-        drop(pump);
-
-        let stats = convert_world(dir.path(), &ChunkConfig::Pump, true).unwrap();
-        assert_eq!(stats.chunks_converted, 1);
-
-        let pump = PumpFile::open(&path, coords).unwrap();
-        let payload = PumpFile::decode_chunk(pump.read_chunk(0).unwrap().unwrap()).unwrap();
-        drop(pump);
-        let upgraded = ChunkData::internal_from_pump_bytes(&payload, coords).unwrap();
-        assert_eq!(
-            upgraded.section.get_block_absolute_y(1, 64, 1),
-            Some(Block::CACTUS.default_state.id)
-        );
-
-        let stats = convert_world(dir.path(), &ChunkConfig::Pump, true).unwrap();
-        assert_eq!(stats.chunks_converted, 0);
-    }
-
-    fn write_pump_world(data_versions: &[i32]) -> TempDir {
-        let dir = TempDir::new().unwrap();
-        let region_dir = dir.path().join("region");
-        std::fs::create_dir_all(&region_dir).unwrap();
-        let coords = Vector2::new(0, 0);
-        let mut pump =
-            PumpFile::open(&region_dir.join(PumpFile::file_name(coords)), coords).unwrap();
-        for (index, version) in data_versions.iter().enumerate() {
-            let mut payload = ChunkData::empty_sync(index as i32, 0)
-                .internal_to_pump_bytes()
-                .to_vec();
-            payload[5..9].copy_from_slice(&version.to_be_bytes());
-            pump.stage_chunk(
-                index,
-                PumpFile::encode_chunk(Bytes::from(payload), &()).unwrap(),
-            );
-        }
-        pump.flush(true).unwrap();
-        dir
-    }
-
-    #[test]
-    fn counts_pump_chunks_by_data_version() {
-        let dir = write_pump_world(&[5023, 5023, WORLD_VERSION]);
-        let files = pump_region_files(dir.path()).unwrap();
-        let progress = UpgradeProgress::default();
-        let versions = pump_chunk_versions(&files, &progress).unwrap();
-        assert_eq!(
-            versions.into_iter().collect::<Vec<_>>(),
-            vec![(5023, 2), (WORLD_VERSION, 1)]
-        );
-        assert_eq!(progress.regions_done.load(Ordering::Relaxed), 1);
-
-        let stats = upgrade_pump_files(&files, &progress).unwrap();
-        assert_eq!(stats.chunks_converted, 2);
-        assert_eq!(progress.chunks_upgraded.load(Ordering::Relaxed), 2);
-        let versions = pump_chunk_versions(&files, &UpgradeProgress::default()).unwrap();
-        assert_eq!(
-            versions.into_iter().collect::<Vec<_>>(),
-            vec![(WORLD_VERSION, 3)]
-        );
-    }
-
-    #[test]
-    fn refuses_to_upgrade_unknown_data_versions() {
-        let dir = write_pump_world(&[5023, 4903]);
-        let files = pump_region_files(dir.path()).unwrap();
-        assert!(matches!(
-            upgrade_pump_files(&files, &UpgradeProgress::default()),
-            Err(ChunkConversionError::UnknownVersion(4903))
-        ));
-        let versions = pump_chunk_versions(&files, &UpgradeProgress::default()).unwrap();
-        assert_eq!(
-            versions.into_iter().collect::<Vec<_>>(),
-            vec![(4903, 1), (5023, 1)]
-        );
-    }
-
-    #[test]
     #[expect(clippy::too_many_lines)]
     fn transcodes_chunk_data_between_nbt_and_pump_binary() {
         use crate::{
@@ -743,7 +742,7 @@ mod tests {
             custom_data: Mutex::new(NbtCompound::default()),
             sky_light_height_cache: AtomicU32::new(0),
             preserved_tags: Mutex::new(NbtCompound::default()),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         };
         chunk.set_custom_data("test_ns", "flag", NbtTag::Int(99));
         // A root tag Pumpkin does not model, like vanilla's `carving_mask`.
@@ -819,5 +818,136 @@ mod tests {
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
         let root = pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag;
         assert_eq!(root.get("carving_mask"), Some(&carving_mask));
+    }
+
+    #[test]
+    fn convert_to_pump_rejects_unsupported_chunk_version_and_keeps_source() {
+        use crate::world_info::MINIMUM_SUPPORTED_WORLD_DATA_VERSION;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
+        root.put_int("xPos", 0);
+        root.put_int("zPos", 0);
+        let old_chunk_bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+
+        let mca_path = region_dir.join(AnvilRegion::file_name(region_coords));
+        let anvil_cfg = AnvilChunkConfig::default();
+        let mut anvil = AnvilRegion::open(&mca_path, region_coords).unwrap();
+        anvil.stage_chunk(
+            0,
+            AnvilRegion::encode_chunk(old_chunk_bytes, &anvil_cfg).unwrap(),
+        );
+        anvil.flush(true).unwrap();
+        drop(anvil);
+
+        let err = convert_folder(&region_dir, &ChunkConfig::Pump, true).unwrap_err();
+        assert!(matches!(
+            err,
+            ChunkConversionError::Read(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+            ))
+        ));
+        assert!(mca_path.exists());
+    }
+
+    #[test]
+    fn upgrades_legacy_pchk_v2_chunks_to_v4() {
+        use crate::chunk::{
+            format::anvil::WORLD_DATA_VERSION,
+            palette::{BiomePalette, BlockPalette},
+        };
+        use bytes::BufMut;
+        use pumpkin_data::{Block, biome::Biome, fluid::Fluid};
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir
+            .path()
+            .join("dimensions")
+            .join("minecraft")
+            .join("overworld")
+            .join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+        let chunk_pos = Vector2::new(1, 2);
+        let chunk_index = 2 * REGION_SIZE + 1;
+
+        let mut legacy_payload = Vec::new();
+        legacy_payload.extend_from_slice(&PUMP_CHUNK_MAGIC);
+        legacy_payload.put_u8(2); // PCHK v2
+        legacy_payload.put_i32(WORLD_DATA_VERSION);
+        legacy_payload.put_i32(chunk_pos.x);
+        legacy_payload.put_i32(chunk_pos.y);
+        legacy_payload.put_i32(-64);
+        legacy_payload.put_u8(9); // Full
+        legacy_payload.put_u8(1); // LIGHT_CORRECT
+        legacy_payload.put_u64(42);
+        legacy_payload.put_u16(1); // 1 section
+        let mut blocks = BlockPalette::default();
+        blocks.set(3, 4, 5, Block::OAK_LOG.default_state.id);
+        blocks.write_pump_binary(&mut legacy_payload);
+        let biomes = BiomePalette::Homogeneous(Biome::DESERT.id);
+        biomes.write_pump_binary(&mut legacy_payload);
+        legacy_payload.put_u8(1 << 3); // uniform sky light
+        legacy_payload.put_u8(15);
+        // 1 block tick
+        legacy_payload.put_u32(1);
+        legacy_payload.put_i32(19);
+        legacy_payload.put_i32(-60);
+        legacy_payload.put_i32(37);
+        legacy_payload.put_u8(10);
+        legacy_payload.put_i8(0);
+        legacy_payload.put_u16(Block::REDSTONE_TORCH.id.as_u16());
+        // 1 fluid tick
+        legacy_payload.put_u32(1);
+        legacy_payload.put_i32(18);
+        legacy_payload.put_i32(-60);
+        legacy_payload.put_i32(36);
+        legacy_payload.put_u8(5);
+        legacy_payload.put_i8(0);
+        legacy_payload.put_u16(Fluid::WATER.id);
+        // 0 block entities
+        legacy_payload.put_u32(0);
+
+        let pump_path = region_dir.join(PumpFile::file_name(region_coords));
+        let mut pump = PumpFile::open(&pump_path, region_coords).unwrap();
+        pump.stage_chunk(
+            chunk_index,
+            PumpFile::encode_chunk(legacy_payload.into(), &()).unwrap(),
+        );
+        pump.flush(true).unwrap();
+        drop(pump);
+
+        let stats = upgrade_pump_world(dir.path()).unwrap();
+        assert_eq!(stats.regions_converted, 1);
+        assert_eq!(stats.chunks_converted, 1);
+
+        let reopened = PumpFile::open(&pump_path, region_coords).unwrap();
+        let upgraded_raw =
+            PumpFile::decode_chunk(reopened.read_chunk(chunk_index).unwrap().unwrap()).unwrap();
+        assert_eq!(&upgraded_raw[..4], &PUMP_CHUNK_MAGIC);
+        assert_eq!(upgraded_raw[4], PUMP_CHUNK_VERSION);
+
+        let parsed = ChunkData::internal_from_pump_bytes(&upgraded_raw, chunk_pos).unwrap();
+        assert_eq!(
+            parsed.section.get_block_absolute_y(3, -60, 5),
+            Some(Block::OAK_LOG.default_state.id)
+        );
+        assert_eq!(
+            parsed.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(Biome::DESERT.id)
+        );
+        assert_eq!(parsed.block_ticks.to_vec().len(), 1);
+        assert_eq!(parsed.fluid_ticks.to_vec().len(), 1);
+        drop(reopened);
+
+        // Second run is a no-op.
+        let second = upgrade_pump_world(dir.path()).unwrap();
+        assert_eq!(second, ConversionStats::default());
     }
 }

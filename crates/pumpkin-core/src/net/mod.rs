@@ -136,6 +136,19 @@ pub fn decrement_pending_bytes(pending_bytes: &AtomicUsize, bytes: usize) {
     });
 }
 
+// A translator owns its wire IDs. Its extras can replace the stale primary,
+// so only filter individual packets when the server knows their layout.
+fn stale_tracking_extras(
+    current_protocol: bool,
+    mut extras: Vec<Bytes>,
+    filter: impl FnMut(Bytes) -> Option<Bytes>,
+) -> impl Iterator<Item = Bytes> {
+    if !current_protocol {
+        extras.clear();
+    }
+    extras.into_iter().filter_map(filter)
+}
+
 /// Server-side connection state for a simulated player.
 #[derive(Default)]
 pub struct SimulatedPlayerClient {
@@ -349,16 +362,30 @@ impl ClientPlatform {
     }
 
     pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
+        self.try_enqueue_editioned_tracked(
+            &pumpkin_protocol::java::client::play::CTransfer::new(host, i32::from(port).into()),
+            &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                host.to_owned(),
+                port,
+                false,
+            ),
+        )
+    }
+
+    pub(crate) fn try_enqueue_editioned_tracked<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java_packet: &J,
+        bedrock_packet: &B,
+    ) -> Enqueued {
         match self {
-            Self::Java(java) => java.try_enqueue_transfer(host, port),
+            Self::Java(java) => java
+                .serialize_packet(java_packet)
+                .map_or(Enqueued::Dropped, |data| {
+                    java.try_enqueue_packet_data_tracked(data, None)
+                }),
             Self::Bedrock(bedrock) => {
-                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
-                    host.to_owned(),
-                    port,
-                    false,
-                );
                 if bedrock
-                    .serialize_packet(&packet)
+                    .serialize_packet(bedrock_packet)
                     .is_ok_and(|data| bedrock.try_queue_packet_data(data))
                 {
                     Enqueued::Queued
@@ -392,8 +419,10 @@ impl ClientPlatform {
 
     pub fn enqueue_spawn_packet(&self, entity: &Arc<dyn crate::entity::EntityBase>) {
         match self {
-            Self::Java(java) => entity.send_java_spawn_packet(java),
-            Self::Bedrock(bedrock) => entity.send_bedrock_spawn_packet(bedrock),
+            Self::Java(java) => {
+                entity.send_java_spawn_packets(java, &mut |data| java.try_enqueue_packet(data));
+            }
+            Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
         }
     }

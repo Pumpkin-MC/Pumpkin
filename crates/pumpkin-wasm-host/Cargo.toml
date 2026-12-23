@@ -14,6 +14,7 @@ pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
 pumpkin-plugin-runtime.workspace = true
 tokio = { workspace = true, features = [
+    "fs",
     "macros",
     "rt-multi-thread",
     "sync",
@@ -33,6 +34,9 @@ pumpkin-protocol = { workspace = true, features = ["default"] }
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 bytes.workspace = true
+crossbeam.workspace = true
+flate2.workspace = true
+rustc-hash.workspace = true
 rand.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
@@ -50,6 +54,7 @@ tracing-serde-structured = { workspace = true }
 wasm-encoder.workspace = true
 
 [dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }
 tempfile.workspace = true
 wasm-encoder.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

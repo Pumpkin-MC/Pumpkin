@@ -208,6 +208,83 @@ pub(super) async fn test_spreadplayers_lands_under_height_limit(
     Ok(())
 }
 
+pub(super) async fn test_spreadplayers_respects_teams(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(9, 4, 9).await?;
+    test.build_floor(9, 9, &Block::STONE).await?;
+    // The corners are outside the spread area, so every target has to move.
+    let mut players = Vec::new();
+    for (name, x, z) in [
+        ("SpreadRedA", 0.5, 0.5),
+        ("SpreadRedB", 8.5, 0.5),
+        ("SpreadBlue", 0.5, 8.5),
+    ] {
+        players.push(
+            test.spawn_simulated_player(name, Vector3::new(x, 1.0, z), GameMode::Creative)
+                .await?,
+        );
+    }
+    let [red_a, red_b, blue] = players.as_slice() else {
+        return Err(GameTestError::World("Expected three players".into()));
+    };
+    red_a.set_permission_level(PermissionLvl::Four)?;
+
+    let tag = format!("spread_{}", red_a.name());
+    let red = format!("red_{}", red_a.name());
+    let blue_team = format!("blue_{}", red_a.name());
+    for command in [
+        format!("team add {red}"),
+        format!("team add {blue_team}"),
+        format!("team join {red} {}", red_a.name()),
+        format!("team join {red} {}", red_b.name()),
+        format!("team join {blue_team} {}", blue.name()),
+    ] {
+        red_a.run_command(&command)?;
+    }
+    for player in &players {
+        red_a.run_command(&format!("tag {} add {tag}", player.name()))?;
+    }
+    let starts: Vec<_> = players
+        .iter()
+        .map(|player| BlockPos::floored_v(player.position()))
+        .collect();
+
+    let center = test.absolute_pos(&BlockPos::new(4, 1, 4));
+    let spread = red_a.run_command(&format!(
+        "spreadplayers {} {} 2 3 under {} true @a[tag={tag}]",
+        center.0.x, center.0.z, center.0.y
+    ));
+    red_a.run_command(&format!("team remove {red}"))?;
+    red_a.run_command(&format!("team remove {blue_team}"))?;
+    spread?;
+
+    let feet = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let feet: Vec<_> = players
+                .iter()
+                .map(|player| BlockPos::floored_v(player.position()))
+                .collect();
+            if feet.iter().zip(&starts).all(|(feet, start)| feet != start) {
+                break feet;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| GameTestError::World("Spread did not teleport every player within 30s".into()))?;
+
+    test.assert_true(
+        feet[0] == feet[1],
+        format!("Teammates landed apart at {:?} and {:?}", feet[0], feet[1]),
+    )?;
+    // Piles at least 2 apart can't share a block.
+    test.assert_true(
+        feet[2] != feet[0],
+        format!("Both teams landed at {:?}", feet[0]),
+    )?;
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_list_counts_visible_simulated_players(
     test: GameTestContext,
 ) -> GameTestResult<()> {
