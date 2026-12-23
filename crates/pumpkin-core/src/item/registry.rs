@@ -170,6 +170,30 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
+        self.use_on_block_with_hand(
+            stack,
+            player,
+            location,
+            face,
+            cursor_pos,
+            block,
+            server,
+            Hand::Right,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand: Hand,
+    ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -182,7 +206,9 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            pumpkin_item.use_on_block_with_hand(
+                stack, player, location, face, cursor_pos, block, server, hand,
+            )
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())

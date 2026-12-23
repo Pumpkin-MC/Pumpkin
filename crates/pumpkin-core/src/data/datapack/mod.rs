@@ -2106,9 +2106,11 @@ fn load_pack_contents(
             for fn_sub in ["function", "functions"] {
                 let fn_dir = ns_path.join(fn_sub);
                 if fn_dir.is_dir() {
-                    let before = acc.functions.len();
-                    function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
-                    counts.functions += acc.functions.len() - before;
+                    counts.functions += function_loader::load_functions_from_dir(
+                        &namespace,
+                        &fn_dir,
+                        acc.functions,
+                    );
                 }
             }
 

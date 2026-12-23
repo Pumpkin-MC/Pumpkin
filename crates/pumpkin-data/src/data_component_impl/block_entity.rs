@@ -110,8 +110,15 @@ pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        let left = self.slots();
+        let right = other.slots();
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => a.are_equal(b),
+                (None, None) => true,
+                _ => false,
+            })
     }
 }
 impl Eq for ContainerImpl {}
@@ -121,6 +128,18 @@ impl std::fmt::Debug for ContainerImpl {
     }
 }
 impl ContainerImpl {
+    // ItemContainerContents.fromSlots uses the last entry for each slot.
+    fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
+        let Some(max) = self.items.iter().map(|(slot, _)| *slot).max() else {
+            return Vec::new();
+        };
+        let mut slots = vec![None; usize::from(max) + 1];
+        for (slot, item) in &self.items {
+            slots[usize::from(*slot)] = Some(item);
+        }
+        slots
+    }
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut items = Vec::new();
         if let NbtTag::List(l) = tag {
