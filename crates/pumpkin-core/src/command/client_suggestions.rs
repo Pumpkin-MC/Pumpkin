@@ -503,7 +503,9 @@ mod tests {
     use pumpkin_protocol::{
         ConnectionState,
         java::{
-            client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
+            client::play::{CCommandSuggestions, CCommands},
+            packet_decoder::TCPNetworkDecoder,
+            server::play::{SChatCommand, SCommandSuggestion},
         },
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
@@ -695,6 +697,48 @@ mod tests {
         for world in server.worlds.load().iter() {
             world.level.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn suggestions_replace_the_word_after_an_optional_slash()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        server.command_dispatcher.rcu(|dispatcher| {
+            let mut next = (**dispatcher).clone();
+            next.register(command("counted_cmd", "counted").executes(NoopExecutor));
+            next
+        });
+        let client = player.client.java().ok_or("Not a java client")?;
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for (input, start, length) in [("/counted", 1, 7), ("counted", 0, 7), ("c", 0, 1)] {
+            let request = SCommandSuggestion {
+                id: 5.into(),
+                command: input,
+            };
+            client.handle_command_suggestion(&player, &request, &server);
+
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            assert_eq!(packet.id, CCommandSuggestions::to_id(CURRENT_MC_VERSION));
+            let mut payload = &packet.payload[..];
+            assert_eq!(payload.get_var_int()?.0, 5, "{input}");
+            assert_eq!(payload.get_var_int()?.0, start, "{input}");
+            assert_eq!(payload.get_var_int()?.0, length, "{input}");
+            let mut names = Vec::new();
+            for _ in 0..payload.get_var_int()?.0 {
+                names.push(payload.get_str()?);
+                assert!(!payload.get_bool()?, "{input}");
+            }
+            assert!(
+                names.iter().any(|name| &**name == "counted_cmd"),
+                "{names:?}"
+            );
+        }
+
+        client.close();
+        client.await_tasks().await;
         Ok(())
     }
 

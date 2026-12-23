@@ -10,10 +10,7 @@ impl JavaClient {
         packet: &SCommandSuggestion<'_>,
         server: &Arc<Server>,
     ) {
-        let Some(cmd) = &packet.command.get(1..) else {
-            return;
-        };
-
+        let (slash, cmd) = split_slash(packet.command);
         let dispatcher = server.command_dispatcher.load();
         let (before, word) = split_last_word(cmd);
         // Clients since 1.13 complete the command's name themselves
@@ -28,14 +25,18 @@ impl JavaClient {
 
         let response = CCommandSuggestions::new(
             packet.id,
-            // After the leading slash
-            (java_length(before) + 1).into(),
+            (java_length(slash) + java_length(before)).into(),
             java_length(word).into(),
             suggestions.into(),
         );
 
         player.try_send_client_packet(&response);
     }
+}
+
+/// Splits off the leading slash, which command blocks may leave out.
+fn split_slash(input: &str) -> (&str, &str) {
+    input.split_at(usize::from(input.starts_with('/')))
 }
 
 /// Splits off the word being completed.
@@ -54,7 +55,16 @@ fn java_length(text: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{java_length, split_last_word};
+    use super::{java_length, split_last_word, split_slash};
+
+    #[test]
+    fn only_a_leading_slash_is_skipped() {
+        assert_eq!(split_slash("/give"), ("/", "give"));
+        assert_eq!(split_slash("//wand"), ("/", "/wand"));
+        assert_eq!(split_slash("give"), ("", "give"));
+        assert_eq!(split_slash("é"), ("", "é"));
+        assert_eq!(split_slash(""), ("", ""));
+    }
 
     #[test]
     fn the_last_word_is_completed() {
