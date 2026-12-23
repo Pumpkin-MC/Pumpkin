@@ -2432,46 +2432,56 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
+        let original = stack.clone();
         let result = self.damage_item_stack(&mut stack, amount);
-        let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
-
-        if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
-            if result == DamageResult::Broken {
-                self.increment_stat(
-                    statistics::StatisticCategory::Broken,
-                    original_item.id as i32,
-                    1,
-                );
-                if let Some(sound) = break_sound {
-                    self.world().play_sound(
-                        sound,
-                        pumpkin_data::sound::SoundCategory::Players,
-                        &self.living_entity.entity.pos.load(),
-                    );
-                }
-                self.world().send_entity_status(
-                    &self.living_entity.entity,
-                    super::equipment_break_status(slot),
-                    ActorEventID::None,
-                );
-            }
-
-            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
-            ));
-            self.sync_inventory_to_client();
-
-            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
-                self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
-            }
-
-            return true;
+        if result == DamageResult::Untouched {
+            return false;
         }
 
-        false
+        let current = self.inventory.get_slot(slot_index);
+        let committed = current.item_count == original.item_count
+            && current.are_items_and_components_equal(&original);
+        if committed {
+            self.inventory.set_slot(slot_index, stack);
+        }
+
+        if result == DamageResult::Broken {
+            self.increment_stat(
+                statistics::StatisticCategory::Broken,
+                original_item.id as i32,
+                1,
+            );
+            if let Some(sound) = break_sound {
+                self.world().play_sound(
+                    sound,
+                    pumpkin_data::sound::SoundCategory::Players,
+                    &self.living_entity.entity.pos.load(),
+                );
+            }
+            self.world().send_entity_status(
+                &self.living_entity.entity,
+                super::equipment_break_status(slot),
+                ActorEventID::None,
+            );
+        }
+
+        if !committed {
+            return false;
+        }
+
+        let synced = self.inventory.get_slot(slot_index);
+        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+            (slot_index as i32).into(),
+            &ItemStackSerializer::from(synced.clone()),
+        ));
+        self.sync_inventory_to_client();
+
+        if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
+            self.living_entity
+                .send_equipment_changes(&[(slot.clone(), synced)]);
+        }
+
+        true
     }
 
     /// Convenience wrapper – damages the currently held (main-hand) item.
@@ -7552,7 +7562,7 @@ impl Player {
             (EquipmentSlot::OFF_HAND, off_hand_item),
         ];
         self.living_entity.send_equipment_changes(equipment);
-        // todo this.player.stopUsingItem();
+        self.living_entity.clear_active_hand();
     }
 
     #[must_use]

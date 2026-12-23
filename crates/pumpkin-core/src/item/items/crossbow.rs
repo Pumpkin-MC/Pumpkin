@@ -8,7 +8,9 @@ use crate::entity::player::Player;
 use crate::item::items::projectile_weapon::ProjectileWeaponItem;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{ChargedProjectilesImpl, EnchantmentsImpl, EquipmentSlot};
+use pumpkin_data::data_component_impl::{
+    ChargedProjectilesImpl, EnchantmentsImpl, EquipmentSlot, IntangibleProjectileImpl,
+};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -62,6 +64,9 @@ impl ItemBehaviour for CrossbowItem {
         remaining_use_ticks: i32,
     ) {
         let Some((hand, slot, mut stack)) = Self::read_charging_stack(user) else {
+            if let Some(player) = user.get_player() {
+                player.living_entity.clear_active_hand();
+            }
             return;
         };
         let entity = user.get_entity();
@@ -86,19 +91,10 @@ impl ItemBehaviour for CrossbowItem {
         }
     }
 
-    fn on_stopped_using(&self, _stack: &ItemStack, player: &Player) {
+    fn on_stopped_using(&self, stack: &ItemStack, player: &Player) {
         let remaining_use_ticks = player.living_entity.item_use_time.load(Ordering::Relaxed);
-        let use_ticks = Self::USE_DURATION - remaining_use_ticks;
-        if let Some((hand, slot, mut stack)) = Self::read_charging_stack(player)
-            && use_ticks >= Self::get_charge_duration(&stack)
-            && !Self::is_charged(&stack)
-            && Self::try_load_projectiles_for_living(player, hand, &slot, &mut stack)
-        {
-            Self::play_loading_end_sound(
-                &player.world(),
-                &player.position(),
-                player.sound_source(),
-            );
+        if remaining_use_ticks > 0 {
+            self.on_use_tick(stack, player, remaining_use_ticks);
         }
         player.living_entity.clear_active_hand();
     }
@@ -119,20 +115,6 @@ impl CrossbowItem {
     const HIGH_SHOT_PITCH: f32 = 0.63;
     const LOW_SHOT_PITCH: f32 = 0.43;
     pub const MOB_ARROW_POWER: f32 = 1.6;
-
-    fn shot_rotation(pitch: f32, yaw: f32, angle: f32) -> (f32, f32) {
-        if angle == 0.0 {
-            return (pitch, yaw);
-        }
-        let view = Vector3::rotation_vector(pitch, yaw);
-        let up = Vector3::rotation_vector(pitch - 90.0, yaw);
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let shot = view * cos + up.cross(&view) * sin;
-        (
-            -shot.y.clamp(-1.0, 1.0).asin().to_degrees(),
-            (-shot.x).atan2(shot.z).to_degrees(),
-        )
-    }
 
     #[must_use]
     pub fn get_charge_duration(stack: &ItemStack) -> i32 {
@@ -204,11 +186,12 @@ impl CrossbowItem {
         stack: &mut ItemStack,
         projectile: &ItemStack,
         is_creative: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         let drawn = ProjectileWeaponItem::draw(stack, projectile, is_creative);
-        if drawn.is_empty() {
-            return false;
-        }
+        let used_ammo = drawn
+            .first()?
+            .get_data_component::<IntangibleProjectileImpl>()
+            .is_none();
         let charged_nbts: Vec<_> = drawn.iter().filter_map(ItemStack::to_nbt).collect();
         Self::clear_charged_projectiles(stack);
         stack.patch.push((
@@ -217,12 +200,12 @@ impl CrossbowItem {
                 projectiles: charged_nbts,
             })),
         ));
-        true
+        Some(used_ammo)
     }
 
     /// Loads default mob ammo (arrows, scaled by Multishot) into `stack`.
     pub fn load_mob_default_projectiles(stack: &mut ItemStack) -> bool {
-        Self::load_projectiles_into_stack(stack, &ItemStack::new(1, &Item::ARROW), false)
+        Self::load_projectiles_into_stack(stack, &ItemStack::new(1, &Item::ARROW), false).is_some()
     }
 
     #[must_use]
@@ -311,21 +294,23 @@ impl CrossbowItem {
                     || ItemStack::new(1, &Item::ARROW),
                     |candidate| equipment.get(candidate),
                 );
-                Self::load_projectiles_into_stack(&mut current, &projectile, false).then(|| {
-                    equipment.put(slot, current.clone());
-                    let mut updates = vec![(slot.clone(), current.clone())];
-                    if let Some(ammo_slot) = ammo_slot {
-                        let mut remaining = equipment.get(&ammo_slot);
-                        if remaining.item_count > 1 {
-                            remaining.item_count -= 1;
-                        } else {
-                            remaining = ItemStack::EMPTY.clone();
+                Self::load_projectiles_into_stack(&mut current, &projectile, false).map(
+                    |used_ammo| {
+                        equipment.put(slot, current.clone());
+                        let mut updates = vec![(slot.clone(), current.clone())];
+                        if let Some(ammo_slot) = ammo_slot.filter(|_| used_ammo) {
+                            let mut remaining = equipment.get(&ammo_slot);
+                            if remaining.item_count > 1 {
+                                remaining.item_count -= 1;
+                            } else {
+                                remaining = ItemStack::EMPTY.clone();
+                            }
+                            equipment.put(&ammo_slot, remaining.clone());
+                            updates.push((ammo_slot, remaining));
                         }
-                        equipment.put(&ammo_slot, remaining.clone());
-                        updates.push((ammo_slot, remaining));
-                    }
-                    (current, updates)
-                })
+                        (current, updates)
+                    },
+                )
             }
         };
         let Some((stack, updates)) = loaded else {
@@ -501,13 +486,12 @@ impl CrossbowItem {
                 power,
                 uncertainty,
             );
-            let pitch = Self::shot_sound_pitch(i);
             world.play_sound_fine(
                 Sound::ItemCrossbowShoot,
                 mob.sound_source(),
                 &mob_pos,
                 1.0,
-                pitch,
+                Self::shot_sound_pitch(i),
             );
             if !world.spawn_entity(spawned) {
                 if !living.damage_equipped_item_matching(&world, &slot, &mut expected_weapon, 0) {
@@ -641,25 +625,21 @@ impl CrossbowItem {
 
     fn try_load_projectiles(player: &Player, hand: Hand, stack: &mut ItemStack) -> bool {
         let arrow_slot = player.find_crossbow_projectile();
-        let gamemode = player.gamemode.load();
-        let is_creative = gamemode == GameMode::Creative;
+        let is_creative = player.gamemode.load() == GameMode::Creative;
+        let projectile = match arrow_slot {
+            Some(slot) => player.inventory().get_slot(slot),
+            None if is_creative => ItemStack::new(1, &Item::ARROW),
+            None => return false,
+        };
 
-        if arrow_slot.is_none() && !is_creative {
+        let Some(used_ammo) = Self::load_projectiles_into_stack(stack, &projectile, is_creative)
+        else {
             return false;
-        }
-
-        let projectile = arrow_slot.map_or_else(
-            || ItemStack::new(1, &Item::ARROW),
-            |slot| player.inventory().get_slot(slot).copy_with_count(1),
-        );
-
-        if !Self::load_projectiles_into_stack(stack, &projectile, is_creative) {
-            return false;
-        }
+        };
         player.inventory().set_stack_in_hand(hand, stack.clone());
 
         if let Some(slot) = arrow_slot
-            && !is_creative
+            && used_ammo
         {
             player.consume_arrow(slot);
         }
@@ -669,69 +649,139 @@ impl CrossbowItem {
 
     fn fire_projectiles(player: &Player, hand: Hand) {
         let mut held = player.inventory().get_stack_in_hand(hand);
-        let charged_opt = held.get_data_component::<ChargedProjectilesImpl>().cloned();
+        let projectiles: Vec<ItemStack> = match held.get_data_component::<ChargedProjectilesImpl>()
+        {
+            Some(charged) if !charged.projectiles.is_empty() => charged
+                .projectiles
+                .iter()
+                .filter_map(ItemStack::read_item_stack)
+                .collect(),
+            _ => return,
+        };
+        Self::clear_charged_projectiles(&mut held);
+        player.inventory().set_stack_in_hand(hand, held.clone());
+        if projectiles.is_empty() {
+            return;
+        }
 
-        if let Some(charged) = charged_opt {
-            let mut projectiles = Vec::new();
-            for projectile_nbt in charged.projectiles {
-                if let Some(projectile) = ItemStack::read_item_stack(&projectile_nbt) {
-                    projectiles.push(projectile);
-                }
+        let power = if projectiles
+            .iter()
+            .any(|p| p.item.id == Item::FIREWORK_ROCKET.id)
+        {
+            Self::FIREWORK_POWER
+        } else {
+            Self::ARROW_POWER
+        };
+        Self::shoot(player, hand, &held, &projectiles, power);
+
+        let weapon_item = if player.inventory().get_stack_in_hand(hand).is_empty() {
+            &Item::AIR
+        } else {
+            held.item
+        };
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
+                item_id: weapon_item.registry_key.to_string(),
+            },
+        );
+        player.increment_stat(StatisticCategory::Used, i32::from(weapon_item.id), 1);
+    }
+
+    fn shoot(
+        player: &Player,
+        hand: Hand,
+        weapon: &ItemStack,
+        projectiles: &[ItemStack],
+        power: f32,
+    ) {
+        let world = player.world();
+        let shooter = player.get_entity();
+        let slot = if hand == Hand::Left {
+            EquipmentSlot::OFF_HAND
+        } else {
+            EquipmentSlot::MAIN_HAND
+        };
+
+        let max_angle =
+            crate::enchantment::EnchantmentHelper::process_projectile_spread(weapon, 0.0);
+        let angle_step = if projectiles.len() == 1 {
+            0.0
+        } else {
+            2.0 * max_angle / (projectiles.len() as f32 - 1.0)
+        };
+        let angle_offset = ((projectiles.len() - 1) % 2) as f32 * angle_step / 2.0;
+        let mut direction = 1.0f32;
+        let mut expected_weapon = weapon.clone();
+
+        let (yaw, pitch) = (
+            f64::from(shooter.yaw.load()),
+            f64::from(shooter.pitch.load()),
+        );
+        let view = Vector3::<f64>::rotation_vector(pitch, yaw);
+        let up = Vector3::<f64>::rotation_vector(pitch - 90.0, yaw);
+
+        for (i, projectile) in projectiles.iter().enumerate() {
+            if projectile.is_empty() {
+                continue;
+            }
+            let angle = angle_offset + direction * (i.div_ceil(2) as f32) * angle_step;
+            direction = -direction;
+            let shot = Self::rotate_around_axis(view, up, f64::from(angle).to_radians());
+
+            let spawned: Arc<dyn EntityBase> = if projectile.item.id == Item::FIREWORK_ROCKET.id {
+                let pos = shooter.pos.load();
+                let rocket_entity = crate::entity::Entity::new(
+                    world.clone(),
+                    Vector3::new(pos.x, shooter.get_eye_y() - 0.15, pos.z),
+                    &pumpkin_data::entity::EntityType::FIREWORK_ROCKET,
+                );
+                let rocket =
+                    crate::entity::projectile::firework_rocket::FireworkRocketEntity::new_shot_at_angle(
+                        rocket_entity,
+                        shooter,
+                        projectile.copy_with_count(1),
+                    );
+                rocket
+                    .entity
+                    .set_velocity(shot.x, shot.y, shot.z, f64::from(power), 1.0);
+                Arc::new(rocket)
+            } else {
+                let arrow = ProjectileWeaponItem::create_projectile(
+                    world.clone(),
+                    shooter,
+                    weapon,
+                    projectile,
+                    true,
+                    false,
+                );
+                arrow.set_velocity(shot.x, shot.y, shot.z, f64::from(power), 1.0);
+                Arc::new(arrow)
+            };
+            world.play_sound_fine(
+                Sound::ItemCrossbowShoot,
+                player.sound_source(),
+                &shooter.pos.load(),
+                1.0,
+                Self::shot_sound_pitch(i),
+            );
+            if !world.spawn_entity(spawned) {
+                continue;
+            }
+            let Some(slot_index) = player.inventory().equipment_slot_index(&slot) else {
+                break;
+            };
+            let current = player.inventory().get_slot(slot_index);
+            if current.is_empty() || !current.are_items_and_components_equal(&expected_weapon) {
+                continue;
             }
 
-            if !projectiles.is_empty() {
-                let world = player.world();
-                for index in 0..projectiles.len() {
-                    let pitch = Self::shot_sound_pitch(index);
-                    world.play_sound_fine(
-                        Sound::ItemCrossbowShoot,
-                        SoundCategory::Players,
-                        &player.position(),
-                        1.0,
-                        pitch,
-                    );
-                }
-
-                let has_firework = projectiles
-                    .iter()
-                    .any(|p| p.item.id == Item::FIREWORK_ROCKET.id);
-                let power = if has_firework {
-                    Self::FIREWORK_POWER
-                } else {
-                    Self::ARROW_POWER
-                };
-
-                let is_creative = player.gamemode.load() == GameMode::Creative;
-                ProjectileWeaponItem::shoot_projectiles(
-                    &world,
-                    player.get_entity(),
-                    &held,
-                    &projectiles,
-                    power,
-                    1.0,
-                    true,
-                    is_creative,
-                    Self::shot_rotation,
-                );
-
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
-                        item_id: held.item.registry_key.to_string(),
-                    },
-                );
-
-                let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
-
-                held.patch
-                    .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
-                player.inventory().set_stack_in_hand(hand, held.clone());
-                let slot = if hand == Hand::Left {
-                    EquipmentSlot::OFF_HAND
-                } else {
-                    EquipmentSlot::MAIN_HAND
-                };
-                player.damage_item_in_slot(&slot, durability_use);
-                player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
+            player.damage_item_in_slot(&slot, Self::durability_use(projectile));
+            let current = player.inventory().get_slot(slot_index);
+            if current.is_empty() {
+                break;
+            }
+            if crate::entity::living::same_ignoring_damage(&current, &expected_weapon) {
+                expected_weapon = current;
             }
         }
     }
@@ -751,14 +801,6 @@ mod tests {
     use crate::entity::passive::cow::CowEntity;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[test]
-    fn side_shots_still_spread_when_aiming_straight_down() {
-        let (left_pitch, left_yaw) = CrossbowItem::shot_rotation(90.0, 0.0, -10.0);
-        let (right_pitch, right_yaw) = CrossbowItem::shot_rotation(90.0, 0.0, 10.0);
-        assert!((left_pitch - 80.0).abs() < 0.01 && (right_pitch - 80.0).abs() < 0.01);
-        assert!(((left_yaw - right_yaw).abs() - 180.0).abs() < 0.01);
-    }
 
     #[tokio::test]
     async fn mob_crossbow_attack_damages_slot_per_projectile_and_aborts_on_break() -> TestResult {
