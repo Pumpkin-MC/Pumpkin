@@ -30,6 +30,7 @@ const RETRACTION_TICKS: i64 = 4;
 #[derive(Default)]
 struct BrushData {
     loot_table: Option<(String, i64)>,
+    rolling_loot: bool,
     item: Option<ItemStack>,
     hit_direction: Option<BlockDirection>,
     count: u8,
@@ -48,6 +49,9 @@ impl BrushData {
     }
 
     fn start_stroke(&mut self, now: i64, face: BlockDirection) -> bool {
+        if self.rolling_loot {
+            return false;
+        }
         self.hit_direction.get_or_insert(face);
         self.reset_at = now + BRUSH_RESET_TICKS;
         if now < self.cooldown_end {
@@ -58,6 +62,9 @@ impl BrushData {
     }
 
     const fn check_reset(&mut self, now: i64) {
+        if self.rolling_loot {
+            return;
+        }
         if self.count != 0 && now >= self.reset_at {
             self.count = self.count.saturating_sub(2);
             self.reset_at = now + RETRACTION_TICKS;
@@ -159,12 +166,15 @@ impl BrushableBlockBlockEntity {
         }
         // Saves must see the original table until the roll, including an empty one, is published.
         if let Some((key, seed)) = data.loot_table.clone() {
+            data.rolling_loot = true;
             drop(data);
             let item = self.roll_loot(world, player, brush, &key, seed);
-            if !self.is_current(world) {
+            let current = self.is_current(world);
+            data = self.data();
+            data.rolling_loot = false;
+            if !current {
                 return false;
             }
-            data = self.data();
             data.item = item;
             data.loot_table = None;
         }

@@ -2312,7 +2312,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true)
+        self.damage_item_stack_internal(stack, amount, true, None)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2341,7 +2341,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false)
+        self.damage_item_stack_internal(stack, amount, false, None)
     }
 
     fn damage_item_stack_internal(
@@ -2349,6 +2349,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
+        slot_index: Option<usize>,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2374,7 +2375,9 @@ impl Player {
                     amount,
                 );
             event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
+            if event.cancelled
+                || slot_index.is_some_and(|index| !self.inventory.get_slot(index).are_equal(stack))
+            {
                 return DamageResult::Untouched;
             }
             event.damage
@@ -2424,7 +2427,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let original = self.inventory.get_slot(slot_index);
+        let mut stack = original.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2432,10 +2436,12 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let result = self.damage_item_stack(&mut stack, amount);
-        let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
-
-        if let Some((result, updated_stack)) = updated {
+        let result = self.damage_item_stack_internal(&mut stack, amount, true, Some(slot_index));
+        // Advancement and break listeners can also replace the item after the damage event.
+        if result != DamageResult::Untouched
+            && self.inventory.get_slot(slot_index).are_equal(&original)
+        {
+            let updated_stack = stack;
             self.inventory.set_slot(slot_index, updated_stack.clone());
             if result == DamageResult::Broken {
                 self.increment_stat(

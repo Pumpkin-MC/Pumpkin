@@ -49,11 +49,17 @@ impl BrushItem {
             BlockId::SUSPICIOUS_GRAVEL => Sound::ItemBrushBrushingGravel,
             _ => Sound::ItemBrushBrushingGeneric,
         };
-        world.play_sound_expect(player, sound, SoundCategory::Blocks, &pos.to_centered_f64());
-        let Some(entity) = world.get_block_entity(&pos) else {
-            return;
+        let play_sound = || {
+            world.play_sound_expect(player, sound, SoundCategory::Blocks, &pos.to_centered_f64());
         };
-        let Some(brushable) = entity.as_any().downcast_ref::<BrushableBlockBlockEntity>() else {
+        let entity = world.get_block_entity(&pos);
+        let Some((entity, brushable)) = entity.as_ref().and_then(|entity| {
+            entity
+                .as_any()
+                .downcast_ref::<BrushableBlockBlockEntity>()
+                .map(|brushable| (entity, brushable))
+        }) else {
+            play_sound();
             return;
         };
         let Some(user) = world.get_player_by_uuid(player.gameprofile.id) else {
@@ -64,7 +70,7 @@ impl BrushItem {
             || !Arc::ptr_eq(&player.world(), &world)
             || !world
                 .get_block_entity(&pos)
-                .is_some_and(|current| Arc::ptr_eq(&entity, &current))
+                .is_some_and(|current| Arc::ptr_eq(entity, &current))
             || !player
                 .inventory
                 .get_stack_in_hand(hand)
@@ -72,6 +78,7 @@ impl BrushItem {
         {
             return;
         }
+        play_sound();
         if brushable.brush(&world, player, face, stack)
             && player
                 .inventory
