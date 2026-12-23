@@ -2,7 +2,7 @@ use super::dynamic_registry_loader::json_to_nbt_tag;
 use super::tag_loader::DynamicTagEntry;
 use pumpkin_data::{
     data_component::DataComponent,
-    data_component_impl::TrimImpl,
+    data_component_impl::{ConsumeEffect, TrimImpl},
     item::Item,
     item_stack::{ItemStack, MAX_NBT_COUNT},
     recipes::RecipeCategoryTypes,
@@ -595,6 +595,19 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
                 }
                 DataComponent::MaxDamage if value.as_u64()? == 0 => return None,
                 DataComponent::Damage if value.as_i64()? < 0 => return None,
+                DataComponent::Consumable => {
+                    if let Some(effects) = value.get("on_consume_effects") {
+                        for effect in effects.as_array()? {
+                            // Reject a recipe if the lenient NBT readers would discard an effect.
+                            let decoded = ConsumeEffect::read_data(&json_to_nbt_tag(effect))?;
+                            if let ConsumeEffect::ApplyEffects((effects, _)) = decoded
+                                && effects.len() != effect.get("effects")?.as_array()?.len()
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                }
                 DataComponent::CustomModelData => {
                     if let Some(floats) = value.get("floats") {
                         let floats = floats
@@ -779,9 +792,7 @@ mod tests {
                     {"type":"teleport_randomly","diameter":16.0},
                     {"type":"minecraft:apply_effects","probability":0.25,"effects":[{"id":"minecraft:speed","amplifier":0,"duration":20}]},
                     {"type":"teleport_randomly"},
-                    {"type":"apply_effects","effects":[]},
-                    {"type":"teleport_randomly","diameter":"invalid"},
-                    {"type":"apply_effects","probability":"invalid","effects":[]}
+                    {"type":"apply_effects","effects":[]}
                 ]},
                 "minecraft:use_effects": {"speed_multiplier": 0.75}
             }}
@@ -835,6 +846,33 @@ mod tests {
                 .speed_multiplier,
             0.75
         );
+    }
+
+    #[test]
+    fn smithing_rejects_invalid_consume_effects() {
+        for effects in [
+            serde_json::json!([{"type":"apply_effects","effects":[{"id":"minecraft:speed"},{"duration":20}]}]),
+            serde_json::json!([{"type":"apply_effects","effects":[{"id":"minecraft:speed","duration":"invalid"}]}]),
+            serde_json::json!([{"type":"apply_effects"}]),
+            serde_json::json!([{"type":"apply_effects","effects":{}}]),
+            serde_json::json!([{"type":"apply_effects","probability":"invalid","effects":[]}]),
+            serde_json::json!([{"type":"teleport_randomly","diameter":"invalid"}]),
+            serde_json::json!({}),
+        ] {
+            let recipe = serde_json::json!({
+                "type": "smithing_transform", "base": "stick",
+                "result": {"id": "apple", "components": {
+                    "minecraft:consumable": {
+                        "animation": "eat", "consume_seconds": 0.5,
+                        "on_consume_effects": effects
+                    }
+                }}
+            });
+            assert!(
+                parse_recipe("test", "bad_effect", &recipe.to_string()).is_none(),
+                "{recipe}"
+            );
+        }
     }
 
     #[test]
