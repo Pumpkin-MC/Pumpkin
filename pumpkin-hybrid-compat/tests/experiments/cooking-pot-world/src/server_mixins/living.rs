@@ -487,11 +487,8 @@ pub(super) fn serve((class, name): (&str, &str), this: Option<&Object>, argument
             "is" => Some(i64::from(match first() {
                 Some(Object::ResourceKey(other) | Object::Identifier(other)) => other == *key,
                 Some(Object::Tag(_, tag)) => {
-                    let registry = pumpkin_data::tag::RegistryKey::DamageType;
                     let id = u16::from(DamageType::from_name(key.strip_prefix("minecraft:").unwrap_or(key))?.id);
-                    pumpkin_data::dynamic_tag::with_ids(registry, &tag, |ids| ids.contains(&id))
-                        .or_else(|| pumpkin_data::tag::get_tag_ids(registry, &tag).map(|ids| ids.contains(&id)))
-                        .unwrap_or(false)
+                    super::items::tagged(pumpkin_data::tag::RegistryKey::DamageType, id, &tag)
                 }
                 _ => return Some(None),
             })),

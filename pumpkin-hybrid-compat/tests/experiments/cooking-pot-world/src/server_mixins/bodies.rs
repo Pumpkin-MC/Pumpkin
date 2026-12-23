@@ -612,11 +612,7 @@ fn entity_type(kind: &'static pumpkin_data::entity::EntityType, name: &str, argu
     Some(Some(match name {
         "is" => match argument(arguments[0]) {
             Some(Object::Tag(_, tag)) => {
-                let registry = pumpkin_data::tag::RegistryKey::EntityType;
-                pumpkin_data::dynamic_tag::with_ids(registry, &tag, |ids| ids.contains(&kind.id))
-                    .or_else(|| pumpkin_data::tag::get_tag_ids(registry, &tag).map(|ids| ids.contains(&kind.id)))
-                    .unwrap_or(false)
-                    .into()
+                super::items::tagged(pumpkin_data::tag::RegistryKey::EntityType, kind.id, &tag).into()
             }
             _ => return Some(None),
         },

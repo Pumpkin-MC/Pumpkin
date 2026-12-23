@@ -448,6 +448,11 @@ fn decode(kind: &str, tag: &NbtTag) -> Option<Object> {
         ("ItemStack.CODEC" | "ItemStack.STRICT_CODEC", NbtTag::Compound(tag)) => {
             Some(Object::Stack(Rc::new(RefCell::new(ItemStack::read_item_stack(tag)?))))
         }
+        ("BlockState.CODEC", NbtTag::Compound(tag)) => Some(Object::State(super::features::read_state(tag)?.as_raw())),
+        // shortcut: a list given inline is not read; no feature of a mod has one.
+        ("StructureProcessorType.LIST_CODEC", NbtTag::String(list)) => {
+            Some(Object::FeaturePart(Rc::new(super::features::Part::Processors(list.to_string()))))
+        }
         ("ComponentSerialization.CODEC", tag) => Some(super::texts::text(TextComponent::try_from_nbt(tag).ok()?)),
         // shortcut: `count`, `components` and `predicates` are not checked; serve them when a
         // mod's data has them.

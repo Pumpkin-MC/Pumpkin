@@ -236,8 +236,7 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                 "is" => match argument(arguments[0]) {
                     Some(Object::Tag(_, tag)) => {
                         let number = pumpkin_data::entity::EntityType::from_name(&id?)?.id;
-                        let registry = pumpkin_data::tag::RegistryKey::EntityType;
-                        Some(pumpkin_data::dynamic_tag::with_ids(registry, &tag, |ids| ids.contains(&number)).unwrap_or(false).into())
+                        Some(super::items::tagged(pumpkin_data::tag::RegistryKey::EntityType, number, &tag).into())
                     }
                     Some(Object::ResourceKey(other) | Object::Identifier(other)) => Some((id? == other).into()),
                     _ => None,

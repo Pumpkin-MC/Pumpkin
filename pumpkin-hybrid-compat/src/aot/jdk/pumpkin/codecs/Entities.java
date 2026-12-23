@@ -332,6 +332,21 @@ public final class Entities {
         return value;
     }
 
+    /** What a codec reads in JSON. */
+    public static Object decode(Object codec, String json) {
+        return ((com.mojang.serialization.Codec<?>) codec)
+            .parse(com.mojang.serialization.JsonOps.INSTANCE, com.google.gson.JsonParser.parseString(json)).getOrThrow();
+    }
+
+    /** What `Feature.place` is given for a feature of a mod, with the configuration its codec read. */
+    public static Object featureContext(
+        net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkGenerator generator,
+        net.minecraft.util.RandomSource random, BlockPos origin, Object config) {
+        return new net.minecraft.world.level.levelgen.feature.FeaturePlaceContext<>(
+            java.util.Optional.empty(), level, generator, random, origin,
+            (net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration) config);
+    }
+
     /** Runs the classes whose statics are vanilla's entries of the entities' registries. */
     public static void registries() {
         Object[] first = {

@@ -10,6 +10,7 @@ mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
 mod clumps;
 mod clumps_award;
+mod code_placements;
 #[path = "../../../../host/src/server/command_blocker.rs"]
 mod command_blocker;
 mod damage_types;
@@ -653,6 +654,13 @@ async fn run() -> Result<()> {
     let mut block_tag_jars = Vec::new();
     let mut item_tag_jars = Vec::new();
     let mut entity_type_tag_jars = Vec::new();
+    if let Some(library) = std::env::var_os("PUMPKIN_HYBRID_LIBRARY").map(PathBuf::from) {
+        let tags = pumpkin_hybrid_compat::worldgen::release_tags(&library)?;
+        biome_tag_jars.push((library.clone(), tags.biomes));
+        block_tag_jars.push((library.clone(), tags.blocks));
+        item_tag_jars.push((library.clone(), tags.items));
+        entity_type_tag_jars.push((library, tags.entity_types));
+    }
     let mut structure_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();

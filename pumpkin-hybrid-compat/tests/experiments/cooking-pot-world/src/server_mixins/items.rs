@@ -328,9 +328,16 @@ pub(super) fn item_object(found: &'static Item) -> i64 {
 
 /// Whether an entry of a registry is in a tag of it, a data pack's or the server's own.
 pub(super) fn tagged(key: pumpkin_data::tag::RegistryKey, id: u16, tag: &str) -> bool {
-    pumpkin_data::dynamic_tag::with_ids(key, tag, |ids| ids.contains(&id))
-        .or_else(|| pumpkin_data::tag::get_tag_ids(key, tag).map(|ids| ids.contains(&id)))
-        .unwrap_or(false)
+    // The runtime tag has only what was added to the server's own.
+    pumpkin_data::tag::get_tag_ids(key, tag).is_some_and(|ids| ids.contains(&id))
+        || pumpkin_data::dynamic_tag::with_ids(key, tag, |ids| ids.contains(&id)).unwrap_or(false)
+}
+
+/// The entries of a tag: the server's own, then those a data pack adds.
+fn tag_members(key: pumpkin_data::tag::RegistryKey, tag: &str) -> Vec<u16> {
+    let mut ids = pumpkin_data::tag::get_tag_ids(key, tag).unwrap_or_default().to_vec();
+    ids.extend(pumpkin_data::dynamic_tag::with_ids(key, tag, <[u16]>::to_vec).unwrap_or_default());
+    ids
 }
 
 fn item_tagged(id: u16, tag: &str) -> bool {
@@ -388,9 +395,7 @@ pub(super) fn set_items(spec: &ItemPredicateSpec) -> Vec<u16> {
     let key = pumpkin_data::tag::RegistryKey::Item;
     let mut ids: Vec<u16> = spec.items.iter().filter_map(|name| Some(Item::from_registry_key(name)?.id)).collect();
     for tag in &spec.tags {
-        let tagged = pumpkin_data::dynamic_tag::with_ids(key, tag, <[u16]>::to_vec)
-            .or_else(|| pumpkin_data::tag::get_tag_ids(key, tag).map(<[u16]>::to_vec));
-        ids.extend(tagged.unwrap_or_default());
+        ids.extend(tag_members(key, tag));
     }
     ids
 }
@@ -766,10 +771,7 @@ pub(super) fn serve(
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
         {
             let Some(Object::Tag("minecraft:item", tag)) = first() else { return None };
-            let key = pumpkin_data::tag::RegistryKey::Item;
-            let ids = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.to_vec())
-                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.to_vec()))
-                .unwrap_or_default();
+            let ids = tag_members(pumpkin_data::tag::RegistryKey::Item, &tag);
             let holders = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
             for item in ids.into_iter().filter_map(Item::from_id) {
                 pumpkin_hybrid_compat::aot::general_runtime::list_push(holders, add(Object::ItemHolder(item_object(item))))?;
@@ -945,7 +947,7 @@ pub(super) fn serve(
         ("Registry" | "DefaultedRegistry", "getKey")
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:block"))) =>
         {
-            let Some(Object::Block(found)) = first() else { return Some(None) };
+            let Some(found) = first().and_then(|object| super::deferred::block_of(&object)) else { return Some(None) };
             let id = <&'static pumpkin_data::Block as pumpkin_util::resource_location::ToResourceLocation>::to_resource_location(&found);
             Some(add(Object::Identifier(id.to_string())))
         }

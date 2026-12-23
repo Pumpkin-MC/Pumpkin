@@ -15,6 +15,10 @@ import net.minecraft.world.level.LevelReader;
 public final class HostLevel {
     private HostLevel() {}
 
+    /** `PlacementUtils.inlinePlaced`, with what the feature's configuration holds. */
+    public static native net.minecraft.core.Holder<net.minecraft.world.level.levelgen.placement.PlacedFeature> placedFeature(
+        Object feature, Object placed, Object[] modifiers);
+
     /** Every entity and player whose box meets this one, without `except`. */
     public static native List<Entity> entities(
         LevelReader level, Entity except, double x1, double y1, double z1, double x2, double y2, double z2);

@@ -182,6 +182,10 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
             };
             PlacementModifier::HeightRange(HeightRangePlacementModifier { height })
         }
+        Placement::BlockPredicateFilter { predicate } if super::code_placements::has_code(&predicate) => {
+            let check = super::code_placements::check(&predicate, &mut |part| block_predicate(part, sources))?;
+            super::repurposed_features::code_placement(super::code_placements::CodePlacement::Filter(check))?
+        }
         Placement::BlockPredicateFilter { predicate } => {
             PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
                 predicate: block_predicate(&predicate, sources)?,
@@ -214,11 +218,16 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
             xz_spread,
             y_spread,
         }),
-        Placement::Code { .. } => PlacementModifier::Offset(OffsetPlacementModifier {
-            x: IntProvider::Constant(0),
-            y: IntProvider::Constant(0),
-            z: IntProvider::Constant(0),
-        }),
+        Placement::Code { placement, config } => {
+            match super::code_placements::placement(&placement, &config, &mut |part| block_predicate(part, sources))? {
+                Some(made) => super::repurposed_features::code_placement(made)?,
+                None => PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Constant(0),
+                    y: IntProvider::Constant(0),
+                    z: IntProvider::Constant(0),
+                }),
+            }
+        }
     })
 }
 
@@ -881,8 +890,8 @@ impl Compiler<'_> {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
             // A code mod's feature: its compiled `Feature.place`, with the generation region as
             // the `WorldGenLevel`.
-            FeatureDefinition::Code { feature, .. } => {
-                return super::repurposed_features::code(feature.clone());
+            FeatureDefinition::Code { feature, config } => {
+                return super::repurposed_features::code(feature.clone(), config);
             }
             FeatureDefinition::Repurposed { rs } => {
                 use pumpkin_hybrid_compat::worldgen::repurposed_features::RepurposedFeature;

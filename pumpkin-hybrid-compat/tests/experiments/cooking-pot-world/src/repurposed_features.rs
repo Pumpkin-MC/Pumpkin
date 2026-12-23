@@ -51,7 +51,8 @@ enum Feature {
     /// Its mobs, corals, piles, selector, connected blocks and breakage.
     Extra(Box<super::repurposed_decor::Extra>),
     /// A feature of a type a code mod registers, by the type's id: its compiled `Feature`.
-    Code(String),
+    /// A code mod's feature: its type and its configuration, as JSON.
+    Code(String, String),
 }
 
 struct Support {
@@ -110,9 +111,9 @@ fn entries(list: Vec<WeightedId>) -> Vec<(String, i32)> {
 
 /// One of the features the feature builder reads the parts of, as the engine's custom one.
 /// A code mod's feature, by its type's id, which its compiled `Feature.place` places.
-pub(super) fn code(feature: String) -> Result<ConfiguredFeature> {
+pub(super) fn code(feature: String, config: &serde_json::Value) -> Result<ConfiguredFeature> {
     ensure_installed()?;
-    Ok(ConfiguredFeature::Custom(CustomFeature(Arc::new(Feature::Code(feature)))))
+    Ok(ConfiguredFeature::Custom(CustomFeature(Arc::new(Feature::Code(feature, config.to_string())))))
 }
 
 pub(super) fn extra(extra: super::repurposed_decor::Extra) -> Result<ConfiguredFeature> {
@@ -273,6 +274,11 @@ pub(super) fn placement(rs: RepurposedPlacement) -> Result<PlacementModifier> {
     Ok(PlacementModifier::Custom(CustomPlacement(Arc::new(compiled))))
 }
 
+pub(super) fn code_placement(placement: super::code_placements::CodePlacement) -> Result<PlacementModifier> {
+    ensure_installed()?;
+    Ok(PlacementModifier::Custom(CustomPlacement(Arc::new(placement))))
+}
+
 static INSTALLED: OnceLock<()> = OnceLock::new();
 
 fn ensure_installed() -> Result<()> {
@@ -286,6 +292,9 @@ fn ensure_installed() -> Result<()> {
             .is_some_and(|feature| feature.place(world, random, pos))
     }))?;
     install_custom_placements(Box::new(|custom, view, random, pos| {
+        if let Some(placement) = custom.0.downcast_ref::<super::code_placements::CodePlacement>() {
+            return placement.positions(view, random, pos);
+        }
         custom
             .0
             .downcast_ref::<Placement>()
@@ -540,7 +549,7 @@ impl Feature {
             Self::Support(support) => support.place(world, random, origin.0),
             Self::Minecart { template, water } => minecart(world, random, origin.0, template, *water),
             Self::Extra(extra) => extra.place(world, random, origin),
-            Self::Code(id) => super::server_mixins::place_code_feature(id, world, random, origin),
+            Self::Code(id, config) => super::server_mixins::place_code_feature(id, config, world, random, origin),
         }
     }
 }
@@ -602,6 +611,23 @@ fn nbt_feature(
     place_blocks(&mut WorldPlacer(world), blocks, pumpkin_data::Mirror::None, rotation, random, true);
     place_entities(world, &template, position, pivot, rotation);
     true
+}
+
+/// `StructureTemplate.placeInWorld` at `position`, turned about its corner, through the
+/// processor lists named.
+pub(super) fn place_template(
+    world: &mut dyn FeatureWorld,
+    random: &mut RandomGenerator,
+    template: &pumpkin_world::generation::structure::template::StructureTemplate,
+    position: Vector3<i32>,
+    rotation: pumpkin_data::Rotation,
+    lists: &[String],
+) {
+    let list: Vec<StructureProcessor> = lists.iter().flat_map(|name| load_processor_list(name).to_vec()).collect();
+    let pivot = Vector3::new(0, 0, 0);
+    let blocks = processed(world, template, position, pivot, rotation, &list, 1);
+    place_blocks(&mut WorldPlacer(world), blocks, pumpkin_data::Mirror::None, rotation, random, true);
+    place_entities(world, template, position, pivot, rotation);
 }
 
 /// `MinecartFeature`: a minecart template over a solid block, in water or dry as it says.

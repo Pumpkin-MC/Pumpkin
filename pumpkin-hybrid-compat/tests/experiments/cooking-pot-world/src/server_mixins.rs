@@ -90,6 +90,7 @@ mod codecs;
 mod components;
 mod end_city;
 mod engine_hooks;
+mod features;
 mod forge_config;
 mod items;
 mod level;
@@ -262,6 +263,7 @@ thread_local! {
 /// with the generation region, the chunk generator, the random and the origin.
 pub(super) fn place_code_feature(
     id: &str,
+    config: &str,
     world: &mut dyn pumpkin_world::generation::feature::configured_features::FeatureWorld,
     random: &mut RandomGenerator,
     origin: pumpkin_util::math::position::BlockPos,
@@ -270,15 +272,18 @@ pub(super) fn place_code_feature(
     let Some(module) = MODULE.get() else {
         return false;
     };
-    let Some(feature) = code_feature_object(module, id) else {
-        warn(&format!("feature {id}: sin objeto del mod"));
-        return false;
-    };
     // SAFETY: the region and the random are lent for this call only; the objects that name them
     // go with the call's scope.
     let world: *mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static) =
         unsafe { std::mem::transmute(world) };
     let random: *mut RandomGenerator = random;
+    if let Some(placed) = features::place(id, config, world, random, origin) {
+        return placed;
+    }
+    let Some(feature) = code_feature_object(module, id) else {
+        warn(&format!("feature {id}: sin objeto del mod"));
+        return false;
+    };
     // What the feature keeps between placements (its targets, its caches) lives in its fields:
     // a placement that keeps something keeps all it made.
     // shortcut: what such a placement made and dropped stays too; give the module a collector
@@ -800,6 +805,8 @@ enum Object {
     GenerationSettings(u8),
     /// `PlacementUtils.inlinePlaced(feature)` of a code mod's feature object, unplaced.
     InlinePlaced(i64),
+    /// What a 1.21.1 mod's feature makes of Minecraft's worldgen classes.
+    FeaturePart(Rc<features::Part>),
     /// A biome, its generation settings, one step's placed features (as their ids), a placed
     /// feature's holder and the placed feature.
     Biome(u8),
@@ -1050,6 +1057,10 @@ fn add(object: Object) -> i64 {
     {
         return constant(object, |known| matches!(known, Object::Stack(other) if other.borrow().is_empty()));
     }
+    // A block state is one object, and one a feature's configuration keeps lasts.
+    if let &Object::State(id) = &object {
+        return state(id);
+    }
     // A mod's block is one object, which its classes compare by identity.
     if let &Object::ModBlock(index) = &object {
         return constant(object, |known| matches!(known, Object::ModBlock(other) if *other == index));
@@ -1198,6 +1209,7 @@ fn lasting(object: &Object) -> bool {
             | Object::BiomeSelector(_)
             | Object::Step(_)
             | Object::InlinePlaced(_)
+            | Object::FeaturePart(_)
             | Object::ItemProperties(_)
             | Object::Food(_)
             | Object::ModItem(_)
@@ -1430,7 +1442,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::BlockHolder(block) => block.id.hash(&mut hasher),
         Object::ItemHolder(item) => item.hash(&mut hasher),
         Object::BiomeHolder(id) => id.hash(&mut hasher),
-        Object::LevelRandom | Object::RegistryAccess => {}
+        Object::LevelRandom | Object::RegistryAccess | Object::Nbt(pumpkin_nbt::tag::NbtTag::End) => {}
         // Only the empty one is a constant.
         Object::Stack(_) => {}
         Object::Entity(entity) => entity.get_entity().entity_uuid.hash(&mut hasher),
@@ -2531,10 +2543,11 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
     }
 }
 
-/// The slots a `NeighborNotifyEvent` listener calls on every notification, answered before the
+/// The slots a `NeighborNotifyEvent` listener calls on every notification, or a feature on every
+/// block it looks at, answered before the
 /// stages, which cost microseconds each: no stage answers them otherwise for these receivers.
 /// `None` goes on through the stages.
-fn hot(class: &str, name: &str, this: Option<&Object>) -> Option<i64> {
+fn hot(class: &str, name: &str, this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
     Some(match (class, name, this) {
         ("Direction", "instanceof", Some(this)) => matches!(this, Object::Direction(_)).into(),
         ("Direction", "name", Some(Object::Direction(side))) => direction_name(*side),
@@ -2554,6 +2567,16 @@ fn hot(class: &str, name: &str, this: Option<&Object>) -> Option<i64> {
         // `Blocks.STONE` and the like: the block of that name.
         ("Blocks", field, _) if field.starts_with("static.") => {
             block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
+        }
+        (_, "getBlockState", Some(Object::GenLevel(region))) => {
+            let at = position(argument(arguments[0]))?;
+            // SAFETY: the region is lent for the placement that made the object.
+            state(unsafe { &**region }.block_state(&at.0).as_raw())
+        }
+        ("BlockState", "is", Some(Object::State(id))) => {
+            let Some(Object::Tag("minecraft:block", tag)) = argument(arguments[0]) else { return None };
+            let of = Block::from_state_id(BlockStateId::from_raw(*id)?).id.as_u16();
+            items::tagged(pumpkin_data::tag::RegistryKey::Block, of, &tag).into()
         }
         ("BlockState", "getBlock", Some(Object::State(id))) => {
             block(Block::from_state_id(BlockStateId::from_raw(*id)?))
@@ -2636,7 +2659,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         class
     };
     let name = slot.name.as_str();
-    if (slot.class == "java/lang/Object" || class == "Identifier")
+    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block"))
         && matches!(name, "equals" | "hashCode")
     {
         return identity(name, receiver?, &this?, arguments);
@@ -2648,7 +2671,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if slot.class.starts_with("org/graalvm/polyglot/") {
         return polyglot::serve(class, name, this.as_ref(), arguments);
     }
-    if let Some(answer) = hot(class, name, this.as_ref()) {
+    if let Some(answer) = hot(class, name, this.as_ref(), arguments) {
         return Some(answer);
     }
     if let Some(answer) = blocks::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
@@ -2724,6 +2747,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if matches!(this, None | Some(Object::ModFuture(_)))
         && let Some(answer) = futures::serve(class, name, this.clone(), arguments)
     {
+        return answer;
+    }
+    if let Some(answer) = features::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
     if let Some(answer) = biome_modifications::serve((class, name), this.clone(), arguments) {
@@ -3879,7 +3905,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         // The generation region a code mod's feature is placed in (`WorldGenRegion`).
         (
             "WorldGenLevel" | "ServerLevelAccessor" | "LevelAccessor" | "LevelReader" | "BlockGetter"
-            | "LevelWriter" | "LevelHeightAccessor" | "CommonLevelAccessor" | "WorldGenRegion",
+            | "LevelWriter" | "LevelHeightAccessor" | "CommonLevelAccessor" | "WorldGenRegion" | "LevelSimulatedReader",
             _,
         ) if matches!(this, Some(Object::GenLevel(_))) => {
             let Some(Object::GenLevel(region)) = this else { return None };

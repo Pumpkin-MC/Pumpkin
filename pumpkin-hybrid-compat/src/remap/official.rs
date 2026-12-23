@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 128] = [
+const MINECRAFT: [&str; 133] = [
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
@@ -127,6 +127,12 @@ const MINECRAFT: [&str; 128] = [
     "net/minecraft/world/level/block/state/properties/DoubleBlockHalf",
     "net/minecraft/world/item/context/",
     "net/minecraft/world/ContainerHelper",
+    // What a mod's features are given.
+    "net/minecraft/world/level/levelgen/feature/FeaturePlaceContext",
+    "net/minecraft/world/level/levelgen/feature/configurations/FeatureConfiguration",
+    "net/minecraft/world/level/levelgen/feature/configurations/BlockStateConfiguration",
+    "net/minecraft/world/level/levelgen/feature/configurations/NoneFeatureConfiguration",
+    "net/minecraft/world/level/levelgen/feature/configurations/SimpleBlockConfiguration",
     // What tells the clients about them, which write their own bytes.
     "net/minecraft/server/level/ServerEntity",
     "net/minecraft/network/protocol/Packet",
@@ -193,9 +199,17 @@ fn selected(name: &str, among: &[&str]) -> bool {
     !excluded && among.iter().any(|one| named(one))
 }
 
+/// The version's own tags the server gives the mods (`worldgen::release_tags`).
+const TAGS: [&str; 4] = [
+    "data/minecraft/tags/block/",
+    "data/minecraft/tags/item/",
+    "data/minecraft/tags/entity_type/",
+    "data/minecraft/tags/worldgen/biome/",
+];
+
 /// What `library_jar` takes, for the name of the file that keeps it.
 pub fn library_selection() -> String {
-    [MINECRAFT.join(" "), DATA_FIXER_UPPER.join(" "), JOML.join(" ")].join(" ")
+    [MINECRAFT.join(" "), DATA_FIXER_UPPER.join(" "), JOML.join(" "), TAGS.join(" ")].join(" ")
 }
 
 /// Mojang's names by the official (obfuscated) ones.
@@ -444,14 +458,22 @@ fn nested(bundler: &mut ZipArchive<File>, prefix: &str) -> Result<ZipArchive<Cur
     Ok(ZipArchive::new(Cursor::new(bytes))?)
 }
 
-/// Writes to `target` the classes above of the official bundler `server`, named by `proguard`.
+/// Writes to `target` the classes above of the official bundler `server`, named by `proguard`,
+/// and the version's tags.
 pub fn library_jar(server: &Path, proguard: &str, target: &Path) -> Result<()> {
     let mut names = Official::load(proguard);
     let mut bundler = ZipArchive::new(File::open(server)?)?;
     let mut classes = Vec::new();
+    let mut tags = Vec::new();
     let mut game = nested(&mut bundler, "META-INF/versions/")?;
     for index in 0..game.len() {
         let mut entry = game.by_index(index)?;
+        if entry.name().ends_with(".json") && TAGS.iter().any(|folder| entry.name().starts_with(folder)) {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            tags.push((entry.name().to_owned(), bytes));
+            continue;
+        }
         if !entry.name().ends_with(".class") {
             continue;
         }
@@ -490,8 +512,9 @@ pub fn library_jar(server: &Path, proguard: &str, target: &Path) -> Result<()> {
     let partial = target.with_extension(format!("jar.part-{}", std::process::id()));
     let mut writer = ZipWriter::new(File::create(&partial)?);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, bytes) in classes {
-        writer.start_file(name + ".class", options)?;
+    let classes = classes.into_iter().map(|(name, bytes)| (name + ".class", bytes));
+    for (name, bytes) in classes.chain(tags) {
+        writer.start_file(name, options)?;
         writer.write_all(&bytes)?;
     }
     writer.finish()?;

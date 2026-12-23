@@ -3301,8 +3301,8 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // A hosted class's methods are what the server calls on its objects; they may return one.
     let hosted = !is_static && plain.hosted.contains(&candidate.class);
     // Minecraft's classes that compile with a mod and still cross in the overrides the server
-    // calls on its blocks and items: who acts, where, and what came of it.
-    const CROSSING: [&str; 16] = [
+    // calls on its blocks, items and features: who acts, where, and what came of it.
+    const CROSSING: [&str; 17] = [
         "net/minecraft/world/entity/Entity",
         "net/minecraft/world/entity/LivingEntity",
         "net/minecraft/world/entity/player/Player",
@@ -3317,6 +3317,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         "net/minecraft/world/level/block/RenderShape",
         "net/minecraft/world/level/block/entity/BlockEntity",
         "net/minecraft/world/level/block/entity/BlockEntityTicker",
+        "net/minecraft/world/level/levelgen/feature/FeaturePlaceContext",
         "net/minecraft/world/phys/shapes/CollisionContext",
         "net/minecraft/world/phys/shapes/VoxelShape",
     ];
@@ -7418,7 +7419,8 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 54] = [
+const CODEC_MODELS: [&[u8]; 55] = [
+    include_bytes!("jdk/codecs/PlacementUtils.class"),
     include_bytes!("jdk/codecs/ItemStackComponentizationFix.class"),
     include_bytes!("jdk/codecs/DataFix.class"),
     include_bytes!("jdk/codecs/DataFixerBuilder.class"),

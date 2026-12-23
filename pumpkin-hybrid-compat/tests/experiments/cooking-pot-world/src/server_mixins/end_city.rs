@@ -68,7 +68,7 @@ fn of(object: Option<Object>) -> Option<Rc<RefCell<CityPiece>>> {
     }
 }
 
-fn rotation(word: i64) -> Option<Rotation> {
+pub(super) fn rotation(word: i64) -> Option<Rotation> {
     match argument(word)? {
         Object::Rotation(rotation) => Some(rotation),
         _ => None,
@@ -277,6 +277,11 @@ pub(super) fn serve(
         ("Rotation", "static.COUNTERCLOCKWISE_90") => {
             Some(rotation_word(Rotation::CounterClockwise90))
         }
+        ("Rotation", "getRandom") => match argument(arguments[0])? {
+            // SAFETY: lent for the placement that made the object, which runs now.
+            Object::Random(random) => Some(rotation_word(Rotation::from_index(unsafe { &mut *random }.next_bounded_i32(4) as u8))),
+            _ => None,
+        },
         // Vanilla's `getRotated`: the quarter turns add up.
         ("Rotation", "getRotated") => (|| {
             let (Object::Rotation(own), other) = (this?, rotation(arguments[0])?) else {

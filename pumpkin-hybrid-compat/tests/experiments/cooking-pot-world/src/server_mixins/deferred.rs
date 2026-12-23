@@ -62,12 +62,9 @@ fn dye(ordinal: u8) -> i64 {
     constant(Object::DyeColor(ordinal), |known| matches!(known, Object::DyeColor(other) if *other == ordinal))
 }
 
-/// Vanilla block classes a mod may make, and the vanilla block whose states they take.
-// shortcut: the states only; the block's behaviour (a trapdoor opening) is a plain block's.
-const VANILLA_KINDS: [(&str, &str); 1] = [("TrapDoorBlock", "minecraft:oak_trapdoor")];
-
-/// Vanilla block classes a mod's block extends, and a vanilla block of that class whose state
+/// Vanilla block classes a mod's block is of or extends, and a vanilla block of that class whose state
 /// properties its `createBlockStateDefinition` adds; `None` for a class that adds none.
+// shortcut: the states only; the block's behaviour (a trapdoor opening) is a plain block's.
 const SUPER_STATES: [(&str, Option<&str>); 50] = [
     ("Block", None),
     ("BaseEntityBlock", None),
@@ -120,6 +117,23 @@ const SUPER_STATES: [(&str, Option<&str>); 50] = [
     ("FaceAttachedHorizontalDirectionalBlock", None),
     ("IronBarsBlock", Some("minecraft:iron_bars")),
 ];
+
+/// A block a mod makes of `class`, with that class's states when it is vanilla's; a class of the
+/// mod gives its own when its constructor runs (`construct_block`).
+fn made_block(class: String, properties: Properties) -> ModBlock {
+    let (state, default_state) = class_states(&class);
+    ModBlock { properties, class, state, default_state, ..ModBlock::default() }
+}
+
+/// The state properties of a vanilla block class and their defaults.
+fn class_states(class: &str) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+    class
+        .strip_prefix("net/minecraft/world/level/block/")
+        .and_then(|class| SUPER_STATES.iter().find(|(known, _)| *known == class)?.1)
+        .and_then(Block::from_name)
+        .map(vanilla_states)
+        .unwrap_or_default()
+}
 
 /// Vanilla block classes' own state properties: a block of the class, and the key.
 fn class_property(owner: &str, field: &str) -> Option<(&'static str, &'static str)> {
@@ -399,6 +413,11 @@ fn construct_block(index: usize, properties: Properties) -> Option<i64> {
                 return None;
             }
         }
+    } else if let Some(vanilla) = std::iter::successors(Some(class.as_str()), |at| module.hosted_super(at)).last() {
+        let (state, default_state) = class_states(vanilla);
+        let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let block = blocks.get_mut(index)?;
+        (block.state, block.default_state) = (state, default_state);
     }
     Some(0)
 }
@@ -674,19 +693,6 @@ pub(super) fn serve(
             let Object::DeferredRegister(register) = this? else { return Some(None) };
             let modid = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner).get(register)?.modid.clone();
             Some(add(Object::Identifier(format!("{modid}:{}", read_string(arguments[0])?))))
-        }
-        // A vanilla block class a mod makes, as `new TrapDoorBlock(type, properties)`: its states
-        // are those of a vanilla block of that class.
-        (vanilla, "<init>")
-            if VANILLA_KINDS.iter().any(|(class, _)| *class == vanilla)
-                && descriptor.contains("Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)") =>
-        {
-            let model = VANILLA_KINDS.iter().find(|(class, _)| *class == vanilla)?.1;
-            let properties = arguments.iter().find_map(|&word| self::properties(argument(word)))?;
-            let (state, default_state) = vanilla_states(Block::from_name(model)?);
-            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.push(ModBlock { properties, class: full.to_owned(), state, default_state, ..ModBlock::default() });
-            Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         ("BlockSetType", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
         // `new BlockItem(block, properties)`, or a mod's subclass whose constructor is `super(...)`.
@@ -1216,7 +1222,7 @@ pub(super) fn serve(
             let at = property_argument(descriptor)?;
             let properties = properties(argument(*arguments.get(at)?))?;
             let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.push(ModBlock { properties, class: full.to_owned(), ..ModBlock::default() });
+            blocks.push(made_block(full.to_owned(), properties));
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         ("ConstantInt", "of") => Some(add(Object::Inert)),
@@ -1258,14 +1264,20 @@ pub(super) fn serve(
             Some(constant(Object::MapColor(id), |known| matches!(known, Object::MapColor(other) if *other == id)))
         }
         // `Blocks`' private factories a mod calls through an `@Invoker` (Cobblemon's logs,
-        // leaves, buttons and flower pots): a block of the class each returns, with vanilla's
+        // leaves, buttons and flower pots): a block of the class each makes, with vanilla's
         // default properties.
         // shortcut: the factories' own properties (a log's colours, a button's sound) are not
         // read from their arguments; give each its vanilla properties when a mod's block needs them.
         ("Blocks", "log" | "leaves" | "woodenButton" | "stoneButton" | "flowerPot") => {
-            let class = descriptor.rsplit_once(")L").map(|(_, returned)| returned.trim_end_matches(';').to_owned())?;
+            let class = match name {
+                "log" => "RotatedPillarBlock",
+                "leaves" => "LeavesBlock",
+                "flowerPot" => "FlowerPotBlock",
+                _ => "ButtonBlock",
+            };
+            let made = made_block(format!("net/minecraft/world/level/block/{class}"), Properties::default());
             let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.push(ModBlock { class, ..ModBlock::default() });
+            blocks.push(made);
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         // `new Block(properties)`, or a class of the mod whose constructor is `super(...)`.
@@ -1273,7 +1285,7 @@ pub(super) fn serve(
         {
             let properties = properties(first())?;
             let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.push(ModBlock { properties, class: full.to_owned(), ..ModBlock::default() });
+            blocks.push(made_block(full.to_owned(), properties));
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         _ => return None,

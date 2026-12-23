@@ -55,6 +55,9 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
         living::broadcast(arguments[0] as i32, arguments[1] != 0, &packet, &bytes);
         return Some(0);
     }
+    if name == "placedFeature" {
+        return super::features::placed(arguments);
+    }
     let world = world(argument(arguments[0]))?;
     Some(match name {
         "entities" => {

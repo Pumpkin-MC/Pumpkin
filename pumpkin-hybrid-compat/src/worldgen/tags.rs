@@ -30,6 +30,15 @@ const fn required() -> bool {
     true
 }
 
+impl TagDefinition {
+    /// Leaves out the members the running Minecraft does not have, as another version's names.
+    pub(super) fn optional(&mut self) {
+        for entry in &mut self.values {
+            *entry = TagEntry::Entry { id: entry.parts().0.to_owned(), required: false };
+        }
+    }
+}
+
 impl TagEntry {
     pub fn parts(&self) -> (&str, bool) {
         match self {

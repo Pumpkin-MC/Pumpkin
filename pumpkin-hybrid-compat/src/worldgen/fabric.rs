@@ -1830,6 +1830,40 @@ fn fml_identity(archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>) ->
     Err("el JAR no tiene fabric.mod.json ni mods.toml".into())
 }
 
+/// An older Minecraft's own tags, which `remap::official::library_jar` keeps beside its classes.
+#[derive(Default)]
+pub struct ReleaseTags {
+    pub biomes: Vec<TagDefinition>,
+    pub blocks: Vec<TagDefinition>,
+    pub items: Vec<TagDefinition>,
+    pub entity_types: Vec<TagDefinition>,
+}
+
+/// The tags of the instance's Minecraft, for what its mods ask to have the members that version
+/// gives it: 1.21.1's `#minecraft:dirt` has the grass block, 26.3's does not.
+// shortcut: a member only the newer version has stays; remove those when a mod depends on one.
+pub fn release_tags(library: &Path) -> Result<ReleaseTags> {
+    let mut archive = ZipArchive::new(std::fs::File::open(library)?)?;
+    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let mut result = ReleaseTags::default();
+    for path in names {
+        for (named, registry, tags) in [
+            (biome_tag_name(&path), "biomas", &mut result.biomes),
+            (block_tag_name(&path), "bloques", &mut result.blocks),
+            (worldgen_resource_name(&path, "tags/item/"), "ítems", &mut result.items),
+            (worldgen_resource_name(&path, "tags/entity_type/"), "tipos de entidad", &mut result.entity_types),
+        ] {
+            let Some((namespace, name)) = named else { continue };
+            let mut tag: TagDefinition = read_json(&mut archive, &path)?;
+            tag.set_name(format!("{namespace}:{name}"), registry)
+                .map_err(|error| format!("{path}: {error}"))?;
+            tag.optional();
+            tags.push(tag);
+        }
+    }
+    Ok(result)
+}
+
 /// The data of a code mod, whose code `verify_code_mod` has checked.
 pub fn fabric_code_mod_data(jar: &Path) -> Result<Option<FabricWorldgen>> {
     // Diagnostic only: a code mod runs without its data, to see what its code asks of the host.
