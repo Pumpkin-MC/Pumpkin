@@ -5,12 +5,14 @@
 
 use super::{MODULE, Object, add, argument, constant, together, warn};
 use pumpkin_core::{
+    block::registry::BlockActionResult,
     entity::{EntityBase, experience_orb::ExperienceOrbEntity, player::Player},
     item::ItemBehaviour,
 };
 use pumpkin_data::{
+    BlockDirection,
     data_component::DataComponent,
-    data_component_impl::DataComponentImpl,
+    data_component_impl::{ConsumableImpl, ConsumeAnimation, DataComponentImpl, FoodImpl, IdOr, UseRemainderImpl},
     item::Item,
     item_registry::ItemRegistration,
     item_stack::ItemStack,
@@ -21,7 +23,7 @@ use pumpkin_hybrid_compat::aot::general_runtime::{
     double, integer, read_array, read_double, read_integer, read_string, string,
 };
 use pumpkin_inventory::anvil::AnvilResultChange;
-use pumpkin_util::{Hand, math::experience::points_in_level, math::vector3::Vector3};
+use pumpkin_util::{Hand, math::{experience::points_in_level, position::BlockPos, vector3::Vector3}};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -30,11 +32,42 @@ use std::{
 
 const USE: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;";
 
+/// Whether this is a registry entry's holder. Vanilla's game events are only ever named as one.
+fn is_holder(object: Option<&Object>) -> bool {
+    match object {
+        Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
+        _ => false,
+    }
+}
+
 /// An `Item.Properties` being built: its stack size, key and default mod components.
 #[derive(Default, Clone)]
 pub(super) struct Properties {
     stack: Option<u8>,
     components: Vec<(DataComponent, ModValue)>,
+    food: Option<Food>,
+}
+
+/// A `FoodProperties`: what eating the item gives, and what it leaves in the hand.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Food {
+    nutrition: i32,
+    saturation: f32,
+    always: bool,
+    leaves: Option<u16>,
+}
+
+/// The engine's components of an item of this food, eaten in vanilla's 1.6 seconds.
+fn food_components(food: Food) -> Vec<(DataComponent, Box<dyn DataComponentImpl>)> {
+    let consumable = ConsumableImpl::new(1.6, ConsumeAnimation::Eat, IdOr::Id(Sound::EntityGenericEat), true, std::borrow::Cow::Borrowed(&[]));
+    let eaten = FoodImpl { nutrition: food.nutrition, saturation: food.saturation, can_always_eat: food.always };
+    let mut components: Vec<(DataComponent, Box<dyn DataComponentImpl>)> =
+        vec![(DataComponent::Food, Box::new(eaten)), (DataComponent::Consumable, Box::new(consumable))];
+    if let Some(left) = food.leaves.and_then(Item::from_id) {
+        components.push((DataComponent::UseRemainder, Box::new(UseRemainderImpl { remainder: Some(ItemStack::new(1, left)) })));
+    }
+    components
 }
 
 /// An item of a mod's class: the class, its properties and, once registered, its id and the
@@ -966,8 +999,7 @@ pub(super) fn serve(
             Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_) | Object::BiomeTag(_))).into())
         }
         ("Holder", "instanceof") => Some(
-            matches!(this, Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
-                .into(),
+            is_holder(this.as_ref()).into(),
         ),
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
             let Some(Object::BlockHolder(found)) = this else { return None };
@@ -984,8 +1016,7 @@ pub(super) fn serve(
             _ => None,
         },
         ("Holder$Reference", "instanceof") if !matches!(this, Some(Object::SetHolder(_))) => Some(
-            matches!(this, Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
-                .into(),
+            is_holder(this.as_ref()).into(),
         ),
         // Iterating a registry: vanilla's entries, then what mods registered into it.
         ("Iterable", "iterator") if matches!(this, Some(Object::BuiltInRegistry(_))) => {
@@ -1103,15 +1134,45 @@ pub(super) fn serve(
             drop(all);
             Some(add(Object::ItemProperties(index)))
         }
-        // A food's properties and what crafting leaves of the item.
-        // shortcut: not kept; eating a mod's food and its crafting remainder need the item's
-        // `FOOD` component and recipe remainder, the items stage.
-        ("FoodProperties$Builder", "<init>") => Some(add(Object::Inert)),
-        ("FoodProperties$Builder", _) if matches!(this, Some(Object::Inert)) => Some(add(Object::Inert)),
-        ("FoodProperties", "instanceof") if matches!(this, Some(Object::Inert)) => Some(1),
-        ("Item$Properties", "food" | "craftRemainder") if matches!(this, Some(Object::ItemProperties(_))) => {
+        // A food's properties, each step of its builder a copy.
+        ("FoodProperties$Builder", "<init>") => Some(add(Object::Food(Food::default()))),
+        ("FoodProperties$Builder", _) if matches!(this, Some(Object::Food(_))) => {
+            let Some(Object::Food(mut food)) = this else { return None };
+            match name {
+                "nutrition" => food.nutrition = arguments[0] as i32,
+                "saturationModifier" => food.saturation = f32::from_bits(arguments[0] as u32),
+                "alwaysEdible" => food.always = true,
+                "usingConvertsTo" => food.leaves = Some(item_id(&argument(arguments[0])?)?),
+                "build" => food.saturation *= food.nutrition as f32 * 2.0,
+                // shortcut: the effects 1.21.1's foods give are not kept; add them to the
+                // consumable when a mod's food has one.
+                _ => {}
+            }
+            Some(add(Object::Food(food)))
+        }
+        ("FoodProperties", "instanceof") if matches!(this, Some(Object::Food(_))) => Some(1),
+        ("FoodProperties", "nutrition") => match this? {
+            Object::Food(food) => Some(food.nutrition.into()),
+            _ => None,
+        },
+        ("FoodProperties", "saturation") => match this? {
+            Object::Food(food) => Some(food.saturation.to_bits().into()),
+            _ => None,
+        },
+        ("Item$Properties", "food") if matches!(this, Some(Object::ItemProperties(_))) => {
+            let (Some(Object::ItemProperties(index)), Some(Object::Food(food))) = (this, first()) else { return None };
+            PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.food = Some(food);
+            Some(add(Object::ItemProperties(index)))
+        }
+        // shortcut: not kept; what crafting leaves of the item needs its recipe remainder.
+        ("Item$Properties", "craftRemainder") if matches!(this, Some(Object::ItemProperties(_))) => {
             let Some(Object::ItemProperties(index)) = this else { return None };
             Some(add(Object::ItemProperties(index)))
+        }
+        // Minecraft's own `Item.finishUsingItem`: the engine eats a food once the mod's returns.
+        ("Item", "super.finishUsingItem") => {
+            EATS.set(true);
+            Some(arguments[0])
         }
         // What the item's name looks like and whether lava burns it as an item entity.
         // shortcut: not kept; the modded client draws the rarity from its own item. Keep
@@ -1280,6 +1341,7 @@ pub(super) fn serve(
                                     as Box<dyn DataComponentImpl>,
                             )
                         })
+                        .chain(item.properties.food.into_iter().flat_map(food_components))
                         .collect(),
                     max_stack_size: item.properties.stack,
                 })
@@ -2072,7 +2134,129 @@ struct CompiledItem {
     index: usize,
 }
 
+const CONTEXT: &str = "Lnet/minecraft/world/item/context/UseOnContext;";
+const FINISH: &str = "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/item/ItemStack;";
+const DURATION: &str = "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/LivingEntity;)I";
+
+thread_local! {
+    /// Whether the `finishUsingItem` running left the eating to Minecraft's own.
+    static EATS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The registered item's word and the nearest class up its chain that compiles the method.
+fn method_of(index: usize, name: &str, descriptor: &str) -> Option<(i64, String)> {
+    let module = MODULE.get()?;
+    let (class, word) = ITEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(index)
+        .and_then(|item| Some((item.class.clone(), item.registered?.1)))?;
+    let class = std::iter::successors(Some(class.as_str()), |class| module.hosted_super(class))
+        .find(|class| module.has(class, name, descriptor))?
+        .to_owned();
+    Some((word, class))
+}
+
+/// Runs a method of a mod's item, when it has it.
+fn call_item(index: usize, name: &str, descriptor: &str, words: &[i64]) -> Option<i64> {
+    let (word, class) = method_of(index, name, descriptor)?;
+    let words: Vec<i64> = std::iter::once(word).chain(words.iter().copied()).collect();
+    match MODULE.get()?.call(&class, name, descriptor, &words) {
+        Ok((0, result)) => Some(result),
+        other => {
+            warn(&format!("{class}.{name} falló: {:?}", other.map(|(status, _)| status)));
+            None
+        }
+    }
+}
+
+/// How many ticks a player uses the stack for: what its class says, or its components.
+pub(super) fn use_duration(player: &Arc<Player>, hand: Hand, stack: &ItemStack) -> i32 {
+    let index = ITEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .position(|item| item.registered.is_some_and(|(id, _)| id == stack.item.id));
+    index
+        .and_then(|index| {
+            let words = [add(Object::HandStack(player.clone(), hand)), add(Object::Player(player.clone()))];
+            call_item(index, "getUseDuration", DURATION, &words)
+        })
+        .map_or_else(|| stack.get_max_use_time(), |ticks| ticks as i32)
+}
+
 impl ItemBehaviour for CompiledItem {
+    fn use_on_block(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor: Vector3<f32>,
+        _block: &pumpkin_data::Block,
+        _server: &pumpkin_core::server::Server,
+    ) -> BlockActionResult {
+        let descriptor = format!("({CONTEXT})Lnet/minecraft/world/InteractionResult;");
+        let (Some(module), Some(player)) = (MODULE.get(), player.world().get_player_by_uuid(player.gameprofile.id)) else {
+            return BlockActionResult::Pass;
+        };
+        if method_of(self.index, "useOn", &descriptor).is_none() {
+            return BlockActionResult::Pass;
+        }
+        let inventory = player.inventory();
+        // The engine lends the stack without its hand.
+        let hand = if inventory.get_stack_in_hand(Hand::Right).are_equal(item) { Hand::Right } else { Hand::Left };
+        let used = super::reclaimable(module, || together(|| {
+            let context = super::values::helper(
+                "useOn",
+                &format!("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;Ljava/lang/Object;){CONTEXT}"),
+                &[add(Object::Player(player.clone())), super::level::hand(hand), super::blocks::hit(&location, face, &cursor)?],
+            )?;
+            super::blocks::outcome(call_item(self.index, "useOn", &descriptor, &[context])?)
+        }));
+        // The engine writes back the stack it lent.
+        *item = inventory.get_stack_in_hand(hand);
+        used.ok().flatten().unwrap_or(BlockActionResult::Pass)
+    }
+
+    /// Vanilla `LivingEntity.completeUsingItem`, on the last tick, before the engine's own.
+    fn on_use_tick(&self, stack: &ItemStack, user: &dyn EntityBase, remaining: i32) {
+        if remaining > 1 {
+            return;
+        }
+        let (Some(module), Some(player)) = (
+            MODULE.get(),
+            user.get_player().and_then(|player| player.world().get_player_by_uuid(player.gameprofile.id)),
+        ) else {
+            return;
+        };
+        let hand = player.living_entity.active_hand.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(Hand::Right);
+        let food = stack.get_data_component::<FoodImpl>().is_some();
+        EATS.set(false);
+        let left = method_of(self.index, "finishUsingItem", FINISH).and_then(|_| {
+            super::reclaimable(module, || together(|| {
+                let words = [
+                    add(Object::HandStack(player.clone(), hand)),
+                    add(Object::World(player.world())),
+                    add(Object::Player(player.clone())),
+                ];
+                let left = call_item(self.index, "finishUsingItem", FINISH, &words)?;
+                with_stack(&argument(left)?, Clone::clone)
+            }))
+            .ok()
+            .flatten()
+        });
+        // The engine eats a food, as Minecraft's own `finishUsingItem`; nothing else is consumed
+        // but by the mod.
+        if food && (left.is_none() || EATS.get()) {
+            return;
+        }
+        if let Some(left) = left {
+            player.inventory().set_stack_in_hand(hand, left);
+        }
+        player.living_entity.clear_active_hand();
+    }
+
     fn normal_use_with_hand(
         &self,
         _item: &Item,

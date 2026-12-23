@@ -101,6 +101,7 @@ mod hosted_objects;
 mod mth;
 mod futures;
 mod block_entities;
+mod blocks;
 mod deferred;
 mod neoforge;
 mod files;
@@ -556,7 +557,7 @@ enum Object {
     /// A `DyeColor`, by its ordinal in `deferred::DYE_COLORS`.
     DyeColor(u8),
     /// A state `Property` of a mod's block: its name and values in order.
-    ModProperty(String, Vec<String>),
+    ModProperty(String, Vec<String>, Option<String>),
     /// The `StateDefinition.Builder` of a mod's block, by its `deferred::BLOCKS` index.
     StateBuilder(usize),
     /// A state of a mod's block before it is registered: its values.
@@ -847,6 +848,8 @@ enum Object {
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
+    /// A `FoodProperties`, or its builder.
+    Food(items::Food),
     ModItem(usize),
     Inert,
     /// A player that left, by UUID and entity id.
@@ -1047,6 +1050,10 @@ fn add(object: Object) -> i64 {
     {
         return constant(object, |known| matches!(known, Object::Stack(other) if other.borrow().is_empty()));
     }
+    // A mod's block is one object, which its classes compare by identity.
+    if let &Object::ModBlock(index) = &object {
+        return constant(object, |known| matches!(known, Object::ModBlock(other) if *other == index));
+    }
     // In the permanent arena a static may keep the object, as a config's `File`: it lasts.
     if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() && lasting(&object) {
         // A level or the server is one object, as Java's: identity-stable, so a mod's map
@@ -1192,6 +1199,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Step(_)
             | Object::InlinePlaced(_)
             | Object::ItemProperties(_)
+            | Object::Food(_)
             | Object::ModItem(_)
             | Object::ModBlockItem(..)
             | Object::LevelResource(_)
@@ -1371,6 +1379,7 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::Pos(x, y, z) => (x, y, z).hash(&mut hasher),
         Object::ChunkPos(x, z) => (x, z).hash(&mut hasher),
         Object::Block(block) => block.id.hash(&mut hasher),
+        Object::ModBlock(index) => index.hash(&mut hasher),
         Object::Item(item) => item.id.hash(&mut hasher),
         Object::Fluid(fluid) => fluid.id.hash(&mut hasher),
         Object::Direction(side) => (*side as u8).hash(&mut hasher),
@@ -1412,6 +1421,13 @@ fn state(id: pumpkin_data::RawBlockStateId) -> i64 {
 }
 
 pub(super) fn block(block: &'static Block) -> i64 {
+    // A 1.21.1 mod's own, whose class it tests and casts to.
+    if block.is_dynamic()
+        && blocks::compiled()
+        && let Some(index) = deferred::index_of(block)
+    {
+        return add(Object::ModBlock(index));
+    }
     constant(
         Object::Block(block),
         |known| matches!(known, Object::Block(other) if other.id == block.id),
@@ -1472,6 +1488,10 @@ fn region_random(address: usize, center: (i32, i32), seed: u64) -> *mut RandomGe
 
 /// The value of a state's property `key`, `None` when its block has none.
 fn state_property(state: BlockStateId, key: &str) -> Option<&'static str> {
+    // The engine's `Property` has vanilla's values only: a mod's are read by name.
+    if let Some(info) = Block::from_state_id(state).dynamic_info() {
+        return info.value(info.state_index(state)?, key);
+    }
     Block::from_state_id(state)
         .properties(state)?
         .to_props()
@@ -1484,6 +1504,10 @@ fn state_property(state: BlockStateId, key: &str) -> Option<&'static str> {
 /// or value.
 fn with_property(state: BlockStateId, key: &str, value: &str) -> Option<BlockStateId> {
     let block = Block::from_state_id(state);
+    if let Some(info) = block.dynamic_info() {
+        let index = info.with_value(info.state_index(state)?, key, value)?;
+        return Some(block.states.get(usize::from(index))?.id);
+    }
     let mut props = block.properties(state)?.to_props();
     let at = props.iter().position(|prop| prop.key_str() == key)?;
     props[at] = pumpkin_data::block_properties::Property::from_str_pair(key, value)?;
@@ -1863,6 +1887,11 @@ impl WireHooks for Wire {
 /// The block entity types the NeoForge mods' `DeferredRegister`s made, for Pumpkin's registry.
 pub(super) fn mod_block_entities() -> Vec<pumpkin_core::block::entities::DynamicBlockEntityRegistration> {
     block_entities::take_block_entities()
+}
+
+/// The behaviours of the code mods' own block classes.
+pub(super) fn block_behaviours() -> Vec<(pumpkin_data::BlockId, Arc<dyn pumpkin_core::block::BlockBehaviour>)> {
+    blocks::behaviours()
 }
 
 pub(super) use items::mod_entry_keys;
@@ -2586,6 +2615,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if let Some(answer) = hot(class, name, this.as_ref()) {
         return Some(answer);
+    }
+    if let Some(answer) = blocks::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
     }
     if let Some(answer) = level::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
@@ -4175,6 +4207,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("BlockState", "is") => match argument(arguments[0])? {
             Object::Block(found) => (Block::from_state_id(state_id(this)?).id == found.id).into(),
+            of @ Object::ModBlock(_) => deferred::block_of(&of).is_some_and(|of| Block::from_state_id(state_id(this).unwrap_or_default()).id == of.id).into(),
             _ => return None,
         },
         ("BlockState", "getBlock") => block(Block::from_state_id(state_id(this)?)),
@@ -4360,7 +4393,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase" | "StateHolder", "hasProperty") => match argument(arguments[0])? {
             Object::StateProperty(key) => state_property(state_id(this)?, key).is_some().into(),
-            Object::ModProperty(key, _) => state_property(state_id(this)?, &key).is_some().into(),
+            Object::ModProperty(key, ..) => state_property(state_id(this)?, &key).is_some().into(),
             Object::Power => (Block::from_state_id(state_id(this)?) == &Block::REDSTONE_WIRE).into(),
             _ => return None,
         },
@@ -4382,7 +4415,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             };
             match argument(arguments[0])? {
                 Object::Power => redstone_power()?,
-                Object::ModProperty(key, _) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
+                Object::ModProperty(key, ..) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
                     redstone_power()?
                 }
                 Object::StateProperty(key) => {
@@ -4393,7 +4426,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                         _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
                     }
                 }
-                Object::ModProperty(key, values) => {
+                Object::ModProperty(key, values, class) => {
                     // Vanilla throws for a property the state lacks: left unserved.
                     let value = state_property(id, &key)?;
                     if key == "facing" {
@@ -4402,8 +4435,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                         pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?
                     } else if values.iter().all(|v| v.parse::<i32>().is_ok()) {
                         integer(value.parse::<i32>().ok()?)
+                    } else if key == "axis" {
+                        add(Object::Axis(match value {
+                            "x" => 0,
+                            "y" => 1,
+                            _ => 2,
+                        }))
                     } else {
-                        return None;
+                        deferred::enum_constant(&class?, value)?
                     }
                 }
                 _ => return None,
@@ -4435,11 +4474,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             };
             match argument(arguments[0])? {
                 Object::Power => set_redstone_power()?,
-                Object::ModProperty(key, _) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
+                Object::ModProperty(key, ..) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
                     set_redstone_power()?
                 }
                 Object::StateProperty(key) => state(with_property(id, key, scalar_value()?)?.as_raw()),
-                Object::ModProperty(key, values) => {
+                Object::ModProperty(key, values, _) => {
                     let owned;
                     let value = if let Some(value) = scalar_value() {
                         value
@@ -4450,7 +4489,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                         }
                         &owned
                     } else {
-                        return None;
+                        owned = deferred::state_value(arguments[1])?;
+                        &owned
                     };
                     state(with_property(id, &key, value)?.as_raw())
                 }

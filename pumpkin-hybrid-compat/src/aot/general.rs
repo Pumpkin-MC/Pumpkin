@@ -3291,7 +3291,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     let hosted = !is_static && plain.hosted.contains(&candidate.class);
     // Minecraft's classes that compile with a mod and still cross in the overrides the server
     // calls on its blocks and items: who acts, where, and what came of it.
-    const CROSSING: [&str; 7] = [
+    const CROSSING: [&str; 16] = [
         "net/minecraft/world/entity/Entity",
         "net/minecraft/world/entity/LivingEntity",
         "net/minecraft/world/entity/player/Player",
@@ -3299,6 +3299,15 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         "net/minecraft/world/InteractionResult",
         "net/minecraft/world/InteractionResultHolder",
         "net/minecraft/world/ItemInteractionResult",
+        "net/minecraft/core/BlockPos",
+        "net/minecraft/core/Direction",
+        "net/minecraft/world/item/context/BlockPlaceContext",
+        "net/minecraft/world/item/context/UseOnContext",
+        "net/minecraft/world/level/block/RenderShape",
+        "net/minecraft/world/level/block/entity/BlockEntity",
+        "net/minecraft/world/level/block/entity/BlockEntityTicker",
+        "net/minecraft/world/phys/shapes/CollisionContext",
+        "net/minecraft/world/phys/shapes/VoxelShape",
     ];
     let crossing: &[&str] = if hosted && host::against_minecraft(&plain.host_classes) { &CROSSING } else { &[] };
     let returns_foreign = match &candidate.method.descriptor.return_type {

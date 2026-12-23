@@ -453,6 +453,19 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
         "isSleeping" => player.is_sleeping().into(),
         "getSleepTimer" => player.get_sleep_timer().into(),
         "isSecondaryUseActive" => player.get_entity().is_sneaking().into(),
+        "startUsingItem" => {
+            let Some(Object::Hand(hand)) = argument(arguments[0]) else { return Some(None) };
+            let stack = player.inventory().get_stack_in_hand(hand);
+            if !stack.is_empty() {
+                let ticks = items::use_duration(player, hand, &stack);
+                player.living_entity.set_active_hand(hand, stack, ticks);
+            }
+            0
+        }
+        "stopUsingItem" => {
+            player.living_entity.clear_active_hand();
+            0
+        }
         "getOffhandItem" => add(Object::HandStack(player.clone(), Hand::Left)),
         "setItemInHand" => {
             let Some(Object::Hand(hand)) = argument(arguments[0]) else { return Some(None) };
@@ -539,6 +552,11 @@ fn player_part(part: &str, player: &Arc<Player>, name: &str, arguments: &[i64]) 
         }
         ("food", "addExhaustion") => {
             food.add_exhaustion(float(arguments[0]));
+            0
+        }
+        // 1.21.1's `FoodData.add(food, saturation)`, the saturation already worked out.
+        ("food", "add") => {
+            food.eat(player, arguments[0].clamp(0, 20) as u8, float(arguments[1]));
             0
         }
         ("food", "eat") if arguments.len() == 2 => {

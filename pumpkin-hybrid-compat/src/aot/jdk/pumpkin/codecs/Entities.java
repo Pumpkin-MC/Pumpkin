@@ -9,6 +9,7 @@ import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.server.level.ServerEntity;
@@ -30,6 +31,12 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -252,6 +259,54 @@ public final class Entities {
     /** Where a player's hand meets a block, `side` being the direction's number. */
     public static Object hit(double x, double y, double z, int side, BlockPos pos) {
         return new BlockHitResult(new Vec3(x, y, z), Direction.from3DDataValue(side), pos, false);
+    }
+
+    /** What a block's own use answers when it does nothing, with an item in the hand or without. */
+    public static Object pass(boolean item) {
+        return item ? ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION : InteractionResult.PASS;
+    }
+
+    /** How a player places a block where they aim. */
+    public static Object placement(Player player, InteractionHand hand, ItemStack stack, Object hit) {
+        return new BlockPlaceContext(player, hand, stack, (BlockHitResult) hit);
+    }
+
+    /** How a player uses an item on a block where they aim. */
+    public static UseOnContext useOn(Player player, InteractionHand hand, Object hit) {
+        return new UseOnContext(player, hand, (BlockHitResult) hit);
+    }
+
+    /** A block entity in its level, whose block has that state (null when it is not its block). */
+    public static void blockEntered(Object entered, Level level, BlockState state) {
+        BlockEntity entity = (BlockEntity) entered;
+        if (entity.getLevel() == null) {
+            entity.setLevel(level);
+        }
+        if (state != null && entity.getBlockState() != state) {
+            entity.setBlockState(state);
+        }
+    }
+
+    public static void blockRemoved(Object removed) {
+        ((BlockEntity) removed).setRemoved();
+    }
+
+    public static void blockRead(Object read, CompoundTag from, HolderLookup.Provider registries) {
+        ((BlockEntity) read).loadCustomOnly(from, registries);
+    }
+
+    public static CompoundTag blockSaved(Object saved, HolderLookup.Provider registries) {
+        return ((BlockEntity) saved).saveCustomOnly(registries);
+    }
+
+    /** What the clients know of it. */
+    public static CompoundTag blockUpdate(Object told, HolderLookup.Provider registries) {
+        return ((BlockEntity) told).getUpdateTag(registries);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void blockTick(Object ticker, Level level, BlockPos pos, BlockState state, Object ticked) {
+        ((BlockEntityTicker<BlockEntity>) ticker).tick(level, pos, state, (BlockEntity) ticked);
     }
 
     /** Damage of that type by those entities (null for none). */

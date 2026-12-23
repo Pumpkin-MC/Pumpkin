@@ -160,7 +160,14 @@ fn is_a(class: &str, of: &str) -> bool {
 fn vanilla_property(block: &str, key: &str) -> Option<i64> {
     let (state, _) = vanilla_states(Block::from_name(block)?);
     let (_, values) = state.into_iter().find(|(name, _)| name == key)?;
-    Some(property(key, &values.iter().map(String::as_str).collect::<Vec<_>>()))
+    // The enums a 1.21.1 module compiles, whose constants its states give back.
+    let class = match (block, key) {
+        ("minecraft:tall_grass", "half") => Some("net/minecraft/world/level/block/state/properties/DoubleBlockHalf"),
+        ("minecraft:lever", "face") => Some("net/minecraft/world/level/block/state/properties/AttachFace"),
+        _ => None,
+    }
+    .filter(|class| super::MODULE.get().is_some_and(|module| module.compiles(class)));
+    Some(property_of(key, &values.iter().map(String::as_str).collect::<Vec<_>>(), class))
 }
 
 /// A vanilla block's state properties, each with its values in vanilla's order, and the values
@@ -277,16 +284,22 @@ const BUILDER_DESCRIPTOR: &str = "(Lnet/minecraft/world/level/block/state/StateD
 
 /// A `BooleanProperty` or `EnumProperty` as the module holds it.
 fn property(name: &str, values: &[&str]) -> i64 {
+    property_of(name, values, None)
+}
+
+/// One of the module's enum `class`, whose constants are its values.
+fn property_of(name: &str, values: &[&str], class: Option<&str>) -> i64 {
+    let class = class.map(str::to_owned);
     let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
     let key = name.to_owned();
-    constant(Object::ModProperty(key.clone(), values.clone()), move |known| {
-        matches!(known, Object::ModProperty(other, same) if *other == key && *same == values)
+    constant(Object::ModProperty(key.clone(), values.clone(), class.clone()), move |known| {
+        matches!(known, Object::ModProperty(other, same, of) if *other == key && *same == values && *of == class)
     })
 }
 
 /// A state value as the module gives it to `setValue`: a boolean, a boxed integer, a direction
 /// or a server enum constant (`Direction$Axis.X`).
-fn state_value(word: i64) -> Option<String> {
+pub(super) fn state_value(word: i64) -> Option<String> {
     use pumpkin_hybrid_compat::aot::general_runtime::{boolean, read_integer};
     if let Some(value) = read_integer(word) {
         return Some(value.to_string());
@@ -340,7 +353,27 @@ fn enum_property(name: &str, class_word: i64) -> Option<i64> {
         .into_iter()
         .map(serialized_name)
         .collect::<Option<_>>()?;
-    Some(property(name, &values.iter().map(String::as_str).collect::<Vec<_>>()))
+    Some(property_of(name, &values.iter().map(String::as_str).collect::<Vec<_>>(), Some(&class)))
+}
+
+/// The constant of the module's enum `class` whose serialized name is `value`.
+pub(super) fn enum_constant(class: &str, value: &str) -> Option<i64> {
+    static CONSTANTS: Mutex<Vec<(String, Vec<(String, i64)>)>> = Mutex::new(Vec::new());
+    let find = || {
+        let known = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, constants) = known.iter().find(|(of, _)| of == class)?;
+        Some(constants.iter().find(|(name, _)| name == value).map(|(_, word)| *word))
+    };
+    if let Some(found) = find() {
+        return found;
+    }
+    let (_, array) = super::MODULE.get()?.call(class, "values", &format!("()[L{class};"), &[]).ok().filter(|(status, _)| *status == 0)?;
+    let constants = pumpkin_hybrid_compat::aot::general_runtime::read_array(array)?
+        .into_iter()
+        .map(|word| Some((serialized_name(word)?, word)))
+        .collect::<Option<_>>()?;
+    CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).push((class.to_owned(), constants));
+    find()?
 }
 
 /// `pumpkin$super(properties)` of a mod's block: vanilla's `Block` constructor, which keeps the
@@ -454,6 +487,21 @@ pub(super) fn argument_of(descriptor: &str, wanted: &str) -> Option<usize> {
 /// The block Pumpkin registered for a mod's block, once registered.
 pub(super) fn registered_block(index: usize) -> Option<&'static Block> {
     BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.registered
+}
+
+/// The mods' blocks the engine registered: their index, class and block.
+pub(super) fn registered_blocks() -> Vec<(usize, String, &'static Block)> {
+    let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    blocks.iter().enumerate().filter_map(|(index, block)| Some((index, block.class.clone(), block.registered?))).collect()
+}
+
+/// The mod's block a registered one is.
+pub(super) fn index_of(block: &Block) -> Option<usize> {
+    if !block.is_dynamic() {
+        return None;
+    }
+    let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    blocks.iter().position(|known| known.registered.is_some_and(|registered| registered.id == block.id))
 }
 
 /// A block as the module holds it: vanilla's, or a mod's once registered.
@@ -994,7 +1042,7 @@ pub(super) fn serve(
         (class @ ("Property" | "BooleanProperty" | "IntegerProperty" | "EnumProperty" | "DirectionProperty"), "instanceof")
             if matches!(this, Some(Object::ModProperty(..))) =>
         {
-            let Some(Object::ModProperty(_, values)) = this else { return Some(None) };
+            let Some(Object::ModProperty(_, values, _)) = this else { return Some(None) };
             let boolean = values == ["true", "false"];
             let integer = values.iter().all(|value| value.parse::<i32>().is_ok());
             Some(match class {
@@ -1031,7 +1079,7 @@ pub(super) fn serve(
             let added: Vec<(String, Vec<String>)> = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[0])?
                 .into_iter()
                 .map(|word| match argument(word)? {
-                    Object::ModProperty(name, values) => Some((name, values)),
+                    Object::ModProperty(name, values, _) => Some((name, values)),
                     _ => None,
                 })
                 .collect::<Option<_>>()?;
@@ -1083,6 +1131,13 @@ pub(super) fn serve(
             let Some(Object::ModBlock(index)) = this else { return Some(None) };
             let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
             let block = blocks.get(index)?;
+            if let Some(registered) = block.registered
+                && super::blocks::compiled()
+            {
+                let id = registered.default_state.id.as_raw();
+                drop(blocks);
+                return Some(Some(super::state(id)));
+            }
             // `stateDefinition.any()` until a default is registered: each property's first value.
             let values = block
                 .state
@@ -1097,7 +1152,7 @@ pub(super) fn serve(
         ("BlockState" | "StateHolder" | "BlockBehaviour$BlockStateBase", "instanceof") if matches!(this, Some(Object::ModState(..))) => Some(1),
         ("BlockState" | "StateHolder", "setValue") if matches!(this, Some(Object::ModState(..))) => {
             let Some(Object::ModState(index, mut values)) = this else { return Some(None) };
-            let Some(Object::ModProperty(name, allowed)) = first() else { return Some(None) };
+            let Some(Object::ModProperty(name, allowed, _)) = first() else { return Some(None) };
             let value = state_value(arguments[1])?;
             if !allowed.contains(&value) {
                 return Some(None);

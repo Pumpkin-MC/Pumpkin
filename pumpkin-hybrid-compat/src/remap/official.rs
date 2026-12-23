@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 118] = [
+const MINECRAFT: [&str; 128] = [
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
@@ -116,6 +116,17 @@ const MINECRAFT: [&str; 118] = [
     "net/minecraft/world/entity/projectile/ProjectileDeflection",
     "net/minecraft/world/item/UseAnim",
     "net/minecraft/world/level/gameevent/GameEvent$Context",
+    // A mod's block entities, and what places a block.
+    "net/minecraft/world/level/block/entity/BlockEntity",
+    "net/minecraft/world/level/block/entity/BlockEntityTicker",
+    "net/minecraft/world/level/block/entity/BaseContainerBlockEntity",
+    "net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity",
+    "net/minecraft/world/level/block/entity/ContainerOpenersCounter",
+    "net/minecraft/world/level/block/RenderShape",
+    "net/minecraft/world/level/block/state/properties/AttachFace",
+    "net/minecraft/world/level/block/state/properties/DoubleBlockHalf",
+    "net/minecraft/world/item/context/",
+    "net/minecraft/world/ContainerHelper",
     // What tells the clients about them, which write their own bytes.
     "net/minecraft/server/level/ServerEntity",
     "net/minecraft/network/protocol/Packet",

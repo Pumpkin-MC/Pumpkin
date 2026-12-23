@@ -105,6 +105,11 @@ pub(super) fn take_block_entities() -> Vec<DynamicBlockEntityRegistration> {
     std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The key a type was registered under.
+pub(super) fn type_key(index: usize) -> Option<&'static str> {
+    TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.id
+}
+
 /// Registers a type the mod's supplier made under its key, for each of its blocks.
 pub(super) fn register_type(index: usize, key: &str) -> Option<()> {
     let id: &'static str = Box::leak(key.to_owned().into_boxed_str());
@@ -119,6 +124,13 @@ pub(super) fn register_type(index: usize, key: &str) -> Option<()> {
 }
 
 fn create_entity(nbt: &NbtCompound, pos: BlockPos) -> Arc<dyn BlockEntity> {
+    if super::blocks::compiled() {
+        let id = nbt.get_string("id").unwrap_or_default();
+        let types = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((kind, id)) = types.iter().enumerate().find_map(|(at, kind)| Some((at, kind.id.filter(|known| *known == id)?))) {
+            return Arc::new(super::blocks::CodeBlockEntity::new(nbt, pos, id, kind));
+        }
+    }
     Arc::new(ModBlockEntity::from_nbt(nbt, pos))
 }
 

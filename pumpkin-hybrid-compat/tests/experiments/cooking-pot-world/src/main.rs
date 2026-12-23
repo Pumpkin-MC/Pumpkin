@@ -934,17 +934,19 @@ async fn run() -> Result<()> {
         block_uses.extend(mining_portals::register(jar)?);
     }
     block_uses.extend(fabric_content::register(&content_jars)?);
-    let crystals = ore_growth::install_from_mods()?;
-    if !crystals.is_empty() {
-        pumpkin_core::block::registry::install_dynamic_behaviours(crystals)?;
-    }
+    let mut behaviours = ore_growth::install_from_mods()?;
     server_mixins::install_collective()?;
     midnight::install_from_mods()?;
     if neoforge_jars.is_empty() {
         server_mixins::install(&code_jars, None)?;
+        entities.extend(server_mixins::mod_block_entities());
     } else {
         server_mixins::install(&neoforge_jars, Some(fml))?;
         entities.extend(server_mixins::mod_block_entities());
+    }
+    behaviours.extend(server_mixins::block_behaviours());
+    if !behaviours.is_empty() {
+        pumpkin_core::block::registry::install_dynamic_behaviours(behaviours)?;
     }
     // After the mods' module, whose runtime is the process's first: the host's code that
     // builds a mod's words outside its calls keeps using it.
