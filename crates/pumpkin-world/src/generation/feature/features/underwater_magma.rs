@@ -1,5 +1,7 @@
 use crate::generation::proto_chunk::GenerationCache;
-use pumpkin_data::{Block, BlockDirection, BlockState};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, block_properties::BubbleColumnLikeProperties,
+};
 use pumpkin_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
@@ -105,6 +107,18 @@ impl UnderwaterMagmaFeature {
 
                     let magma_state = BlockState::from_id(Block::MAGMA_BLOCK.default_state.id);
                     chunk.set_block_state(&target_pos.0, magma_state);
+                    // Feature placement bypasses the normal neighbour update on the water above.
+                    let column = BubbleColumnLikeProperties { drag: true }
+                        .to_state_id(&Block::BUBBLE_COLUMN);
+                    for y in target_pos.0.y + 1..i32::from(chunk.top_y()) {
+                        let pos = BlockPos::new(target_pos.0.x, y, target_pos.0.z);
+                        if GenerationCache::get_block_state(chunk, &pos.0)
+                            != Block::WATER.default_state.id
+                        {
+                            break;
+                        }
+                        chunk.set_block_state(&pos.0, column.to_state());
+                    }
                     placed += 1;
                 }
             }
