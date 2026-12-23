@@ -14,6 +14,8 @@ impl JavaClient {
         let dispatcher = server.command_dispatcher.load();
         let (before, word) = split_last_word(cmd);
         // Clients since 1.13 complete the command's name themselves
+        // TODO: complete from the names last sent to the player, so a slow `PlayerCommandSendEvent`
+        // listener can't hold up the tick here
         let suggestions: Vec<_> = if before.is_empty() {
             complete_command_name(player, server, &dispatcher, word)
                 .into_iter()
