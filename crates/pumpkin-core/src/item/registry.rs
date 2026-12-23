@@ -206,13 +206,9 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            if let Some(brush) = pumpkin_item
-                .as_any()
-                .downcast_ref::<super::items::brush::BrushItem>()
-            {
-                return brush.use_with_hand(stack, player, hand);
-            }
-            pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            pumpkin_item.use_on_block_with_hand(
+                stack, player, location, face, cursor_pos, block, server, hand,
+            )
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())

@@ -9,12 +9,14 @@ use crate::entity::projectile::{ProjectileHit, get_hit_result_on_view_vector};
 use crate::entity::{EntityBase, hand_equipment_slot};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::plugin::api::events::block::block_brush::BlockBrushEvent;
+use crate::server::Server;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::{BlockDirection, BlockId};
+use pumpkin_data::{Block, BlockDirection, BlockId};
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 
 pub struct BrushItem;
 
@@ -36,24 +38,11 @@ impl BrushItem {
         }
     }
 
-    pub(crate) fn use_with_hand(
-        &self,
-        stack: &ItemStack,
-        player: &Player,
-        hand: Hand,
-    ) -> BlockActionResult {
-        if player.living_entity.item_use_time.load(Ordering::Relaxed) == 0
-            && self.calculate_hit_result(player).is_some()
-        {
-            player
-                .living_entity
-                .set_active_hand(hand, stack.clone(), Self::USE_DURATION);
-        }
-        BlockActionResult::Consume
-    }
-
     fn stroke(player: &Player, hand: Hand, stack: &ItemStack, pos: BlockPos, face: BlockDirection) {
         let world = player.world();
+        if world.is_in_spawn_protection(player, &pos) {
+            return;
+        }
         let block = world.get_block(&pos);
         let sound = match block.id {
             BlockId::SUSPICIOUS_SAND => Sound::ItemBrushBrushingSand,
@@ -97,6 +86,27 @@ impl BrushItem {
 }
 
 impl ItemBehaviour for BrushItem {
+    fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        _location: BlockPos,
+        _face: BlockDirection,
+        _cursor_pos: Vector3<f32>,
+        _block: &Block,
+        _server: &Server,
+        hand: Hand,
+    ) -> BlockActionResult {
+        if player.living_entity.item_use_time.load(Ordering::Relaxed) == 0
+            && self.calculate_hit_result(player).is_some()
+        {
+            player
+                .living_entity
+                .set_active_hand(hand, stack.clone(), Self::USE_DURATION);
+        }
+        BlockActionResult::Consume
+    }
+
     fn on_use_tick(&self, _stack: &ItemStack, user: &dyn EntityBase, remaining: i32) {
         let Some(player) = user.get_player() else {
             return;

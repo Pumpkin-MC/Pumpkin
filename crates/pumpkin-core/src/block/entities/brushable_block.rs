@@ -106,19 +106,19 @@ impl BrushableBlockBlockEntity {
             .query_gametime()
     }
 
-    fn unpack_loot_table(
+    fn roll_loot(
         &self,
         world: &World,
         player: &Player,
         brush: &ItemStack,
         key: &str,
         seed: i64,
-    ) {
+    ) -> Option<ItemStack> {
         let table = world.get_loot_table(key);
         player.trigger_advancement(AdvancementTrigger::PlayerGeneratesContainerLoot {
             loot_table_id: key.to_owned(),
         });
-        let Some(table) = table else { return };
+        let table = table?;
         let params = LootContextParameters {
             world: Some(world),
             position: Some(self.position.to_centered_f64()),
@@ -131,7 +131,7 @@ impl BrushableBlockBlockEntity {
         if items.len() > 1 {
             tracing::warn!("Expected at most one item from {key}, got {}", items.len());
         }
-        self.data().item = items.into_iter().next().filter(|item| !item.is_empty());
+        items.into_iter().next().filter(|item| !item.is_empty())
     }
 
     fn is_current(&self, world: &World) -> bool {
@@ -157,20 +157,23 @@ impl BrushableBlockBlockEntity {
         if !data.start_stroke(now, face) {
             return false;
         }
-        if let Some((key, seed)) = data.loot_table.take() {
+        // Saves must see the original table until the roll, including an empty one, is published.
+        if let Some((key, seed)) = data.loot_table.clone() {
             drop(data);
-            self.unpack_loot_table(world, player, brush, &key, seed);
+            let item = self.roll_loot(world, player, brush, &key, seed);
             if !self.is_current(world) {
                 return false;
             }
             data = self.data();
+            data.item = item;
+            data.loot_table = None;
         }
         let previous = data.completion_state();
         data.count += 1;
         let stage = data.completion_state();
         let complete = data.count >= REQUIRED_BRUSHES_TO_BREAK;
         drop(data);
-        let (block, state) = world.get_block_and_state(&self.position);
+        let block = world.get_block(&self.position);
         if !matches!(
             block.id,
             BlockId::SUSPICIOUS_SAND | BlockId::SUSPICIOUS_GRAVEL
@@ -179,13 +182,15 @@ impl BrushableBlockBlockEntity {
         }
         if complete {
             self.drop_content(world);
-            if !self.is_current(world) {
+            // Spawn listeners can change dusted without replacing the brushable entity.
+            let state = world.get_block_state_id(&self.position);
+            if state.to_block().id != block.id || !self.is_current(world) {
                 return false;
             }
             world.sync_world_event(
                 WorldEvent::ParticlesAndSoundBrushBlockComplete,
                 self.position,
-                i32::from(state.id.as_u16()),
+                i32::from(state.as_u16()),
             );
             let target = if block.id == BlockId::SUSPICIOUS_SAND {
                 &Block::SAND
@@ -197,7 +202,7 @@ impl BrushableBlockBlockEntity {
                     &self.position,
                     target.default_state.id,
                     BlockFlags::NOTIFY_ALL,
-                    |current| current == state.id,
+                    |current| current == state,
                 )
                 .is_some();
         }
