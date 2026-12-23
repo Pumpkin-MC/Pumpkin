@@ -512,6 +512,7 @@ impl ShulkerEntity {
             }
             self.set_attach_face(face);
             self.play_entity_sound(Sound::EntityShulkerTeleport, 1.0, 1.0);
+            entity.cancel_gateway();
             entity.set_pos(new_pos);
             entity.velocity_dirty.store(true, Ordering::Relaxed);
             world.emit_game_event_with_context(
@@ -1093,6 +1094,11 @@ mod tests {
                 .loaded_chunks
                 .insert(chunk, ChunkData::empty_sync(0, 0));
         }
+        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+            [Vector2::new(0, 0), Vector2::new(0, -1)]
+                .into_iter()
+                .collect(),
+        );
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         let lid = BlockPos::new(0, 63, 0);
         world.set_block_state(&lid, Block::SHULKER_BOX.default_state.id, flags);

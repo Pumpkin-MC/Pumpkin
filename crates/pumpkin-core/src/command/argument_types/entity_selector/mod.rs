@@ -184,7 +184,7 @@ impl EntitySelector {
         } else if let Some(uuid) = self.entity_uuid.as_ref() {
             // Try to get an entity by UUID.
             for world in source.server().worlds.load().iter() {
-                if let Some(player) = world.get_player_by_uuid(*uuid) {
+                if let Some(player) = world.get_online_player_by_uuid(*uuid) {
                     return Ok(vec![player]);
                 }
             }
@@ -209,11 +209,18 @@ impl EntitySelector {
                 let mut list = Vec::new();
                 if limit > 0 {
                     if self.is_world_limited {
-                        Self::add_players_from_world(source.world(), &mut list, &predicate, limit);
+                        Self::add_players(
+                            &source.world().players.load(),
+                            &mut list,
+                            &predicate,
+                            limit,
+                        );
                     } else {
+                        // Vanilla `PlayerList`: also those watching the end credits.
                         for world in source.server().worlds.load().iter() {
-                            Self::add_players_from_world(
-                                world.as_ref(),
+                            Self::add_players(&world.players.load(), &mut list, &predicate, limit);
+                            Self::add_players(
+                                &world.players_in_credits.load(),
                                 &mut list,
                                 &predicate,
                                 limit,
@@ -227,13 +234,23 @@ impl EntitySelector {
         }
     }
 
-    fn add_players_from_world(
-        world: &World,
+    fn add_players(
+        players: &[Arc<Player>],
         list: &mut Vec<Arc<Player>>,
         predicate: &EntitySelectorPredicate,
         limit: usize,
     ) {
-        for player in world.players.load().iter() {
+        if list.len() >= limit {
+            return;
+        }
+        for player in players {
+            // A player moving between lists while they are read shows up in both.
+            if list
+                .iter()
+                .any(|listed| listed.gameprofile.id == player.gameprofile.id)
+            {
+                continue;
+            }
             if predicate.test(player.as_ref()) {
                 list.push(player.clone());
                 if list.len() >= limit {

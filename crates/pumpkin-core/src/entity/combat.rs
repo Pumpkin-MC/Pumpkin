@@ -1,9 +1,13 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::enchantment::EnchantmentHelper;
+use pumpkin_data::damage::DamageType;
+
 use crate::entity::EntityBase;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::living::LivingEntity;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{
@@ -51,8 +55,15 @@ impl AttackType {
             return Self::Critical;
         }
 
-        if sword && is_strong && !is_bedrock {
-            return Self::Sweeping;
+        if sword && is_strong && !is_bedrock && on_ground {
+            let max_speed = player
+                .living_entity
+                .get_attribute_value(&Attributes::MOVEMENT_SPEED)
+                * 2.5;
+            let movement = player.known_movement();
+            if movement.x * movement.x + movement.z * movement.z < max_speed * max_speed {
+                return Self::Sweeping;
+            }
         }
 
         if is_strong { Self::Strong } else { Self::Weak }
@@ -276,6 +287,102 @@ pub fn spawn_sweep_particle(attacker_entity: &Entity, world: &World) {
     );
 }
 
+const SWEEP_KNOCKBACK: f64 = 0.4;
+const SWEEP_RANGE_SQUARED: f64 = 9.0;
+const SWEEP_INFLATION: (f64, f64, f64) = (1.0, 0.25, 1.0);
+
+pub fn sweep_attack(
+    attacker: &Player,
+    victim: &dyn EntityBase,
+    base_damage: f64,
+    weapon: &ItemStack,
+    damage_type: DamageType,
+    attack_strength_scale: f32,
+    player_knockback: bool,
+) {
+    let attacker_entity = attacker.get_entity();
+    spawn_sweep_particle(attacker_entity, &attacker.world());
+
+    let sweep_damage = attacker
+        .living_entity
+        .get_attribute_value(&Attributes::SWEEPING_DAMAGE_RATIO)
+        .mul_add(base_damage, 1.0);
+    let attacker_pos = attacker_entity.pos.load();
+    let search_box = victim.get_entity().bounding_box.load().expand(
+        SWEEP_INFLATION.0,
+        SWEEP_INFLATION.1,
+        SWEEP_INFLATION.2,
+    );
+    let yaw = attacker_entity.yaw.load().to_radians();
+    let (knockback_x, knockback_z) = (
+        f64::from(pumpkin_util::math::sin(yaw)),
+        f64::from(-pumpkin_util::math::cos(yaw)),
+    );
+
+    for nearby in attacker.world().get_all_at_box(&search_box) {
+        let nearby_entity = nearby.get_entity();
+        let Some(nearby_living) = nearby.get_living_entity() else {
+            continue;
+        };
+        if nearby.is_spectator()
+            || nearby_entity.entity_id == attacker_entity.entity_id
+            || nearby_entity.entity_id == victim.get_entity().entity_id
+            || (attacker as &dyn EntityBase).is_allied_to(nearby.as_ref())
+            || nearby
+                .cast_any()
+                .downcast_ref::<ArmorStandEntity>()
+                .is_some_and(ArmorStandEntity::is_marker)
+            || attacker_pos.squared_distance_to_vec(&nearby_entity.pos.load())
+                >= SWEEP_RANGE_SQUARED
+        {
+            continue;
+        }
+
+        let damage = EnchantmentHelper::modify_damage_against(
+            weapon,
+            sweep_damage,
+            Some(nearby_entity.entity_type),
+        ) as f32
+            * attack_strength_scale;
+        if !nearby.damage_with_context(
+            nearby.as_ref(),
+            damage,
+            damage_type,
+            None,
+            Some(attacker),
+            Some(attacker),
+        ) {
+            continue;
+        }
+
+        if nearby.get_player().is_some() && !player_knockback {
+            EnchantmentHelper::on_post_attack(attacker, nearby.as_ref(), weapon, damage_type);
+            continue;
+        }
+
+        let resistance = nearby_living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        let handled = nearby.get_mob().is_some_and(|mob| {
+            mob.mob_knockback(
+                SWEEP_KNOCKBACK,
+                knockback_x,
+                knockback_z,
+                Some(attacker_entity),
+                damage,
+                false,
+            )
+        });
+        if !handled {
+            nearby_entity.apply_knockback(
+                knockback_after_resistance(SWEEP_KNOCKBACK, resistance),
+                knockback_x,
+                knockback_z,
+                Some(attacker_entity),
+            );
+        }
+        EnchantmentHelper::on_post_attack(attacker, nearby.as_ref(), weapon, damage_type);
+    }
+}
+
 pub fn player_attack_sound(pos: &Vector3<f64>, world: &World, attack_type: AttackType) {
     match attack_type {
         AttackType::Knockback => {
@@ -315,18 +422,16 @@ impl CombatRules {
         damage: f32,
         total_armor: f32,
         armor_toughness: f32,
-        breach_level: u32,
+        weapon: Option<&ItemStack>,
     ) -> f32 {
         let toughness = Self::BASE_ARMOR_TOUGHNESS + armor_toughness / 4.0;
         let real_armor = (total_armor - damage / toughness)
             .clamp(total_armor * Self::MIN_ARMOR_RATIO, Self::MAX_ARMOR);
         let mut armor_fraction = real_armor / Self::ARMOR_PROTECTION_DIVIDER;
 
-        if breach_level > 0 {
-            let mut effectiveness = 1.0f32;
-            pumpkin_data::Enchantment::BREACH
-                .modify_armor_effectiveness(breach_level as i32, &mut effectiveness);
-            armor_fraction = (armor_fraction * effectiveness.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        if let Some(weapon) = weapon {
+            armor_fraction = EnchantmentHelper::modify_armor_effectiveness(weapon, armor_fraction)
+                .clamp(0.0, 1.0);
         }
 
         let damage_multiplier = 1.0 - armor_fraction;
@@ -798,6 +903,24 @@ impl CombatTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn breach_mace(level: u16) -> ItemStack {
+        let mut mace = ItemStack::new(1, &pumpkin_data::item::Item::MACE);
+        mace.add_enchantment(&pumpkin_data::Enchantment::BREACH, level);
+        mace
+    }
+
+    #[test]
+    fn breach_subtracts_from_the_armor_fraction() {
+        let damage = CombatRules::get_damage_after_absorb(1.0, 20.0, 0.0, Some(&breach_mace(4)));
+        assert!((damage - 0.82).abs() < 1.0E-6);
+    }
+
+    #[test]
+    fn breach_cannot_push_the_armor_fraction_below_zero() {
+        let damage = CombatRules::get_damage_after_absorb(1.0, 4.0, 0.0, Some(&breach_mace(1)));
+        assert!((damage - 1.0).abs() < 1.0E-6);
+    }
 
     #[test]
     fn zero_resistance_keeps_full_strength() {

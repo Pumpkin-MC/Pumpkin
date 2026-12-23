@@ -1,10 +1,14 @@
+use crate::entity::Entity;
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
-use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+use crate::entity::player::advancement::predicate::{self, CriterionConditions, KilledArrowVictim};
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
+use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AdvancementTrigger {
     InventoryChanged,
     PlayerKilledEntity {
@@ -14,8 +18,11 @@ pub enum AdvancementTrigger {
         damage_type: DamageType,
         direct_entity_type: Option<&'static str>,
     },
-    TwoBirdsOneArrow,
-    Arbalistic,
+    KilledByArrow {
+        origin: pumpkin_util::math::vector3::Vector3<f64>,
+        victims: Vec<KilledArrowVictim>,
+        fired_from_weapon: Option<ItemStack>,
+    },
     EnterDimension {
         dimension: String,
     },
@@ -124,6 +131,7 @@ pub enum AdvancementTrigger {
     AvoidVibration,
     BeeNestDestroyed {
         block_id: String,
+        tool: ItemStack,
         num_bees_inside: i32,
     },
     ChanneledLightning {
@@ -295,8 +303,18 @@ impl Player {
         trigger: AdvancementTrigger,
     ) {
         match trigger {
-            AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
-                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |_cond| true);
+            AdvancementTrigger::KilledByArrow {
+                origin,
+                victims,
+                fired_from_weapon,
+            } => {
+                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |cond| match cond {
+                    CriterionConditions::KilledByArrow(pred) => {
+                        pred.matches(origin, &victims, fired_from_weapon.as_ref())
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
@@ -338,6 +356,15 @@ impl Player {
             }
             _ => (),
         }
+    }
+
+    pub(crate) fn trigger_interacted_with_entity(&self, entity: &Entity, stack: &ItemStack) {
+        self.trigger_advancement(AdvancementTrigger::PlayerInteractedWithEntity {
+            entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
+            item_id: stack.item.registry_key.to_string(),
+            is_baby: entity.age.load(Ordering::Relaxed) < 0,
+            player_wearing_safe_armor: PiglinAi::is_wearing_safe_armor(&self.living_entity),
+        });
     }
 
     /// Evaluates data-driven advancement triggers for the player.
@@ -442,8 +469,7 @@ impl Player {
             }
 
             AdvancementTrigger::PlayerKilledEntity { .. }
-            | AdvancementTrigger::TwoBirdsOneArrow
-            | AdvancementTrigger::Arbalistic
+            | AdvancementTrigger::KilledByArrow { .. }
             | AdvancementTrigger::KillMobNearSculkCatalyst => {
                 if let Some(pending) = self.begin_kill_credit() {
                     self.credit_kill(&pending, trigger);
@@ -864,17 +890,38 @@ impl Player {
 
             AdvancementTrigger::BeeNestDestroyed {
                 block_id,
+                tool,
                 num_bees_inside,
             } => {
+                let enchants: Vec<(&str, u32)> = tool
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .map_or_else(Vec::new, |e| {
+                        e.enchantment
+                            .iter()
+                            .filter_map(|(ench, lvl)| {
+                                u32::try_from(*lvl).ok().map(|l| (ench.name, l))
+                            })
+                            .collect()
+                    });
                 self.trigger_criterion_event("minecraft:bee_nest_destroyed", |cond| match cond {
                     CriterionConditions::BeeNestDestroyed {
                         block,
+                        item,
                         num_bees_inside: req_bees,
                     } => {
                         block
                             .as_ref()
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
-                            && req_bees.is_none_or(|r| num_bees_inside >= r)
+                            && item.as_ref().is_none_or(|pred| {
+                                pred.matches(
+                                    tool.item.registry_key,
+                                    u32::from(tool.item_count),
+                                    &enchants,
+                                )
+                            })
+                            && req_bees
+                                .as_ref()
+                                .is_none_or(|r| r.matches(i64::from(num_bees_inside)))
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,

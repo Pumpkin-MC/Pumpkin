@@ -1,7 +1,12 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_protocol::java::client::play::CMoveVehicle;
+
+/// Vanilla `handleMoveVehicle` rejects a move beyond this much squared distance over the expected one.
+const MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ: f64 = 100.0;
 
 impl JavaClient {
+    #[expect(clippy::too_many_lines)]
     pub fn handle_move_vehicle(
         &self,
         player: &Arc<Player>,
@@ -51,9 +56,26 @@ impl JavaClient {
         }
 
         let last_pos = entity.pos.load();
-        let pos = Vector3::new(packet.x, packet.y, packet.z);
+        let pos = Vector3::new(
+            Player::clamp_horizontal(packet.x),
+            Player::clamp_vertical(packet.y),
+            Player::clamp_horizontal(packet.z),
+        );
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
+        let moved_dist = self
+            .vehicle_first_good_pos
+            .load()
+            .squared_distance_to_vec(&pos);
+        let expected_dist = vehicle_entity.velocity.load().length_squared();
+        if moved_dist - expected_dist > MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ {
+            warn!(
+                "{} (vehicle of {}) moved too quickly!",
+                vehicle_entity.entity_type.resource_name, player.gameprofile.name
+            );
+            self.send_vehicle_position(vehicle_entity);
+            return;
+        }
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
@@ -108,6 +130,21 @@ impl JavaClient {
             );
         }
         chunker::update_position(player);
+    }
+
+    /// Vanilla `ClientboundMoveVehiclePacket.fromEntity`.
+    fn send_vehicle_position(&self, vehicle: &crate::entity::Entity) {
+        let pos = vehicle.pos.load();
+        let packet = CMoveVehicle::new(
+            pos.x,
+            pos.y,
+            pos.z,
+            vehicle.yaw.load(),
+            vehicle.pitch.load(),
+        );
+        if let Ok(data) = self.serialize_packet(&packet) {
+            self.try_enqueue_packet_data(data);
+        }
     }
 
     fn update_vehicle_floating(
