@@ -4,6 +4,8 @@ use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
+use crate::block::blocks::fire::FireBlockBase;
+use crate::plugin::api::events::block::block_ignite::BlockIgniteEvent;
 use pumpkin_data::{
     Block, BlockState, BlockStateId,
     attributes::Attributes,
@@ -22,7 +24,7 @@ use pumpkin_util::math::{
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
-use rand::seq::SliceRandom;
+use rand::{RngExt, seq::SliceRandom};
 use rustc_hash::FxHashSet;
 
 use crate::{
@@ -390,6 +392,7 @@ pub struct Explosion<'a> {
     small_particle: Particle,
     large_particle: Particle,
     sound: Sound,
+    ignition_source: Option<&'static Block>,
     from_wind_charge: bool,
 }
 
@@ -409,8 +412,15 @@ impl<'a> Explosion<'a> {
             small_particle: Particle::Explosion,
             large_particle: Particle::ExplosionEmitter,
             sound: Sound::EntityGenericExplode,
+            ignition_source: None,
             from_wind_charge: false,
         }
+    }
+
+    #[must_use]
+    pub const fn with_fire(mut self, source: &'static Block) -> Self {
+        self.ignition_source = Some(source);
+        self
     }
 
     #[must_use]
@@ -1122,10 +1132,27 @@ impl<'a> Explosion<'a> {
                 for (pos, stack) in drops {
                     world.drop_stack(&pos, stack);
                 }
-                // TODO: fire
                 blocks.len() as u32
             }
         };
+        if let Some(source) = self.ignition_source {
+            let mut rng = rand::rng();
+            for pos in &blocks {
+                if rng.random_range(0..3) == 0
+                    && world.get_block_state(pos).is_air()
+                    && world.get_block_state(&pos.down()).is_solid_render()
+                {
+                    let event = BlockIgniteEvent::new(*pos, source, None);
+                    if world
+                        .fire_block_event(pos, world.get_block(pos), event)
+                        .is_some()
+                    {
+                        let fire = FireBlockBase::get_fire_type(world, pos);
+                        world.set_block_state(pos, fire.default_state.id, BlockFlags::NOTIFY_ALL);
+                    }
+                }
+            }
+        }
         Some(count)
     }
 }

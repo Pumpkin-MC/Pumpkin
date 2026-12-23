@@ -125,29 +125,20 @@ pub(crate) fn rehydrate_axolotls_around(
     }
 }
 
-/// Extinguishes fire (including soul fire) at the hit position and its four horizontal neighbors.
-fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
-    let air_state_id = Block::AIR.default_state.id;
-
-    let neighbors = [
-        hit_pos,
-        Vector3::new(hit_pos.x + 1.0, hit_pos.y, hit_pos.z),
-        Vector3::new(hit_pos.x - 1.0, hit_pos.y, hit_pos.z),
-        Vector3::new(hit_pos.x, hit_pos.y, hit_pos.z + 1.0),
-        Vector3::new(hit_pos.x, hit_pos.y, hit_pos.z - 1.0),
-    ];
-
-    for p in neighbors {
-        let pos = BlockPos(Vector3::new(
-            p.x.floor() as i32,
-            p.y.floor() as i32,
-            p.z.floor() as i32,
-        ));
-        let state_id = world.get_block_state_id(&pos);
-        let raw_block_id = state_id.to_block_id();
-        if raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE {
-            world.set_block_state(&pos, air_state_id, BlockFlags::NOTIFY_ALL);
-        }
+fn extinguish_fire(world: &Arc<World>, pos: BlockPos) {
+    let (block, state) = world.get_block_and_state_id(&pos);
+    if matches!(block.id, BlockId::FIRE | BlockId::SOUL_FIRE) {
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+    } else if crate::block::blocks::campfire::CampfireBlock::is_lit_campfire(block, state) {
+        let mut props =
+            pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(state);
+        props.lit = false;
+        world.sync_world_event(WorldEvent::SoundExtinguishFire, pos, 0);
+        world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+        world.emit_game_event(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            pos.to_centered_f64(),
+        );
     }
 }
 
@@ -205,11 +196,25 @@ pub(crate) fn affect_entities_around(
 
 pub(crate) fn extinguish_fire_if_water_potion(
     world: &Arc<crate::world::World>,
-    hit_pos: Vector3<f64>,
+    hit: &super::ProjectileHit,
     stack: &ItemStack,
 ) {
-    if is_water_potion(stack) {
-        extinguish_fire(world, hit_pos);
+    if let super::ProjectileHit::Block {
+        pos,
+        face,
+        world_border: false,
+        ..
+    } = hit
+        && is_water_potion(stack)
+    {
+        let center = pos.offset(face.to_offset());
+        extinguish_fire(world, center);
+        extinguish_fire(world, *pos);
+        for direction in pumpkin_data::BlockDirection::all() {
+            if direction.to_horizontal_facing().is_some() && direction != face.opposite() {
+                extinguish_fire(world, center.offset(direction.to_offset()));
+            }
+        }
     }
 }
 
@@ -262,7 +267,7 @@ impl EntityBase for SplashPotionEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        extinguish_fire_if_water_potion(&world, hit_pos, &stack);
+        extinguish_fire_if_water_potion(&world, &hit, &stack);
 
         // Send impact entity status (plays break particles)
         world.send_entity_status(

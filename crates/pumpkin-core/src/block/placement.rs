@@ -7,7 +7,9 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, BlockStateId, HorizontalFacingExt, translation,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -115,6 +117,44 @@ impl BlockRegistry {
         let face = place_context.clicked_face;
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
+        if placed_block == &Block::SCAFFOLDING && clicked_block == placed_block {
+            let direction = if player.get_entity().is_sneaking() {
+                face
+            } else if face == BlockDirection::Up {
+                player
+                    .get_entity()
+                    .get_horizontal_facing()
+                    .to_block_direction()
+            } else {
+                BlockDirection::Up
+            };
+            let mut target = clicked_block_pos;
+            let limit = if direction.is_horizontal() {
+                7
+            } else {
+                world.get_top_y() - world.get_bottom_y() + 1
+            };
+            for _ in 0..limit {
+                target = target.offset(direction.to_offset());
+                if !world.is_in_build_limit(target) {
+                    return None;
+                }
+                let (block, state) = world.get_block_and_state(&target);
+                if block == placed_block {
+                    continue;
+                }
+                if !can_replace_with_other_block(block, state) {
+                    return None;
+                }
+                let replacing = if block == &Block::WATER {
+                    BlockIsReplacing::Water(WaterLikeProperties::from_state_id(state.id).level)
+                } else {
+                    BlockIsReplacing::None
+                };
+                return Some((target, direction.opposite(), replacing, state.id));
+            }
+            return None;
+        }
         let replace_clicked_block = if clicked_block == placed_block {
             self.can_update_at(
                 world,

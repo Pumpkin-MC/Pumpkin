@@ -133,7 +133,7 @@ impl EntityBase for LingeringPotionEntity {
         // If no effects, just splash (like water bottles)
         if effects.is_empty() {
             play_break_sound(self.get_entity(), &world, false, block_pos);
-            extinguish_fire_if_water_potion(&world, hit_pos, &stack);
+            extinguish_fire_if_water_potion(&world, &hit, &stack);
             return;
         }
 
@@ -190,7 +190,7 @@ impl EntityBase for LingeringPotionEntity {
         play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
         // Spawn and configure an `AreaEffectCloud` entity
-        extinguish_fire_if_water_potion(&world, hit_pos, &stack);
+        extinguish_fire_if_water_potion(&world, &hit, &stack);
 
         if let Some(server) = world.server.upgrade() {
             let mut event = crate::plugin::api::events::entity::lingering_potion_splash::LingeringPotionSplashEvent::new(

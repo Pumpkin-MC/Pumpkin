@@ -821,6 +821,7 @@ pub fn push_entities_up(
         world
             .get_players_at_box(&bounds)
             .into_iter()
+            .filter(|player| !player.is_spectator())
             .map(|player| player as Arc<dyn EntityBase>),
     );
     for entity in entities {

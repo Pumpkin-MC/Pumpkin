@@ -139,6 +139,9 @@ impl ItemBehaviour for HangingEntityItem {
             let frame = ItemFrameEntity::new(entity);
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));
             frame.set_facing(face);
+            if frame.survives() != Some(true) {
+                return BlockActionResult::Consume;
+            }
             let sound = frame.get_place_sound();
             let frame_arc = Arc::new(frame);
             world.play_sound(sound, SoundCategory::Blocks, &frame_pos);

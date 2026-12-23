@@ -66,9 +66,13 @@ fn kill_with_damage(
     true
 }
 
+use crate::world::World;
 use pumpkin_data::BlockDirection;
+use pumpkin_data::block_properties::Axis;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Vanilla `HangingEntity`: half a pixel short of the block's center, against the wall.
 const SHIFT_TO_BLOCK_WALL: f64 = 0.46875;
@@ -111,12 +115,103 @@ pub fn hanging_block(
     BlockPos::floored_v(position - hanging_offset(facing, width, height))
 }
 
+/// Vanilla `BlockAttachedEntity`: support is checked once `ticksSinceLastCheck` passes this.
+const CHECK_INTERVAL: u8 = 100;
+
+/// Depth of a painting or item frame's box against the wall.
+const HANGING_DEPTH: f64 = 0.0625;
+
+/// The farthest a hanging entity's box reaches from its position: half of a 4x4 painting.
+const MAX_HANGING_HALF_EXTENT: f64 = 2.0;
+
+/// Vanilla `BlockAttachedEntity.tick`, which checks the counter before incrementing it.
+fn support_check_due(ticks_since_last_check: &AtomicU8) -> bool {
+    if ticks_since_last_check.fetch_add(1, Ordering::Relaxed) < CHECK_INTERVAL {
+        return false;
+    }
+    ticks_since_last_check.store(0, Ordering::Relaxed);
+    true
+}
+
+/// Vanilla `AABB.ofSize` for a painting or item frame of `width` by `height` centered on `center`.
+fn hanging_bounding_box(
+    center: Vector3<f64>,
+    facing: BlockDirection,
+    width: f64,
+    height: f64,
+) -> BoundingBox {
+    let size = match facing.to_axis() {
+        Axis::X => Vector3::new(HANGING_DEPTH, height, width),
+        Axis::Y => Vector3::new(width, HANGING_DEPTH, height),
+        Axis::Z => Vector3::new(width, height, HANGING_DEPTH),
+    };
+    let half = size * 0.5;
+    BoundingBox::new(center - half, center + half)
+}
+
+/// The vanilla box and facing of a painting or item frame (vanilla `HangingEntity`).
+fn hanging_box_of(entity: &dyn EntityBase) -> Option<(BoundingBox, BlockDirection)> {
+    let entity = entity.cast_any();
+    if let Some(painting) = entity.downcast_ref::<painting::PaintingEntity>() {
+        return Some((painting.bounding_box(), painting.facing()));
+    }
+    entity
+        .downcast_ref::<item_frame::ItemFrameEntity>()
+        .map(|frame| (frame.bounding_box(), frame.get_facing()))
+}
+
+/// Vanilla `HangingEntity.canCoexist`: no other painting or item frame overlapping `pop_box`
+/// faces the same way or, unless `allow_same_type`, has the same type.
+fn hanging_can_coexist(
+    entity: &super::Entity,
+    facing: BlockDirection,
+    pop_box: &BoundingBox,
+    allow_same_type: bool,
+) -> bool {
+    // Hanging entities keep a smaller box than vanilla's, so search around it and test the real one.
+    let search = pop_box.expand_all(MAX_HANGING_HALF_EXTENT);
+    entity
+        .world
+        .load()
+        .get_entities_at_box(&search)
+        .iter()
+        .all(|other| {
+            let other_entity = other.get_entity();
+            if other_entity.entity_id == entity.entity_id || other_entity.is_removed() {
+                return true;
+            }
+            let Some((other_box, other_facing)) = hanging_box_of(other.as_ref()) else {
+                return true;
+            };
+            let conflicts = other_facing == facing
+                || (!allow_same_type && other_entity.entity_type == entity.entity_type);
+            !conflicts || !other_box.intersects(pop_box)
+        })
+}
+
+/// Whether every chunk under `bounding_box` is loaded, since unloaded blocks read as air.
+fn chunks_loaded_under(world: &World, bounding_box: &BoundingBox) -> bool {
+    let min = bounding_box.min_block_pos();
+    let max = bounding_box.max_block_pos();
+    world.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{hanging_block, hanging_position};
-    use pumpkin_data::BlockDirection;
+    use super::{CHECK_INTERVAL, hanging_block, hanging_position};
+    use crate::entity::ai::test_support::server;
+    use crate::entity::decoration::item_frame::ItemFrameEntity;
+    use crate::entity::decoration::painting::PaintingEntity;
+    use crate::entity::{Entity, EntityBase};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_data::{Block, BlockDirection};
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+    use pumpkin_world::world::BlockFlags;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn hanging_block_inverts_hanging_position() {
@@ -155,5 +250,86 @@ mod tests {
         // The client's `BlockPos.containing` of that position would be a different block,
         // which is why the block itself is sent.
         assert_ne!(BlockPos::floored_v(position), block);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hanging_entities_break_once_their_wall_is_gone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            ChunkData::empty_sync(0, 0),
+        );
+
+        let facing = BlockDirection::South;
+        let walls = [2, 5, 8].map(|x| BlockPos::new(x, 64, 2));
+        for wall in walls {
+            world.set_block_state(&wall, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        }
+        let hang = |wall: BlockPos, entity_type| {
+            let entity = Entity::new(
+                world.clone(),
+                hanging_position(wall.offset(facing.to_offset()), facing, 1, 1),
+                entity_type,
+            );
+            entity
+                .data
+                .store(i32::from(facing.to_index()), Ordering::Relaxed);
+            entity
+        };
+        let painting = Arc::new(PaintingEntity::new(hang(walls[0], &EntityType::PAINTING)));
+        let frame = Arc::new(ItemFrameEntity::new(hang(
+            walls[1],
+            &EntityType::ITEM_FRAME,
+        )));
+        let fixed_frame = Arc::new(ItemFrameEntity::new(hang(
+            walls[2],
+            &EntityType::ITEM_FRAME,
+        )));
+        fixed_frame.set_fixed(true);
+        let hanging: [Arc<dyn EntityBase>; 3] = [painting, frame, fixed_frame];
+        for entity in &hanging {
+            assert!(world.spawn_entity(entity.clone()));
+        }
+        let items = || {
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+                .count()
+        };
+        let run_checks = || {
+            for _ in 0..=CHECK_INTERVAL {
+                for entity in &hanging {
+                    if !entity.get_entity().is_removed() {
+                        entity.tick(entity.as_ref(), &server);
+                    }
+                }
+            }
+        };
+
+        run_checks();
+        assert!(
+            hanging
+                .iter()
+                .all(|entity| !entity.get_entity().is_removed())
+        );
+
+        for wall in walls {
+            world.set_block_state(&wall, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        }
+        let items_before = items();
+        run_checks();
+        let removed = hanging
+            .each_ref()
+            .map(|entity| entity.get_entity().is_removed());
+        assert_eq!(removed, [true, true, false], "painting, frame, fixed frame");
+        assert_eq!(items() - items_before, 2);
+
+        server.shutdown().await;
+        Ok(())
     }
 }

@@ -7868,6 +7868,20 @@ impl World {
                 cause,
             );
 
+        // The hooks must see the disarmed state when the wire is removed.
+        let broken_block_state = if broken_block == &Block::TRIPWIRE
+            && cause.is_some_and(|player| {
+                player.inventory().held_item().get_item() == &pumpkin_data::item::Item::SHEARS
+            }) {
+            crate::block::blocks::redstone::tripwire::TripwireBlock::disarm(
+                self,
+                position,
+                broken_block_state.id,
+            )
+        } else {
+            broken_block_state
+        };
+
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(

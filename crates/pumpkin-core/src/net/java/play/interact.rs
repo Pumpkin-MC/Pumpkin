@@ -117,8 +117,12 @@ impl JavaClient {
                                 return;
                             }
                             let before = stack.clone();
-                            let native_interaction =
-                                event.target.interact_with_hand(player, &mut stack, hand);
+                            let native_interaction = event.target.interact_with_hand_at(
+                                player,
+                                &mut stack,
+                                hand,
+                                interact.target_position,
+                            );
                             let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
@@ -150,7 +154,18 @@ impl JavaClient {
                                     );
                                 }
                             }
-                            player.inventory().set_stack_in_hand(hand, stack);
+                            player.inventory().set_stack_in_hand(hand, stack.clone());
+                            if !stack.are_equal(&before) {
+                                let slot_index = match hand {
+                                    Hand::Right => {
+                                        player.inventory().get_selected_slot() as usize
+                                    }
+                                    Hand::Left => {
+                                        pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT
+                                    }
+                                };
+                                player.sync_hand_slot(slot_index, stack);
+                            }
                         }
                     }
                 }

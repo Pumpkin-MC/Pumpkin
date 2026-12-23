@@ -485,7 +485,7 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, target_pos, item) {
         return None;
     }
     let target_state = world.get_block_state(&target_pos);
@@ -518,7 +518,7 @@ fn try_place_liquid(
     player: Option<&Player>,
 ) -> Option<BlockPos> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        if !allow_player_bucket_empty(world, player, pos, item) {
+        if !allow_player_bucket_empty(world, player, pos.offset(direction.to_offset()), item) {
             return None;
         }
         return Some(pos.offset(direction.to_offset()));
@@ -529,6 +529,14 @@ fn try_place_liquid(
 
     let (block, state) = world.get_block_and_state(&pos);
     let is_water = *bucket_content(item) == Fluid::WATER;
+    if is_water
+        && matches!(
+            block.id,
+            pumpkin_data::BlockId::SEAGRASS | pumpkin_data::BlockId::TALL_SEAGRASS
+        )
+    {
+        return None;
+    }
     let can_waterlog_clicked =
         is_water && !is_sneaking && block.is_waterloggable() && !block.is_waterlogged(state.id);
 
@@ -550,7 +558,7 @@ fn try_place_liquid(
         return None;
     }
 
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, place_pos, item) {
         return None;
     }
 

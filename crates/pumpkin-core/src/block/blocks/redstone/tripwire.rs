@@ -94,18 +94,13 @@ impl BlockBehaviour for TripwireBlock {
     fn broken(&self, args: BrokenArgs<'_>) {
         let has_shears = args.player.inventory().held_item().get_item() == &Item::SHEARS;
         if has_shears {
-            let mut props = TripwireProperties::from_state_id(args.state.id);
-            props.disarmed = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::empty(),
-            );
             args.world.emit_game_event(
                 pumpkin_data::game_event::GameEvent::Shear.name(),
                 args.position.to_centered_f64(),
             );
-            // TODO: Deduct 1 durability from held shears (skip in Creative mode).
+            if !args.player.is_creative() {
+                args.player.damage_held_item(1);
+            }
         }
     }
 
@@ -145,7 +140,7 @@ impl BlockBehaviour for TripwireBlock {
                 .world
                 .get_players_at_box(&aabb)
                 .iter()
-                .any(|p| !p.get_entity().is_spectator());
+                .any(|p| !p.is_spectator() && !p.is_ignoring_block_triggers());
         if has_entity {
             args.world
                 .schedule_block_tick(args.block, *args.position, 10, TickPriority::Normal);
@@ -159,7 +154,7 @@ impl BlockBehaviour for TripwireBlock {
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
-        if args.moved || Block::from_state_id(args.old_state_id) == args.block {
+        if args.moved || args.world.get_block(args.position) == args.block {
             return;
         }
         let mut props = TripwireProperties::from_state_id(args.old_state_id);
@@ -170,6 +165,18 @@ impl BlockBehaviour for TripwireBlock {
 }
 
 impl TripwireBlock {
+    pub(crate) fn disarm(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        state: BlockStateId,
+    ) -> &'static pumpkin_data::BlockState {
+        let mut props = TripwireProperties::from_state_id(state);
+        props.disarmed = true;
+        let disarmed = props.to_state_id(&Block::TRIPWIRE);
+        world.set_block_state(pos, disarmed, BlockFlags::UPDATE_KNOWN_SHAPE);
+        disarmed.to_state()
+    }
+
     fn update(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateId) {
         for dir in [BlockDirection::South, BlockDirection::West] {
             for i in 1..42 {
