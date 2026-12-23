@@ -189,9 +189,9 @@ impl JavaClient {
         // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
         // fresh block: event and block handlers may change it
         let block = world.get_block(&position);
-        let item_result = server
-            .item_registry
-            .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
+        let item_result = server.item_registry.use_on_block_with_hand(
+            &mut item, player, position, face, cursor_pos, block, server, hand,
+        );
 
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
@@ -472,6 +472,171 @@ mod tests {
                 }
             })
         }
+    }
+
+    fn start_offhand_brushing(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        pos: BlockPos,
+    ) -> Result<ItemStack, Box<dyn std::error::Error>> {
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let world = player.world();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &pos,
+            Block::SUSPICIOUS_SAND.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut tag = NbtCompound::new();
+        tag.put_string("LootTable", "minecraft:archaeology/desert_pyramid".into());
+        tag.put_int("LootTableSeed", 1);
+        assert_eq!(world.load_block_entity_nbt(pos, &tag), Some(true));
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(player);
+        player.teleport(Vector3::new(8.5, 64.0, 11.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 0.0);
+        let brush = ItemStack::new(1, &Item::BRUSH);
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Left, brush.clone());
+        let packet = SUseItemOn {
+            hand: VarInt(1),
+            position: pos,
+            face: VarInt(BlockDirection::South.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 0.5, 1.0),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+        player
+            .client
+            .java()
+            .ok_or("missing client")?
+            .handle_use_item_on(player, &packet, server)?;
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            200
+        );
+        Ok(brush)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        start_offhand_brushing(&server, &player, pos)?;
+        assert!(player.set_gamemode(GameMode::Spectator));
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brush_offhand_excavates_seeded_loot_on_tenth_stroke()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        let brush = start_offhand_brushing(&server, &player, pos)?;
+        let tick = |time| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .load_from(0, i64::from(time));
+            server
+                .item_registry
+                .on_use_tick(&brush, player.as_ref(), 201 - time);
+        };
+        let stage =
+            || SuspiciousSandLikeProperties::from_state_id(world.get_block_state_id(&pos)).dusted;
+        tick(4);
+        assert_eq!(stage(), 0);
+        for (time, expected) in [
+            (5, 1),
+            (15, 1),
+            (25, 2),
+            (35, 2),
+            (45, 2),
+            (55, 3),
+            (65, 3),
+            (75, 3),
+            (85, 3),
+        ] {
+            tick(time);
+            assert_eq!(stage(), expected, "tick {time}");
+        }
+        assert!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map
+                .get(pumpkin_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD)
+                .is_some_and(|progress| progress
+                    .get_completed_criteria()
+                    .any(|key| &*key == "desert_pyramid"))
+        );
+        let entity = world.get_block_entity(&pos).ok_or("missing brushable")?;
+        let update = entity.chunk_data_nbt().ok_or("missing update")?;
+        assert_eq!(update.get_byte("hit_direction"), Some(3));
+        assert_eq!(
+            update
+                .get_compound("item")
+                .and_then(|item| item.get_string("id")),
+            Some("minecraft:tnt")
+        );
+        let mut save = NbtCompound::new();
+        entity.write_nbt(&mut save);
+        assert!(save.get("LootTable").is_none());
+        assert!(save.get_compound("item").is_some());
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            0
+        );
+        tick(95);
+        assert_eq!(world.get_block(&pos).id, Block::SAND.id);
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            1
+        );
+        let drops = world.get_nearby_entities(pos.to_centered_f64(), 2.0);
+        assert_eq!(drops.len(), 1);
+        let drop = drops.values().next().ok_or("missing drop")?;
+        assert_eq!(drop.get_entity().pos.load(), Vector3::new(8.5, 65.625, 9.5));
+        assert_eq!(drop.get_entity().velocity.load(), Vector3::default());
+        player.get_entity().set_rotation(0.0, 0.0);
+        tick(96);
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

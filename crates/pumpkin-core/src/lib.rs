@@ -46,7 +46,8 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -67,6 +68,12 @@ pub mod telemetry;
 mod test_support;
 pub mod update_checker;
 pub mod world;
+
+pub const GIT_HASH: &str = env!("GIT_HASH");
+pub const GIT_HASH_FULL: &str = env!("GIT_HASH_FULL");
+
+/// Log target for messages the console already shows in another form.
+pub const FILE_ONLY_TARGET: &str = "pumpkin_file_only";
 
 pub struct LoggingConfig {
     pub color: bool,
@@ -149,6 +156,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             (ConsoleWriter::new(None), None)
         };
 
+        let console_filter = filter_fn(|metadata| metadata.target() != FILE_ONLY_TARGET);
         let fmt_layer = fmt::layer()
             .with_writer(std::sync::Mutex::new(logger))
             .with_ansi(advanced_config.logging.color)
@@ -174,7 +182,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
                 fmt_layer.with_timer(fmt::time::OffsetTime::new(local_offset, timer_format));
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer.with_filter(console_filter));
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
@@ -184,7 +192,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             let fmt_layer = fmt_layer.without_time();
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer.with_filter(console_filter));
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
