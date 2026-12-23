@@ -93,6 +93,10 @@ impl BlockEntity for SculkShriekerBlockEntity {
     fn clear_dirty(&self) {
         self.dirty.store(false, Ordering::Relaxed);
     }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -901,19 +905,14 @@ mod tests {
     #[tokio::test]
     async fn shrieker_placement_waterlogs_in_flowing_water()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::{BlockIsReplacing, OnPlaceArgs};
+        use crate::block::{BlockIsReplacing, BlockPlaceContext, OnPlaceArgs};
         use pumpkin_data::BlockDirection;
-        use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let f = Fixture::new().await?;
         let server = f.world.server.upgrade().ok_or("Server stopped")?;
-        let packet = SUseItemOn {
-            hand: VarInt(0),
-            position: f.pos,
-            face: VarInt(1),
+        let place_context = BlockPlaceContext {
+            clicked_pos: f.pos,
+            clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(0),
         };
         for level in [0, 3, 8] {
             let state = SculkShriekerBlock.on_place(OnPlaceArgs {
@@ -924,7 +923,7 @@ mod tests {
                 direction: BlockDirection::Up,
                 player: &f.player,
                 replacing: BlockIsReplacing::Water(level),
-                use_item_on: &packet,
+                place_context: &place_context,
             });
             assert!(
                 SculkShriekerLikeProperties::from_state_id(state).waterlogged,

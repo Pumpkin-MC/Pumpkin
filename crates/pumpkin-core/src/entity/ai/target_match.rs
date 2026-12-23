@@ -204,6 +204,7 @@ impl TargetMatch {
         &EntityType::DROWNED,
         &EntityType::ZOMBIE_VILLAGER,
         &EntityType::ZOMBIFIED_PIGLIN,
+        &EntityType::FROSTBITE,
     ]);
     /// `AbstractSkeleton`.
     pub const SKELETON_LIKE: Self = Self::AnyOf(&[

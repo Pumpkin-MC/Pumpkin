@@ -22,6 +22,8 @@ struct Effect {
     instantaneous: bool,
     /// Sound played when the effect is first added (`MobEffect.soundOnAdded`).
     apply_sound: Option<String>,
+    /// Its own particle (`MobEffect.particleFactory`); absent for a tinted `entity_effect`.
+    particle: Option<String>,
     /// Blend fade-in duration in ticks (`MobEffect.blendInDurationTicks`).
     #[serde(default)]
     fade_in_ticks: i32,
@@ -112,6 +114,15 @@ pub fn build() -> TokenStream {
         } else {
             quote! { None }
         };
+        let particle = if let Some(particle_key) = effect.particle {
+            let stripped = particle_key
+                .strip_prefix("minecraft:")
+                .unwrap_or(&particle_key);
+            let particle_ident = format_ident!("{}", stripped.to_pascal_case());
+            quote! { Some(Particle::#particle_ident) }
+        } else {
+            quote! { None }
+        };
         let fade_in_ticks = effect.fade_in_ticks;
         let fade_out_ticks = effect.fade_out_ticks;
         let fade_out_threshold_ticks = effect.fade_out_threshold_ticks;
@@ -130,6 +141,7 @@ pub fn build() -> TokenStream {
                 attribute_modifiers: &[#(#slots),*],
                 instantaneous: #instantaneous,
                 apply_sound: #apply_sound,
+                particle: #particle,
                 fade_in_ticks: #fade_in_ticks,
                 fade_out_ticks: #fade_out_ticks,
                 fade_out_threshold_ticks: #fade_out_threshold_ticks,
@@ -145,7 +157,7 @@ pub fn build() -> TokenStream {
 
     quote! {
         use std::hash::{Hash, Hasher};
-        use crate::{attributes::Attributes, data_component_impl::{Operation, IDSetContent}, sound::Sound};
+        use crate::{attributes::Attributes, data_component_impl::{Operation, IDSetContent}, particle::Particle, sound::Sound};
         #[derive(Clone, Debug)]
         pub struct StatusEffect {
             pub minecraft_name: &'static str,
@@ -156,6 +168,8 @@ pub fn build() -> TokenStream {
             pub attribute_modifiers: &'static [Modifiers],
             pub instantaneous: bool,
             pub apply_sound: Option<Sound>,
+            /// Its own particle; `None` shows a tinted `entity_effect`.
+            pub particle: Option<Particle>,
             pub fade_in_ticks: i32,
             pub fade_out_ticks: i32,
             pub fade_out_threshold_ticks: i32,

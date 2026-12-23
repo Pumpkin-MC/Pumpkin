@@ -1389,7 +1389,7 @@ impl MobEntity {
 
         if damaged {
             // Vanilla `Mob.doHurtTarget` then `LivingEntity.causeExtraKnockback`.
-            let knockback = crate::enchantment::EnchantmentHelper::modify_knockback(
+            let knockback = crate::enchantment::EnchantmentHelper::modify_melee_knockback(
                 &weapon,
                 self.living_entity
                     .get_attribute_value(&Attributes::ATTACK_KNOCKBACK) as f32,
@@ -1411,6 +1411,8 @@ impl MobEntity {
 
             self.living_entity.set_last_hurt_mob(target);
         }
+
+        crate::enchantment::EnchantmentHelper::on_post_piercing_attack(caller, &self.living_entity);
 
         damaged
     }
@@ -1890,6 +1892,9 @@ impl MobEntity {
 }
 
 pub trait Mob: EntityBase + Send + Sync {
+    /// Client-created hitboxes that only participate in spatial queries and interactions.
+    fn collect_sub_entities(&self, _parts: &mut Vec<Weak<dyn EntityBase>>) {}
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
@@ -2531,6 +2536,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_ai_step(&self) {}
 
+    /// Return true when the mob replaces the entire living entity AI step.
+    fn override_ai_step(&self) -> bool {
+        false
+    }
+
+    fn mob_can_hit(&self) -> bool {
+        true
+    }
+
+    fn mob_kill(&self, caller: &dyn EntityBase) {
+        caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
+    }
+
     fn ticks_navigation(&self) -> bool {
         true
     }
@@ -2854,6 +2872,22 @@ pub trait Mob: EntityBase + Send + Sync {
         crate::entity::push_entity(self, entity);
     }
 
+    // Only the blanket EntityBase implementation calls these hooks. Keep
+    // them off the Mob trait object used by native plugins.
+    fn mob_ignore_explosion(&self, _explosion: &crate::world::Explosion<'_>, _world: &World) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    fn mob_dampens_vibrations(&self) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2874,6 +2908,11 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Some bosses advance a separate timer during base tick, before the AI step.
+    fn uses_default_death_timer(&self) -> bool {
+        true
     }
 
     /// Returns true when the mob handles its own death animation and removal.
@@ -3874,8 +3913,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
     }
 
+    fn kill(&self, caller: &dyn EntityBase) {
+        self.mob_kill(caller);
+    }
+
     fn can_hit(&self) -> bool {
-        true
+        self.mob_can_hit()
     }
 
     fn deflection(&self, projectile: &dyn EntityBase) -> ProjectileDeflection {
@@ -3884,6 +3927,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn projectile_receives_side_effects_on_hit(&self, was_hurt: bool) -> bool {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
+    }
+
+    fn ignore_explosion(&self, explosion: &crate::world::Explosion<'_>, world: &World) -> bool {
+        self.mob_ignore_explosion(explosion, world)
+    }
+
+    fn dampens_vibrations(&self) -> bool {
+        self.mob_dampens_vibrations()
     }
 
     fn is_invulnerable_to(
@@ -4884,20 +4935,15 @@ mod lifecycle_tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::OAK_BOAT,
         )));
-        *cow.get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&boat));
+        cow.get_entity().set_vehicle(Some(Arc::downgrade(&boat)));
         let boat_controls = run_controlled_goals(&*cow);
         let chest_boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::OAK_CHEST_BOAT,
         )));
-        *cow.get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&chest_boat));
+        cow.get_entity()
+            .set_vehicle(Some(Arc::downgrade(&chest_boat)));
         let chest_boat_controls = run_controlled_goals(&*cow);
         world.level.shutdown().await;
         assert_eq!(boat_controls, [true, true, false]);
@@ -4925,11 +4971,9 @@ mod lifecycle_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(rider.clone());
         let cow_base: Arc<dyn EntityBase> = cow.clone();
-        *rider
+        rider
             .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&cow_base));
+            .set_vehicle(Some(Arc::downgrade(&cow_base)));
         rider.get_mob_entity().steered().navigator().set_progress(
             crate::entity::ai::pathfinder::NavigatorGoal::new(
                 Vector3::new(0.0, 64.0, 0.0),
