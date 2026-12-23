@@ -175,7 +175,7 @@ use crate::block::fluid::water::FlowingWater;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BlockMetadata, BlockPlaceContext, BonemealArgs, BounceOnArgs,
     FluidMetadata, GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
-    OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
+    OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType, block_item,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
