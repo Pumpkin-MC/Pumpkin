@@ -529,6 +529,14 @@ fn try_place_liquid(
 
     let (block, state) = world.get_block_and_state(&pos);
     let is_water = *bucket_content(item) == Fluid::WATER;
+    if is_water
+        && matches!(
+            block.id,
+            pumpkin_data::BlockId::SEAGRASS | pumpkin_data::BlockId::TALL_SEAGRASS
+        )
+    {
+        return None;
+    }
     let can_waterlog_clicked =
         is_water && !is_sneaking && block.is_waterloggable() && !block.is_waterlogged(state.id);
 
