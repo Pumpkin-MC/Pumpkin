@@ -6,6 +6,7 @@ package pumpkin.codecs;
 
 import java.util.ArrayList;
 import java.util.UUID;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.nbt.CompoundTag;
@@ -14,6 +15,9 @@ import net.minecraft.server.level.ServerEntity;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.damagesource.DamageEffects;
 import net.minecraft.world.damagesource.DamageScaling;
 import net.minecraft.world.damagesource.DamageSource;
@@ -25,7 +29,9 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -228,6 +234,24 @@ public final class Entities {
         InteractionHand with = hand == 0 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
         return entity.interactAt(player, new Vec3(x, y, z), with).consumesAction()
             || entity.interact(player, with).consumesAction();
+    }
+
+    /** The stack an item's `use` leaves in the hand. */
+    public static ItemStack left(Object result) {
+        return (ItemStack) ((InteractionResultHolder<?>) result).getObject();
+    }
+
+    /** What a use came to: 0 for nothing, 1 for something, 2 when a block's own use comes next. */
+    public static int outcome(Object result) {
+        if (result instanceof ItemInteractionResult with) {
+            return with == ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION ? 2 : with.consumesAction() ? 1 : 0;
+        }
+        return ((InteractionResult) result).consumesAction() ? 1 : 0;
+    }
+
+    /** Where a player's hand meets a block, `side` being the direction's number. */
+    public static Object hit(double x, double y, double z, int side, BlockPos pos) {
+        return new BlockHitResult(new Vec3(x, y, z), Direction.from3DDataValue(side), pos, false);
     }
 
     /** Damage of that type by those entities (null for none). */

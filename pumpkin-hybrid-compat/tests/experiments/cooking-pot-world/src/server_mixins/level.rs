@@ -264,6 +264,7 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
             };
             Some(found.map_or(0, |entity| entity_word(world, entity)))
         }
+        "addFreshEntity" if let Some(Object::Entity(entity)) = argument(arguments[0]) => Some(world.spawn_entity(entity).into()),
         "addFreshEntity" | "addFreshEntityWithPassengers" | "addDuringTeleport" if !matches!(argument(arguments[0]), Some(Object::Orb(..))) => {
             living::join(world, arguments[0]).map(i64::from)
         }
@@ -306,6 +307,9 @@ fn block_state(id: BlockStateId, name: &str, arguments: &[i64]) -> Option<Option
     let blocks = || pumpkin_data::block_properties::blocks_movement(state, id.to_block_id());
     Some(match name {
         "getCollisionShape" => Some(shape(state.get_block_collision_shapes_at(&at()?).collect())),
+        // shortcut: a mod's projectile does not ring a bell nor power a target; tell the engine's
+        // block when a mod's must.
+        "onProjectileHit" => Some(0),
         "getShape" | "getInteractionShape" | "getVisualShape" => Some(shape(state.get_block_outline_shapes_at(&at()?).collect())),
         "getSoundType" => Some(add(Object::SoundType(state.get_sound_type().name))),
         "blocksMotion" => Some(blocks().into()),

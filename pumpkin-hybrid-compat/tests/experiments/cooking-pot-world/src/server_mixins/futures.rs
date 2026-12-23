@@ -67,7 +67,10 @@ fn run(function: i64, arguments: &[i64]) -> Outcome {
     let Some(module) = MODULE.get() else { return Outcome::Failed(0) };
     match module.run_lambda(function, arguments) {
         Some(Ok((0, result))) => Outcome::Value(result),
-        _ => Outcome::Failed(0),
+        other => {
+            super::warn(&format!("Un paso de CompletableFuture falló: {other:?}"));
+            Outcome::Failed(0)
+        }
     }
 }
 

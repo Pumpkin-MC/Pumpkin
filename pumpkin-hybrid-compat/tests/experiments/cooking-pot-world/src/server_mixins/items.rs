@@ -79,6 +79,9 @@ pub(super) static CODE_FEATURES: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new
 /// One use of a mod item at a time: the module runs one call at a time.
 static USES: Mutex<()> = Mutex::new(());
 
+/// The stack in the module's `InteractionResultHolder`.
+const LEFT: (&str, &str, &str) = ("pumpkin/codecs/Entities", "left", "(Ljava/lang/Object;)Lnet/minecraft/world/item/ItemStack;");
+
 /// What a compiled `use` returned.
 #[derive(Clone)]
 pub(super) enum UseResult {
@@ -287,6 +290,14 @@ fn keep_item_word(id: u16, word: i64) {
 pub(super) fn item_object(found: &'static Item) -> i64 {
     let own = ITEM_WORDS.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|words| words.get(&found.id).copied());
     own.unwrap_or_else(|| item(found))
+}
+
+/// Whether an item is in an item tag, a data pack's or the server's own.
+fn item_tagged(id: u16, tag: &str) -> bool {
+    let key = pumpkin_data::tag::RegistryKey::Item;
+    pumpkin_data::dynamic_tag::with_ids(key, tag, |ids| ids.contains(&id))
+        .or_else(|| pumpkin_data::tag::get_tag_ids(key, tag).map(|ids| ids.contains(&id)))
+        .unwrap_or(false)
 }
 
 fn item_id(object: &Object) -> Option<u16> {
@@ -1331,7 +1342,16 @@ pub(super) fn serve(
             }
             _ => None,
         },
-        ("Player" | "ServerPlayer", "getMainHandItem") => {
+        ("ItemStack", "save" | "saveOptional") if descriptor.starts_with("(Lnet/minecraft/core/HolderLookup$Provider;)") => {
+            let saved = with_stack(&this?, |stack| (!stack.is_empty()).then(|| stack.to_nbt()))??;
+            Some(super::codecs::new_compound(saved.unwrap_or_default()))
+        }
+        ("ItemStack", "parseOptional") => {
+            let saved = super::engine_hooks::compound(&argument(arguments[1])?, |tag| tag.clone())?;
+            let stack = ItemStack::read_item_stack(&saved).unwrap_or(ItemStack::EMPTY.clone());
+            Some(add(Object::Stack(Rc::new(RefCell::new(stack)))))
+        }
+        ("LivingEntity" | "Player" | "ServerPlayer", "getMainHandItem") => {
             Some(add(Object::HandStack(player(this)?, Hand::Right)))
         }
         ("Player" | "ServerPlayer" | "Entity", "isCrouching") => {
@@ -1478,6 +1498,19 @@ pub(super) fn serve(
             ))),
             _ => None,
         },
+        // A dropped stack, which the level's `addFreshEntity` puts in the world.
+        ("ItemEntity", "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/Level;DDDLnet/minecraft/world/item/ItemStack;") => {
+            let Some(Object::World(world)) = first() else { return None };
+            let at = |index: usize| f64::from_bits(arguments[index] as u64);
+            let stack = with_stack(&argument(arguments[4])?, |stack| stack.clone())?;
+            let entity = pumpkin_core::entity::Entity::new(world, Vector3::new(at(1), at(2), at(3)), &pumpkin_data::entity::EntityType::ITEM);
+            let item = pumpkin_core::entity::item::ItemEntity::new(entity, stack);
+            item.set_pickup_delay(0);
+            if descriptor.contains("ItemStack;DDD)") {
+                pumpkin_core::entity::EntityBase::get_entity(&item).velocity.store(Vector3::new(at(5), at(6), at(7)));
+            }
+            Some(add(Object::Entity(Arc::new(item))))
+        }
         ("Level", "addFreshEntity") => match (this?, first()) {
             (Object::World(_), Some(Object::Orb(world, at, amount))) => {
                 ExperienceOrbEntity::spawn(&world, at, u32::try_from(amount).unwrap_or(0));
@@ -1654,14 +1687,22 @@ pub(super) fn serve(
             let Some(Object::Tag("minecraft:item", tag)) = first() else {
                 return None;
             };
-            let id = with_stack(&this?, |stack| stack.item.id)?;
-            let key = pumpkin_data::tag::RegistryKey::Item;
-            Some(
-                pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&id))
-                    .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&id)))
-                    .unwrap_or(false)
-                    .into(),
-            )
+            with_stack(&this?, |stack| item_tagged(stack.item.id, &tag).into())
+        }
+        ("ItemStack", "getItemHolder") => with_stack(&this?, |stack| add(Object::ItemHolder(item_object(stack.item)))),
+        ("Holder" | "Holder$Reference", "unwrapKey" | "key" | "is" | "getRegisteredName") if matches!(this, Some(Object::ItemHolder(_))) => {
+            let Some(Object::ItemHolder(item)) = this else { return None };
+            let item = Item::from_id(item_id(&argument(item)?)?)?;
+            let key = if item.registry_key.contains(':') { item.registry_key.to_owned() } else { format!("minecraft:{}", item.registry_key) };
+            Some(match name {
+                "unwrapKey" | "key" => add(Object::ResourceKey(key)),
+                "getRegisteredName" => string(&key),
+                _ => match first()? {
+                    Object::Tag("minecraft:item", tag) => item_tagged(item.id, &tag).into(),
+                    Object::ResourceKey(other) | Object::Identifier(other) => (other == key).into(),
+                    _ => return None,
+                },
+            })
         }
         // A block's item, by its registry name as vanilla's block items; air for none.
         ("Block", "asItem") => match this? {
@@ -1672,22 +1713,11 @@ pub(super) fn serve(
             let item = Item::from_id(item_id(&this?)?)?;
             Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, item))))))
         }
-        // `ItemStack.is(TagKey)`: whether the stack's item is in the item tag.
-        ("ItemStack", "is") if descriptor == "(Lnet/minecraft/tags/TagKey;)Z" => {
-            let Object::Tag("minecraft:item", tag) = first()? else {
-                return None;
-            };
-            let key = pumpkin_data::tag::RegistryKey::Item;
-            with_stack(&this?, |stack| {
-                let item = stack.item.id;
-                let tagged = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&item))
-                    .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&item)))
-                    .unwrap_or(false);
-                i64::from(tagged)
-            })
-        }
         ("ItemStack", "is") => {
-            let id = item_id(&first()?)?;
+            let id = match first()? {
+                Object::ItemHolder(item) => item_id(&argument(item)?)?,
+                item => item_id(&item)?,
+            };
             with_stack(&this?, |stack| i64::from(stack.item.id == id))
         }
         // No stack carries a type the server does not store: `set` is refused for it.
@@ -2060,22 +2090,36 @@ impl ItemBehaviour for CompiledItem {
         else {
             return;
         };
-        if !module.has(&class, "use", USE) {
-            return;
-        }
+        // 1.21.1's `use` answers with the stack it leaves; an item may inherit it.
+        let held = USE.replace("InteractionResult;", "InteractionResultHolder;");
+        let declares = |descriptor: &str| {
+            std::iter::successors(Some(class.as_str()), |class| module.hosted_super(class))
+                .find(|class| module.has(class, "use", descriptor))
+                .map(str::to_owned)
+        };
+        let (class, descriptor) = match (declares(&held), declares(USE)) {
+            (Some(class), _) => (class, held.as_str()),
+            (None, Some(class)) => (class, USE),
+            (None, None) => return,
+        };
         let world = player.world();
         let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
             return;
         };
         let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = together(|| {
+        // What it makes may stay in the world, as an entity it throws.
+        let result = super::reclaimable(module, || together(|| {
             let words = [
                 word,
                 add(Object::World(world.clone())),
                 add(Object::Player(player.clone())),
                 super::level::hand(hand),
             ];
-            match module.call(&class, "use", USE, &words) {
+            match module.call(&class, "use", descriptor, &words) {
+                Ok((0, result)) if descriptor != USE => {
+                    let left = module.call(LEFT.0, LEFT.1, LEFT.2, &[result]).ok()?.1;
+                    with_stack(&argument(left)?, |stack| UseResult::Transformed(stack.clone()))
+                }
                 Ok((0, result)) => match argument(result) {
                     Some(Object::UseResult(result)) => Some(result),
                     _ => None,
@@ -2089,7 +2133,9 @@ impl ItemBehaviour for CompiledItem {
                     None
                 }
             }
-        });
+        }))
+        .ok()
+        .flatten();
         // Vanilla `ServerPlayerGameMode.useItem`: a transformed stack replaces the held one.
         if let Some(UseResult::Transformed(stack)) = result {
             player.inventory().set_stack_in_hand(hand, stack);

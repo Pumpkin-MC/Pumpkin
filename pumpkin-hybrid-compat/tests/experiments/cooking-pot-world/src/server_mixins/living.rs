@@ -392,6 +392,8 @@ pub(super) fn join(world: &Arc<World>, word: i64) -> Option<bool> {
     let entity = Entity::from_uuid(uuid::Uuid::parse_str(&id).ok()?, world.clone(), Vector3::new(x, y, z), made);
     let entity = ModEntity::of(entity, word, interval)?;
     entity.follow()?;
+    // The engine keeps the module's object as long as the entity.
+    retain();
     Some(world.spawn_entity(entity))
 }
 

@@ -421,7 +421,11 @@ pub(super) fn serve(
             }
             _ => return None,
         },
-        ("ItemEntity", "instanceof") => matches!(this, Some(Object::ItemEntity(_))).into(),
+        ("ItemEntity", "instanceof") => match this {
+            Some(Object::ItemEntity(_)) => 1,
+            Some(Object::Entity(entity)) => entity.get_item_entity().is_some().into(),
+            _ => 0,
+        },
         ("BlockHitResult", "getBlockPos") => match this? {
             Object::Hit(x, y, z) => add(Object::Pos(x, y, z)),
             _ => return None,

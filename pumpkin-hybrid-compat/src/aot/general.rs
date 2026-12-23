@@ -3289,10 +3289,22 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         .contains(MethodAccessFlags::STATIC);
     // A hosted class's methods are what the server calls on its objects; they may return one.
     let hosted = !is_static && plain.hosted.contains(&candidate.class);
+    // Minecraft's classes that compile with a mod and still cross in the overrides the server
+    // calls on its blocks and items: who acts, where, and what came of it.
+    const CROSSING: [&str; 7] = [
+        "net/minecraft/world/entity/Entity",
+        "net/minecraft/world/entity/LivingEntity",
+        "net/minecraft/world/entity/player/Player",
+        "net/minecraft/world/phys/BlockHitResult",
+        "net/minecraft/world/InteractionResult",
+        "net/minecraft/world/InteractionResultHolder",
+        "net/minecraft/world/ItemInteractionResult",
+    ];
+    let crossing: &[&str] = if hosted && host::against_minecraft(&plain.host_classes) { &CROSSING } else { &[] };
     let returns_foreign = match &candidate.method.descriptor.return_type {
         ReturnDescriptor::Return(field) => matches!(
             (&field.field_type, field.dimensions),
-            (FieldType::Object(name), 0) if plain.foreign.contains(&**name)
+            (FieldType::Object(name), 0) if plain.foreign.contains(&**name) || crossing.contains(&&**name)
         ),
         ReturnDescriptor::Void => false,
     };
@@ -3340,6 +3352,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                 && host::exportable(&candidate.method.descriptor.to_string(), &{
                     let mut types = plain.foreign.clone();
                     types.insert("java/lang/Object".to_owned());
+                    types.extend(crossing.iter().map(|name| (*name).to_owned()));
                     types
                 })))
         && (candidate.result != Kind::Ref
@@ -4828,7 +4841,7 @@ impl Emitter<'_> {
         let run = b.create_block();
         b.ins().brif(too_deep, refuse, &[], run, &[]);
         b.switch_to_block(refuse);
-        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        let code = b.ins().iconst(types::I32, unsupported_code());
         self.mark_unsupported(&mut b, -200002)?;
         b.ins().store(MemFlagsData::new(), code, status, 0);
         if result == Kind::Void {
@@ -6349,7 +6362,7 @@ impl Emitter<'_> {
                             b.switch_to_block(block);
                             let Some(&reference) = references.get(callee) else {
                                 self.mark_refusal(&mut b, &candidate, opcode)?;
-                                let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                                let code = b.ins().iconst(types::I32, unsupported_code());
                                 b.ins().store(MemFlagsData::new(), code, status, 0);
                                 let results: Vec<_> = (returned != Kind::Void)
                                     .then(|| zero(&mut b, returned).into())
@@ -6557,7 +6570,7 @@ impl Emitter<'_> {
                         } else {
                             // The callee did not compile: the check below returns at once.
                             self.mark_refusal(&mut b, &candidate, opcode)?;
-                            let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                            let code = b.ins().iconst(types::I32, unsupported_code());
                             b.ins().store(MemFlagsData::new(), code, status, 0);
                             (returned != Kind::Void).then(|| zero(&mut b, returned))
                         };
@@ -6613,7 +6626,7 @@ impl Emitter<'_> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let status = b.block_params(entry)[0];
-        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        let code = b.ins().iconst(types::I32, unsupported_code());
         if let Some((address, _)) = self.barrier_site(&mut b, 0)? {
             self.refusal_sites += 1;
             eprintln!("SITE {} {class}.<clinit>()V: no compiló", self.refusal_sites);
@@ -6809,13 +6822,20 @@ impl Emitter<'_> {
         let refuse = b.create_block();
         b.ins().brif(refused, refuse, &[], done, &[]);
         b.switch_to_block(refuse);
-        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
-        // The site stays the `<clinit>`'s own refusal, which says why; -200007 only without one.
-        if let Some((address, unsupported)) = self.barrier_site(&mut b, -200007)? {
-            let site = b.ins().load(types::I64, MemFlagsData::new(), address, 0);
-            let none = b.ins().icmp_imm_s(IntCC::Equal, site, 0);
-            let unsupported = b.ins().iconst(types::I64, unsupported);
-            let site = b.ins().select(none, unsupported, site);
+        let code = b.ins().iconst(types::I32, unsupported_code());
+        // The refusal its `<clinit>` met before, with the frontend's line in the high half.
+        let why = if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            let cell = self.module.declare_anonymous_data(true, false)?;
+            let mut description = cranelift_module::DataDescription::new();
+            description.define_zeroinit(8);
+            self.module.define_data(cell, &description)?;
+            Some(self.module.declare_data_in_func(cell, b.func))
+        } else {
+            None
+        };
+        if let (Some(why), Some((address, _))) = (why, self.barrier_site(&mut b, 0)?) {
+            let why = b.ins().symbol_value(types::I64, why);
+            let site = b.ins().load(types::I64, MemFlagsData::new(), why, 0);
             b.ins().store(MemFlagsData::new(), site, address, 0);
         }
         b.ins().store(MemFlagsData::new(), code, status, 0);
@@ -6876,6 +6896,18 @@ impl Emitter<'_> {
         b.switch_to_block(mark_refused);
         let three = b.ins().iconst(types::I64, 3);
         b.ins().store(MemFlagsData::new(), three, flag, 0);
+        if let (Some(why), Some((address, _))) = (why, self.barrier_site(&mut b, 0)?) {
+            let site = b.ins().load(types::I64, MemFlagsData::new(), address, 0);
+            let low = b.ins().ireduce(types::I32, site);
+            let low = b.ins().uextend(types::I64, low);
+            let status = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+            let line = b.ins().ushr_imm_u(status, 8);
+            let line = b.ins().uextend(types::I64, line);
+            let line = b.ins().ishl_imm_u(line, 32);
+            let site = b.ins().bor(low, line);
+            let why = b.ins().symbol_value(types::I64, why);
+            b.ins().store(MemFlagsData::new(), site, why, 0);
+        }
         b.ins().return_(&[]);
         b.switch_to_block(mark_failed);
         let two = b.ins().iconst(types::I64, 2);
@@ -7330,7 +7362,14 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 47] = [
+const CODEC_MODELS: [&[u8]; 54] = [
+    include_bytes!("jdk/codecs/ItemStackComponentizationFix.class"),
+    include_bytes!("jdk/codecs/DataFix.class"),
+    include_bytes!("jdk/codecs/DataFixerBuilder.class"),
+    include_bytes!("jdk/codecs/DataFixerBuilder$Result.class"),
+    include_bytes!("jdk/codecs/Schema.class"),
+    include_bytes!("jdk/codecs/References.class"),
+    include_bytes!("jdk/codecs/References$Name.class"),
     include_bytes!("jdk/codecs/NonNullList.class"),
     include_bytes!("jdk/codecs/EnchantmentHelper.class"),
     include_bytes!("jdk/codecs/DebugPackets.class"),
@@ -7699,6 +7738,11 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
         }
     }
     if libraries && !mod_classes.is_empty() {
+        // Compiled with Minecraft's classes, a mod's client code is kept only where the rest names it.
+        if seen.contains(CODEC_MARKER) {
+            let client: BTreeSet<String> = classes.iter().filter_map(|bytes| client_code(bytes)).collect();
+            mod_classes.retain(|name| !client.contains(name));
+        }
         (classes, seen) = loaded_classes(classes, &mod_classes, None)?;
     }
     // The server's scripting API stays the server's, though a library JAR brings it.
@@ -7755,6 +7799,7 @@ fn loaded_classes(
         .chain(roots.iter().map(|name| name.replace('.', "/")))
         .collect();
     drop(parsed);
+    let with_minecraft = fml.is_none() && named.contains_key(CODEC_MARKER);
     let mut kept: BTreeMap<String, usize> = BTreeMap::new();
     let word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'/' | b'.');
     while let Some(name) = pending.pop() {
@@ -7765,6 +7810,12 @@ fn loaded_classes(
             continue;
         }
         if kept.insert(name, index).is_some() {
+            continue;
+        }
+        // Client code the server can name but not run brings only what it is built on.
+        if with_minecraft && client_code(&classes[index]).is_some() {
+            let class = cafebabe::parse_class(&classes[index])?;
+            pending.extend(class.super_class.iter().chain(&class.interfaces).map(ToString::to_string));
             continue;
         }
         for run in classes[index].split(|byte| !word(byte)).filter(|run| run.len() > 2) {
@@ -7796,6 +7847,16 @@ fn client_only(bytes: &[u8]) -> bool {
         class.super_class.as_deref().is_some_and(client)
             || class.interfaces.iter().any(|interface| client(interface))
     })
+}
+
+/// The name of a class of a mod's client package that uses Minecraft's client or renderer.
+fn client_code(bytes: &[u8]) -> Option<String> {
+    let name = cafebabe::parse_class(bytes).ok()?.this_class.to_string();
+    let names = |wanted: &str| bytes.windows(wanted.len()).any(|window| window == wanted.as_bytes());
+    (name.contains("/client/")
+        && !name.starts_with("net/minecraft/")
+        && (names("net/minecraft/client/") || names("com/mojang/blaze3d/")))
+    .then_some(name)
 }
 
 /// The classes a JAR's `META-INF/services` files name, which `ServiceLoader` loads.
@@ -9460,6 +9521,8 @@ public class DiffTest {
         sb.append("|cut=").append(cut.size()).append(cut.get(0)).append(cut.get(1));
         cut.subList(1, cut.size()).clear();
         sb.append('|').append(cut.size()).append(cut.get(0));
+        java.util.regex.Matcher argument = java.util.regex.Pattern.compile("^\\[([^]]+)][])]").matcher("[from]] item");
+        sb.append("|rx=").append(argument.find()).append(argument.group(1)).append(argument.end());
         for (String name : new String[] {"", "tm_toast", "\u00f1 \u20ac \ud83d\ude00 un nombre que ocupa mas de un bloque de MD5"}) {
             byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
             sb.append("|md5=").append(bytes.length).append(java.util.UUID.nameUUIDFromBytes(bytes));

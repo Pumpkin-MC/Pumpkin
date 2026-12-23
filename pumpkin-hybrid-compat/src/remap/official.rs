@@ -142,12 +142,14 @@ const MINECRAFT: [&str; 118] = [
     "net/minecraft/network/protocol/game/ClientboundTeleportEntityPacket",
     "net/minecraft/network/protocol/game/ClientboundUpdateAttributesPacket",
 ];
-/// DataFixerUpper's, without its data fixers.
-const DATA_FIXER_UPPER: [&str; 4] = [
+/// DataFixerUpper's, without its data fixers, whose builder is the compiler's model.
+const DATA_FIXER_UPPER: [&str; 6] = [
     "com/mojang/serialization/",
     "com/mojang/datafixers/kinds/",
     "com/mojang/datafixers/util/",
     "com/mojang/datafixers/Products",
+    "com/mojang/datafixers/DataFixer",
+    "com/mojang/datafixers/DSL$TypeReference",
 ];
 
 /// JOML's without its 4x4 matrices, which only the client uses, nor its memory access

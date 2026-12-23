@@ -1178,6 +1178,7 @@ fn lasting(object: &Object) -> bool {
             | Object::UnitCodec(_)
             | Object::FullShape
             | Object::LevelRandom
+            | Object::ModFuture(_)
             | Object::Shape(_)
             | Object::HeightmapType(_)
             | Object::ChunkPos(..)
@@ -2423,8 +2424,18 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             };
             Some(i64::from(pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
         }
+        ("ParticleOptions" | "ParticleType", "instanceof") if matches!(get(receiver), Some(Object::BlockParticle(..))) => {
+            Some(i64::from(slot.class.ends_with("/ParticleOptions")))
+        }
         (_, "instanceof" | "instanceof.hosted") if matches!(get(receiver), Some(Object::ServerConstant(..))) => {
-            let Some(Object::ServerConstant(class, _)) = get(receiver) else { return None };
+            let Some(Object::ServerConstant(mut class, _)) = get(receiver) else { return None };
+            // `ParticleTypes`'s constants are of the class without options, or of a type with them.
+            if class == "net/minecraft/core/particles/ParticleTypes" {
+                if slot.class == "net/minecraft/core/particles/ParticleOptions" {
+                    return Some(1);
+                }
+                class = "net/minecraft/core/particles/SimpleParticleType".into();
+            }
             Some(i64::from(class == slot.class || pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
         }
         // A mod's block or item: its class (the mod's, or the vanilla one it was made as) and

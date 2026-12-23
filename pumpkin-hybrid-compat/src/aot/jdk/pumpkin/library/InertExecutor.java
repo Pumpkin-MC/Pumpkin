@@ -9,7 +9,7 @@
  */
 package pumpkin.library;
 
-public final class InertExecutor {
+public final class InertExecutor implements java.util.concurrent.Executor {
     public InertExecutor() {}
 
     public InertExecutor(int threads) {}

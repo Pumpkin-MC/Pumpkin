@@ -3087,6 +3087,19 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
                         i += 6;
                         continue;
                     }
+                    // `type.isAssignableFrom(object.getClass())` is `type.isInstance(object)`.
+                    if i > 0
+                        && let (Opcode::Invokevirtual(of), Opcode::Invokevirtual(call)) =
+                            (&bytecode.opcodes[i - 1].1, &bytecode.opcodes[i].1)
+                        && of.name_and_type.name == "getClass"
+                        && of.name_and_type.descriptor == "()Ljava/lang/Class;"
+                        && call.class_name == "java/lang/Class"
+                        && call.name_and_type.name == "isAssignableFrom"
+                    {
+                        bytecode.opcodes[i - 1].1 = Opcode::Nop;
+                        bytecode.opcodes[i].1 =
+                            Opcode::Invokestatic(member_ref(CLASSES, "isInstance", "(Ljava/lang/Class;Ljava/lang/Object;)Z"));
+                    }
                     let opcode = &mut bytecode.opcodes[i].1;
                     match &*opcode {
                         Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))
@@ -4900,6 +4913,13 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "compareNatural",
                 "(Ljava/lang/Object;Ljava/lang/Object;)I".to_owned(),
             ),
+            // Kotlin's `buildList`: its `ListBuilder` extends the JDK's `AbstractList`.
+            (false, "kotlin/collections/CollectionsKt", "createListBuilder", "()Ljava/util/List;" | "(I)Ljava/util/List;") => {
+                (LISTS, "createListBuilder", call.name_and_type.descriptor.to_string())
+            }
+            (false, "kotlin/collections/CollectionsKt", "build", "(Ljava/util/List;)Ljava/util/List;") => {
+                (LISTS, "build", call.name_and_type.descriptor.to_string())
+            }
             (true, _, "addAll", "(Ljava/util/Collection;)Z")
                 if COLLECTIONS.contains(&owner) || ABSTRACT.contains(&owner) =>
             (

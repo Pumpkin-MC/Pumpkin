@@ -153,6 +153,19 @@ public final class Lists {
     }
 
     /** `list.subList(from, to).clear()`: the later elements move down. */
+    /** Kotlin's `buildList`. shortcut: what it builds stays writable; refuse writes if a mod relies on that. */
+    public static List<Object> createListBuilder() {
+        return new ArrayList<>();
+    }
+
+    public static List<Object> createListBuilder(int capacity) {
+        return new ArrayList<>(capacity);
+    }
+
+    public static List<Object> build(List<Object> builder) {
+        return builder;
+    }
+
     public static void removeRange(List<Object> list, int from, int to) {
         int size = list.size();
         if (from < 0 || to > size) {

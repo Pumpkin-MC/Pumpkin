@@ -138,6 +138,23 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         return None;
     }
     let body = living::base(this?)?;
+    if let Some(item) = body.get_item_entity() {
+        let delay = match name {
+            "getItem" => return Some(Some(add(Object::Stack(std::rc::Rc::new(std::cell::RefCell::new(item.item_stack())))))),
+            "setThrower" => {
+                item.set_thrower(living::base(&argument(arguments[0])?)?.get_entity().entity_uuid);
+                return Some(Some(0));
+            }
+            "setDefaultPickUpDelay" => Some(pumpkin_core::entity::item::ItemEntity::DEFAULT_PICKUP_DELAY),
+            "setNoPickUpDelay" => Some(0),
+            "setPickUpDelay" => Some((arguments[0] as i32).clamp(0, 255) as u8),
+            _ => None,
+        };
+        if let Some(delay) = delay {
+            item.set_pickup_delay(delay);
+            return Some(Some(0));
+        }
+    }
     if let Some(alive) = body.get_living_entity()
         && let Some(answer) = of_living(&body, alive, name, arguments)
     {

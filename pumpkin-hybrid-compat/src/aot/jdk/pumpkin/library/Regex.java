@@ -395,15 +395,13 @@ public final class Regex {
             set.negated = true;
             at++;
         }
-        if (more() && peek() == ']') {
-            unsupported();
-        }
-        while (true) {
+        // A `]` that opens the class is one of its characters.
+        for (boolean first = true;; first = false) {
             if (!more()) {
                 unsupported();
             }
             char c = peek();
-            if (c == ']') {
+            if (c == ']' && !first) {
                 at++;
                 return set;
             }

@@ -367,7 +367,9 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                         None => 0,
                     }
                 }
-                "ComponentSerialization.STREAM_CODEC" => match super::texts::from_bytes(&bytes) {
+                "ComponentSerialization.STREAM_CODEC"
+                | "ComponentSerialization.TRUSTED_STREAM_CODEC"
+                | "ComponentSerialization.TRUSTED_CONTEXT_FREE_STREAM_CODEC" => match super::texts::from_bytes(&bytes) {
                     Some((text, read)) => {
                         READ.set(read as i64);
                         add(text)
@@ -391,7 +393,12 @@ fn to_bytes(kind: &str, value: &Object) -> Option<Vec<u8>> {
     let version = super::texts::version();
     let mut bytes = Vec::new();
     match (kind, value) {
-        ("ComponentSerialization.STREAM_CODEC", Object::Text(text)) => bytes = super::texts::to_bytes(&text.borrow()),
+        (
+            "ComponentSerialization.STREAM_CODEC"
+            | "ComponentSerialization.TRUSTED_STREAM_CODEC"
+            | "ComponentSerialization.TRUSTED_CONTEXT_FREE_STREAM_CODEC",
+            Object::Text(text),
+        ) => bytes = super::texts::to_bytes(&text.borrow()),
         ("ItemStack.STREAM_CODEC" | "ItemStack.OPTIONAL_STREAM_CODEC", stack) => {
             super::items::with_stack(stack, |stack| write_item_for_version(stack, version, &mut bytes))?.ok()?;
         }

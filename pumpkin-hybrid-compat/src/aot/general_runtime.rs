@@ -531,7 +531,9 @@ impl GeneralModule {
                 unsafe { self.library.get(super::general::REFUSAL_SITE.as_bytes()).ok() };
             // SAFETY: as above; the module is not running and its data is not aligned.
             let reached = site.map_or(0, |site| unsafe { (*site).read_unaligned() });
-            eprintln!("REFUSED {class}.{name}{descriptor} SITE {reached}");
+            // A class refused before carries the frontend's line of that refusal above the site.
+            let before = if reached > 0xffff_ffff { format!(" UNSITE {} (<clinit>)", reached >> 32) } else { String::new() };
+            eprintln!("REFUSED {class}.{name}{descriptor} SITE {}{before}", reached as i32);
         }
         // A `<clinit>` that threw names itself the same way, with the exception's status.
         if outcome.0 == 6 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
