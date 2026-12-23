@@ -411,6 +411,13 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 _ => 0,
             }))
         }
+        ("EmptyFluid", "instanceof", object) => {
+            Some(Some(matches!(object, Some(Object::Fluid(fluid)) if fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into()))
+        }
+        ("CaveVines", "hasGlowBerries", None) => {
+            let Some(Object::State(id)) = argument(arguments[0]) else { return Some(None) };
+            Some(Some((super::state_property(BlockStateId::from_raw(id)?, "berries").as_deref() == Some("true")).into()))
+        }
         ("Biome", "instanceof", object) => Some(Some(matches!(object, Some(Object::Biome(_))).into())),
         // shortcut: the game's own fluid tags; a tag only a data pack names is left out.
         ("FluidState", "getTags", Some(Object::FluidState(fluid))) => {

@@ -15,7 +15,7 @@ pub(super) const THROWN: i64 = 10;
 /// A use of what the frontend does not reproduce, such as a JVM exception's message.
 pub(super) const UNSUPPORTED: i64 = 11;
 /// The arena: `[next, end, pending exception]`.
-pub(super) const ARENA_HEADER: i32 = 24;
+pub(super) const ARENA_HEADER: i32 = 32;
 const EXCEPTION_SLOT: i32 = 16;
 /// `detailMessage` and `cause`, after the class id.
 pub(super) const MESSAGE: i32 = 8;

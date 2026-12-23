@@ -464,7 +464,7 @@ fn of_mixin(player: &Arc<Player>, (class, name, descriptor): (&str, &str, &str),
     match kind {
         "get" => Some(fields.get(&key).copied().unwrap_or(0)),
         "set" => {
-            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            pumpkin_hybrid_compat::aot::general_runtime::retain_word(arguments[0]);
             fields.insert(key, arguments[0]);
             Some(0)
         }

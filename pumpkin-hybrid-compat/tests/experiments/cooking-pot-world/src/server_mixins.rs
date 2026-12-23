@@ -479,8 +479,8 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
                 eprintln!("ARENA {line}");
             }
         }
-        let (reclaimed, kept, bytes) = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
-        eprintln!("RECLAIM {reclaimed} runs reclaimed, {kept} kept with {bytes} bytes");
+        let [reclaimed, whole, bytes, kept] = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
+        eprintln!("RECLAIM {reclaimed} runs reclaimed but {kept} bytes, {whole} kept whole with {bytes} bytes");
         let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
         eprintln!("CONSTANTS {}", CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
         eprintln!("LOCK {calls} outer calls, waited {waited} ms (max {max_wait} ms), held {held} ms (max {max_held} ms)");
@@ -1291,20 +1291,55 @@ fn lasting(object: &Object) -> bool {
     )
 }
 
-/// Runs `calls` in the module's permanent arena and gives back what they made when nothing
-/// kept it (`GeneralModule::in_reclaimable_arena`), with the server's constants they added.
-/// For the server's events and hooks, whose results it reads as primitives or its objects.
+/// Runs `calls` in the module's permanent arena and gives back what they made and nothing keeps
+/// (`GeneralModule::in_reclaimable_arena`), with the server's constants they added. For the
+/// server's events and hooks, whose results it reads as primitives or its objects.
 // Both under the module's lock: another thread's call may add constants that stay.
 fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R> {
+    let _ = pumpkin_hybrid_compat::aot::general_runtime::HOLDS.set(held_words);
     let before = Cell::new(0);
-    let (result, _) = module.in_reclaimable_arena_then(
+    module.in_reclaimable_arena(
         || {
             before.set(CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
             calls()
         },
-        || CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).truncate(before.get()),
-    )?;
-    Ok(result)
+        |kept| {
+            let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+            let kept = |index: usize| kept.contains(&(CONSTANT + index as u64));
+            let length = (before.get()..constants.len()).rev().find(|&index| kept(index)).map_or(before.get(), |last| last + 1);
+            constants.truncate(length);
+            // shortcut: the place of one that went before a kept one stays, empty; reuse them
+            // when a server that runs for days shows the table grow.
+            for index in (before.get()..length).filter(|&index| !kept(index)) {
+                constants[index].0 = Object::Inert;
+            }
+        },
+    )
+}
+
+/// The module's words a server object that lasts holds, for the module's collector.
+fn held_words(handle: u64) -> Vec<i64> {
+    let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(Constant(object)) = handle.checked_sub(CONSTANT).and_then(|index| constants.get(index as usize)) else {
+        return Vec::new();
+    };
+    match object {
+        &Object::Pair(first, second) => vec![first, second],
+        &Object::ItemHolder(word)
+        | &Object::PoiType(word, ..)
+        | &Object::InlinePlaced(word)
+        | &Object::RecordCodec(word)
+        | &Object::UnitCodec(word)
+        | &Object::ValidatedCodec(_, word)
+        | &Object::RecordField(_, word) => vec![word],
+        Object::RecordFields(fields) => fields.iter().map(|&(_, word)| word).collect(),
+        Object::RecordShape(fields, word) => fields.iter().map(|&(_, word)| word).chain([*word]).collect(),
+        &Object::Codec(components::Codec::Own(word)) | &Object::StreamCodec(components::Stream::Own(word)) => vec![word],
+        Object::ComponentPatch(patch) => patch.borrow().iter().map(|&(_, word)| word).collect(),
+        Object::Returnable(value) => vec![value.borrow().1],
+        Object::ModFuture(future) => future.borrow().words(),
+        _ => Vec::new(),
+    }
 }
 
 /// The module's string of `text`, for the stages that make one.

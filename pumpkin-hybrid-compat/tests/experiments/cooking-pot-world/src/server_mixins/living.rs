@@ -11,7 +11,7 @@ use pumpkin_core::{
     world::{World, entity_tracker::{JavaEntityProjection, TrackedEntity}},
 };
 use pumpkin_data::{damage::DamageType, entity::EntityType, item_stack::ItemStack, tag::Taggable};
-use pumpkin_hybrid_compat::aot::general_runtime::{in_permanent, read_array, read_byte_array, read_string, retain, string};
+use pumpkin_hybrid_compat::aot::general_runtime::{in_permanent, read_array, read_byte_array, read_string, retain_word, string};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{Hand, math::vector3::Vector3};
 use std::collections::{HashMap, HashSet};
@@ -87,9 +87,14 @@ pub(super) fn uuid_of(word: i64) -> Option<uuid::Uuid> {
     Some(uuid::Uuid::from_u64_pair(half("mostSigBits")?, half("leastSigBits")?))
 }
 
-/// Runs calls that change the entity, whose objects stay as the entity does.
+/// Runs calls that make what the server keeps as long as the entity.
 fn lasting<R>(calls: impl FnOnce() -> Option<R>) -> Option<R> {
     MODULE.get()?.in_permanent_arena(|| together(calls)).ok()?
+}
+
+/// Runs calls on an entity: what they make goes unless the entity or another object keeps it.
+fn passing<R>(calls: impl FnOnce() -> Option<R>) -> Option<R> {
+    super::reclaimable(MODULE.get()?, || together(calls)).ok()?
 }
 
 /// `Entities.state`: see there for what each number is.
@@ -111,7 +116,7 @@ impl ModEntity {
             &[add(Object::World(world)), word, interval.into(), 1],
         )
         .unwrap_or(0);
-        retain();
+        [word, tracker].into_iter().for_each(retain_word);
         IDS.write().unwrap_or_else(PoisonError::into_inner).insert(entity.entity_id);
         let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false) });
         LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(word, Arc::downgrade(&made));
@@ -229,7 +234,7 @@ impl JavaEntityProjection for ModEntity {
         let player = client.player.load_full();
         let Some(player) = player.as_ref() else { return };
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).insert(player.gameprofile.id);
-        lasting(|| {
+        passing(|| {
             let packets = helper(
                 "pair",
                 "(Ljava/lang/Object;Lnet/minecraft/server/level/ServerPlayer;)[Ljava/lang/Object;",
@@ -250,7 +255,7 @@ impl JavaEntityProjection for ModEntity {
             let gone: Vec<_> = known.extract_if(|id| !tracked.is_seen_by(id)).collect();
             (players.iter().filter(|player| known.contains(&player.gameprofile.id)).cloned().collect(), gone)
         };
-        lasting(|| {
+        passing(|| {
             for player in players.iter().filter(|player| gone.contains(&player.gameprofile.id)) {
                 helper(
                     "unpair",
@@ -286,7 +291,7 @@ impl EntityBase for ModEntity {
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         let Some(module) = MODULE.get() else { return };
-        let ran = lasting(|| {
+        let ran = passing(|| {
             let ran = module.call(super::values::HELPERS, "tick", OBJECT_TO_VOID, &[self.word]);
             self.follow();
             Some(ran)
@@ -305,7 +310,7 @@ impl EntityBase for ModEntity {
 
     fn teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>, world: Arc<World>) {
         let (yaw, pitch) = (yaw.unwrap_or_else(|| self.entity.yaw.load()), pitch.unwrap_or_else(|| self.entity.pitch.load()));
-        lasting(|| {
+        passing(|| {
             let at = [position.x, position.y, position.z].map(|at| at.to_bits() as i64);
             let turned = [yaw, pitch].map(|angle| i64::from(angle.to_bits()));
             helper("place", "(Ljava/lang/Object;DDDFF)V", &[self.word, at[0], at[1], at[2], turned[0], turned[1]])
@@ -322,7 +327,7 @@ impl EntityBase for ModEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        lasting(|| {
+        passing(|| {
             let kind = damage_holder(&format!("minecraft:{}", damage_type.registry_key()));
             let (direct, by) = (source.or(cause).map_or(0, word), cause.or(source).map_or(0, word));
             helper(
@@ -335,7 +340,7 @@ impl EntityBase for ModEntity {
     }
 
     fn interact_with_hand(&self, player: &Arc<Player>, item_stack: &mut ItemStack, hand: Hand) -> Option<bool> {
-        let used = lasting(|| {
+        let used = passing(|| {
             let hand = i64::from(!matches!(hand, Hand::Right));
             helper(
                 "interact",
@@ -350,7 +355,7 @@ impl EntityBase for ModEntity {
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.entity.write_nbt(nbt);
-        let saved = lasting(|| {
+        let saved = passing(|| {
             let tag = codecs::new_compound(NbtCompound::new());
             let failed = helper("save", "(Ljava/lang/Object;Lnet/minecraft/nbt/CompoundTag;)Ljava/lang/String;", &[self.word, tag])?;
             if let Some(why) = read_string(failed) {
@@ -364,7 +369,7 @@ impl EntityBase for ModEntity {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
-        lasting(|| {
+        passing(|| {
             let tag = codecs::new_compound(nbt.clone());
             helper("load", "(Ljava/lang/Object;Lnet/minecraft/nbt/CompoundTag;)V", &[self.word, tag])?;
             // The engine's id and UUID stay: it made the entity with those of the tag.
@@ -392,8 +397,6 @@ pub(super) fn join(world: &Arc<World>, word: i64) -> Option<bool> {
     let entity = Entity::from_uuid(uuid::Uuid::parse_str(&id).ok()?, world.clone(), Vector3::new(x, y, z), made);
     let entity = ModEntity::of(entity, word, interval)?;
     entity.follow()?;
-    // The engine keeps the module's object as long as the entity.
-    retain();
     Some(world.spawn_entity(entity))
 }
 
@@ -460,7 +463,7 @@ fn damage_type(key: &str) -> Option<i64> {
             &[string(kind.message_id), string(scaling), kind.exhaustion.to_bits().into(), string(effects)],
         )
     })?;
-    retain();
+    retain_word(word);
     KNOWN.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_owned(), word);
     Some(word)
 }

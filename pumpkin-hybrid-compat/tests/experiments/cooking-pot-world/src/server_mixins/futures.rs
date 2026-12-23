@@ -4,7 +4,7 @@
 //! completion happens on the completing thread.
 
 use super::{MODULE, Object, add, argument};
-use pumpkin_hybrid_compat::aot::general_runtime::{read_array, retain};
+use pumpkin_hybrid_compat::aot::general_runtime::{read_array, retain_word};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -50,6 +50,17 @@ enum Kind {
     All,
 }
 
+impl Future {
+    /// The module's words it holds, for the module's collector.
+    pub(super) fn words(&self) -> Vec<i64> {
+        let outcome = match self.outcome {
+            Outcome::Value(word) | Outcome::Failed(word) => word,
+            Outcome::Pending => 0,
+        };
+        self.dependants.iter().map(|dependant| dependant.function).chain([outcome]).collect()
+    }
+}
+
 fn new_future(outcome: Outcome) -> Rc<RefCell<Future>> {
     Rc::new(RefCell::new(Future { outcome, dependants: Vec::new() }))
 }
@@ -77,6 +88,9 @@ fn run(function: i64, arguments: &[i64]) -> Outcome {
 /// Completes `future` with `outcome` if it is pending, then its dependants: whether this call
 /// completed it.
 pub(super) fn complete(future: &Rc<RefCell<Future>>, outcome: Outcome) -> bool {
+    if let Outcome::Value(word) | Outcome::Failed(word) = outcome {
+        retain_word(word);
+    }
     let dependants = {
         let mut state = future.borrow_mut();
         if state.outcome != Outcome::Pending {
@@ -144,7 +158,7 @@ fn then(future: &Rc<RefCell<Future>>, kind: Kind, function: i64) -> i64 {
     let dependant = Dependant { kind, function, next: next.clone(), remaining: None };
     if outcome == Outcome::Pending {
         // The function lives until the future completes, in a later call.
-        retain();
+        retain_word(function);
         future.borrow_mut().dependants.push(dependant);
     } else {
         resolve(dependant, outcome);
@@ -194,14 +208,8 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             }
             Some(wrap(all))
         }
-        ("complete", Some(future)) => {
-            retain();
-            Some(i64::from(complete(&future, Outcome::Value(arguments[0]))))
-        }
-        ("completeExceptionally", Some(future)) => {
-            retain();
-            Some(i64::from(complete(&future, Outcome::Failed(arguments[0]))))
-        }
+        ("complete", Some(future)) => Some(i64::from(complete(&future, Outcome::Value(arguments[0])))),
+        ("completeExceptionally", Some(future)) => Some(i64::from(complete(&future, Outcome::Failed(arguments[0])))),
         ("isDone", Some(future)) => Some(i64::from(future.borrow().outcome != Outcome::Pending)),
         ("isCompletedExceptionally", Some(future)) => Some(i64::from(matches!(future.borrow().outcome, Outcome::Failed(_)))),
         // shortcut: a future still pending at `join`/`get` cannot wait here (one call runs at a

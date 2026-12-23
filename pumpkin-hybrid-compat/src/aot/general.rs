@@ -160,6 +160,15 @@ pub struct Export {
     pub result: Kind,
 }
 
+/// What a class is to the collector (`general_heap`): a store into a modelled collection may be in an array, a
+/// node or a collection it is made of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Plain,
+    Collection,
+    Node,
+}
+
 /// The compiled module and why the other static primitive methods were left out.
 pub struct Compiled {
     pub object: Vec<u8>,
@@ -178,6 +187,8 @@ pub struct Compiled {
     /// The id, bytes and field offsets of Minecraft's classes compiled with the mods and of
     /// `Enum`, whose objects the server makes and reads.
     pub layouts: BTreeMap<String, (i64, i32, BTreeMap<String, i32>)>,
+    /// Each class's id, the bytes of its objects and its shape for `general_heap`.
+    pub sizes: BTreeMap<i64, (i32, Shape)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3793,15 +3804,19 @@ pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// are zeroed as they are first touched, so its size costs what is used: a mod whose
 /// initializers, biome modifiers and listeners run there needs tens of megabytes, and the
 /// reload of Cobblemon's data a couple of gigabytes, nearly all of it garbage.
-// shortcut: nothing in it is ever freed; listeners that run every tick grow it until it is
-// full, when their calls report `ARENA_FULL`. Collect it when a mod runs long enough for that.
+/// What a run leaves unused there is given back at its end (`general_heap`).
+// shortcut: an object that outlived its run is never freed; a full one reports `ARENA_FULL`.
+// Mark it whole from the statics and the server's words when a mod runs long enough for that.
 pub(super) const PERMANENT_BYTES: i64 = 4096 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
-/// The permanent arena's header has two words after an arena's: the mark of a reclaimable run
-/// (0 when none; see `GeneralModule::in_reclaimable_arena`) and whether the run's objects
-/// escaped it, a store from older objects or a static having reached them.
-pub(super) const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
-pub(super) const PERMANENT_ESCAPED: i32 = exceptions::ARENA_HEADER + 8;
+/// In an arena's header, the function that gives it another block, 0 for a call's arena; and
+/// in the permanent one's, where the block a reclaimable run fills starts (0 when none; see
+/// `GeneralModule::in_reclaimable_arena`) and the function that notes a store from an older
+/// object or a static. `general_runtime.c` has the whole header.
+const ARENA_REFILL: i32 = 24;
+const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
+const PERMANENT_STORED: i32 = exceptions::ARENA_HEADER + 16;
+const PERMANENT_HEADER: usize = 18 * 8;
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 /// With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that threw in a call: `SITE n * 256 +` the
@@ -4290,8 +4305,8 @@ fn write_barrier(
     builder.ins().brif(initializing, tracked, &[], temporary, &[]);
     builder.switch_to_block(temporary);
     builder.ins().brif(inside, fine, &[], refuse, &[]);
-    // In the permanent arena with a mark, a store into an object from before the mark keeps
-    // what the call made: the call's objects stay (`PERMANENT_ESCAPED`).
+    // In the permanent arena with a mark, a store into an object from before the mark may keep
+    // what the call made: the run's end looks there.
     builder.switch_to_block(tracked);
     let mark = builder
         .ins()
@@ -4307,10 +4322,7 @@ fn write_barrier(
     let escape = builder.create_block();
     builder.ins().brif(fine_here, fine, &[], escape, &[]);
     builder.switch_to_block(escape);
-    let one = builder.ins().iconst(types::I64, 1);
-    builder
-        .ins()
-        .store(MemFlagsData::new(), one, arena, PERMANENT_ESCAPED);
+    note_store(builder, arena, object);
     builder.ins().jump(fine, &[]);
     builder.switch_to_block(refuse);
     if let Some((address, code)) = site {
@@ -4319,6 +4331,15 @@ fn write_barrier(
     }
     throw(builder, status, result, exceptions::UNSUPPORTED);
     builder.switch_to_block(fine);
+}
+
+/// Tells the permanent arena's run of a store (`stored` in `general_runtime.c`).
+fn note_store(builder: &mut FunctionBuilder<'_>, arena: Value, word: Value) {
+    let mut signature = Signature::new(builder.func.signature.call_conv);
+    signature.params.extend([AbiParam::new(types::I64); 2]);
+    let signature = builder.import_signature(signature);
+    let note = builder.ins().load(types::I64, MemFlagsData::new(), arena, PERMANENT_STORED);
+    builder.ins().call_indirect(signature, note, &[arena, word]);
 }
 
 /// A reference stored into a static field: one of the call's objects would be gone when the
@@ -4350,8 +4371,7 @@ fn static_store_barrier(
     builder.ins().brif(initializing, tracked, &[], temporary, &[]);
     builder.switch_to_block(temporary);
     builder.ins().brif(inside, refuse_block, &[], next, &[]);
-    // In the permanent arena with a mark, a static keeps what it is given: the call's objects
-    // stay (`PERMANENT_ESCAPED`).
+    // In the permanent arena with a mark, a static keeps what it is given.
     builder.switch_to_block(tracked);
     let mark = builder
         .ins()
@@ -4362,10 +4382,8 @@ fn static_store_barrier(
     let escape = builder.create_block();
     builder.ins().brif(escapes, escape, &[], next, &[]);
     builder.switch_to_block(escape);
-    let one = builder.ins().iconst(types::I64, 1);
-    builder
-        .ins()
-        .store(MemFlagsData::new(), one, arena, PERMANENT_ESCAPED);
+    let value = builder.ins().bor_imm_s(value, 1);
+    note_store(builder, arena, value);
     builder.ins().jump(next, &[]);
     builder.switch_to_block(refuse_block);
     if let Some((address, code)) = site {
@@ -4411,13 +4429,36 @@ fn allocate(
     let after = builder.ins().iadd(next, size);
     let full = builder.ins().icmp(IntCC::UnsignedGreaterThan, after, end);
     let full_block = builder.create_block();
+    let more = builder.create_block();
+    let none = builder.create_block();
     let fits = builder.create_block();
+    let taken = builder.create_block();
+    let object = builder.append_block_param(taken, types::I64);
+    for cold in [full_block, more, none] {
+        builder.set_cold_block(cold);
+    }
     builder.ins().brif(full, full_block, &[], fits, &[]);
+    // The permanent arena has other blocks.
     builder.switch_to_block(full_block);
+    let refill = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, ARENA_REFILL);
+    builder.ins().brif(refill, more, &[], none, &[]);
+    builder.switch_to_block(more);
+    let mut signature = Signature::new(builder.func.signature.call_conv);
+    signature.params.extend([AbiParam::new(types::I64); 2]);
+    signature.returns.push(AbiParam::new(types::I64));
+    let signature = builder.import_signature(signature);
+    let call = builder.ins().call_indirect(signature, refill, &[arena, size]);
+    let found = builder.inst_results(call)[0];
+    builder.ins().brif(found, taken, &[found.into()], none, &[]);
+    builder.switch_to_block(none);
     throw(builder, status, result, ARENA_FULL);
     builder.switch_to_block(fits);
     builder.ins().store(MemFlagsData::new(), after, arena, 0);
-    next
+    builder.ins().jump(taken, &[next.into()]);
+    builder.switch_to_block(taken);
+    object
 }
 
 /// Java's array bounds check: the element's address for a valid `index`.
@@ -6804,9 +6845,11 @@ impl Emitter<'_> {
             .map(|&id| self.module.declare_func_in_func(id, &mut context.func))
             .collect();
         let clinit = clinit.map(|id| self.module.declare_func_in_func(id, &mut context.func));
-        let calloc = self
-            .module
-            .declare_func_in_func(self.calloc, &mut context.func);
+        let mut signature = self.module.make_signature();
+        signature.params.extend([AbiParam::new(pointer); 2]);
+        let reserve_arena =
+            self.module.declare_function("pumpkin_arena_reserve", Linkage::Import, &signature)?;
+        let reserve_arena = self.module.declare_func_in_func(reserve_arena, &mut context.func);
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -6871,15 +6914,8 @@ impl Emitter<'_> {
             let ready = b.create_block();
             b.ins().brif(end, ready, &[], reserve, &[]);
             b.switch_to_block(reserve);
-            let one = b.ins().iconst(pointer, 1);
             let bytes = b.ins().iconst(pointer, PERMANENT_BYTES);
-            let call = b.ins().call(calloc, &[one, bytes]);
-            let base = b.inst_results(call)[0];
-            let zero = b.ins().iconst(pointer, 0);
-            let limit = b.ins().iadd(base, bytes);
-            let end = b.ins().select(base, limit, zero);
-            b.ins().store(MemFlagsData::new(), base, permanent, 0);
-            b.ins().store(MemFlagsData::new(), end, permanent, 8);
+            b.ins().call(reserve_arena, &[permanent, bytes]);
             b.ins().jump(ready, &[]);
             b.switch_to_block(ready);
             let counter = b.ins().symbol_value(pointer, initializing);
@@ -7021,6 +7057,7 @@ impl Emitter<'_> {
             let arena = b.ins().stack_addr(pointer, arena_slot, 0);
             b.ins().store(MemFlagsData::new(), base, arena, 0);
             b.ins().store(MemFlagsData::new(), end, arena, 8);
+            b.ins().store(MemFlagsData::new(), zero_pointer, arena, ARENA_REFILL);
             (arena, Some(base))
         };
         let mut arguments = Vec::with_capacity(parameters.len() + 2);
@@ -7139,6 +7176,16 @@ pub fn byte_tag() -> i32 {
 /// The tag of an array of server objects, which the server builds for the module.
 pub fn opaque_tag() -> i32 {
     OPAQUE_TAG as i32
+}
+
+/// The bytes of an element of an array with this tag and whether it is a reference.
+pub(super) fn array_element(tag: i32) -> Option<(usize, bool)> {
+    use Element::{Boolean, Byte, Char, Double, Float, Int, Long, Ref, Short};
+    let reference = tag == reference_tag() || tag == opaque_tag() || i64::from(tag) > TYPED_BASE;
+    [Boolean, Byte, Char, Short, Int, Long, Float, Double, Ref]
+        .into_iter()
+        .find(|&element| reference || element as i32 + 1 == tag)
+        .map(|element| (if reference { 8 } else { element.size() as usize }, reference))
 }
 
 /// The tag the module writes in an array of its references, `Element::Ref` plus one.
@@ -8816,7 +8863,7 @@ fn compile_woven(
         .module
         .declare_data(PERMANENT_ARENA, Linkage::Export, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
-    description.define_zeroinit(PERMANENT_ESCAPED as usize + 8);
+    description.define_zeroinit(PERMANENT_HEADER);
     emitter.module.define_data(permanent, &description)?;
     let initializing = emitter
         .module
@@ -8990,6 +9037,20 @@ fn compile_woven(
     }
     emitter.flush()?;
     Ok(Compiled {
+        sizes: plain
+            .classes
+            .iter()
+            .filter_map(|(name, layout)| {
+                let modelled = std::iter::successors(Some(name), |class| plain.supers.get(*class))
+                    .any(|class| collections::modelled(class) || class == strings::STRING_BUILDER);
+                let shape = match modelled {
+                    _ if name == maps::NODE => Shape::Node,
+                    true => Shape::Collection,
+                    false => Shape::Plain,
+                };
+                Some((*plain.ids.get(name)?, (layout.size, shape)))
+            })
+            .collect(),
         layouts: plain
             .classes
             .iter()

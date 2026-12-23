@@ -733,6 +733,122 @@ double pumpkin_fdlibm_log(double x) {
     return dk * ln2_hi - ((s * (f - R) - dk * ln2_lo) - f);
 }
 
+/* An arena's header: the free block [next, end), the exception a call threw and what gives it
+ * another block (0 for a call's arena, which has one). The permanent arena's goes on with the
+ * run being tracked (`general_heap.rs`): where its current block starts (0 when none), whether
+ * all it made stays, the older objects it stored into (`roots`; a value with its low bit set
+ * went to a static) and the blocks it filled; then the free holes, which `general_heap.rs`
+ * finds, the part no object used yet and `stored`. */
+enum {
+    NEXT, END, THROWN, REFILL, MARK, ESCAPED, STORED, ROOTS, ROOT_COUNT, ROOT_ROOM, RANGES,
+    RANGE_COUNT, RANGE_ROOM, HOLES, HOLE_COUNT, FRONT, FRONT_END, SEEN
+};
+enum { BLOCK = 1 << 20, LARGE = 4096, SEEN_WORDS = 1024, MOST_ROOTS = 1 << 20 };
+
+/* Room for `add` more words in a buffer of the header, or null: then all the run made stays. */
+static int64_t *room(int64_t *a, int buffer, int64_t add) {
+    int64_t *words = (int64_t *)(intptr_t)a[buffer];
+    if (a[buffer + 1] + add > a[buffer + 2]) {
+        int64_t size = a[buffer + 2] ? a[buffer + 2] * 2 : 1024;
+        words = realloc(words, (size_t)size * 8);
+        if (!words) {
+            a[ESCAPED] = 1;
+            return 0;
+        }
+        a[buffer] = (int64_t)(intptr_t)words;
+        a[buffer + 2] = size;
+    }
+    return words;
+}
+
+/* The tracked run filled [from, to). */
+static void filled(int64_t *a, int64_t from, int64_t to) {
+    if (from == to) return;
+    int64_t *ranges = room(a, RANGES, 2);
+    if (!ranges) return;
+    int64_t *last = ranges + a[RANGE_COUNT];
+    if (a[RANGE_COUNT] && last[-1] == from) {
+        last[-1] = to;
+        return;
+    }
+    last[0] = from;
+    last[1] = to;
+    a[RANGE_COUNT] += 2;
+}
+
+/* `size` bytes for an object the current block has no room for, or 0: the block grows while
+ * nothing was taken after it; else a large object goes after all others and a small one starts
+ * the next hole or a new block. */
+static int64_t refill(int64_t *a, int64_t size) {
+    int64_t left = a[FRONT_END] - a[FRONT], at;
+    if (a[END] == a[FRONT] && !(size <= LARGE && a[HOLE_COUNT])) {
+        int64_t more = (a[NEXT] + size - a[END] + BLOCK - 1) & -(int64_t)BLOCK;
+        if (more > left) return 0;
+        a[END] = a[FRONT] += more;
+        at = a[NEXT];
+        a[NEXT] += size;
+        return at;
+    }
+    if (size > LARGE) {
+        if (size > left) return 0;
+        at = a[FRONT];
+        a[FRONT] += size;
+        if (a[MARK]) filled(a, at, at + size);
+        return at;
+    }
+    int64_t start = 0, end = 0;
+    int64_t *holes = (int64_t *)(intptr_t)a[HOLES];
+    while (a[HOLE_COUNT] && !start) {
+        a[HOLE_COUNT] -= 2;
+        end = holes[a[HOLE_COUNT] + 1];
+        if (end - holes[a[HOLE_COUNT]] >= size) start = holes[a[HOLE_COUNT]];
+    }
+    if (!start) {
+        if (size > left) return 0;
+        start = a[FRONT];
+        end = a[FRONT] += left < BLOCK ? left : BLOCK;
+    }
+    if (a[MARK]) {
+        filled(a, a[MARK], a[NEXT]);
+        a[MARK] = start;
+    }
+    a[NEXT] = start + size;
+    a[END] = end;
+    return start;
+}
+
+/* The tracked run stored into the older object `word`, or with its low bit set, `word` into a
+ * static. */
+static void stored(int64_t *a, int64_t word) {
+    int64_t *seen = (int64_t *)(intptr_t)a[SEEN] + ((word >> 3 ^ word >> 13) & (SEEN_WORDS - 1));
+    if (*seen == word) return;
+    *seen = word;
+    int64_t *roots = room(a, ROOTS, 1);
+    if (!roots) return;
+    roots[a[ROOT_COUNT]++] = word;
+    if (a[ROOT_COUNT] >= MOST_ROOTS) a[ESCAPED] = 1;
+}
+
+/* Reserves the permanent arena, zeroed as it is touched; its end stays 0 when there is none. */
+void pumpkin_arena_reserve(int64_t *a, int64_t bytes) {
+    int64_t base = (int64_t)(intptr_t)calloc(1, (size_t)bytes);
+    a[SEEN] = (int64_t)(intptr_t)calloc(SEEN_WORDS, 8);
+    if (!base || !a[SEEN]) return;
+    a[NEXT] = a[FRONT] = base;
+    a[FRONT_END] = base + bytes;
+    a[END] = a[FRONT] += BLOCK;
+    a[REFILL] = (int64_t)(intptr_t)refill;
+    a[STORED] = (int64_t)(intptr_t)stored;
+}
+
+/* `bytes`, a multiple of 8, of the arena, or 0. */
+static int64_t take(int64_t *a, int64_t bytes) {
+    if ((uint64_t)(a[NEXT] + bytes) > (uint64_t)a[END]) return a[REFILL] ? refill(a, bytes) : 0;
+    int64_t at = a[NEXT];
+    a[NEXT] += bytes;
+    return at;
+}
+
 /* java.util.TreeMap: the red-black tree of the JDK (Cormen, Leiserson and Rivest), with the
  * map's layout [id, root, size, modCount, comparator, head, tail, mark, load] and the hash
  * map's nodes [id, color, key, value, left, right, parent]. `compare` is the module's
@@ -980,14 +1096,11 @@ int64_t pumpkin_tree_put(int64_t map, int64_t key, int64_t value, int64_t only,
             return old;
         }
     }
-    int64_t *a = ptr(arena);
-    int64_t bytes = NODE_WORDS * 8;
-    if ((uint64_t)(a[0] + bytes) > (uint64_t)a[1]) {
+    node_t e = ptr(take(ptr(arena), NODE_WORDS * 8));
+    if (!e) {
         *(int32_t *)(intptr_t)status = ARENA_FULL;
         return 0;
     }
-    node_t e = ptr(a[0]);
-    a[0] += bytes;
     e[0] = node_id;
     e[COLOR] = BLACK;
     e[KEY] = key;
@@ -1095,14 +1208,8 @@ static int32_t length_of(int64_t s) { return *(int32_t *)(intptr_t)ptr(s)[1]; }
 static const uint16_t *units_of(int64_t s) { return (const uint16_t *)(intptr_t)(ptr(s)[1] + 8); }
 
 static int64_t allocate(int64_t arena, int64_t status, int64_t bytes) {
-    int64_t *a = ptr(arena);
-    bytes = (bytes + 7) & ~7LL;
-    if ((uint64_t)(a[0] + bytes) > (uint64_t)a[1]) {
-        set_status(status, ARENA_FULL);
-        return 0;
-    }
-    int64_t at = a[0];
-    a[0] += bytes;
+    int64_t at = take(ptr(arena), (bytes + 7) & ~7LL);
+    if (!at) set_status(status, ARENA_FULL);
     return at;
 }
 

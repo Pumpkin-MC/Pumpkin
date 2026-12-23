@@ -14,6 +14,8 @@ pub mod general;
 #[cfg(target_os = "linux")]
 mod general_harness;
 #[cfg(target_os = "linux")]
+mod general_heap;
+#[cfg(target_os = "linux")]
 pub mod general_runtime;
 mod homes;
 pub(crate) mod inert_fabric;
@@ -440,6 +442,12 @@ fn write_module(compiled: &general::Compiled, out: &Path) -> Result<()> {
         })
         .collect();
     fs::write(out.join("layouts.tsv"), layouts)?;
+    let sizes: String = compiled
+        .sizes
+        .iter()
+        .map(|(id, (size, shape))| format!("{id}\t{size}\t{}\n", *shape as i32))
+        .collect();
+    fs::write(out.join("sizes.tsv"), sizes)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");

@@ -3,7 +3,7 @@
 //! fields, and answers their type tests from the class and the server's hierarchy.
 
 use super::{Object, add};
-use pumpkin_hybrid_compat::aot::general_runtime::{read_string, retain};
+use pumpkin_hybrid_compat::aot::general_runtime::{read_string, retain, retain_word};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -45,7 +45,7 @@ pub(super) fn serve((full, _class, name, descriptor): (&str, &str, &str, &str), 
             Some(hosted.get(index()?)?.fields.get(&field[4..]).copied().unwrap_or(0))
         }
         field if field.starts_with("set.") && index().is_some() => {
-            retain();
+            retain_word(arguments[0]);
             let mut hosted = HOSTED.lock().unwrap_or_else(PoisonError::into_inner);
             hosted.get_mut(index()?)?.fields.insert(field[4..].to_owned(), arguments[0]);
             Some(0)
