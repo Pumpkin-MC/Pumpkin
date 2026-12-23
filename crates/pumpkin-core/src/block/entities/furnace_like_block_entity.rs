@@ -690,23 +690,23 @@ macro_rules! impl_block_entity_for_cooking {
                 Self: Sized,
             {
                 let cooking_total_time = AtomicU16::new(
-                    nbt.get_short("cooking_total_time")
+                    nbt.get_numeric_short("cooking_total_time")
                         .map_or(0, |cooking_total_time| cooking_total_time as u16),
                 );
                 let cooking_time_spent = AtomicU16::new(
-                    nbt.get_short("cooking_time_spent")
+                    nbt.get_numeric_short("cooking_time_spent")
                         .map_or(0, |cooking_time_spent| cooking_time_spent as u16),
                 );
                 let lit_total_time = AtomicU16::new(
-                    nbt.get_short("lit_total_time")
+                    nbt.get_numeric_short("lit_total_time")
                         .map_or(0, |lit_total_time| lit_total_time as u16),
                 );
                 let lit_time_remaining = AtomicU16::new(
-                    nbt.get_short("lit_time_remaining")
+                    nbt.get_numeric_short("lit_time_remaining")
                         .map_or(0, |lit_time_remaining| lit_time_remaining as u16),
                 );
                 let speed_multiplier_bits = AtomicU32::new(
-                    nbt.get_float("speed_multiplier").unwrap_or(1.0).to_bits(),
+                    nbt.get_numeric_float("speed_multiplier").unwrap_or(1.0).to_bits(),
                 );
                 // Load RecipesUsed from NBT (vanilla format: map of recipe ID -> craft count)
                 let mut recipes_used_map = HashMap::new();
@@ -965,6 +965,28 @@ mod tests {
             assert_eq!(ticks_to_smelt(&relit, &world, 1), Some(remaining));
         }
         Ok(())
+    }
+
+    #[test]
+    fn loads_timers_from_any_number_type() {
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        nbt.put_int("cooking_total_time", 100);
+        nbt.put_int("cooking_time_spent", 40);
+        nbt.put_int("lit_total_time", 800);
+        nbt.put_int("lit_time_remaining", 760);
+        nbt.put_double("speed_multiplier", 2.0);
+
+        let furnace = BlastingFurnaceBlockEntity::from_nbt(&nbt, BlockPos::new(1, 64, 1));
+        assert_eq!(furnace.get_cooking_total_time(), 100);
+        assert_eq!(furnace.get_cooking_time_spent(), 40);
+        assert_eq!(furnace.get_lit_total_time(), 800);
+        assert_eq!(furnace.get_lit_time_remaining(), 760);
+        assert_eq!(
+            furnace
+                .speed_multiplier_bits
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2.0f32.to_bits()
+        );
     }
 
     #[test]
