@@ -287,7 +287,17 @@ impl ChunkSender {
         &mut self,
         failed: &[(Vector2<i32>, u64, DeliveryFailure)],
     ) -> Vec<Vector2<i32>> {
+        self.fail_delivery_with_cancelled(failed).0
+    }
+
+    /// Like [`Self::fail_delivery`], also returning cancellations that actually left the
+    /// chunk unheld and unclaimed by an earlier dispatch.
+    pub fn fail_delivery_with_cancelled(
+        &mut self,
+        failed: &[(Vector2<i32>, u64, DeliveryFailure)],
+    ) -> (Vec<Vector2<i32>>, Vec<Vector2<i32>>) {
         let mut ready = Vec::new();
+        let mut cancelled = Vec::new();
         for &(pos, token, failure) in failed {
             let Some(awaiting) = self.awaiting_delivery.get_mut(&pos) else {
                 continue;
@@ -299,11 +309,12 @@ impl ChunkSender {
                 }
                 continue;
             }
+            let had_earlier = !awaiting.earlier.is_empty();
+            let held_before = awaiting.held_before;
             if let Some(earlier) = awaiting.earlier.pop() {
                 // An earlier dispatch could still queue the chunk, so it stays sent
                 awaiting.token = earlier;
             } else {
-                let held_before = awaiting.held_before;
                 self.awaiting_delivery.remove(&pos);
                 if held_before {
                     ready.push(pos);
@@ -314,6 +325,9 @@ impl ChunkSender {
 
             let retry = match failure {
                 DeliveryFailure::Cancelled => {
+                    if !had_earlier && !held_before {
+                        cancelled.push(pos);
+                    }
                     self.park(pos);
                     continue;
                 }
@@ -324,7 +338,7 @@ impl ChunkSender {
                 self.pending_chunks.insert(pos);
             }
         }
-        ready
+        (ready, cancelled)
     }
 
     /// Counts a failed encode. `false` once the chunk is given up on.
@@ -350,6 +364,12 @@ impl ChunkSender {
         self.sent_chunks
             .len()
             .saturating_sub(self.awaiting_delivery.len())
+    }
+
+    /// Stops treating `pos` as sent while its respawn packet is being queued.
+    pub fn hold_respawn_chunk(&mut self, pos: Vector2<i32>) {
+        self.awaiting_delivery.remove(&pos);
+        self.sent_chunks.remove(&pos);
     }
 
     /// Records a chunk sent outside the batch path as held.

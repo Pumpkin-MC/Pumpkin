@@ -13,7 +13,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -649,6 +651,167 @@ pub enum SpamType {
 
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+type RetainedRespawnChunk = (Arc<pumpkin_world::level::Level>, Vector2<i32>, i8);
+
+/// Identifies the deferred center-chunk delivery a respawn is waiting for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CenterChunkWait {
+    pub checkpoint_id: u64,
+    pub epoch: u32,
+    pub chunk: Vector2<i32>,
+}
+
+/// Tracks client-requested respawns that overlap a running respawn.
+#[derive(Debug, Default)]
+pub struct RespawnRequestState {
+    /// Whether a Java respawn task is currently running.
+    pub in_progress: bool,
+    /// Whether another Java respawn request arrived while one was running.
+    pub pending: bool,
+    /// Death generation the pending request belongs to.
+    pub pending_death: u64,
+    /// Incremented whenever the player dies.
+    pub death_generation: u64,
+    /// Whether the last respawn stopped before finishing client setup.
+    pub incomplete: bool,
+    /// The checkpoint and session waiting for a batch-delivered center chunk.
+    pub awaiting_center_chunk: Option<CenterChunkWait>,
+    /// Sequence of successful center-chunk deliveries.
+    pub center_chunk_delivery_seq: u64,
+    /// Last delivery epoch and sequence per chunk position.
+    pub center_chunk_deliveries: HashMap<Vector2<i32>, (u32, u64)>,
+    /// Whether chunk deliveries should be recorded for an active respawn.
+    pub track_center_chunk_deliveries: bool,
+    /// Teleport id bound to an incomplete checkpoint's recovery dispatch.
+    pub recovery_teleport: Option<(i32, u64)>,
+    /// Destination chunk whose batch delivery waits for the respawn packet.
+    pub gated_center_chunk: Option<Vector2<i32>>,
+}
+
+/// The post-effect respawn setup needed to finish an interrupted respawn.
+#[derive(Clone)]
+pub struct RespawnCheckpoint {
+    pub id: u64,
+    pub world: Arc<World>,
+    pub position: Vector3<f64>,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub chunk_epoch: u32,
+    pub center_chunk_floor: u64,
+    pub destination_chunk: Vector2<i32>,
+    pub teleport_target: Option<(Vector3<f64>, Option<f32>, Option<f32>)>,
+    pub teleport_event_generation: u64,
+}
+
+/// The respawn anchor charge to commit once destination preflight succeeds.
+pub struct RespawnAnchorCharge {
+    pub world: Arc<World>,
+    pub position: BlockPos,
+    pub death_generation: u64,
+    pub already_consumed: bool,
+}
+
+/// The respawn anchor charge already spent for the current death.
+pub struct RespawnAnchorDebit {
+    pub death_generation: u64,
+    pub world: Arc<World>,
+    pub position: BlockPos,
+    pub anchor_revision: u64,
+}
+
+/// Result of a forced plugin respawn request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RespawnOutcome {
+    Completed,
+    Deferred,
+    Incomplete,
+    Cancelled,
+    Superseded,
+}
+
+/// Result of the final respawn teleport guarded by checkpoint ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RespawnTeleport {
+    Sent,
+    Superseded,
+    Failed,
+}
+
+enum TeleportDispatch {
+    Sent,
+    Stale,
+    Failed,
+}
+
+/// A busy plugin respawn request deferred until the active attempt releases the lock.
+#[derive(Clone, Copy)]
+struct PendingPluginRespawn {
+    death_generation: u64,
+    world_uuid: uuid::Uuid,
+    checkpoint_id: Option<u64>,
+    teleport_event_generation: u64,
+}
+
+enum DeferredRespawnPlan {
+    Checkpoint(RespawnCheckpoint),
+    Full { generation: u64, alive: bool },
+}
+
+struct RespawnAttemptUnwindGuard<'a> {
+    player: &'a Player,
+    expected_generation: u64,
+    armed: bool,
+}
+
+impl RespawnAttemptUnwindGuard<'_> {
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RespawnAttemptUnwindGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .player
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.incomplete = true;
+        if state.death_generation == self.expected_generation {
+            state.awaiting_center_chunk = None;
+        }
+    }
+}
+
+pub(crate) struct RespawnCenterChunkHold<'a> {
+    player: &'a Player,
+    chunk: Vector2<i32>,
+}
+
+impl Drop for RespawnCenterChunkHold<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .player
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.gated_center_chunk == Some(self.chunk) {
+            state.gated_center_chunk = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedTeleport {
+    teleport_id: i32,
+    position: Vector3<f64>,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    cause: TeleportCause,
+}
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -786,6 +949,25 @@ pub struct Player {
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
+    /// Tracks client-requested respawns, including requests received while one is running.
+    pub respawn_state: Mutex<RespawnRequestState>,
+    /// The post-effect setup for a respawn that has not finished yet.
+    pub respawn_checkpoint: Mutex<Option<RespawnCheckpoint>>,
+    /// The respawn anchor charge already spent for the current death.
+    pub respawn_anchor_debit: Mutex<Option<RespawnAnchorDebit>>,
+    /// Chunk loading tickets retaining redirected respawn center chunks until delivery.
+    retained_respawn_chunks: Mutex<Vec<RetainedRespawnChunk>>,
+    /// Serializes respawn attempts across Java, Bedrock and plugin entry points.
+    pub respawn_lock: tokio::sync::Mutex<()>,
+    /// Serializes world publication with immediate-respawn rule event enqueueing.
+    pub world_rule_lock: Mutex<()>,
+    /// Serializes teleport state commits with respawn checkpoint validation.
+    pub teleport_commit_lock: Mutex<()>,
+    /// Whether this player's data may be saved after successful setup.
+    save_ready: AtomicBool,
+    /// Whether the play join lifecycle has started.
+    join_started: AtomicBool,
+    respawn_attempt_counter: AtomicU64,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1134,6 +1316,16 @@ impl Player {
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
+            respawn_state: Mutex::new(RespawnRequestState::default()),
+            respawn_checkpoint: Mutex::new(None),
+            respawn_anchor_debit: Mutex::new(None),
+            retained_respawn_chunks: Mutex::new(Vec::new()),
+            respawn_lock: tokio::sync::Mutex::new(()),
+            world_rule_lock: Mutex::new(()),
+            teleport_commit_lock: Mutex::new(()),
+            save_ready: AtomicBool::new(false),
+            join_started: AtomicBool::new(true),
+            respawn_attempt_counter: AtomicU64::new(0),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -1482,6 +1674,7 @@ impl Player {
     fn settle_chunk_delivery(
         world: &World,
         uuid: Uuid,
+        epoch: u32,
         deliveries: &[(Vector2<i32>, u64)],
         dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
     ) -> Option<Arc<Self>> {
@@ -1490,10 +1683,26 @@ impl Player {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ready = sender.fail_delivery(dropped);
-        ready.extend(sender.mark_delivered(deliveries));
+        let (mut ready, cancelled) = sender.fail_delivery_with_cancelled(dropped);
+        let delivered = sender.mark_delivered(deliveries);
+        ready.extend(delivered);
         drop(sender);
+        if !cancelled.is_empty() {
+            player.notify_center_chunk_cancelled(&cancelled, epoch);
+        }
         player.pair_entities_in_chunks(world, &ready);
+        let sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ready: Vec<_> = ready
+            .into_iter()
+            .filter(|pos| sender.is_chunk_ready(pos))
+            .collect();
+        if !ready.is_empty() {
+            player.notify_center_chunk_delivered(&ready, epoch);
+        }
+        drop(sender);
         Some(player)
     }
 
@@ -1701,7 +1910,12 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        if world.remove_player(self, true).await.is_none() {
+        let removed = if self.join_started.load(Ordering::Acquire) {
+            world.remove_player(self, true).await
+        } else {
+            world.remove_player_without_leave(self).await
+        };
+        if removed.is_none() {
             // A dimension change can detach the player before disconnect.
             world.broadcast_player_list_removal(self);
         }
@@ -1714,6 +1928,8 @@ impl Player {
         {
             entity.removed.store(true, Ordering::Release);
         }
+
+        self.release_retained_respawn_chunks();
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
@@ -1814,6 +2030,11 @@ impl Player {
         old_level: &Arc<pumpkin_world::level::Level>,
         new_world: &Arc<crate::world::World>,
     ) {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .center_chunk_deliveries
+            .clear();
         self.clean_up_chunk_tickets(old_level);
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
@@ -2582,7 +2803,9 @@ impl Player {
         true
     }
 
-    /// Resolves the personal spawn, consuming an anchor charge only on death.
+    /// Resolves the personal spawn. When `consume` is false, an anchor charge is returned
+    /// in `anchor_charge` for the caller to consume after destination preflight.
+    #[allow(clippy::too_many_lines)]
     pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
@@ -2618,20 +2841,35 @@ impl Player {
         }
 
         let (block, state_id) = world.get_block_and_state_id(pos);
+        let already_consumed = self.respawn_anchor_debit_matches(&world, pos);
+        let mut anchor_charge = None;
 
         let (position, yaw, pitch) = if block == &Block::RESPAWN_ANCHOR
             && world.dimension.respawn_anchor_works
-            && (respawn_point.force || AnchorProperties::from_state_id(state_id).charges > 0)
+            && (respawn_point.force
+                || AnchorProperties::from_state_id(state_id).charges > 0
+                || already_consumed)
         {
             let position = Self::find_anchor_spawn_position(&world, pos)?;
-            if consume && !respawn_point.force {
+            if !respawn_point.force {
                 let mut anchor = AnchorProperties::from_state_id(state_id);
-                anchor.charges -= 1;
-                world.set_block_state(
-                    pos,
-                    anchor.to_state_id(block),
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
+                if consume {
+                    if anchor.charges > 0 {
+                        anchor.charges -= 1;
+                        world.set_block_state(
+                            pos,
+                            anchor.to_state_id(block),
+                            pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+                        );
+                    }
+                } else {
+                    anchor_charge = Some(RespawnAnchorCharge {
+                        world: world.clone(),
+                        position: *pos,
+                        death_generation: self.respawn_death_generation(),
+                        already_consumed,
+                    });
+                }
             }
             (
                 position,
@@ -2683,6 +2921,7 @@ impl Player {
             yaw,
             pitch,
             dimension: respawn_point.dimension,
+            anchor_charge,
         })
     }
 
@@ -3803,33 +4042,60 @@ impl Player {
             })
         };
 
-        if let Some(batch) = prepared_batch {
+        if let Some(mut batch) = prepared_batch {
             match self.client.as_ref() {
                 ClientPlatform::Java(_) => {
-                    let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
                             ChunkSend::retain_blocking(&server, &world, &mut batch.chunks)
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
+                    let mut encoded = crate::net::ChunkSender::encode_batch_shared(
                         &batch,
                         &world.encoded_chunk_cache,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                    let cancel_epoch = batch.epoch_snapshot;
+                    let mut notify_cancelled = false;
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            if let Some(gated) = self.gated_respawn_center_chunk() {
+                                batch.chunks.retain(|chunk| chunk.position != gated);
+                                encoded.retain(|chunk| chunk.position != gated);
+                            }
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
+                            notify_cancelled = !cancelled.is_empty();
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
+                    if notify_cancelled {
+                        self.notify_center_chunk_cancelled(&cancelled, cancel_epoch);
+                    }
                     self.pair_entities_in_chunks(&world, &commit.sent);
+                    if !commit.sent.is_empty()
+                        && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+                    {
+                        let sender = player
+                            .chunk_sender
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let delivered: Vec<_> = commit
+                            .sent
+                            .iter()
+                            .copied()
+                            .filter(|pos| sender.is_chunk_ready(pos))
+                            .collect();
+                        if !delivered.is_empty() {
+                            player.notify_center_chunk_delivered(&delivered, current_epoch);
+                        }
+                    }
                     if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
                         let world = world.clone();
                         let uuid = self.gameprofile.id;
+                        let delivery_epoch = current_epoch;
                         self.spawn_task(async move {
                             let mut deliveries = Vec::new();
                             let mut dropped = Vec::new();
@@ -3850,6 +4116,7 @@ impl Player {
                                     let _ = Self::settle_chunk_delivery(
                                         &world,
                                         uuid,
+                                        delivery_epoch,
                                         &deliveries,
                                         &dropped,
                                     );
@@ -3874,7 +4141,12 @@ impl Player {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let chunks = self.chunk_sender.try_lock().map_or_else(
                         |_| Vec::new(),
-                        |mut sender| sender.commit_bedrock_batch(&batch, current_epoch),
+                        |mut sender| {
+                            if let Some(gated) = self.gated_respawn_center_chunk() {
+                                batch.chunks.retain(|chunk| chunk.position != gated);
+                            }
+                            sender.commit_bedrock_batch(&batch, current_epoch)
+                        },
                     );
                     if !chunks.is_empty() {
                         let bedrock = bedrock.clone();
@@ -3893,9 +4165,13 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) =
-                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped)
-                            {
+                            if let Some(player) = Self::settle_chunk_delivery(
+                                &world,
+                                uuid,
+                                current_epoch,
+                                &deliveries,
+                                &dropped,
+                            ) {
                                 player.try_bedrock_spawn();
                             }
                         });
@@ -5894,7 +6170,8 @@ impl Player {
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
+                self.publish_world(new_world.clone());
+                self.clear_respawn_recovery();
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -5957,6 +6234,12 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                crate::server::Server::sync_immediate_respawn(
+                    &new_world.level_info,
+                    &player,
+                    None,
+                );
+
                 self.send_permission_lvl_update();
 
                 player.get_entity().set_pos(position);
@@ -5975,7 +6258,10 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
-                if !new_world.send_center_chunk(&player).await {
+                if matches!(
+                    new_world.send_center_chunk(&player).await,
+                    crate::world::CenterChunkSend::Failed
+                ) {
                     return false;
                 }
 
@@ -6076,6 +6362,36 @@ impl Player {
         })
     }
 
+    /// Tracked variant of [`Self::enqueue_teleport_packet`] for the respawn finisher.
+    fn enqueue_teleport_packet_tracked(&self, packet: &CPlayerPosition) -> Enqueued {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return Enqueued::Dropped;
+        };
+        let Ok(data) = client.serialize_packet(packet) else {
+            return Enqueued::Dropped;
+        };
+        let teleport_id = packet.teleport_id.0;
+        if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
+            return Enqueued::Dropped;
+        }
+        let player = client.player.load_full();
+        client.try_enqueue_packet_data_tracked_if(data, move || {
+            player.as_ref().as_ref().is_none_or(|player| {
+                player.teleport_id_count.load(Ordering::Relaxed) == teleport_id
+            })
+        })
+    }
+
+    fn send_teleport_packet_tracked(&self, packet: &CPlayerPosition) -> Enqueued {
+        let outcome = self.enqueue_teleport_packet_tracked(packet);
+        if !matches!(outcome, Enqueued::Dropped)
+            && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
+        {
+            self.resend_pending_teleport();
+        }
+        outcome
+    }
+
     /// Sends the pending teleport again with a new id, after every position packet
     /// already queued.
     fn resend_pending_teleport(&self) {
@@ -6088,11 +6404,20 @@ impl Player {
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some((_, position)) = *awaiting else {
+                let Some((old_id, position)) = *awaiting else {
                     return;
                 };
                 let id = self.next_teleport_id();
                 *awaiting = Some((id.into(), position));
+                let mut state = self
+                    .respawn_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((recovery_id, checkpoint_id)) = state.recovery_teleport
+                    && recovery_id == old_id.0
+                {
+                    state.recovery_teleport = Some((id, checkpoint_id));
+                }
                 (id, position)
             };
             // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
@@ -6208,6 +6533,26 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) {
+        let guard = self
+            .teleport_commit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prepared = self.commit_teleport_locked(position, yaw, pitch, cause, true);
+        drop(guard);
+        let _ = self.dispatch_teleport(prepared);
+    }
+
+    fn commit_teleport_locked(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+        clear_respawn_recovery: bool,
+    ) -> PreparedTeleport {
+        if clear_respawn_recovery {
+            self.clear_respawn_recovery();
+        }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         self.living_entity.entity.cancel_gateway();
         let teleport_id = self.start_teleport(position);
@@ -6218,40 +6563,192 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
+        PreparedTeleport {
+            teleport_id,
+            position,
+            yaw,
+            pitch,
+            cause,
+        }
+    }
+
+    fn dispatch_teleport(&self, prepared: PreparedTeleport) -> TeleportDispatch {
+        if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+            return TeleportDispatch::Stale;
+        }
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                if client.is_closed() {
+                    return TeleportDispatch::Failed;
+                }
                 client.reset_flying_ticks();
-                let keep_delta = cause == TeleportCause::EndGateway
-                    || (cause == TeleportCause::EndPortal
+                let keep_delta = prepared.cause == TeleportCause::EndGateway
+                    || (prepared.cause == TeleportCause::EndPortal
                         && self.world().dimension == Dimension::THE_END);
                 let packet = CPlayerPosition::new(
-                    teleport_id.into(),
-                    position,
+                    prepared.teleport_id.into(),
+                    prepared.position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
-                    pitch.unwrap_or(0.0),
+                    prepared.yaw.unwrap_or(0.0),
+                    prepared.pitch.unwrap_or(0.0),
                     [
                         keep_delta.then_some(PositionFlag::DeltaX),
                         keep_delta.then_some(PositionFlag::DeltaY),
                         keep_delta.then_some(PositionFlag::DeltaZ),
-                        yaw.is_none().then_some(PositionFlag::YRot),
-                        pitch.is_none().then_some(PositionFlag::XRot),
+                        prepared.yaw.is_none().then_some(PositionFlag::YRot),
+                        prepared.pitch.is_none().then_some(PositionFlag::XRot),
                     ]
                     .into_iter()
                     .flatten()
                     .collect(),
                 );
                 self.send_teleport_packet(&packet);
+                if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
+                    TeleportDispatch::Sent
+                } else {
+                    TeleportDispatch::Stale
+                }
             }
             ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
+                client
+                    .teleport_unconfirmed_inputs
+                    .store(0, Ordering::Relaxed);
+                let mut packet = self.bedrock_move_packet(
+                    CBedrockMovePlayer::MODE_TELEPORT,
+                    false,
+                    client.input_tick.load(Ordering::Relaxed),
+                );
+                packet.position = prepared
+                    .position
+                    .add_raw(0.0, self.bedrock_y_offset(), 0.0)
+                    .to_f32_lossy();
+                let Ok(data) = client.serialize_packet(&packet) else {
+                    return TeleportDispatch::Failed;
+                };
+                let teleport_id = prepared.teleport_id;
+                let sent = client.try_enqueue_packet_data_filtering(
+                    data,
+                    move |_| {
+                        let guard = self
+                            .teleport_commit_lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (self.teleport_id_count.load(Ordering::Relaxed) == teleport_id)
+                            .then_some(guard)
+                    },
+                    Some,
+                );
+                if sent {
+                    TeleportDispatch::Sent
+                } else if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
+                    TeleportDispatch::Stale
+                } else {
+                    TeleportDispatch::Failed
+                }
             }
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                TeleportDispatch::Sent
             }
+        }
+    }
+
+    fn is_respawn_recovery_resend(&self, prepared: &PreparedTeleport, checkpoint_id: u64) -> bool {
+        let current_id = self.teleport_id_count.load(Ordering::Relaxed);
+        let recovery_matches = {
+            let state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.recovery_teleport == Some((current_id, checkpoint_id))
+        };
+        if !recovery_matches || !self.owns_respawn_checkpoint(checkpoint_id) {
+            return false;
+        }
+        self.awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|(id, position)| id.0 == current_id && position == prepared.position)
+    }
+
+    async fn dispatch_teleport_tracked(
+        &self,
+        prepared: PreparedTeleport,
+        checkpoint_id: u64,
+    ) -> TeleportDispatch {
+        if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+            if matches!(self.client.as_ref(), ClientPlatform::Java(_))
+                && self.is_respawn_recovery_resend(&prepared, checkpoint_id)
+            {
+                return TeleportDispatch::Sent;
+            }
+            return TeleportDispatch::Stale;
+        }
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                if client.is_closed() {
+                    return TeleportDispatch::Failed;
+                }
+                client.reset_flying_ticks();
+                let keep_delta = prepared.cause == TeleportCause::EndGateway
+                    || (prepared.cause == TeleportCause::EndPortal
+                        && self.world().dimension == Dimension::THE_END);
+                let packet = CPlayerPosition::new(
+                    prepared.teleport_id.into(),
+                    prepared.position,
+                    Vector3::new(0.0, 0.0, 0.0),
+                    prepared.yaw.unwrap_or(0.0),
+                    prepared.pitch.unwrap_or(0.0),
+                    [
+                        keep_delta.then_some(PositionFlag::DeltaX),
+                        keep_delta.then_some(PositionFlag::DeltaY),
+                        keep_delta.then_some(PositionFlag::DeltaZ),
+                        prepared.yaw.is_none().then_some(PositionFlag::YRot),
+                        prepared.pitch.is_none().then_some(PositionFlag::XRot),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                );
+                match self.send_teleport_packet_tracked(&packet) {
+                    Enqueued::Dropped => {
+                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id {
+                            TeleportDispatch::Failed
+                        } else if self.is_respawn_recovery_resend(&prepared, checkpoint_id) {
+                            TeleportDispatch::Sent
+                        } else {
+                            TeleportDispatch::Stale
+                        }
+                    }
+                    Enqueued::Queued => {
+                        if self.teleport_id_count.load(Ordering::Relaxed) == prepared.teleport_id
+                            || self.is_respawn_recovery_resend(&prepared, checkpoint_id)
+                        {
+                            TeleportDispatch::Sent
+                        } else {
+                            TeleportDispatch::Stale
+                        }
+                    }
+                    Enqueued::Tracked(written) => {
+                        let written = written.await.unwrap_or(false);
+                        if self.teleport_id_count.load(Ordering::Relaxed) != prepared.teleport_id {
+                            if self.is_respawn_recovery_resend(&prepared, checkpoint_id) {
+                                TeleportDispatch::Sent
+                            } else {
+                                TeleportDispatch::Stale
+                            }
+                        } else if written {
+                            TeleportDispatch::Sent
+                        } else {
+                            TeleportDispatch::Failed
+                        }
+                    }
+                }
+            }
+            _ => self.dispatch_teleport(prepared),
         }
     }
 
@@ -6956,15 +7453,967 @@ impl Player {
         self.client.address().to_string()
     }
 
-    pub async fn respawn(self: &Arc<Self>) {
-        self.reset_mining();
-        self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
+    pub(crate) fn set_respawn_checkpoint(
+        &self,
+        expected_death_generation: u64,
+        world: Arc<World>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        center_chunk: (u32, u64),
+    ) -> Option<RespawnCheckpoint> {
+        let id = self
+            .respawn_attempt_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let (chunk_epoch, center_chunk_floor) = center_chunk;
+        let checkpoint = RespawnCheckpoint {
+            id,
+            world,
+            position,
+            yaw,
+            pitch,
+            chunk_epoch,
+            center_chunk_floor,
+            destination_chunk: BlockPos::floored_v(position).chunk_position(),
+            teleport_target: None,
+            teleport_event_generation: 0,
+        };
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.death_generation != expected_death_generation {
+            return None;
+        }
+        *self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(checkpoint.clone());
+        self.clear_respawn_anchor_debit();
+        state.incomplete = false;
+        state.awaiting_center_chunk = None;
+        state.recovery_teleport = None;
+        state.gated_center_chunk = None;
+        Some(checkpoint)
+    }
+
+    pub fn respawn_checkpoint(&self) -> Option<RespawnCheckpoint> {
+        self.respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn owns_respawn_checkpoint(&self, id: u64) -> bool {
+        self.respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.id == id)
+    }
+
+    pub(crate) fn retain_respawn_chunk(&self, pos: Vector2<i32>, level: i8) {
+        let level_arc = self.world().level.clone();
+        let mut retained = self
+            .retained_respawn_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if retained.iter().any(|(_, retained_pos, retained_level)| {
+            *retained_pos == pos && *retained_level == level
+        }) {
+            return;
+        }
+        let mut loading = level_arc
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.add_ticket(pos, level);
+        loading.send_change();
+        drop(loading);
+        retained.push((level_arc, pos, level));
+    }
+
+    fn release_retained_chunk_tickets(retained: Vec<RetainedRespawnChunk>) {
+        for (level, pos, ticket_level) in retained {
+            let mut loading = level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.remove_ticket(pos, ticket_level);
+            loading.send_change();
+        }
+    }
+
+    pub(crate) fn release_retained_respawn_chunks(&self) {
+        let retained = std::mem::take(
+            &mut *self
+                .retained_respawn_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        Self::release_retained_chunk_tickets(retained);
+    }
+
+    pub(crate) fn clear_respawn_recovery(&self) {
+        self.release_retained_respawn_chunks();
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        state.incomplete = false;
+        state.awaiting_center_chunk = None;
+        state.center_chunk_deliveries.clear();
+        state.track_center_chunk_deliveries = false;
+        state.recovery_teleport = None;
+        state.gated_center_chunk = None;
+    }
+
+    fn clear_respawn_recovery_if_checkpoint(&self, checkpoint_id: u64) -> bool {
+        let retained = {
+            let mut state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut checkpoint = self
+                .respawn_checkpoint
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| checkpoint.id != checkpoint_id)
+            {
+                return false;
+            }
+            *checkpoint = None;
+            state.incomplete = false;
+            state.awaiting_center_chunk = None;
+            state.center_chunk_deliveries.clear();
+            state.track_center_chunk_deliveries = false;
+            state.recovery_teleport = None;
+            state.gated_center_chunk = None;
+            let retained = std::mem::take(
+                &mut *self
+                    .retained_respawn_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            drop(checkpoint);
+            drop(state);
+            retained
+        };
+        Self::release_retained_chunk_tickets(retained);
+        true
+    }
+
+    pub(crate) fn start_respawn_chunk_tracking(&self) {
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.center_chunk_deliveries.clear();
+        state.center_chunk_delivery_seq = 0;
+        state.track_center_chunk_deliveries = true;
+    }
+
+    pub(crate) fn forget_center_chunk_delivery(&self, chunk: Vector2<i32>) {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .center_chunk_deliveries
+            .remove(&chunk);
+    }
+
+    pub fn note_death_for_respawn(&self) {
+        let _commit_guard = self
+            .teleport_commit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.release_retained_respawn_chunks();
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.death_generation = state.death_generation.wrapping_add(1);
+        state.pending = false;
+        state.awaiting_center_chunk = None;
+        state.center_chunk_deliveries.clear();
+        state.track_center_chunk_deliveries = false;
+        state.recovery_teleport = None;
+        state.gated_center_chunk = None;
+        *self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.clear_respawn_anchor_debit();
+    }
+
+    pub fn set_respawn_incomplete(&self, incomplete: bool) {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .incomplete = incomplete;
+    }
+
+    pub fn respawn_incomplete(&self) -> bool {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .incomplete
+    }
+
+    pub(crate) fn respawn_death_generation(&self) -> u64 {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .death_generation
+    }
+
+    pub(crate) fn center_chunk_delivery_snapshot(&self) -> (u32, u64) {
+        let state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            self.chunk_send_epoch.load(Ordering::Relaxed),
+            state.center_chunk_delivery_seq,
+        )
+    }
+
+    pub(crate) fn hold_respawn_center_chunk(
+        &self,
+        chunk: Vector2<i32>,
+    ) -> RespawnCenterChunkHold<'_> {
+        let mut sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sender.hold_respawn_chunk(chunk);
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.gated_center_chunk = Some(chunk);
+        drop(state);
+        drop(sender);
+        RespawnCenterChunkHold {
+            player: self,
+            chunk,
+        }
+    }
+
+    fn gated_respawn_center_chunk(&self) -> Option<Vector2<i32>> {
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gated_center_chunk
+    }
+
+    fn respawn_anchor_debit_matches(&self, world: &Arc<World>, position: &BlockPos) -> bool {
+        let generation = self.respawn_death_generation();
+        let debit = self
+            .respawn_anchor_debit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        debit.as_ref().is_some_and(|debit| {
+            debit.death_generation == generation
+                && Arc::ptr_eq(&debit.world, world)
+                && debit.position == *position
+                && debit.anchor_revision == world.anchor_revision(position)
+        })
+    }
+
+    pub(crate) fn record_respawn_anchor_debit(
+        &self,
+        charge: &RespawnAnchorCharge,
+        anchor_revision: u64,
+    ) {
+        if self.respawn_death_generation() != charge.death_generation {
+            return;
+        }
+        *self
+            .respawn_anchor_debit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnAnchorDebit {
+            death_generation: charge.death_generation,
+            world: charge.world.clone(),
+            position: charge.position,
+            anchor_revision,
+        });
+    }
+
+    pub(crate) fn clear_respawn_anchor_debit(&self) {
+        *self
+            .respawn_anchor_debit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Arms the batch-delivery wait, or reports that delivery already happened since the
+    /// checkpoint was created. Returns `None` if the checkpoint is no longer current.
+    pub(crate) fn arm_center_chunk_wait(&self, checkpoint: &RespawnCheckpoint) -> Option<bool> {
+        self.arm_center_chunk_wait_for(checkpoint, checkpoint.destination_chunk)
+    }
+
+    pub(crate) fn arm_center_chunk_wait_for(
+        &self,
+        checkpoint: &RespawnCheckpoint,
+        chunk: Vector2<i32>,
+    ) -> Option<bool> {
+        if !self.owns_respawn_checkpoint(checkpoint.id) {
+            return None;
+        }
+        let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        if current_epoch != checkpoint.chunk_epoch {
+            return None;
+        }
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .center_chunk_deliveries
+            .get(&chunk)
+            .is_some_and(|&(epoch, seq)| {
+                epoch == checkpoint.chunk_epoch && seq > checkpoint.center_chunk_floor
+            })
+        {
+            state.awaiting_center_chunk = None;
+            return Some(true);
+        }
+        state.awaiting_center_chunk = Some(CenterChunkWait {
+            checkpoint_id: checkpoint.id,
+            epoch: checkpoint.chunk_epoch,
+            chunk,
+        });
+        Some(false)
+    }
+
+    pub(crate) fn clear_center_chunk_wait(&self, checkpoint_id: u64) {
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .awaiting_center_chunk
+            .is_some_and(|wait| wait.checkpoint_id == checkpoint_id)
+        {
+            state.awaiting_center_chunk = None;
+        }
+    }
+
+    /// A deliberately cancelled center chunk ends this respawn attempt; a repeat request can retry.
+    pub(crate) fn notify_center_chunk_cancelled(&self, cancelled: &[Vector2<i32>], epoch: u32) {
+        if epoch != self.chunk_send_epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(wait) = state.awaiting_center_chunk else {
+            return;
+        };
+        if wait.epoch != epoch || !cancelled.contains(&wait.chunk) {
+            return;
+        }
+        state.awaiting_center_chunk = None;
+        state.incomplete = true;
+        drop(state);
+        self.release_retained_respawn_chunks();
+        self.kick(
+            DisconnectReason::Kicked,
+            &TextComponent::text("Could not load the destination chunk."),
+        );
+    }
+
+    fn capture_pending_plugin_respawn(&self) -> PendingPluginRespawn {
+        let state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let checkpoint = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        PendingPluginRespawn {
+            death_generation: state.death_generation,
+            world_uuid: self.world().uuid,
+            checkpoint_id: checkpoint.as_ref().map(|checkpoint| checkpoint.id),
+            teleport_event_generation: checkpoint
+                .as_ref()
+                .map_or(0, |checkpoint| checkpoint.teleport_event_generation),
+        }
+    }
+
+    fn plan_deferred_respawn(&self, pending: &PendingPluginRespawn) -> Option<DeferredRespawnPlan> {
+        let state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.death_generation != pending.death_generation
+            || self.world().uuid != pending.world_uuid
+        {
+            return None;
+        }
+        let checkpoint = self.respawn_checkpoint();
+        match (pending.checkpoint_id, checkpoint) {
+            (Some(id), Some(checkpoint))
+                if checkpoint.id == id
+                    && checkpoint.teleport_event_generation
+                        == pending.teleport_event_generation =>
+            {
+                Some(DeferredRespawnPlan::Checkpoint(checkpoint))
+            }
+            (Some(_), _) => None,
+            (None, Some(checkpoint)) => Some(DeferredRespawnPlan::Checkpoint(checkpoint)),
+            (None, None) => {
+                let alive = self.living_entity.health.load() > 0.0;
+                (!alive || state.incomplete).then_some(DeferredRespawnPlan::Full {
+                    generation: state.death_generation,
+                    alive,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn defer_plugin_respawn(self: &Arc<Self>) {
+        if self.client.is_closed() {
+            return;
+        }
+        let pending = self.capture_pending_plugin_respawn();
+        let player = self.clone();
+        if let Some(task) = self.spawn_task(async move {
+            let lock = player.respawn_lock.lock().await;
+            if player.client.is_closed() {
+                return;
+            }
+            let Some(plan) = player.plan_deferred_respawn(&pending) else {
+                return;
+            };
+            player.reset_mining();
+            let outcome = match plan {
+                DeferredRespawnPlan::Checkpoint(checkpoint) => {
+                    if !Arc::ptr_eq(&checkpoint.world, &player.world())
+                        || !player.owns_respawn_checkpoint(checkpoint.id)
+                    {
+                        return;
+                    }
+                    match checkpoint
+                        .world
+                        .finish_respawn_player_locked(&player, &checkpoint)
+                        .await
+                    {
+                        crate::world::FinishRespawn::Superseded => {
+                            player.clear_respawn_recovery();
+                            crate::world::FinishRespawn::Superseded
+                        }
+                        other => other,
+                    }
+                }
+                DeferredRespawnPlan::Full { generation, alive } => {
+                    if player.respawn_checkpoint().is_some() {
+                        return;
+                    }
+                    player
+                        .world()
+                        .clone()
+                        .respawn_player_locked(&player, alive, generation)
+                        .await
+                }
+            };
+            player.finish_plugin_respawn_outcome(outcome);
+            drop(lock);
+        }) {
+            drop(task);
+        }
+    }
+
+    pub(crate) async fn respawn_attempt_for_generation(
+        self: &Arc<Self>,
+        expected_generation: u64,
+    ) -> Option<crate::world::FinishRespawn> {
+        let lock = self.respawn_lock.lock().await;
+        let mut unwind_guard = RespawnAttemptUnwindGuard {
+            player: self.as_ref(),
+            expected_generation,
+            armed: true,
+        };
+        if self.respawn_death_generation() != expected_generation {
+            unwind_guard.disarm();
+            return None;
+        }
+        let outcome = self.respawn_attempt_locked(expected_generation).await;
+        unwind_guard.disarm();
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.death_generation != expected_generation {
+            return None;
+        }
+        state.incomplete = !matches!(
+            outcome,
+            crate::world::FinishRespawn::Complete | crate::world::FinishRespawn::Superseded
+        );
+        drop(state);
+        drop(lock);
+        Some(outcome)
+    }
+
+    pub(crate) fn stop_respawn_chunk_tracking_if_idle(&self) {
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.awaiting_center_chunk.is_none() && self.respawn_checkpoint().is_none() {
+            state.track_center_chunk_deliveries = false;
+            state.center_chunk_deliveries.clear();
+        }
+    }
+
+    async fn respawn_attempt_locked(
+        self: &Arc<Self>,
+        generation: u64,
+    ) -> crate::world::FinishRespawn {
+        let alive = self.living_entity.health.load() > 0.0;
+        let checkpoint = if alive {
+            self.respawn_checkpoint()
+        } else {
+            None
+        };
+        let outcome = if let Some(checkpoint) = checkpoint {
+            if Arc::ptr_eq(&checkpoint.world, &self.world()) {
+                checkpoint
+                    .world
+                    .finish_respawn_player_locked(self, &checkpoint)
+                    .await
+            } else {
+                self.clear_respawn_recovery();
+                crate::world::FinishRespawn::Superseded
+            }
+        } else if alive {
+            self.clear_respawn_recovery();
+            crate::world::FinishRespawn::Complete
+        } else {
+            self.world()
+                .clone()
+                .respawn_player_locked(self, false, generation)
+                .await
+        };
+        self.stop_respawn_chunk_tracking_if_idle();
+        outcome
+    }
+
+    async fn resume_respawn_after_center_chunk(
+        self: &Arc<Self>,
+        wait: CenterChunkWait,
+    ) -> Option<crate::world::FinishRespawn> {
+        let lock = self.respawn_lock.lock().await;
+        let outcome = if self.chunk_send_epoch.load(Ordering::Relaxed) != wait.epoch {
+            None
+        } else if let Some(checkpoint) = self.respawn_checkpoint() {
+            if checkpoint.id == wait.checkpoint_id {
+                let alive = self.living_entity.health.load() > 0.0;
+                let result = if alive && Arc::ptr_eq(&checkpoint.world, &self.world()) {
+                    match checkpoint
+                        .world
+                        .finish_respawn_after_center_chunk_locked(self, &checkpoint)
+                        .await
+                    {
+                        crate::world::FinishRespawn::Superseded => {
+                            self.clear_respawn_recovery();
+                            crate::world::FinishRespawn::Superseded
+                        }
+                        other => other,
+                    }
+                } else {
+                    self.clear_respawn_recovery();
+                    crate::world::FinishRespawn::Superseded
+                };
+                self.set_respawn_incomplete(!matches!(
+                    result,
+                    crate::world::FinishRespawn::Complete | crate::world::FinishRespawn::Superseded
+                ));
+                Some(result)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        drop(lock);
+        outcome
+    }
+
+    pub(crate) fn notify_center_chunk_delivered(
+        self: &Arc<Self>,
+        delivered: &[Vector2<i32>],
+        epoch: u32,
+    ) {
+        if epoch != self.chunk_send_epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut state = self
+            .respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.track_center_chunk_deliveries {
+            return;
+        }
+        let delivered: Vec<_> = delivered
+            .iter()
+            .copied()
+            .filter(|chunk| state.gated_center_chunk != Some(*chunk))
+            .collect();
+        if delivered.is_empty() {
+            return;
+        }
+        for &chunk in &delivered {
+            state.center_chunk_delivery_seq = state.center_chunk_delivery_seq.wrapping_add(1);
+            let seq = state.center_chunk_delivery_seq;
+            state.center_chunk_deliveries.insert(chunk, (epoch, seq));
+        }
+        let Some(wait) = state.awaiting_center_chunk else {
+            return;
+        };
+        if wait.epoch != epoch || !delivered.contains(&wait.chunk) {
+            return;
+        }
+        state.awaiting_center_chunk = None;
+        drop(state);
+        let player = self.clone();
+        let Some(task) = self.spawn_task(async move {
+            if matches!(
+                player.resume_respawn_after_center_chunk(wait).await,
+                Some(crate::world::FinishRespawn::Complete)
+            ) {
+                player.send_respawn_client_updates();
+            }
+        }) else {
+            return;
+        };
+        drop(task);
+    }
+
+    pub(crate) fn complete_respawn_teleport_recovery(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        teleport_id: i32,
+    ) {
+        let checkpoint_id = {
+            let state = self
+                .respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.incomplete {
+                return;
+            }
+            match state.recovery_teleport {
+                Some((recovery_id, checkpoint_id)) if recovery_id == teleport_id => checkpoint_id,
+                _ => return,
+            }
+        };
+        let Some(checkpoint) = self.respawn_checkpoint() else {
+            return;
+        };
+        if checkpoint.id != checkpoint_id || !Arc::ptr_eq(&checkpoint.world, &self.world()) {
+            return;
+        }
+        let Some((target, _, _)) = checkpoint.teleport_target else {
+            return;
+        };
+        if target != position || !self.clear_respawn_recovery_if_checkpoint(checkpoint_id) {
+            return;
+        }
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.living_entity,
             vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
         );
+        self.send_respawn_client_updates();
+        let world = self.world();
+        let player = self.clone();
+        if let Some(task) = self.spawn_task(async move {
+            world.refresh_java_player_for_bedrock(&player).await;
+        }) {
+            drop(task);
+        }
+    }
+
+    pub fn send_respawn_client_updates(&self) {
+        {
+            let screen_handler = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut screen_handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            screen_handler.sync_state();
+        };
+        {
+            let mut abilities = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            abilities.set_for_gamemode(self.gamemode.load());
+        };
+        self.send_abilities_update();
+    }
+
+    pub fn consume_respawn_anchor_charge(&self, charge: &RespawnAnchorCharge) -> bool {
+        match self.begin_respawn_anchor_charge(charge) {
+            Ok(Some(write)) => {
+                charge.world.apply_block_state_write(write);
+                true
+            }
+            Ok(None) => true,
+            Err(()) => false,
+        }
+    }
+
+    pub(crate) fn begin_respawn_anchor_charge(
+        &self,
+        charge: &RespawnAnchorCharge,
+    ) -> Result<Option<crate::world::PendingBlockWrite>, ()> {
+        type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+        if charge.already_consumed
+            && self.respawn_anchor_debit_matches(&charge.world, &charge.position)
+        {
+            return Ok(None);
+        }
+        let mut last_state_id = None;
+        loop {
+            let (block, state_id) = charge.world.get_block_and_state_id(&charge.position);
+            if block != &Block::RESPAWN_ANCHOR {
+                return Err(());
+            }
+            let mut props = AnchorProperties::from_state_id(state_id);
+            if props.charges == 0 {
+                return Err(());
+            }
+            props.charges -= 1;
+            if let Some(write) = charge.world.write_block_state_if_committed(
+                &charge.position,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_ALL,
+                |current| current == state_id,
+                |revision| {
+                    if let Some(revision) = revision {
+                        self.record_respawn_anchor_debit(charge, revision);
+                    }
+                },
+            ) {
+                return Ok(Some(write));
+            }
+            if last_state_id == Some(state_id) {
+                return Err(());
+            }
+            last_state_id = Some(state_id);
+        }
+    }
+
+    pub(crate) fn resolve_respawn_teleport_target(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        cause: TeleportCause,
+    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
+        self.fire_teleport_event(position, Some(yaw), Some(pitch), cause)
+    }
+
+    pub(crate) fn set_checkpoint_teleport_target(
+        &self,
+        checkpoint_id: u64,
+        target: (Vector3<f64>, Option<f32>, Option<f32>),
+    ) -> Option<RespawnCheckpoint> {
+        let mut guard = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let checkpoint = guard.as_mut()?;
+        if checkpoint.id != checkpoint_id {
+            return None;
+        }
+        checkpoint.teleport_target = Some(target);
+        Some(checkpoint.clone())
+    }
+
+    pub(crate) fn record_respawn_teleport_cancelled(&self, checkpoint_id: u64) {
+        let mut guard = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(checkpoint) = guard.as_mut()
+            && checkpoint.id == checkpoint_id
+        {
+            checkpoint.teleport_event_generation =
+                checkpoint.teleport_event_generation.wrapping_add(1);
+        }
+    }
+
+    pub(crate) async fn commit_respawn_teleport(
+        &self,
+        world_uuid: uuid::Uuid,
+        checkpoint_id: u64,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+    ) -> RespawnTeleport {
+        let guard = self
+            .teleport_commit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.world().uuid != world_uuid || !self.owns_respawn_checkpoint(checkpoint_id) {
+            return RespawnTeleport::Superseded;
+        }
+        let dispatch =
+            self.commit_teleport_locked(position, yaw, pitch, TeleportCause::Unknown, false);
+        let teleport_id = dispatch.teleport_id;
+        let chunk_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        let recovery_recorded = self.update_respawn_checkpoint_epoch(checkpoint_id, chunk_epoch);
+        if recovery_recorded {
+            self.respawn_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recovery_teleport = Some((teleport_id, checkpoint_id));
+        }
+        drop(guard);
+        let outcome = match self
+            .dispatch_teleport_tracked(dispatch, checkpoint_id)
+            .await
+        {
+            TeleportDispatch::Sent => RespawnTeleport::Sent,
+            TeleportDispatch::Stale => RespawnTeleport::Superseded,
+            TeleportDispatch::Failed => RespawnTeleport::Failed,
+        };
+        match outcome {
+            RespawnTeleport::Failed => {
+                if !recovery_recorded && self.owns_respawn_checkpoint(checkpoint_id) {
+                    self.clear_respawn_recovery();
+                }
+            }
+            RespawnTeleport::Sent | RespawnTeleport::Superseded => {
+                if self.owns_respawn_checkpoint(checkpoint_id) {
+                    self.clear_respawn_recovery();
+                }
+            }
+        }
+        outcome
+    }
+
+    fn update_respawn_checkpoint_epoch(&self, checkpoint_id: u64, chunk_epoch: u32) -> bool {
+        let mut guard = self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(checkpoint) = guard.as_mut()
+            && checkpoint.id == checkpoint_id
+        {
+            checkpoint.chunk_epoch = chunk_epoch;
+            return true;
+        }
+        false
+    }
+
+    pub fn mark_save_ready(&self) {
+        self.save_ready.store(true, Ordering::Release);
+    }
+
+    pub fn set_join_started(&self, started: bool) {
+        self.join_started.store(started, Ordering::Release);
+    }
+
+    pub fn should_persist_player_data(&self) -> bool {
+        self.client.should_persist_player_data()
+            && (!matches!(self.client.as_ref(), ClientPlatform::Java(_))
+                || self.save_ready.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn lock_world_rule_sync(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.world_rule_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn publish_world(&self, world: Arc<World>) {
+        let _guard = self.lock_world_rule_sync();
+        self.living_entity.entity.set_world(world);
+    }
+
+    fn finish_plugin_respawn_outcome(
+        &self,
+        outcome: crate::world::FinishRespawn,
+    ) -> crate::world::FinishRespawn {
+        self.set_respawn_incomplete(!matches!(
+            outcome,
+            crate::world::FinishRespawn::Complete | crate::world::FinishRespawn::Superseded
+        ));
+        if !matches!(outcome, crate::world::FinishRespawn::Superseded) {
+            // The client rebuilt its attribute state on respawn, so send the held
+            // weapon modifiers again.
+            crate::entity::attributes::send_attribute_updates_for_living(
+                &self.living_entity,
+                vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
+            );
+        }
+        self.stop_respawn_chunk_tracking_if_idle();
+        outcome
+    }
+
+    async fn respawn_plugin_locked(self: &Arc<Self>) -> crate::world::FinishRespawn {
+        let alive = self.living_entity.health.load() > 0.0;
+        let checkpoint = if alive {
+            self.respawn_checkpoint()
+        } else {
+            None
+        };
+        let outcome = if let Some(checkpoint) = checkpoint
+            && Arc::ptr_eq(&checkpoint.world, &self.world())
+        {
+            match checkpoint
+                .world
+                .finish_respawn_player_locked(self, &checkpoint)
+                .await
+            {
+                crate::world::FinishRespawn::Superseded => {
+                    self.clear_respawn_recovery();
+                    crate::world::FinishRespawn::Superseded
+                }
+                other => other,
+            }
+        } else {
+            let generation = self.respawn_death_generation();
+            self.world()
+                .clone()
+                .respawn_player_locked(self, alive, generation)
+                .await
+        };
+        self.finish_plugin_respawn_outcome(outcome)
+    }
+
+    pub async fn respawn(self: &Arc<Self>) -> RespawnOutcome {
+        let Ok(lock) = self.respawn_lock.try_lock() else {
+            self.defer_plugin_respawn();
+            return RespawnOutcome::Deferred;
+        };
+        if self.client.is_closed() {
+            return RespawnOutcome::Incomplete;
+        }
+        self.reset_mining();
+        let outcome = self.respawn_plugin_locked().await;
+        drop(lock);
+        match outcome {
+            crate::world::FinishRespawn::Complete => RespawnOutcome::Completed,
+            crate::world::FinishRespawn::Incomplete => RespawnOutcome::Incomplete,
+            crate::world::FinishRespawn::Cancelled => RespawnOutcome::Cancelled,
+            crate::world::FinishRespawn::Superseded => RespawnOutcome::Superseded,
+        }
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
@@ -10105,6 +11554,8 @@ pub struct CalculatedRespawnPoint {
     pub pitch: f32,
     /// The dimension to spawn in.
     pub dimension: Dimension,
+    /// The anchor charge to consume after destination preflight.
+    pub anchor_charge: Option<RespawnAnchorCharge>,
 }
 
 /// Represents the player's chat mode settings.

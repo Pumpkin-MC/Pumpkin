@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(player.inventory().count_item(&Item::EMERALD), 0);
 
         player.inventory().clear();
-        player.living_entity.reset_state();
+        player.living_entity.reset_state(true);
         for _ in 0..40 {
             player.tick(&server);
         }

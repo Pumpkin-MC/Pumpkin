@@ -72,7 +72,7 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
+                    if !player.should_persist_player_data() {
                         continue;
                     }
                     let mut nbt = NbtCompound::new();
@@ -112,7 +112,7 @@ impl ServerPlayerData {
                 .players
                 .load()
                 .iter()
-                .filter(|player| player.client.should_persist_player_data())
+                .filter(|player| player.should_persist_player_data())
             {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
@@ -172,7 +172,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.storage.is_save_enabled() || !player.should_persist_player_data() {
             return Ok(());
         }
 

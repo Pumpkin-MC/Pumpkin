@@ -41,6 +41,15 @@ interface player {
         wind-charge,
     }
 
+    /// Result of a forced plugin respawn request.
+    enum respawn-outcome {
+        completed,
+        deferred,
+        incomplete,
+        cancelled,
+        superseded,
+    }
+
     /// Types of clientbound game events.
     enum client-game-event {
         no-respawn-block-available,
@@ -1043,6 +1052,8 @@ interface player {
         teleport-world: async func (world-ref: %world, position: position, yaw: option<f32>, pitch: option<f32>);
         /// Forces the player to respawn.
         respawn: async func ();
+        /// Forces the player to respawn and reports whether the attempt ran or was queued.
+        respawn-with-outcome: async func () -> respawn-outcome;
 
         /// Opens a GUI for the player.
         open-gui: async func (gui-ref: gui);

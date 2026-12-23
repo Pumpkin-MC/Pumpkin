@@ -1397,6 +1397,30 @@ fn get_gamerules(server: &Server) -> Vec<TypedGameRule> {
     rules
 }
 
+fn apply_game_rule<F>(server: &Server, rule: &GameRule, make_value: F) -> bool
+where
+    F: Fn() -> GameRuleValue<i64, bool>,
+{
+    let worlds = server.worlds.load();
+    if *rule == GameRule::AdvanceTime {
+        return worlds
+            .iter()
+            .all(|world| world.set_game_rule(rule, make_value()));
+    }
+    let mut seen = Vec::new();
+    for world in worlds.iter() {
+        let storage = std::sync::Arc::as_ptr(&world.level_info);
+        if seen.contains(&storage) {
+            continue;
+        }
+        seen.push(storage);
+        if !world.set_game_rule(rule, make_value()) {
+            return false;
+        }
+    }
+    true
+}
+
 fn update_gamerule(
     server: &Server,
     rule: &GameRule,
@@ -1413,11 +1437,7 @@ fn update_gamerule(
                         "Stated type mismatches with actual type of gamerule \"{rule}\""
                     )))
                 })?;
-            let applied = server
-                .worlds
-                .load()
-                .iter()
-                .all(|world| world.set_game_rule(rule, GameRuleValue::Int(int_val)));
+            let applied = apply_game_rule(server, rule, || GameRuleValue::Int(int_val));
             if !applied {
                 return Err(RpcError::invalid_params(Some(format!(
                     "Value {int_val} is out of range for gamerule \"{rule}\""
@@ -1438,9 +1458,7 @@ fn update_gamerule(
                         "Stated type mismatches with actual type of gamerule \"{rule}\""
                     )))
                 })?;
-            for world in server.worlds.load().iter() {
-                world.set_game_rule(rule, GameRuleValue::Bool(bool_val));
-            }
+            apply_game_rule(server, rule, || GameRuleValue::Bool(bool_val));
             Ok(TypedGameRule {
                 key: rule.to_string(),
                 type_name: "boolean".to_string(),

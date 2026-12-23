@@ -27,6 +27,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -36,7 +37,9 @@ use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::java::client::play::{
+    CChangeDifficulty, CGameEvent, CPlayerInfoUpdate, CTabList, GameEvent,
+};
 use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -162,6 +165,8 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    /// Serializes game rule stores with their client notifications.
+    game_rule_lock: std::sync::Mutex<()>,
     /// Manages all maps on the server
     pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -406,6 +411,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
+            game_rule_lock: std::sync::Mutex::new(()),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
                 level_info.load().map_id,
@@ -1640,22 +1646,27 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
-
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let mut locked = false;
+        let mut updated = false;
+        self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                updated = false;
+                return (**current_info).clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            locked = new_info.difficulty_locked;
+            updated = true;
+            new_info
+        });
+        if !updated {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1668,13 +1679,88 @@ impl Server {
         }
     }
 
+    pub(crate) fn lock_game_rules(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.game_rule_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn sync_immediate_respawn(
+        storage: &Arc<ArcSwap<LevelData>>,
+        player: &Player,
+        mut sent: Option<bool>,
+    ) {
+        loop {
+            let guard = player.lock_world_rule_sync();
+            if !Arc::ptr_eq(&player.world().level_info, storage) {
+                break;
+            }
+            if !player
+                .client
+                .java()
+                .is_some_and(|client| client.login_sent.load(Ordering::Relaxed))
+            {
+                break;
+            }
+            let current = storage.load().game_rules.immediate_respawn;
+            if sent == Some(current) {
+                break;
+            }
+            player.try_send_client_packet(&CGameEvent::new(
+                GameEvent::EnabledRespawnScreen,
+                if current { 1.0 } else { 0.0 },
+            ));
+            sent = Some(current);
+            drop(guard);
+        }
+    }
+
+    /// Notifies clients in `storage` about game rule changes that they mirror locally.
+    /// Callers must hold [`Self::lock_game_rules`] across the store and this call.
+    pub fn on_game_rule_changed(
+        &self,
+        storage: &Arc<ArcSwap<LevelData>>,
+        rule: &GameRule,
+        value: &GameRuleValue<i64, bool>,
+    ) {
+        if *rule != GameRule::ImmediateRespawn {
+            return;
+        }
+
+        let GameRuleValue::Bool(immediate_respawn) = value else {
+            return;
+        };
+        // Vanilla's `IMMEDIATE_RESPAWN` event: 1 hides the client's death screen.
+        let packet = CGameEvent::new(
+            GameEvent::EnabledRespawnScreen,
+            if *immediate_respawn { 1.0 } else { 0.0 },
+        );
+        let recipients = self.players.load();
+        for player in recipients.iter() {
+            let _guard = player.lock_world_rule_sync();
+            if !Arc::ptr_eq(&player.world().level_info, storage) {
+                continue;
+            }
+            if !player
+                .client
+                .java()
+                .is_some_and(|client| client.login_sent.load(Ordering::Relaxed))
+            {
+                continue;
+            }
+            player.try_send_client_packet(&packet);
+        }
+    }
+
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let mut difficulty = self.level_info.load().difficulty;
+        self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            difficulty = new_info.difficulty;
+            new_info
+        });
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(

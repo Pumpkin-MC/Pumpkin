@@ -227,11 +227,13 @@ impl BedrockClient {
             }
             PlayerAction::Respawn
                 if player.living_entity.dead.load(Ordering::Relaxed)
-                    || player.living_entity.health.load() <= 0.0 =>
+                    || player.living_entity.health.load() <= 0.0
+                    || player.respawn_incomplete() =>
             {
+                let generation = player.respawn_death_generation();
                 let player_c = player.clone();
                 player.spawn_task(async move {
-                    player_c.world().respawn_player(&player_c, false).await;
+                    let _ = player_c.respawn_attempt_for_generation(generation).await;
                 });
             }
             // TODO
