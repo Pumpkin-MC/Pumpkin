@@ -10481,27 +10481,28 @@ impl World {
             error!("Failed to save POI: {error}");
         }
 
-        let custom_snapshot = {
+        let custom_result = {
             let custom_data = self
                 .custom_data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (!custom_data.is_empty()).then(|| custom_data.clone())
+            if custom_data.is_empty() {
+                Ok(())
+            } else {
+                let custom_data_path = self
+                    .level
+                    .level_folder
+                    .root_folder
+                    .join("pumpkin_custom_data.nbt");
+                pumpkin_nbt::Nbt::from(custom_data.clone())
+                    .try_write()
+                    .map_err(|e| format!("Failed to serialize world custom data: {e}"))
+                    .and_then(|bytes| {
+                        std::fs::write(custom_data_path, bytes)
+                            .map_err(|e| format!("Failed to save world custom data: {e}"))
+                    })
+            }
         };
-        let custom_result = custom_snapshot.map_or(Ok(()), |custom_data| {
-            let custom_data_path = self
-                .level
-                .level_folder
-                .root_folder
-                .join("pumpkin_custom_data.nbt");
-            pumpkin_nbt::Nbt::from(custom_data)
-                .try_write()
-                .map_err(|e| format!("Failed to serialize world custom data: {e}"))
-                .and_then(|bytes| {
-                    std::fs::write(custom_data_path, bytes)
-                        .map_err(|e| format!("Failed to save world custom data: {e}"))
-                })
-        });
 
         self.level
             .should_save
