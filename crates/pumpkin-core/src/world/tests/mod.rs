@@ -374,12 +374,13 @@ impl EventRwHandler<PacketSentEvent> for TogglePitches {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wind_burst_block_toggles_draw_from_the_world_random()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand};
     use crate::{
         entity::{EntityBase, ai::test_support},
         plugin::EventPriority,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::random::RandomImpl;
 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;

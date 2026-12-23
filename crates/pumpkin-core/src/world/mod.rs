@@ -18,7 +18,6 @@ use pumpkin_protocol::bedrock::client::{
     block_actor_data::CBlockActorData,
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
-use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
@@ -36,6 +35,7 @@ pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
 mod block_update;
 mod collision;
+mod effects;
 pub mod explosion;
 pub mod game_event;
 mod info;
@@ -59,7 +59,6 @@ pub mod stopwatches;
 
 use crate::block::BlockEvent;
 use crate::block::RandomTickArgs;
-use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{
     block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
@@ -100,8 +99,6 @@ use pumpkin_data::{
     entity::{EntityStatus, EntityType},
     fluid::Fluid,
     item_stack::ItemStack,
-    particle::Particle,
-    sound::{Sound, SoundCategory},
     world::{RAW, WorldEvent},
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
@@ -132,7 +129,6 @@ use pumpkin_protocol::{
                 CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
                 CreativeItemEntryPayload,
             },
-            level_sound_event::CLevelSoundEvent,
             player_list::CPlayerList,
             remove_actor::CRemoveActor,
             start_game::{Experiments, GamePublishSetting, LevelSettings},
@@ -148,17 +144,15 @@ use pumpkin_protocol::{
         self,
         client::play::{
             CBlockEntityData, CDamageEvent, CEntityStatus, CGameEvent, CLogin, CMultiBlockUpdate,
-            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, CSoundEffect,
-            GameEvent, InitChat, PlayerAction, PlayerInfoFlags,
+            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, GameEvent,
+            InitChat, PlayerAction, PlayerInfoFlags,
         },
         server::play::SChatMessage,
     },
 };
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{
-        CBlockEvent, CParticle, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect,
-    },
+    java::client::play::{CBlockEvent, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect},
 };
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -169,7 +163,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, legacy_rand::LegacyRand},
+    random::{get_seed, legacy_rand::LegacyRand},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -182,8 +176,8 @@ use pumpkin_world::{
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
+use rand::rng;
 use rand::seq::{IndexedRandom, SliceRandom};
-use rand::{RngExt, rng};
 use scoreboard::Scoreboard;
 use time::LevelTime;
 
@@ -212,12 +206,8 @@ use weather::Weather;
 
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
-/// How far a world event reaches, in blocks.
-const WORLD_EVENT_RANGE: f64 = 64.0;
 /// Vanilla `ServerLevel.runBlockEvents` broadcast range.
 const BLOCK_EVENT_RANGE: f64 = 64.0;
-/// How far from a player a global world event is placed at most, in blocks.
-const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
@@ -2165,423 +2155,6 @@ impl World {
                 .iter()
                 .filter(|candidate| !except.contains(&candidate.gameprofile.id)),
         );
-    }
-
-    pub fn spawn_particle(
-        &self,
-        position: Vector3<f64>,
-        offset: Vector3<f32>,
-        max_speed: f32,
-        particle_count: i32,
-        particle: Particle,
-    ) {
-        for player in self.players.load().iter() {
-            player.spawn_particle(position, offset, max_speed, particle_count, particle);
-        }
-    }
-
-    /// Spawns `minecraft:block` particles textured like the given block state.
-    pub fn spawn_block_particle(
-        &self,
-        position: Vector3<f64>,
-        offset: Vector3<f32>,
-        max_speed: f32,
-        particle_count: i32,
-        state_id: u16,
-    ) {
-        let mut data = Vec::new();
-        if VarInt(i32::from(state_id)).encode(&mut data).is_err() {
-            return;
-        }
-        let packet = CParticle::new(
-            false,
-            false,
-            position,
-            offset,
-            max_speed,
-            particle_count,
-            (pumpkin_data::particle::Particle::Block.to_id() as i32).into(),
-            &data,
-        );
-        self.broadcast_packet_all(&packet);
-    }
-
-    pub fn spawn_block_crumble(
-        &self,
-        position: Vector3<f64>,
-        offset: Vector3<f32>,
-        particle_count: i32,
-        state: BlockStateId,
-    ) {
-        let mut data = Vec::new();
-        if VarInt(i32::from(state.as_u16())).encode(&mut data).is_err() {
-            return;
-        }
-        let packet = CParticle::new(
-            false,
-            false,
-            position,
-            offset,
-            0.0,
-            particle_count,
-            VarInt(Particle::BlockCrumble.to_id() as i32),
-            &data,
-        );
-        self.broadcast_particle_in_range(&packet);
-    }
-
-    pub fn spawn_trail_particle(
-        &self,
-        position: Vector3<f64>,
-        target: Vector3<f64>,
-        color: i32,
-        duration: i32,
-        force: bool,
-    ) {
-        let mut data = Vec::with_capacity(33);
-        data.extend_from_slice(&target.x.to_be_bytes());
-        data.extend_from_slice(&target.y.to_be_bytes());
-        data.extend_from_slice(&target.z.to_be_bytes());
-        data.extend_from_slice(&color.to_be_bytes());
-        if VarInt(duration).encode(&mut data).is_err() {
-            return;
-        }
-        let packet = CParticle::new(
-            force,
-            force,
-            position,
-            Vector3::new(0.0, 0.0, 0.0),
-            0.0,
-            1,
-            VarInt(Particle::Trail.to_id() as i32),
-            &data,
-        );
-        self.broadcast_particle_in_range(&packet);
-    }
-
-    fn broadcast_particle_in_range(&self, packet: &CParticle<'_>) {
-        let radius: f64 = if packet.force_spawn { 512.0 } else { 32.0 };
-        let players = self.players.load();
-        Self::broadcast_java_players(
-            packet,
-            players.iter().filter(|player| {
-                player
-                    .get_entity()
-                    .block_pos
-                    .load()
-                    .to_centered_f64()
-                    .squared_distance_to_vec(&packet.position)
-                    < radius.powi(2)
-            }),
-        );
-    }
-
-    /// Spawns `minecraft:item` particles textured like `stack`.
-    pub fn spawn_item_particle(
-        &self,
-        position: Vector3<f64>,
-        offset: Vector3<f32>,
-        max_speed: f32,
-        particle_count: i32,
-        stack: &ItemStack,
-    ) {
-        let mut data = Vec::new();
-        if ItemStackSerializer::from(stack.clone())
-            .write_template_with_version(&mut data, &CURRENT_MC_VERSION)
-            .is_err()
-        {
-            return;
-        }
-        let packet = CParticle::new(
-            false,
-            false,
-            position,
-            offset,
-            max_speed,
-            particle_count,
-            (pumpkin_data::particle::Particle::Item.to_id() as i32).into(),
-            &data,
-        );
-        self.broadcast_packet_all(&packet);
-    }
-
-    pub fn play_sound(&self, sound: Sound, category: SoundCategory, position: &Vector3<f64>) {
-        self.play_sound_raw(sound as u16, category, position, 1.0, 1.0);
-    }
-
-    pub fn play_sound_event(
-        &self,
-        sound: &pumpkin_data::data_component_impl::IdOr<
-            pumpkin_data::data_component_impl::SoundEvent,
-        >,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-    ) {
-        self.play_sound_event_fine(sound, category, position, 1.0, 1.0);
-    }
-
-    pub fn play_sound_event_fine(
-        &self,
-        sound: &pumpkin_data::data_component_impl::IdOr<
-            pumpkin_data::data_component_impl::SoundEvent,
-        >,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-    ) {
-        let seed = rng().random::<i64>();
-        let packet = CSoundEffect::new(
-            data_to_proto_sound(sound),
-            category,
-            position,
-            volume,
-            pitch,
-            seed,
-        );
-        self.broadcast_packet_all(&packet);
-    }
-
-    pub fn play_sound_event_expect(
-        &self,
-        player: &Player,
-        sound: &pumpkin_data::data_component_impl::IdOr<
-            pumpkin_data::data_component_impl::SoundEvent,
-        >,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-    ) {
-        let seed = rng().random::<i64>();
-        let packet = CSoundEffect::new(
-            data_to_proto_sound(sound),
-            category,
-            position,
-            1.0,
-            1.0,
-            seed,
-        );
-        self.broadcast_packet_except(&[player.gameprofile.id], &packet);
-    }
-
-    pub fn play_sound_fine(
-        &self,
-        sound: Sound,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-    ) {
-        self.play_sound_raw(sound as u16, category, position, volume, pitch);
-    }
-
-    /// Plays a custom sound event by identifier for all players in range.
-    pub fn play_custom_sound(
-        &self,
-        sound_name: &str,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-    ) {
-        let seed = rand::random::<i64>();
-        let packet = CSoundEffect::new(
-            pumpkin_protocol::IdOr::Value(pumpkin_protocol::SoundEvent {
-                sound_name: sound_name.into(),
-                range: None,
-            }),
-            category,
-            position,
-            volume,
-            pitch,
-            seed,
-        );
-        self.broadcast_packet_all(&packet);
-    }
-
-    /// Spawns a cluster of particles in the world for all players in range.
-    pub fn spawn_particles(
-        &self,
-        particle: pumpkin_data::particle::Particle,
-        pos: Vector3<f64>,
-        count: u32,
-        offset: Vector3<f32>,
-        max_speed: f32,
-    ) {
-        let packet = CParticle::new(
-            false,
-            false,
-            pos,
-            offset,
-            max_speed,
-            count as i32,
-            (particle.to_id() as i32).into(),
-            &[],
-        );
-        self.broadcast_packet_all(&packet);
-    }
-
-    /// Plays a Bedrock level sound for players close enough to hear it.
-    pub fn play_bedrock_level_sound(
-        &self,
-        sound_id: &str,
-        position: &Vector3<f64>,
-        extra_data: i32,
-    ) {
-        self.broadcast_bedrock_level_sound(sound_id, position, extra_data, "");
-    }
-
-    /// Plays a Bedrock level sound that the client resolves from the actor's sound definitions.
-    pub fn play_bedrock_actor_sound(
-        &self,
-        sound_id: &str,
-        position: &Vector3<f64>,
-        actor_identifier: &str,
-    ) {
-        self.broadcast_bedrock_level_sound(sound_id, position, -1, actor_identifier);
-    }
-
-    fn broadcast_bedrock_level_sound(
-        &self,
-        sound_id: &str,
-        position: &Vector3<f64>,
-        extra_data: i32,
-        actor_identifier: &str,
-    ) {
-        let packet = CLevelSoundEvent {
-            sound_event: sound_id.to_string(),
-            position: Vector3::new(position.x as f32, position.y as f32, position.z as f32),
-            data: VarInt(extra_data),
-            actor_identifier: actor_identifier.to_string(),
-            is_baby: false,
-            is_global: false,
-            actor_unique_id: 0,
-            fire_at_position: None,
-        };
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        for player in self.players.load().iter() {
-            if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-                && let Ok(data) = client.serialize_packet(&packet)
-            {
-                client.try_enqueue_packet(data);
-            }
-        }
-    }
-
-    pub fn play_sound_expect(
-        &self,
-        player: &Player,
-        sound: Sound,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-    ) {
-        self.play_sound_raw_expect(player, sound as u16, category, position, 1.0, 1.0);
-    }
-
-    pub fn play_sound_raw(
-        &self,
-        sound_id: u16,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-    ) {
-        let seed = rand::rng().random::<i64>();
-        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, seed);
-    }
-
-    pub fn play_sound_raw_with_seed(
-        &self,
-        sound_id: u16,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-        seed: i64,
-    ) {
-        let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
-        // Calculate the number of chunks the sound can be heard from based on its volume.
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            let center = p.get_entity().chunk_pos.load();
-            // If the sound reaches their chunk, send it!
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
-
-        Self::broadcast_java_players(&packet, recipients);
-    }
-
-    pub fn play_sound_raw_expect(
-        &self,
-        player: &Player,
-        sound_id: u16,
-        category: SoundCategory,
-        position: &Vector3<f64>,
-        volume: f32,
-        pitch: f32,
-    ) {
-        let seed = rand::rng().random::<i64>();
-        let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            // Skip the expected player
-            if p.gameprofile.id == player.gameprofile.id {
-                return false;
-            }
-
-            let center = p.get_entity().chunk_pos.load();
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
-
-        Self::broadcast_java_players(&packet, recipients);
-    }
-
-    pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {
-        let sample = self
-            .random
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next_f32();
-        self.play_sound_fine(
-            sound,
-            SoundCategory::Blocks,
-            &position.to_centered_f64(),
-            1.0,
-            sample * 0.1 + 0.9,
-        );
-    }
-
-    pub fn play_block_sound(&self, sound: Sound, category: SoundCategory, position: BlockPos) {
-        let new_vec = Vector3::new(
-            f64::from(position.0.x) + 0.5,
-            f64::from(position.0.y) + 0.5,
-            f64::from(position.0.z) + 0.5,
-        );
-        self.play_sound(sound, category, &new_vec);
-    }
-
-    pub fn play_block_sound_expect(
-        &self,
-        player: &Player,
-        sound: Sound,
-        category: SoundCategory,
-        position: BlockPos,
-    ) {
-        let new_vec = Vector3::new(
-            f64::from(position.0.x) + 0.5,
-            f64::from(position.0.y) + 0.5,
-            f64::from(position.0.z) + 0.5,
-        );
-        self.play_sound_expect(player, sound, category, &new_vec);
     }
 
     fn tickable_entities<'a>(
@@ -6915,65 +6488,6 @@ impl World {
         }
     }
 
-    pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        self.sync_world_event_from(None, world_event, position, data);
-    }
-
-    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
-    pub fn sync_world_event_from(
-        &self,
-        source: Option<&Player>,
-        world_event: WorldEvent,
-        position: BlockPos,
-        data: i32,
-    ) {
-        let packet = CWorldEvent::new(world_event as i32, position, data, false);
-        let origin = position.0.to_f64();
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            source.is_none_or(|source| source.entity_id() != p.entity_id())
-                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
-                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
-        });
-        Self::broadcast_java_players(&packet, recipients);
-    }
-
-    /// Sends a world event every player hears when `global_sound_events` is on, and a
-    /// normal world event otherwise.
-    pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        if !self.level_info.load().game_rules.global_sound_events {
-            self.sync_world_event(world_event, position, data);
-            return;
-        }
-        let Some(server) = self.server.upgrade() else {
-            return;
-        };
-        let center = position.to_centered_f64();
-        for player in server.get_all_players() {
-            let player_pos = player.get_entity().pos.load();
-            // Far players get it 32 blocks away in its direction, other dimensions on themselves.
-            let sound_pos = if !std::ptr::eq(player.world().as_ref(), self) {
-                player_pos
-            } else if player_pos.squared_distance_to_vec(&center) < GLOBAL_EVENT_DISTANCE.powi(2) {
-                center
-            } else {
-                player_pos + (center - player_pos).normalize() * GLOBAL_EVENT_DISTANCE
-            };
-            let packet = CWorldEvent::new(
-                world_event as i32,
-                BlockPos::floored_v(sound_pos),
-                data,
-                true,
-            );
-            Self::broadcast_java_players(&packet, std::iter::once(&player));
-        }
-    }
-
-    pub fn set_block_destroy_stage(&self, entity_id: i32, location: BlockPos, stage: i8) {
-        let chunk_pos = location.chunk_position();
-        let packet = CSetBlockDestroyStage::new(entity_id.into(), location, stage);
-        self.broadcast_to_chunk(chunk_pos, &packet);
-    }
     #[must_use]
     pub fn is_valid(dest: BlockPos) -> bool {
         Self::is_valid_horizontally(dest) && Self::is_valid_vertically(dest.0.y)
