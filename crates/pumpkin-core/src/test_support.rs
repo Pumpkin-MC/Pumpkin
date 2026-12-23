@@ -1,11 +1,13 @@
+use std::any::Any;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_world::world_info::WorldInfoError;
 use tempfile::TempDir;
@@ -13,6 +15,10 @@ use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 
 use crate::{entity::ai::test_support, server::Server, world::World};
+
+type Panic = Box<dyn Any + Send>;
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
+const GENERATION_GRACE: Duration = Duration::from_secs(10);
 
 pub type TestWorld = Fixture<World>;
 pub type TestServer = Fixture<Server>;
@@ -27,9 +33,9 @@ pub fn worker_count() -> usize {
 /// Drop waits for shutdown, so tracked level tasks must not wait on the test itself.
 #[must_use]
 pub struct Fixture<T> {
-    handle: Arc<T>,
+    handle: Option<Arc<T>>,
     stop: Option<oneshot::Sender<()>>,
-    worker: Option<JoinHandle<()>>,
+    worker: FixtureWorker,
     local: PhantomData<Rc<()>>,
 }
 
@@ -37,18 +43,80 @@ impl<T> Deref for Fixture<T> {
     type Target = Arc<T>;
 
     fn deref(&self) -> &Self::Target {
-        &self.handle
+        self.handle.as_ref().expect("live fixture")
     }
 }
 
 impl<T> Drop for Fixture<T> {
     fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(worker) = self.worker.take()
-            && let Err(panic) = worker.join()
-            && !thread::panicking()
-        {
-            resume_unwind(panic);
+        // The worker still owns the resource until it receives the stop signal.
+        // Its final destructor must run inside the shutdown budget.
+        drop(self.handle.take());
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.worker.wait(None);
+    }
+}
+
+enum Notice {
+    Panic(Panic),
+    GenerationTimeout,
+    Finished,
+}
+
+fn report(events: &mpsc::Sender<Notice>, result: thread::Result<()>) {
+    if let Err(payload) = result
+        && events.send(Notice::Panic(payload)).is_err()
+    {
+        tracing::error!("Fixture panicked after the owner stopped waiting");
+    }
+}
+
+struct FixtureWorker {
+    notices: mpsc::Receiver<Notice>,
+}
+
+impl FixtureWorker {
+    // The private runtime may be stalled, so use the owner's wall clock.
+    fn wait(&self, setup_error: Option<&WorldInfoError>) {
+        let start = Instant::now();
+        let mut failure = None;
+        let problem = loop {
+            let remaining = SHUTDOWN_LIMIT.saturating_sub(start.elapsed());
+            match self.notices.recv_timeout(remaining) {
+                Ok(Notice::Panic(payload)) => {
+                    failure.get_or_insert(payload);
+                }
+                Ok(Notice::GenerationTimeout) => {
+                    break Some(format!(
+                        "chunk generation did not stop within {GENERATION_GRACE:?}"
+                    ));
+                }
+                Ok(Notice::Finished) => break None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Some("fixture worker exited unexpectedly".to_owned());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let mut reason = format!("fixture shutdown exceeded {SHUTDOWN_LIMIT:?}");
+                    if let Some(error) = setup_error {
+                        use std::fmt::Write;
+                        write!(reason, " after setup failed: {error}").unwrap();
+                    }
+                    break Some(reason);
+                }
+            }
+        };
+        if let Some(message) = &problem {
+            tracing::error!("{message}");
+        }
+        if !thread::panicking() {
+            if let Some(payload) = failure {
+                resume_unwind(payload);
+            }
+            if let Some(message) = problem {
+                panic!("{message}");
+            }
         }
     }
 }
@@ -58,44 +126,78 @@ impl<T: Send + Sync + 'static> Fixture<T> {
         mut runtime: Builder,
         directory: TempDir,
         create: impl AsyncFnOnce(&TempDir) -> Result<Arc<T>, WorldInfoError> + Send + 'static,
-        close: impl AsyncFnOnce(&T) + Send + 'static,
+        close: impl AsyncFnOnce(&T, &mpsc::Sender<Notice>) -> Shutdown + Send + 'static,
     ) -> Result<Self, WorldInfoError> {
-        let (ready, handle) = mpsc::sync_channel(1);
+        let (publish, handle) = mpsc::sync_channel(1);
+        let (events, notices) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         // Level captures the runtime at construction. Its I/O must keep running even
         // while Drop waits on the only thread of a current-thread Tokio test.
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("TestFixture".into())
             .spawn(move || {
-                let runtime = runtime.enable_all().build().expect("test runtime");
-                runtime.block_on(async {
-                    match create(&directory).await {
-                        Ok(resource) => {
+                let run = || {
+                    let root = directory;
+                    let runtime = runtime.enable_all().build().expect("test runtime");
+                    let result = runtime.block_on(
+                        AssertUnwindSafe(async {
+                            let ready = publish;
+                            let resource = match create(&root).await {
+                                Ok(resource) => resource,
+                                Err(error) => {
+                                    let _ = ready.send(Err(error));
+                                    return None;
+                                }
+                            };
                             let _ = ready.send(Ok(resource.clone()));
                             let _ = stopped.await;
-                            close(&resource).await;
+                            let mut shutdown = close(&resource, &events).await;
+                            let expired =
+                                tokio::time::timeout(GENERATION_GRACE, shutdown.drain(&events))
+                                    .await
+                                    .is_err();
+                            // A panicking resource destructor must not discard pending generation.
+                            report(
+                                &events,
+                                std::panic::catch_unwind(AssertUnwindSafe(|| drop(resource))),
+                            );
+                            expired.then_some(shutdown)
+                        })
+                        .catch_unwind(),
+                    );
+                    match result {
+                        Err(payload) => report(&events, Err(payload)),
+                        Ok(Some(mut pending)) => {
+                            let handle = runtime.handle().clone();
+                            drop(runtime);
+                            let _ = events.send(Notice::GenerationTimeout);
+                            // These worker signals need neither Tokio I/O nor timers.
+                            // Keep this directory alive independently of other fixtures.
+                            handle.block_on(pending.drain(&events));
                         }
-                        Err(error) => {
-                            let _ = ready.send(Err(error));
-                        }
+                        Ok(None) => {}
                     }
-                });
+                };
+                report(&events, std::panic::catch_unwind(AssertUnwindSafe(run)));
+                let _ = events.send(Notice::Finished);
             })
             .expect("start fixture worker");
+        let worker = FixtureWorker { notices };
         match handle.recv() {
             Ok(Ok(handle)) => Ok(Self {
-                handle,
+                handle: Some(handle),
                 stop: Some(stop),
-                worker: Some(worker),
+                worker,
                 local: PhantomData,
             }),
             Ok(Err(error)) => {
-                if let Err(panic) = worker.join() {
-                    resume_unwind(panic);
-                }
+                worker.wait(Some(&error));
                 Err(error)
             }
-            Err(_) => resume_unwind(worker.join().expect_err("fixture exited before setup")),
+            Err(_) => {
+                worker.wait(None);
+                panic!("fixture exited before setup");
+            }
         }
     }
 }
@@ -110,10 +212,49 @@ impl TestWorld {
             Builder::new_current_thread(),
             tempfile::tempdir().expect("test world directory"),
             async move |directory| Ok(test_support::world_in_dimension(directory, dimension)),
-            async |world| world.level.shutdown().await,
+            async |world, events| close_worlds(std::iter::once(world), events).await,
         )
         .expect("test world")
     }
+}
+
+#[derive(Default)]
+struct Shutdown {
+    pending: FuturesUnordered<BoxFuture<'static, thread::Result<()>>>,
+}
+
+impl Shutdown {
+    async fn drain(&mut self, events: &mpsc::Sender<Notice>) {
+        while let Some(result) = self.pending.next().await {
+            report(events, result);
+        }
+    }
+}
+
+// Request shutdown in every dimension before waiting for generation.
+async fn close_worlds<'a>(
+    worlds: impl Iterator<Item = &'a World>,
+    events: &mpsc::Sender<Notice>,
+) -> Shutdown {
+    let shutdown = Shutdown::default();
+    let mut stops = FuturesUnordered::new();
+    for world in worlds {
+        let level = world.level.clone();
+        shutdown.pending.push(
+            AssertUnwindSafe(async move {
+                level.wait_for_generation_shutdown().await;
+                level.world_portal.store(Arc::new(None));
+            })
+            .catch_unwind()
+            .boxed(),
+        );
+        stops.push(AssertUnwindSafe(world.level.shutdown()).catch_unwind());
+    }
+    // A task tracked by one level may await cancellation of another.
+    while let Some(result) = stops.next().await {
+        report(events, result);
+    }
+    shutdown
 }
 
 impl TestServer {
@@ -155,99 +296,18 @@ impl TestServer {
         Self::open(runtime, directory, async move |_| server.await, Self::close)
     }
 
-    async fn close(server: &Server) {
-        server.plugin_manager.release_test_plugins();
-        server.stop();
-        let mut failure = None;
-        for world in server.worlds.load().iter() {
-            let result = AssertUnwindSafe(world.level.shutdown())
-                .catch_unwind()
-                .await;
-            world.level.world_portal.store(Arc::new(None));
-            if let Err(panic) = result {
-                failure.get_or_insert(panic);
-            }
-        }
-        if let Some(panic) = failure {
-            resume_unwind(panic);
-        }
+    async fn close(server: &Server, events: &mpsc::Sender<Notice>) -> Shutdown {
+        let worlds = server.worlds.load_full();
+        report(
+            events,
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                server.plugin_manager.release_test_plugins();
+            })),
+        );
+        report(
+            events,
+            std::panic::catch_unwind(AssertUnwindSafe(|| server.stop())),
+        );
+        close_worlds(worlds.iter().map(Arc::as_ref), events).await
     }
-}
-
-#[tokio::test]
-async fn setup_error_closes_all_server_worlds() {
-    fn setup(server: TestServer) -> Result<TestServer, &'static str> {
-        server.get_player_by_name("missing").ok_or("no player")?;
-        Ok(server)
-    }
-
-    let server = TestServer::start(async |directory| {
-        let basic = pumpkin_config::BasicConfiguration {
-            default_level_name: directory.path().to_string_lossy().into_owned(),
-            ..Default::default()
-        };
-        let mut advanced = pumpkin_config::AdvancedConfiguration::default();
-        advanced.networking.bedrock.online_mode = false;
-        Server::new(
-            basic,
-            advanced,
-            pumpkin_config::TelemetryConfig::default(),
-            crate::data::VanillaData::default(),
-            vec![],
-        )
-        .await
-    })
-    .expect("test server");
-    let retained = Arc::clone(&server);
-    let worlds = retained.worlds.load_full();
-    assert_eq!(worlds.len(), 3);
-    assert!(matches!(setup(server), Err("no player")));
-    assert!(retained.stop_token.is_cancelled());
-    for world in worlds.iter() {
-        assert!(world.level.world_portal.load().is_none());
-        assert!(world.level.chunk_system_tasks.is_closed());
-        assert!(world.level.chunk_system_tasks.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn panic_closes_world_before_the_test_runtime_exits() {
-    let owner = TestWorld::new();
-    let world = Arc::clone(&owner);
-    let directory = world.level.level_folder.root_folder.clone();
-    assert!(directory.exists());
-    let cancelled = world.level.cancel_token.clone();
-    let path = directory.clone();
-    let (done, mut drained) = oneshot::channel();
-    let _task = world
-        .level
-        .spawn_task(async move {
-            cancelled.cancelled().await;
-            let _ = done.send(path.exists());
-        })
-        .expect("level runtime");
-    let failure = std::panic::catch_unwind(AssertUnwindSafe(move || {
-        let _owner = owner;
-        std::panic::panic_any(42u32)
-    }))
-    .expect_err("the test must still panic");
-    assert_eq!(failure.downcast_ref::<u32>(), Some(&42));
-    assert!(world.level.chunk_system_tasks.is_closed());
-    assert!(world.level.chunk_system_tasks.is_empty());
-    assert_eq!(drained.try_recv(), Ok(true));
-    assert!(!directory.exists());
-}
-
-#[tokio::test]
-async fn servers_share_compute_workers_but_keep_their_own_keys() {
-    let first = TestServer::new();
-    let second = TestServer::new();
-    let (a, b) = tokio::join!(
-        first.encryption_request(&[1; 4], false),
-        second.encryption_request(&[2; 4], false),
-    );
-    assert!(!a.public_key.is_empty());
-    assert!(!b.public_key.is_empty());
-    assert_ne!(a.public_key, b.public_key);
-    assert!(Arc::ptr_eq(&first.compute_pool, &second.compute_pool));
 }

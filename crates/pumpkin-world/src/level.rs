@@ -126,6 +126,7 @@ pub struct Level {
     tasks: TaskTracker,
     pub rt_handle: OnceLock<tokio::runtime::Handle>,
     pub chunk_system_tasks: TaskTracker,
+    pub(crate) generation_stopped: CancellationToken,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
 
@@ -462,6 +463,7 @@ impl Level {
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
+            generation_stopped: CancellationToken::new(),
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
@@ -543,6 +545,12 @@ impl Level {
         } else {
             None
         }
+    }
+
+    /// Waits for all generation workers to exit after shutdown, including jobs
+    /// that outlast the scheduler's bounded wait. This does not initiate shutdown.
+    pub async fn wait_for_generation_shutdown(&self) {
+        self.generation_stopped.cancelled().await;
     }
 
     pub async fn shutdown(&self) {
