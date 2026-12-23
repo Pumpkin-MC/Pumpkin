@@ -61,6 +61,7 @@ pub mod sculk_sensor;
 pub mod sculk_shrieker;
 pub mod shelf;
 pub mod skull;
+pub(crate) mod spawn_data;
 pub mod structure_block;
 pub mod test_block;
 pub mod test_instance_block;

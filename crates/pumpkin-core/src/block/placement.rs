@@ -16,7 +16,10 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
-use crate::block::entities::{block_entity_from_nbt, command_block::CommandBlockEntity};
+use crate::block::entities::{
+    block_entity_from_nbt, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
+    trial_spawner::TrialSpawnerBlockEntity,
+};
 use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
@@ -352,8 +355,12 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && ((existing_be.resource_location() != CommandBlockEntity::ID
-                        && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
+                    && ((!matches!(
+                        existing_be.resource_location(),
+                        CommandBlockEntity::ID
+                            | MobSpawnerBlockEntity::ID
+                            | TrialSpawnerBlockEntity::ID
+                    ) && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
                         || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();

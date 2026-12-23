@@ -831,6 +831,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:snow_golem_snow_trail_support" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/snow_golem_snow_trail_support.json"
         )),
+        "pumpkin:spawner_egg_and_mining" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spawner_egg_and_mining.json"
+        )),
         "pumpkin:sponge_absorbs_multi_block_water_pool" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sponge_absorbs_multi_block_water_pool.json"
         )),
@@ -1281,6 +1284,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:snow_golem_pattern_spawns",
         "pumpkin:snow_golem_shearing_leash_and_snow_formation",
         "pumpkin:snow_golem_snow_trail_support",
+        "pumpkin:spawner_egg_and_mining",
         "pumpkin:sponge_absorbs_multi_block_water_pool",
         "pumpkin:sponge_absorbs_water",
         "pumpkin:sponge_does_not_absorb_lava",

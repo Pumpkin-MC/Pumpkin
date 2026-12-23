@@ -9475,7 +9475,16 @@ impl World {
         block_pos: BlockPos,
         chunk_data_nbt: Option<&NbtCompound>,
     ) -> Option<NbtCompound> {
-        let mut full_nbt = chunk_data_nbt?.clone();
+        let chunk_data_nbt = chunk_data_nbt?;
+        // Spawner client tags omit the potentials and other persistent configuration.
+        if matches!(
+            block_entity.resource_location(),
+            crate::block::entities::mob_spawner::MobSpawnerBlockEntity::ID
+                | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+        ) {
+            return Some(block_entity_nbt(block_entity));
+        }
+        let mut full_nbt = chunk_data_nbt.clone();
         full_nbt.put_string("id", block_entity.resource_location().to_string());
         full_nbt.put_int("x", block_pos.0.x);
         full_nbt.put_int("y", block_pos.0.y);
@@ -9738,10 +9747,27 @@ impl World {
         }
     }
 
-    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+    /// Refresh the chunk snapshot without sending a second packet for a queued block update.
+    pub(crate) fn refresh_block_entity_nbt(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
+        if let Some(full_nbt) = Self::pending_block_entity_nbt(
+            block_entity.as_ref(),
+            block_pos,
+            block_entity_nbt.as_ref(),
+        ) {
+            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
+        } else {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                chunk.mark_dirty(true);
+            });
+        }
+    }
+
+    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
 
         if let Some(nbt) = block_entity.update_packet_nbt() {
             let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
@@ -9755,18 +9781,7 @@ impl World {
             );
         }
 
-        if let Some(full_nbt) = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
-        }
-
+        self.refresh_block_entity_nbt(block_entity);
         let state = self.get_block_state(&block_pos);
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
