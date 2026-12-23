@@ -27,7 +27,7 @@ const STEP: usize = 8;
 /// change, which the server's log names. Any other injection without a hook refuses its JAR.
 // shortcut: Cobblemon's changes to vanilla mobs, bees, brewing, riding and old saves are not made;
 // take a class out as `SERVER_HOOKS` gets its points.
-const WITHOUT_HOOK: [&str; 52] = [
+const WITHOUT_HOOK: [&str; 49] = [
     "com/cobblemon/mod/common/mixin/AbstractArrowMixin",
     "com/cobblemon/mod/common/mixin/BeeEntityMixin",
     "com/cobblemon/mod/common/mixin/BeehiveBlockEntityMixin",
@@ -46,7 +46,6 @@ const WITHOUT_HOOK: [&str; 52] = [
     "com/cobblemon/mod/common/mixin/LightningBoltMixin",
     "com/cobblemon/mod/common/mixin/LivingEntityMixin",
     "com/cobblemon/mod/common/mixin/MinecraftDedicatedServerMixin",
-    "com/cobblemon/mod/common/mixin/MinecraftServerMixin",
     "com/cobblemon/mod/common/mixin/NbtUtilsMixin",
     "com/cobblemon/mod/common/mixin/NoteBlockMixin",
     "com/cobblemon/mod/common/mixin/PhantomSweepAttackGoalMixin",
@@ -57,8 +56,6 @@ const WITHOUT_HOOK: [&str; 52] = [
     "com/cobblemon/mod/common/mixin/PointedDripstoneBlockMixin",
     "com/cobblemon/mod/common/mixin/PowderSnowBlockMixin",
     "com/cobblemon/mod/common/mixin/ServerEntityMixin",
-    "com/cobblemon/mod/common/mixin/ServerLevelMixin",
-    "com/cobblemon/mod/common/mixin/ServerPlayerMixin",
     "com/cobblemon/mod/common/mixin/ShearsDispenserBehaviorMixin",
     "com/cobblemon/mod/common/mixin/SimpleBlockFeatureMixin",
     "com/cobblemon/mod/common/mixin/StructureMixin",
@@ -81,6 +78,26 @@ const WITHOUT_HOOK: [&str; 52] = [
     "com/cobblemon/mod/fabric/mixin/RecipeBookTypeMixin",
     "com/cobblemon/mod/fabric/mixin/ServerEntityMixin",
 ];
+
+/// The mixins of which the server runs only these injections; the rest of their handlers go.
+const PARTLY_HOOKED: [(&str, &[&str]); 2] = [
+    // shortcut: riding a Pokémon keeps vanilla's statistics, dismount and saved mount.
+    ("com/cobblemon/mod/common/mixin/ServerPlayerMixin", &["cobblemon$tickSpawner"]),
+    // shortcut: a Pokémon with Lightning Rod attracts no lightning.
+    ("com/cobblemon/mod/common/mixin/ServerLevelMixin", &[]),
+];
+
+/// Takes out of `PARTLY_HOOKED`'s classes the handlers the server has no hook for.
+pub(super) fn drop_unhooked(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed {
+        if let Some((_, kept)) = PARTLY_HOOKED.iter().find(|(name, _)| *name == &*class.this_class) {
+            class.methods.retain(|method| {
+                kept.contains(&&*method.name)
+                    || !matches!(member(method, false), Member::Inject(_) | Member::Unsupported(_))
+            });
+        }
+    }
+}
 
 /// Whether a mixin is one of those (`WITHOUT_HOOK`).
 pub(super) fn without_hook(name: &str) -> bool {
@@ -4961,12 +4978,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     "(Ljava/util/Collection;Ljava/util/function/Predicate;)Z".to_owned(),
                 )
             }
-            (true, _, "removeAll", "(Ljava/util/Collection;)Z")
+            (true, _, method @ ("removeAll" | "retainAll"), "(Ljava/util/Collection;)Z")
                 if COLLECTIONS.contains(&owner) || collected.contains(owner) =>
             {
                 (
                     LISTS,
-                    "removeAll",
+                    if method == "removeAll" { "removeAll" } else { "retainAll" },
                     "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
                 )
             }

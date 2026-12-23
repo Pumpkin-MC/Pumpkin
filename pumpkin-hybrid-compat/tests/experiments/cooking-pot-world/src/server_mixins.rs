@@ -2780,7 +2780,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("DataFixTypes", field) if field.starts_with("static.") => add(Object::Inert),
         ("CompoundTag", "static.CODEC") => constant(Object::CompoundCodec, |known| matches!(known, Object::CompoundCodec)),
-        ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "registryAccess") => {
+        ("StructureManager" | "Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "registryAccess") => {
             match this? {
                 Object::World(_) => constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess)),
                 _ => return None,
@@ -2873,12 +2873,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             else {
                 return None;
             };
-            let block = Block::from_state_id(BlockStateId::from_raw(id)?).id.as_u16();
-            let key = pumpkin_data::tag::RegistryKey::Block;
-            let tagged = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&block))
-                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&block)))
-                .unwrap_or(false);
-            i64::from(tagged)
+            items::tagged(pumpkin_data::tag::RegistryKey::Block, Block::from_state_id(BlockStateId::from_raw(id)?).id.as_u16(), &tag).into()
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState") => match this? {
             Object::State(id) => add(Object::FluidState(fluid_of(BlockStateId::from_raw(id)?))),
@@ -2904,12 +2899,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             else {
                 return None;
             };
-            let key = pumpkin_data::tag::RegistryKey::Fluid;
-            let id = fluid.id;
-            pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&id))
-                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&id)))
-                .unwrap_or(false)
-                .into()
+            items::tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into()
         }
         ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("block/Block;I)") => {
             let (Some(world), Some(pos), Some(Object::Block(block))) =
@@ -5133,7 +5123,7 @@ impl Plugin for CodeCommands {
                 neoforge::installed()
                     || LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(kind, _)| *kind == event)
             };
-            if listens(Lifecycle::ServerTickEnd) {
+            if listens(Lifecycle::ServerTickEnd) || engine_hooks::ticks_players() {
                 context.register_event_blocking::<ServerTickEndEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
             }
             if listens(Lifecycle::ConnectionDisconnect) {
@@ -5269,6 +5259,7 @@ impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
         _event: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            engine_hooks::players_ticked(server);
             fire(Lifecycle::ServerTickEnd, &|| vec![add(Object::Server(server.clone()))]);
             neoforge::server_tick(server, false);
             if let Some(module) = MODULE.get()

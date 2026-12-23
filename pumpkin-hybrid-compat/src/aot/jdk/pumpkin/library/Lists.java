@@ -281,11 +281,20 @@ public final class Lists {
 
     /** `Collection.removeAll(c)`: every element `c` contains goes, through the iterator. */
     public static boolean removeAll(Collection<?> target, Collection<?> c) {
+        return remove(target, c, true);
+    }
+
+    /** `Collection.retainAll(c)`: every element `c` lacks goes. */
+    public static boolean retainAll(Collection<?> target, Collection<?> c) {
+        return remove(target, c, false);
+    }
+
+    private static boolean remove(Collection<?> target, Collection<?> c, boolean contained) {
         java.util.Objects.requireNonNull(c);
         boolean modified = false;
         java.util.Iterator<?> it = target.iterator();
         while (it.hasNext()) {
-            if (c.contains(it.next())) {
+            if (c.contains(it.next()) == contained) {
                 it.remove();
                 modified = true;
             }

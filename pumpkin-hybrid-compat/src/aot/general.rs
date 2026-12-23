@@ -7947,10 +7947,11 @@ pub fn server_injections(jar: &std::path::Path, fml: Option<mixins::Fml>) -> Res
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     jar_classes(jar, &mut seen, &mut classes)?;
-    let parsed: Vec<ClassFile<'_>> = classes
+    let mut parsed: Vec<ClassFile<'_>> = classes
         .iter()
         .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
         .collect();
+    mixins::drop_unhooked(&mut parsed);
     let configured = mixins::configured(&jar_resources(jar)?, fml);
     let inert: Vec<&str> = configured
         .iter()
@@ -7976,11 +7977,12 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 28] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 29] = [
     // Items, item entities, players, neighbor updates and chunk data (see the patch
     // `fabric-forgeendertech-hooks`): each handler runs where vanilla runs its target.
     ("net/minecraft/util/Util", "shutdownExecutors", "HEAD", "", false),
     ("net/minecraft/world/entity/item/ItemEntity", "tick", "HEAD", "", false),
+    ("net/minecraft/server/level/ServerPlayer", "tick", "TAIL", "", false),
     (
         "net/minecraft/server/level/ServerPlayer",
         "drop",
@@ -8525,6 +8527,7 @@ fn compile_woven(
         mixins::server_bridges(&mut parsed);
     }
     // Accessors of server classes become the classes' own members; the rest is woven.
+    mixins::drop_unhooked(&mut parsed);
     let resolved = mixins::server_accessors(&mut parsed, mixin_classes);
     let mixin_classes: Vec<String> = mixin_classes.iter().filter(|name| !resolved.contains(*name)).cloned().collect();
     let mixin_classes = mixin_classes.as_slice();

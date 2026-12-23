@@ -109,6 +109,26 @@ fn hooked(
     ran
 }
 
+/// The handler at `ServerPlayer.tick`'s end.
+static PLAYER_TICK: OnceLock<ServerInjection> = OnceLock::new();
+
+/// Whether `players_ticked` has something to run.
+pub(super) fn ticks_players() -> bool {
+    PLAYER_TICK.get().is_some()
+}
+
+/// Runs that handler for every player, once the server's tick is done with them.
+pub(super) fn players_ticked(server: &pumpkin_core::server::Server) {
+    let (Some(module), Some(injection)) = (super::MODULE.get(), PLAYER_TICK.get()) else {
+        return;
+    };
+    for world in server.worlds.load().iter() {
+        for who in world.players.load().iter() {
+            hooked(module, injection, || vec![player(who), callback()]);
+        }
+    }
+}
+
 /// Installs the hooks the installed mods' injections need, once their initializers ran.
 pub(super) fn install(
     module: &Arc<GeneralModule>,
@@ -116,6 +136,9 @@ pub(super) fn install(
 ) -> pumpkin_hybrid_compat::Result<()> {
     if let Some(injection) = find(UTIL, "shutdownExecutors") {
         SHUTDOWN.set(injection).ok();
+    }
+    if let Some(injection) = find(SERVER_PLAYER, "tick") {
+        PLAYER_TICK.set(injection).ok();
     }
     if let Some(injection) = find(ITEM_ENTITY, "tick") {
         let module = module.clone();

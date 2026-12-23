@@ -35,7 +35,8 @@ const USE: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity
 /// Whether this is a registry entry's holder. Vanilla's game events are only ever named as one.
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
-        Some(Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        // A fluid, a level and a dimension type are their own holders.
+        Some(Object::World(_) | Object::DimensionType | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
         Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
         _ => false,
     }
@@ -325,12 +326,15 @@ pub(super) fn item_object(found: &'static Item) -> i64 {
     own.unwrap_or_else(|| item(found))
 }
 
-/// Whether an item is in an item tag, a data pack's or the server's own.
-fn item_tagged(id: u16, tag: &str) -> bool {
-    let key = pumpkin_data::tag::RegistryKey::Item;
+/// Whether an entry of a registry is in a tag of it, a data pack's or the server's own.
+pub(super) fn tagged(key: pumpkin_data::tag::RegistryKey, id: u16, tag: &str) -> bool {
     pumpkin_data::dynamic_tag::with_ids(key, tag, |ids| ids.contains(&id))
         .or_else(|| pumpkin_data::tag::get_tag_ids(key, tag).map(|ids| ids.contains(&id)))
         .unwrap_or(false)
+}
+
+fn item_tagged(id: u16, tag: &str) -> bool {
+    tagged(pumpkin_data::tag::RegistryKey::Item, id, tag)
 }
 
 fn item_id(object: &Object) -> Option<u16> {
@@ -725,9 +729,38 @@ pub(super) fn serve(
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:item" | "minecraft:block"))) =>
         {
             match first()? {
-                Object::Block(block) => Some(add(Object::BlockHolder(block))),
+                object @ (Object::Block(_) | Object::ModBlock(_)) => {
+                    super::deferred::block_of(&object).map(|block| add(Object::BlockHolder(block)))
+                }
                 object => item_id(&object).map(|_| add(Object::ItemHolder(arguments[0]))),
             }
+        }
+        ("Registry" | "DefaultedRegistry", "wrapAsHolder")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) =>
+        {
+            let Some(Object::Biome(id)) = first() else { return None };
+            Some(add(Object::BiomeHolder(id)))
+        }
+        ("Registry" | "DefaultedRegistry", "wrapAsHolder")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:fluid"))) && matches!(first(), Some(Object::Fluid(_))) =>
+        {
+            Some(arguments[0])
+        }
+        ("Holder" | "Holder$Reference", "value" | "unwrapKey" | "key" | "is" | "getRegisteredName")
+            if matches!(this, Some(Object::Fluid(_))) =>
+        {
+            let Some(Object::Fluid(fluid)) = this else { return None };
+            let key = format!("minecraft:{}", fluid.name.trim_start_matches("minecraft:"));
+            Some(match name {
+                "value" => add(Object::Fluid(fluid)),
+                "unwrapKey" | "key" => add(Object::ResourceKey(key)),
+                "getRegisteredName" => string(&key),
+                _ => match first()? {
+                    Object::Tag("minecraft:fluid", tag) => tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into(),
+                    Object::ResourceKey(other) | Object::Identifier(other) => (other == key).into(),
+                    _ => return None,
+                },
+            })
         }
         ("Registry" | "DefaultedRegistry", "getTagOrEmpty")
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
@@ -1004,6 +1037,21 @@ pub(super) fn serve(
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
             let Some(Object::BlockHolder(found)) = this else { return None };
             Some(super::block(found))
+        }
+        ("Holder" | "Holder$Reference", "unwrapKey" | "key" | "is" | "getRegisteredName")
+            if matches!(this, Some(Object::BlockHolder(_))) =>
+        {
+            let Some(Object::BlockHolder(block)) = this else { return None };
+            let key = if block.name.contains(':') { block.name.to_owned() } else { format!("minecraft:{}", block.name) };
+            Some(match name {
+                "unwrapKey" | "key" => add(Object::ResourceKey(key)),
+                "getRegisteredName" => string(&key),
+                _ => match first()? {
+                    Object::Tag("minecraft:block", tag) => tagged(pumpkin_data::tag::RegistryKey::Block, block.id.as_u16(), &tag).into(),
+                    Object::ResourceKey(other) | Object::Identifier(other) => (other == key).into(),
+                    _ => return None,
+                },
+            })
         }
         ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::BlockHolder(_))) => {
             Some(1)

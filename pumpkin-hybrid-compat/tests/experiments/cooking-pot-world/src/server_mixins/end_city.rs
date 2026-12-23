@@ -315,11 +315,17 @@ pub(super) fn serve(
             _ => None,
         },
         ("RandomSource", _) => {
-            let Object::Random(random) = this? else {
-                return None;
+            let this = this?;
+            let mut owned;
+            let random = match &this {
+                // SAFETY: as for `startHouseTower`, the layout's random while it runs.
+                Object::Random(random) => unsafe { &mut **random },
+                Object::OwnedRandom(random) => {
+                    owned = random.borrow_mut();
+                    &mut *owned
+                }
+                _ => return None,
             };
-            // SAFETY: as for `startHouseTower`, the layout's random while it runs.
-            let random = unsafe { &mut *random };
             // Vanilla's `RandomSource`; an argument that throws there is left unserved.
             let answer = match (name, arguments.len()) {
                 ("nextInt", 0) => Some(i64::from(random.next_i32())),

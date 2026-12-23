@@ -9,7 +9,8 @@ use pumpkin_hybrid_compat::aot::general_runtime::{read_array, string};
 use pumpkin_util::{Hand, math::{position::BlockPos, vector3::Vector3}};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
 
 fn double(word: i64) -> f64 {
     f64::from_bits(word as u64)
@@ -115,6 +116,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         Object::PlayerPart(part, player) => return Some(Some(player_part(part, player, name, arguments)?)),
         Object::EntityType(kind) => return entity_type(kind, name, arguments),
         Object::Player(player) => {
+            if let Some(answer) = of_mixin(player, (class, name, descriptor), arguments) {
+                return Some(Some(answer));
+            }
             if let Some(answer) = of_player(player, name, descriptor, arguments) {
                 return Some(answer);
             }
@@ -436,6 +440,36 @@ fn of_living(body: &Arc<dyn EntityBase>, alive: &LivingEntity, name: &str, argum
         }
         _ => return None,
     }))
+}
+
+/// The fields a mod's mixins add to players, by player and field: they outlive a respawn.
+static MIXIN_FIELDS: Mutex<BTreeMap<(uuid::Uuid, String), i64>> = Mutex::new(BTreeMap::new());
+
+/// What a mod's mixin adds to a player: its fields, and the interface that names its methods.
+fn of_mixin(player: &Arc<Player>, (class, name, descriptor): (&str, &str, &str), arguments: &[i64]) -> Option<i64> {
+    if class == "PlayerSpawnerAccessor" {
+        if name == "instanceof" {
+            return Some(1);
+        }
+        let words: Vec<i64> = std::iter::once(add(Object::Player(player.clone()))).chain(arguments.iter().copied()).collect();
+        let mixin = "com/cobblemon/mod/common/mixin/ServerPlayerMixin";
+        return MODULE.get()?.call(mixin, name, descriptor, &words).ok().filter(|(status, _)| *status == 0).map(|(_, value)| value);
+    }
+    let (kind, field) = name.split_once('.')?;
+    if !class.ends_with("Mixin") {
+        return None;
+    }
+    let key = (player.gameprofile.id, field.to_owned());
+    let mut fields = MIXIN_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+    match kind {
+        "get" => Some(fields.get(&key).copied().unwrap_or(0)),
+        "set" => {
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            fields.insert(key, arguments[0]);
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<i64>> {

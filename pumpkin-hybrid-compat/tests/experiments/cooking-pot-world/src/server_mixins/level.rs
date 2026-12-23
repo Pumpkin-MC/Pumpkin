@@ -225,7 +225,7 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
         "get.isClientSide" => Some(0),
         "get.random" => Some(add(Object::LevelRandom)),
         // The rules, the border, the teams and the chunks answer as the level, which has them.
-        "getGameRules" | "getWorldBorder" | "getScoreboard" | "getChunkSource" | "getLightEngine" => Some(level()),
+        "getPoiManager" | "structureManager" | "getGameRules" | "getWorldBorder" | "getScoreboard" | "getChunkSource" | "getLightEngine" => Some(level()),
         "getDayTime" | "dayTime" => Some(world.get_time_of_day()),
         "getMoonPhase" => Some(world.get_moon_phase() as i64),
         "isRaining" => Some(world.is_raining().into()),
@@ -234,6 +234,21 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
         "isDay" => Some(world.is_bright_outside().into()),
         "isNight" => Some((!world.dimension.has_fixed_time && world.get_sky_darken() >= 4).into()),
         "getSkyDarken" if arguments.is_empty() => Some(world.get_sky_darken().into()),
+        // The engine loads a chunk's entities with it.
+        "areEntitiesLoaded" => {
+            let (x, z) = ((arguments[0] as i32) << 4, ((arguments[0] >> 32) as i32) << 4);
+            Some(world.has_chunks_at(x, z, x, z).into())
+        }
+        // Vanilla's: under the sea level, the sky over it and nothing but liquid down to there.
+        "canSeeSkyFromBelowWater" => at(0).map(|at| {
+            let (y, sea) = (at.0.y, world.sea_level);
+            let open = |y: i32| {
+                let state = world.get_block_state(&BlockPos::new(at.0.x, y, at.0.z));
+                state.opacity == 0 || state.is_liquid()
+            };
+            let top = BlockPos::new(at.0.x, y.max(sea), at.0.z);
+            (world.can_see_sky(&top) && (y + 1..sea).all(open)).into()
+        }),
         "canSeeSky" => at(0).map(|at| world.can_see_sky(&at).into()),
         "getRawBrightness" => at(0).map(|at| world.get_raw_brightness(&at, arguments[1].clamp(0, 15) as u8).into()),
         // None: the nodes are computed from the blocks, as vanilla's are where a level has no cache.
@@ -380,6 +395,73 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             (Object::ServerConstant(_, kind), Object::State(state)) => Some(Some(add(Object::BlockParticle(kind, state)))),
             _ => Some(None),
         },
+        ("Registry", "wrapAsHolder", Some(Object::BuiltInRegistry(_)))
+            if matches!(argument(arguments[0]), Some(Object::World(_))) =>
+        {
+            Some(Some(arguments[0]))
+        }
+        ("ServerLevel" | "Level", "dimensionTypeRegistration", Some(Object::World(_))) => Some(Some(add(Object::DimensionType))),
+        ("Holder" | "Holder$Reference", "value" | "unwrapKey" | "is", Some(Object::World(world))) => {
+            let key = world.dimension.minecraft_name;
+            Some(Some(match (name, arguments.first().and_then(|&word| argument(word))) {
+                ("value", _) => add(Object::World(world.clone())),
+                ("unwrapKey", _) => add(Object::ResourceKey(key.to_owned())),
+                (_, Some(Object::ResourceKey(other) | Object::Identifier(other))) => (other == key).into(),
+                // No data pack of the game's own tags a dimension.
+                _ => 0,
+            }))
+        }
+        ("Biome", "instanceof", object) => Some(Some(matches!(object, Some(Object::Biome(_))).into())),
+        // shortcut: the game's own fluid tags; a tag only a data pack names is left out.
+        ("FluidState", "getTags", Some(Object::FluidState(fluid))) => {
+            let key = pumpkin_data::tag::RegistryKey::Fluid;
+            let tags: Vec<i64> = pumpkin_data::tag::get_latest_map(key)
+                .keys()
+                .filter(|tag| super::items::tagged(key, fluid.id, tag))
+                .map(|tag| add(Object::Tag("minecraft:fluid", (*tag).to_owned())))
+                .collect();
+            Some(Some(object_array(&tags)))
+        }
+        // A predicate of one block is the block.
+        ("BlockStatePredicate", "forBlock", None) => Some(Some(arguments[0])),
+        ("BlockStatePredicate", "test", Some(block)) => {
+            let Some(Object::State(id)) = argument(arguments[0]) else { return Some(None) };
+            let found = BlockStateId::from_raw(id)?.to_block();
+            Some(super::deferred::block_of(block).map(|block| (block.id == found.id).into()))
+        }
+        // A chunk's blocks are its level's.
+        ("LevelChunk" | "ChunkAccess", "getBlockState", Some(Object::Chunk(world, ..))) => {
+            Some(position(argument(arguments[0])).map(|at| add(Object::State(world.get_block_state_id(&at).as_raw()))))
+        }
+        ("LevelChunk" | "ChunkAccess", "getFluidState", Some(Object::Chunk(world, ..))) => {
+            Some(position(argument(arguments[0])).map(|at| add(Object::FluidState(world.get_fluid(&at)))))
+        }
+        // shortcut: a mod sees no structure in any chunk, so what it spawns only in one never does;
+        // list the engine's `structure_references_in_chunk` once it is public.
+        ("StructureManager", "startsForStructure", Some(Object::World(_))) => {
+            Some(pumpkin_hybrid_compat::aot::general_runtime::array_list())
+        }
+        // shortcut: no point of interest is told to a mod: its own (Cobblemon's habitats and honeyed
+        // logs) are not in the engine's storage; give it them when a mod's bees or habitats must work.
+        ("PoiManager", "findAll" | "getInRange" | "findAllClosestFirstWithType", Some(Object::World(_))) => {
+            Some(Some(object_array(&[]))) // its elements, which a bridge makes a stream
+        }
+        ("WorldgenRandom", "seedSlimeChunk", None) => {
+            let seed = pumpkin_util::random::seed_slime_chunk(
+                arguments[0] as i32,
+                arguments[1] as i32,
+                arguments[2] as u64,
+                arguments[3] as u64,
+            );
+            Some(Some(add(Object::OwnedRandom(std::rc::Rc::new(std::cell::RefCell::new(
+                pumpkin_util::random::RandomGenerator::Legacy(pumpkin_util::random::legacy_rand::LegacyRand::from_seed(seed)),
+            ))))))
+        }
+        // Cobblemon's own name of a level, which its mixin works out from the server's.
+        ("ServerLevelDuck", "instanceof", Some(Object::World(_))) => Some(Some(1)),
+        ("ServerLevelDuck", "cobblemon$getLevelResourceLocation", Some(Object::World(world))) => {
+            Some(Some(add(Object::Identifier(world.dimension.minecraft_name.to_owned()))))
+        }
         ("GameEvent", field, None) if field.starts_with("static.") => {
             Some(Some(named("net/minecraft/world/level/gameevent/GameEvent", &field[7..])))
         }
@@ -444,6 +526,13 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 ("isWithinBounds", Some(Object::Aabb([x1, y1, z1, x2, y2, z2]))) => {
                     let area = BoundingBox { min: Vector3::new(x1, y1, z1), max: Vector3::new(x2, y2, z2) };
                     Some(border.is_within_bounds_aabb(&area).into())
+                }
+                ("getMinX" | "getMinZ" | "getMaxX" | "getMaxZ", _) => {
+                    let center = if name.ends_with('X') { border.center_x } else { border.center_z };
+                    let half = border.new_diameter / 2.0;
+                    let edge = if name.starts_with("getMin") { center - half } else { center + half };
+                    let limit = f64::from(border.portal_teleport_boundary);
+                    Some(bits(edge.clamp(-limit, limit)))
                 }
                 ("getDistanceToBorder", _) if arguments.len() == 2 => {
                     Some(bits(border.get_distance_to_border(double(arguments[0]), double(arguments[1]))))
