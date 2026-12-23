@@ -217,9 +217,10 @@ pub trait BlockEntity: Any + Send + Sync {
     ///
     /// The flush visits only entities that marked a change here, like vanilla
     /// `BlockEntity.setChanged`, which updates the comparators of the changed entity right away.
-    /// An entity that saves state or feeds a comparator must return its tracker and mark changes
-    /// through it: overriding [`Self::is_dirty`] or [`Self::is_comparator_dirty`] alone is never
-    /// polled by the flush.
+    /// A change that the flush must see (a save right after the tick, or a comparator update)
+    /// needs this tracker: overriding [`Self::is_dirty`] or [`Self::is_comparator_dirty`] alone
+    /// is never polled by the flush. State that the save path compares on its own through
+    /// [`Self::has_unsaved_changes`], such as the mob spawner's delay, needs no tracker.
     fn changes(&self) -> Option<&BlockEntityChanges> {
         None
     }
