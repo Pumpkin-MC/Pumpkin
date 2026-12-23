@@ -362,6 +362,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use pumpkin_data::item::Item;
 
     #[test]
@@ -404,8 +405,7 @@ mod tests {
         use crate::entity::ai::test_support;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Brusher")?;
         let pos = BlockPos::new(8, 65, 8);

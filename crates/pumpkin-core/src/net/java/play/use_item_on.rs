@@ -416,6 +416,7 @@ mod tests {
     use crate::entity::ai::test_support;
     use crate::plugin::block::block_place::BlockPlaceEvent;
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::test_support::TestServer;
     use pumpkin_data::{
         item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
         packet::clientbound::play::BLOCK_UPDATE,
@@ -536,8 +537,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
         let pos = BlockPos::new(8, 65, 8);
@@ -556,8 +556,7 @@ mod tests {
         use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
         use pumpkin_nbt::compound::NbtCompound;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
         let pos = BlockPos::new(8, 65, 8);
@@ -645,8 +644,7 @@ mod tests {
         use pumpkin_data::{
             packet::clientbound::play::OPEN_SIGN_EDITOR, statistic::StatisticCategory,
         };
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "SignWriter")?;
         let pos = BlockPos::new(8, 64, 8);
