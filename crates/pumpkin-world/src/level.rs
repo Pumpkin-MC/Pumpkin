@@ -2382,16 +2382,32 @@ mod tests {
         // While a reader holds the shard, the replacement waits before counting.
         let reader = chunks.get(&pos).unwrap();
         let second = ChunkData::empty_sync(pos.x, pos.y);
+        let started = Arc::new(std::sync::Barrier::new(2));
         let publisher = {
             let (chunks, changes, replacements) =
                 (chunks.clone(), changes.clone(), replacements.clone());
-            let second = second.clone();
+            let (second, started) = (second.clone(), started.clone());
             std::thread::spawn(move || {
+                started.wait();
                 publish_loaded_chunk(&chunks, &changes, &replacements, pos, second)
             })
         };
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(replacements.load(Ordering::SeqCst), 0);
+        started.wait();
+        // A count taken before the entry lock shows up here while the publisher is blocked;
+        // without a hook in `publish_loaded_chunk` the blocked state itself is not observable.
+        let deadline = std::time::Instant::now() + Duration::from_millis(50);
+        while std::time::Instant::now() < deadline {
+            assert_eq!(
+                replacements.load(Ordering::SeqCst),
+                0,
+                "counted outside the lock"
+            );
+            assert!(
+                !publisher.is_finished(),
+                "replaced while the shard was held"
+            );
+            std::thread::yield_now();
+        }
         drop(reader);
         let previous = publisher.join().unwrap().unwrap();
         assert!(Arc::ptr_eq(&previous, &first));
