@@ -2349,7 +2349,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
-        slot_index: Option<usize>,
+        inventory_slot: Option<(usize, &ItemStack)>,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2376,7 +2376,9 @@ impl Player {
                 );
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled
-                || slot_index.is_some_and(|index| !self.inventory.get_slot(index).are_equal(stack))
+                || inventory_slot.is_some_and(|(index, original)| {
+                    !self.inventory.get_slot(index).are_equal(original)
+                })
             {
                 return DamageResult::Untouched;
             }
@@ -2402,6 +2404,13 @@ impl Player {
                     vehicle_type,
                 },
             );
+            // Vanilla applies damage after the criterion and before the break callback.
+            if let Some((index, original)) = inventory_slot {
+                if !self.inventory.get_slot(index).are_equal(original) {
+                    return DamageResult::Untouched;
+                }
+                self.inventory.set_slot(index, stack.clone());
+            }
         }
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
@@ -2436,13 +2445,13 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let result = self.damage_item_stack_internal(&mut stack, amount, true, Some(slot_index));
-        // Advancement and break listeners can also replace the item after the damage event.
-        if result != DamageResult::Untouched
-            && self.inventory.get_slot(slot_index).are_equal(&original)
-        {
-            let updated_stack = stack;
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+        let result = self.damage_item_stack_internal(
+            &mut stack,
+            amount,
+            true,
+            Some((slot_index, &original)),
+        );
+        if result != DamageResult::Untouched {
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -2463,6 +2472,7 @@ impl Player {
                 );
             }
 
+            let updated_stack = self.inventory.get_slot(slot_index);
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
                 &ItemStackSerializer::from(updated_stack.clone()),
