@@ -1891,6 +1891,8 @@ pub struct Entity {
     on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
     pub chunk_pos: AtomicCell<Vector2<i32>>,
+    /// Whether this entity currently has an entry in `World::navigation_index`.
+    pub(crate) nav_watching: AtomicBool,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2302,6 +2304,7 @@ impl Entity {
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
             )),
+            nav_watching: AtomicBool::new(false),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -2404,7 +2407,10 @@ impl Entity {
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
-        self.world.store(world);
+        let old_world = self.world.swap(world);
+        old_world
+            .navigation_index
+            .unregister(self.entity_id, Some(&self.nav_watching));
     }
 
     fn init_bedrock_flags(&self) {
@@ -2835,6 +2841,14 @@ impl Entity {
                         get_section_cord(new_block_pos.x),
                         get_section_cord(new_block_pos.z),
                     ));
+                    std::sync::atomic::fence(Ordering::SeqCst);
+                    if self.nav_watching.load(Ordering::SeqCst) {
+                        world.navigation_index.on_entity_moved(
+                            self.entity_id,
+                            &self.nav_watching,
+                            &self.pos,
+                        );
+                    }
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -5821,6 +5835,9 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
+        source_world
+            .navigation_index
+            .unregister(self.entity_id, Some(&self.nav_watching));
         source_world.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);

@@ -3,6 +3,7 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::living::LivingEntity;
 use crate::world::World;
+use crate::world::entities::RecentChanges;
 
 use crate::entity::ai::pathfinder::amphibious_node_evaluator::AmphibiousNodeEvaluator;
 use crate::entity::ai::pathfinder::binary_heap::BinaryHeap;
@@ -18,6 +19,7 @@ use pumpkin_data::attributes::Attributes;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 pub mod amphibious_node_evaluator;
 pub mod binary_heap;
@@ -488,6 +490,19 @@ pub trait PathNavigationTrait: Send + Sync {
     }
 }
 
+struct NavRegistration {
+    world: Weak<World>,
+    entity_id: i32,
+}
+
+impl Drop for NavRegistration {
+    fn drop(&mut self) {
+        if let Some(world) = self.world.upgrade() {
+            world.navigation_index.unregister(self.entity_id, None);
+        }
+    }
+}
+
 pub struct PathNavigation {
     pub current_goal: Option<NavigatorGoal>,
     pub evaluator: EvaluatorKind,
@@ -528,6 +543,7 @@ pub struct PathNavigation {
     /// evaluators lack a mob back-reference so hooks are stored on navigation instead.
     pub on_pathfinding_start: Option<fn(&LivingEntity, &mut Self)>,
     pub on_pathfinding_done: Option<fn(&LivingEntity, &mut Self)>,
+    nav_registration: Option<NavRegistration>,
 }
 
 impl Default for PathNavigation {
@@ -583,6 +599,7 @@ impl PathNavigation {
             is_idle: AtomicBool::new(true),
             on_pathfinding_start: None,
             on_pathfinding_done: None,
+            nav_registration: None,
         }
     }
 
@@ -603,11 +620,107 @@ impl PathNavigation {
         }
     }
 
+    fn unregister_navigation(&mut self, entity: Option<&LivingEntity>) {
+        if let Some(mut reg) = self.nav_registration.take() {
+            let entity_id = reg.entity_id;
+            let world = std::mem::take(&mut reg.world).upgrade();
+            if let Some(world) = world {
+                world
+                    .navigation_index
+                    .unregister(entity_id, entity.map(|e| &e.entity.nav_watching));
+            } else if let Some(entity) = entity {
+                entity.entity.nav_watching.store(false, Ordering::Release);
+            }
+        } else if let Some(entity) = entity {
+            entity
+                .entity
+                .world
+                .load()
+                .navigation_index
+                .unregister(entity.entity.entity_id, Some(&entity.entity.nav_watching));
+        }
+    }
+
+    fn update_idle_from_path(&mut self, entity: &LivingEntity) {
+        let done = self.path.as_ref().is_none_or(Path::is_done);
+        self.is_idle.store(done, Ordering::Relaxed);
+        if done {
+            self.unregister_navigation(Some(entity));
+        }
+    }
+
+    fn sync_navigation_index(&mut self, entity: &LivingEntity) {
+        let active = if self.has_delayed_recomputation {
+            None
+        } else {
+            self.path
+                .as_ref()
+                .filter(|path| !path.is_done())
+                .and_then(|path| {
+                    let end = path.get_end_node()?;
+                    Some((end.pos, path.get_node_count() as f64, path.world_change))
+                })
+        };
+
+        let Some((end_pos, radius, world_change)) = active else {
+            self.unregister_navigation(Some(entity));
+            return;
+        };
+
+        let world = entity.entity.world.load_full();
+        let entity_id = entity.entity.entity_id;
+        let same_world_registration = self.nav_registration.as_ref().is_some_and(|reg| {
+            reg.entity_id == entity_id
+                && reg
+                    .world
+                    .upgrade()
+                    .is_some_and(|registered_world| Arc::ptr_eq(&registered_world, &world))
+        });
+        if !same_world_registration {
+            self.nav_registration = Some(NavRegistration {
+                world: Arc::downgrade(&world),
+                entity_id,
+            });
+        }
+        let was_continuously_covered = world.navigation_index.register(
+            entity_id,
+            end_pos,
+            radius,
+            &entity.entity.nav_watching,
+            &entity.entity.pos,
+        );
+
+        if !(same_world_registration && was_continuously_covered)
+            && let Some((path_world, seen)) = world_change
+            && path_world == world.uuid
+        {
+            let current_seq = world.navigation_change_sequence.load(Ordering::SeqCst);
+            if current_seq > seen {
+                let invalidated = match world
+                    .navigation_index
+                    .recent_changes_since(seen, current_seq)
+                {
+                    RecentChanges::Exact(positions) => positions
+                        .into_iter()
+                        .any(|pos| self.should_recompute_path(entity, pos)),
+                    RecentChanges::Overflow => true,
+                };
+                if invalidated {
+                    self.has_delayed_recomputation = true;
+                    self.unregister_navigation(Some(entity));
+                } else if let Some(path) = &mut self.path {
+                    path.world_change = Some((world.uuid, current_seq));
+                }
+            }
+        }
+    }
+
     pub fn stop(&mut self) {
         self.is_idle.store(true, Ordering::Relaxed);
         self.current_goal = None;
         self.has_pending_path = false;
         self.path = None;
+        self.unregister_navigation(None);
     }
 
     fn install_path(&mut self, mut path: Path, entity: &LivingEntity) {
@@ -615,7 +728,7 @@ impl PathNavigation {
             let world = entity.entity.world.load();
             path.world_change = Some((
                 world.uuid,
-                world.navigation_change_sequence.load(Ordering::Acquire),
+                world.navigation_change_sequence.load(Ordering::SeqCst),
             ));
         }
         self.target_pos = Some(path.get_target());
@@ -637,6 +750,7 @@ impl PathNavigation {
         let Some(mut new_path) = path else {
             self.path = None;
             self.is_idle.store(true, Ordering::Relaxed);
+            self.unregister_navigation(Some(entity));
             return false;
         };
         if new_path.same_as(self.path.as_ref())
@@ -647,6 +761,7 @@ impl PathNavigation {
         self.install_path(new_path, entity);
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
+            self.unregister_navigation(Some(entity));
             return false;
         }
         if trim {
@@ -654,12 +769,14 @@ impl PathNavigation {
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
+            self.unregister_navigation(Some(entity));
             return false;
         }
         self.speed_modifier = speed;
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = mob_pos;
         self.is_idle.store(false, Ordering::Relaxed);
+        self.sync_navigation_index(entity);
         true
     }
 
@@ -736,7 +853,7 @@ impl PathNavigation {
         let world = entity.entity.world.load_full();
         let world_change = (
             world.uuid,
-            world.navigation_change_sequence.load(Ordering::Acquire),
+            world.navigation_change_sequence.load(Ordering::SeqCst),
         );
         let mut mob_data = MobData::from_entity(entity, &world);
         mob_data.max_fall_distance += self.allowed_fall_damage;
@@ -930,11 +1047,13 @@ impl PathNavigation {
             || !self.can_update_path(entity)
         {
             self.has_delayed_recomputation = true;
+            self.unregister_navigation(Some(entity));
         } else if let Some(target) = self.target_pos {
             self.path = None;
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = false;
+            self.sync_navigation_index(entity);
         }
     }
 
@@ -953,6 +1072,7 @@ impl PathNavigation {
                 if self.path.as_ref().is_some_and(|path| !path.is_done()) {
                     self.trim_path(entity);
                 }
+                self.sync_navigation_index(entity);
             }
         }
     }
@@ -1234,7 +1354,7 @@ impl PathNavigation {
 
                 if !on_ground && x_distance < reach && z_distance < reach && dy < -0.5 {
                     path.advance();
-                    self.is_idle.store(path.is_done(), Ordering::Relaxed);
+                    self.update_idle_from_path(entity);
                     return self.ground_target(entity);
                 }
 
@@ -1250,7 +1370,7 @@ impl PathNavigation {
 
                 if close_enough || corner_cut {
                     path.advance();
-                    self.is_idle.store(path.is_done(), Ordering::Relaxed);
+                    self.update_idle_from_path(entity);
                     return self.ground_target(entity);
                 }
             } else {
@@ -1640,7 +1760,7 @@ impl PathNavigationTrait for FlyingPathNavigation {
                 self.inner.do_stuck_detection(mob_pos, entity);
             }
         }
-        self.inner.is_idle.store(self.is_done(), Ordering::Relaxed);
+        self.inner.update_idle_from_path(entity);
         self.inner.target(entity)
     }
 
@@ -1934,7 +2054,7 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
         if can_update {
             self.inner.do_stuck_detection(mob_pos, entity);
         }
-        self.inner.is_idle.store(self.is_done(), Ordering::Relaxed);
+        self.inner.update_idle_from_path(entity);
         self.inner.target(entity)
     }
 
@@ -2524,7 +2644,7 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
                     path.advance();
                 }
             }
-            self.inner.is_idle.store(self.is_done(), Ordering::Relaxed);
+            self.inner.update_idle_from_path(entity);
         } else {
             self.inner.tick_ground(entity)?;
         }
