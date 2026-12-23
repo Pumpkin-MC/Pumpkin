@@ -1057,23 +1057,39 @@ impl Level {
             }
         }
         drop(entity_ready);
+        // Vanilla ticks only the container registered at the chunk's position. A chunk replaced
+        // since the snapshot is retired: its ticks are skipped, and its successor's due ticks
+        // run in the next tick. The handles can only be stale if a replacement was in progress
+        // at the snapshot or has started since.
+        let snapshot_replacements = revision.map(|(_, replacements)| replacements);
+        let may_be_stale = || {
+            snapshot_replacements.is_none_or(|count| {
+                !count.is_multiple_of(2) || count != self.chunk_replacements.load(Ordering::SeqCst)
+            })
+        };
+        let is_published = |pos: Vector2<i32>, cached: &SyncChunk| {
+            self.loaded_chunks
+                .get(&pos)
+                .is_some_and(|published| Arc::ptr_eq(cached, published.value()))
+        };
         merge.merge(out, |index, next, ticks| {
-            let chunk = chunks[index].chunk.as_ref()?;
+            let entry = &chunks[index];
+            let chunk = entry.chunk.as_ref()?;
+            // Checked before draining, so a retired queue takes none of the tick budget.
+            if may_be_stale() && !is_published(entry.pos, chunk) {
+                return None;
+            }
             queue(chunk, None).drain_due(now, next, ticks)
         });
-        // Vanilla ticks only the container registered at the chunk's position. If a chunk was
-        // replaced while it was collected, drop the retired instance's ticks; its successor's
-        // due ticks run in the next tick.
-        let snapshot_replacements = revision.map(|(_, replacements)| replacements);
-        if snapshot_replacements != Some(self.chunk_replacements.load(Ordering::SeqCst)) {
+        // A chunk replaced after its drain turn.
+        if may_be_stale() {
             out.retain(|tick| {
                 let pos = tick.position.chunk_position();
                 chunks
                     .binary_search_by_key(&(pos.x, pos.y), |entry| (entry.pos.x, entry.pos.y))
                     .ok()
                     .and_then(|index| chunks[index].chunk.as_ref())
-                    .zip(self.loaded_chunks.get(&pos))
-                    .is_some_and(|(cached, published)| Arc::ptr_eq(cached, published.value()))
+                    .is_some_and(|cached| is_published(pos, cached))
             });
         }
     }
@@ -2266,7 +2282,9 @@ mod tests {
         let due = BlockPos::new(1, 64, 1);
         level.schedule_block_tick(&Block::OBSERVER, due, 1, TickPriority::Normal);
 
-        // The block snapshot runs while `publish_loaded_chunk` swaps the chunk.
+        // The reader side of the protocol that `publishing_counts_replacements_under_the_entry_lock`
+        // checks: the block snapshot runs between the two bumps of a swap, which no real
+        // publication can be paused at.
         level.chunk_replacements.fetch_add(1, Ordering::SeqCst);
         let mut ticks = TickData::default();
         level.get_tick_data(&mut ticks, &active, 0);
@@ -2310,6 +2328,75 @@ mod tests {
         let ran: Vec<_> = ticks.fluid_ticks.iter().map(|t| t.position).collect();
         assert_eq!(ran, [stays], "the retired chunk's tick never reaches World");
         level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_retired_chunk_takes_none_of_the_tick_budget() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let (kept, replaced) = (Vector2::new(0, 0), Vector2::new(1, 0));
+        let level = tick_test_level(&folder, &[kept, replaced]);
+        let active: FxHashSet<_> = [kept, replaced].into_iter().collect();
+        let mut ticks = TickData::default();
+        tick_level(&level, &mut ticks, &active);
+        // The retired chunk alone fills the budget and comes first in the drain order.
+        for i in 0..65_536 {
+            let pos = BlockPos::new(16 + i % 16, i / 256, (i / 16) % 16);
+            level.schedule_block_tick(&Block::OBSERVER, pos, 0, TickPriority::Normal);
+        }
+        let stays = BlockPos::new(1, 64, 1);
+        level.schedule_block_tick(&Block::OBSERVER, stays, 0, TickPriority::Normal);
+
+        level.snapshot_scheduled_chunks(&mut ticks, &active);
+        level.insert_loaded_chunk(replaced, ChunkData::empty_sync(replaced.x, replaced.y));
+        ticks.block_ticks.clear();
+        level.collect_due(
+            &mut ticks.chunks_waiting_for_entities,
+            &ticks.scheduled_chunks,
+            |chunk, _| &chunk.block_ticks,
+            &mut ticks.block_ticks,
+            &mut ticks.merge,
+            ticks.scheduled_revision,
+        );
+        let ran: Vec<_> = ticks.block_ticks.iter().map(|t| t.position).collect();
+        assert_eq!(ran, [stays]);
+        level.shutdown().await;
+    }
+
+    #[test]
+    fn publishing_counts_replacements_under_the_entry_lock() {
+        let chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>> = Arc::default();
+        let changes = Arc::new(SegQueue::new());
+        let replacements = Arc::new(AtomicU64::new(0));
+        let pos = Vector2::new(0, 0);
+        let first = ChunkData::empty_sync(pos.x, pos.y);
+        let publish =
+            |chunk: SyncChunk| publish_loaded_chunk(&chunks, &changes, &replacements, pos, chunk);
+        // A new chunk is announced and is no replacement.
+        assert!(publish(first.clone()).is_none());
+        assert_eq!(changes.pop(), Some(LoadedChunkChange::Loaded(pos)));
+        assert_eq!(replacements.load(Ordering::SeqCst), 0);
+
+        // While a reader holds the shard, the replacement waits before counting.
+        let reader = chunks.get(&pos).unwrap();
+        let second = ChunkData::empty_sync(pos.x, pos.y);
+        let publisher = {
+            let (chunks, changes, replacements) =
+                (chunks.clone(), changes.clone(), replacements.clone());
+            let second = second.clone();
+            std::thread::spawn(move || {
+                publish_loaded_chunk(&chunks, &changes, &replacements, pos, second)
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(replacements.load(Ordering::SeqCst), 0);
+        drop(reader);
+        let previous = publisher.join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&previous, &first));
+        assert!(Arc::ptr_eq(chunks.get(&pos).unwrap().value(), &second));
+        // Two bumps: odd while swapping, even again after.
+        assert_eq!(replacements.load(Ordering::SeqCst), 2);
+        assert!(changes.pop().is_none());
     }
 
     #[tokio::test]
