@@ -220,6 +220,7 @@ impl MobCategory {
     ];
 }
 impl EntityType {
+    pub const WARDEN_CHEST_ATTACHMENT: [f64; 3] = [0f64, 1.600000023841858f64, 0f64];
     pub const ACACIA_BOAT: EntityType = EntityType {
         id: 0,
         attributes: &[],

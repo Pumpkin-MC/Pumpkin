@@ -38,8 +38,12 @@ pub fn create(
             if tick.time <= next_ok_start_time {
                 return true;
             }
-            let land_pos =
-                land_random_pos::get_pos(tick.mob, STROLL_MAX_XZ_DIST, STROLL_MAX_Y_DIST);
+            let land_pos = land_random_pos::get_pos_with_brain(
+                tick.mob,
+                STROLL_MAX_XZ_DIST,
+                STROLL_MAX_Y_DIST,
+                Some(&*tick.state),
+            );
             tick.state.set_optional(
                 types::WALK_TARGET,
                 land_pos.map(|pos| WalkTarget::from_vec(pos, speed_modifier, 1)),

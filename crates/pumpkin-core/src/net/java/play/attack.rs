@@ -15,7 +15,7 @@ impl JavaClient {
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id.0));
+            .or_else(|| world.get_entity_or_part(entity_id.0));
         // Vanilla ignores a target that is gone, like a cart broken by the previous hit.
         let Some(target) = target else {
             return;

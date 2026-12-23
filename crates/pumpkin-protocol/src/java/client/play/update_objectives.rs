@@ -64,8 +64,9 @@ impl ClientPacket for CUpdateObjectives {
                                 p.write_var_int(&VarInt(1))?;
                                 let comp = pumpkin_nbt::compound::NbtCompound::new();
                                 // Write style properties if any
-                                let bytes = pumpkin_nbt::Nbt::from(comp).write_unnamed();
-                                p.write_all(&bytes).map_err(WritingError::IoError)
+                                pumpkin_nbt::Nbt::from(comp)
+                                    .write_unnamed_to_writer(p)
+                                    .map_err(WritingError::IoError)
                             }
                             NumberFormat::Fixed(text_component) => {
                                 p.write_var_int(&VarInt(2))?;

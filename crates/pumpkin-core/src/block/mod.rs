@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub mod blocks;
 pub mod entities;
 pub mod fluid;
+pub mod placement;
 pub mod registry;
 pub mod viewer;
 
@@ -25,7 +26,6 @@ use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
@@ -43,31 +43,6 @@ pub trait BlockMetadata {
 
 pub trait FluidMetadata {
     fn ids() -> Box<[u16]>;
-}
-
-pub(crate) fn stop_vertical_movement_after_fall(entity: &dyn EntityBase) {
-    let entity = entity.get_entity();
-    let mut velocity = entity.velocity.load();
-    velocity.y = 0.0;
-    entity.velocity.store(velocity);
-}
-
-pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplier: f64) {
-    let base_entity = entity.get_entity();
-    let mut velocity = base_entity.velocity.load();
-
-    if base_entity.is_sneaking() {
-        velocity.y = 0.0;
-    } else if velocity.y < 0.0 {
-        let entity_factor = if entity.get_living_entity().is_some() {
-            1.0
-        } else {
-            0.8
-        };
-        velocity.y = -velocity.y * bounce_multiplier * entity_factor;
-    }
-
-    base_entity.velocity.store(velocity);
 }
 
 pub trait BlockBehaviour: Send + Sync {
@@ -107,6 +82,16 @@ pub trait BlockBehaviour: Send + Sync {
         true
     }
 
+    /// Called before loot callbacks on destructive explosions. A block can commit
+    /// its own removal here if teardown depends on the outgoing block entity.
+    fn remove_on_explosion(
+        &self,
+        _args: &ExplodeArgs<'_>,
+        _state: BlockStateId,
+    ) -> ExplosionRemoval {
+        ExplosionRemoval::Default
+    }
+
     fn explode(&self, _args: ExplodeArgs<'_>) {}
 
     /// Handles the block event, which is an event specific to a block with an integer ID and data.
@@ -131,7 +116,14 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
-    /// onBlockAdded in source code
+    /// Vanilla `BlockBehaviour.onPlace` also runs when only properties change.
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
+        if args.old_state_id.to_block() != args.block {
+            self.placed(args);
+        }
+    }
+
+    /// Called when a different block replaces the previous one.
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
@@ -143,12 +135,29 @@ pub trait BlockBehaviour: Send + Sync {
             .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
     }
 
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        if args.block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(args.entity, f64::from(args.block.bounce_restitution));
-        } else {
-            stop_vertical_movement_after_fall(args.entity);
-        }
+    /// Vanilla `bounceOn`: after an entity bounced off this block. The bounce itself comes from
+    /// the block's `bounce_restitution`.
+    fn bounce_on(&self, _args: BounceOnArgs<'_>) {}
+
+    /// Vanilla `PistonStructureResolver.isSticky`: pulls its neighbours along when moved.
+    fn is_sticky(&self) -> bool {
+        false
+    }
+
+    /// This block's side of vanilla `PistonStructureResolver.canStickToEachOther`.
+    fn can_stick_to(&self, _other: &Block) -> bool {
+        true
+    }
+
+    /// Vanilla `PistonMovingBlockEntity.moveCollidedEntities`: launches the entities a piston
+    /// pushes it into.
+    fn launches_entities_when_moved(&self) -> bool {
+        false
+    }
+
+    /// Vanilla `PistonMovingBlockEntity.isStickyForEntities`: drags the entities on top along.
+    fn is_sticky_for_entities(&self) -> bool {
+        false
     }
 
     /// Called when a player starts digging this block, except in creative.
@@ -170,9 +179,11 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_scheduled_tick(&self, _args: OnScheduledTickArgs<'_>) {}
 
-    fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
+    fn should_changed_state_keep_block_entity(&self, _old_block: &Block) -> bool {
+        false
+    }
 
-    // --- Redstone/Comparator Methods ---
+    fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
 
     /// Sides where redstone connects to
     fn emits_redstone_power(&self, _args: EmitsRedstonePowerArgs<'_>) -> bool {
@@ -188,6 +199,8 @@ pub trait BlockBehaviour: Send + Sync {
     fn get_strong_redstone_power(&self, _args: GetRedstonePowerArgs<'_>) -> u8 {
         0
     }
+
+    fn collect_pick_item_components(&self, _state_id: BlockStateId, _stack: &mut ItemStack) {}
 
     fn get_comparator_output(&self, _args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         None
@@ -320,7 +333,15 @@ pub struct OnEntityStepArgs<'a> {
     pub state: &'a BlockState,
     pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
-    pub below_supporting_block: bool,
+}
+
+pub enum ExplosionRemoval {
+    /// Let the explosion remove the block after computing its drops.
+    Default,
+    /// The original block is gone. Keep its drops and any replacement.
+    Removed,
+    /// The original block changed before removal. Discard its drops.
+    Skip,
 }
 
 pub struct ExplodeArgs<'a> {
@@ -338,6 +359,14 @@ pub struct OnSyncedBlockEventArgs<'a> {
     pub data: u8,
 }
 
+/// Protocol-agnostic placement context for `can_place_at`, `can_update_at`, and `on_place`.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockPlaceContext {
+    pub clicked_pos: BlockPos,
+    pub clicked_face: BlockDirection,
+    pub cursor_pos: Vector3<f32>,
+}
+
 pub struct OnPlaceArgs<'a> {
     pub server: &'a Server,
     pub world: &'a World,
@@ -346,12 +375,13 @@ pub struct OnPlaceArgs<'a> {
     pub direction: BlockDirection,
     pub player: &'a Player,
     pub replacing: BlockIsReplacing,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct RandomTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 
@@ -364,7 +394,7 @@ pub struct CanPlaceAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: Option<BlockDirection>,
     pub player: Option<&'a Player>,
-    pub use_item_on: Option<&'a SUseItemOn>,
+    pub place_context: Option<&'a BlockPlaceContext>,
 }
 
 pub struct CanUpdateAtArgs<'a> {
@@ -374,7 +404,7 @@ pub struct CanUpdateAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: BlockDirection,
     pub player: &'a Player,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct PlacedArgs<'a> {
@@ -402,9 +432,13 @@ pub struct OnLandedUponArgs<'a> {
     pub entity: &'a dyn EntityBase,
 }
 
-pub struct UpdateEntityMovementAfterFallOnArgs<'a> {
+pub struct BounceOnArgs<'a> {
+    pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state: &'a BlockState,
+    pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
+    pub fall_distance: f64,
 }
 
 pub struct AttackArgs<'a> {
@@ -441,7 +475,7 @@ pub struct PrepareArgs<'a> {
 }
 
 pub struct GetStateForNeighborUpdateArgs<'a> {
-    pub world: &'a World,
+    pub world: &'a Arc<World>,
     pub block: &'a Block,
     pub state_id: BlockStateId,
     pub position: &'a BlockPos,
@@ -453,6 +487,7 @@ pub struct GetStateForNeighborUpdateArgs<'a> {
 pub struct OnScheduledTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 
@@ -496,9 +531,11 @@ pub struct GetInsideCollisionShapeArgs<'a> {
     pub position: &'a BlockPos,
 }
 
-#[derive(Clone)]
+/// A queued block event. Vanilla `BlockEventData`: it only runs if `block` is still at `pos`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockEvent {
     pub pos: BlockPos,
+    pub block: BlockId,
     pub r#type: u8,
     pub data: u8,
 }
@@ -510,7 +547,13 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(
+        world,
+        block,
+        pos,
+        params.tool.as_ref(),
+        roll_loot(world, block, params),
+    )
 }
 
 /// Evaluate predicates against the live block without firing drop callbacks.
@@ -541,36 +584,45 @@ pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
+    tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
-
-    let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
-        block_pos: *pos,
-        world: world.clone(),
-        player: None,
-        items,
-        cancelled: false,
-    };
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    if event.cancelled {
-        return Vec::new();
-    }
-
+    // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
+    let mut items = fire_block_drop_event(world, pos, items);
+    if let Some(block_entity) = block_entity {
         for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
+            if block_entity.is_loot_item(block, stack) {
+                block_entity.collect_loot_components(stack, tool);
             }
         }
     }
     items
+}
+
+pub(crate) fn fire_block_drop_event(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+        return items;
+    };
+    let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
+        *pos,
+        world.clone(),
+        None,
+        items,
+    );
+    let event = server.plugin_manager.fire_blocking(&server, event);
+    if event.cancelled {
+        Vec::new()
+    } else {
+        event.items
+    }
 }
 
 pub fn drop_loot(
@@ -592,8 +644,13 @@ pub(crate) fn drop_rolled_loot(
     params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
         world.drop_stack(pos, stack);
+    }
+
+    if experience && block == &Block::SPAWNER {
+        blocks::spawner::SpawnerBlock::spawn_after_break(world, pos);
+        return;
     }
 
     let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -607,24 +664,26 @@ pub(crate) fn drop_rolled_loot(
     {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let amount = experience.experience.get(&mut random);
-        if amount > 0 {
-            let mut event = crate::plugin::block::block_exp::BlockExpEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                exp: amount,
-            };
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.exp > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
-            }
-        }
+        pop_experience(world, pos, pos.to_f64(), amount);
+    }
+}
+
+fn pop_experience(world: &Arc<World>, pos: &BlockPos, origin: Vector3<f64>, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut event =
+        crate::plugin::block::block_exp::BlockExpEvent::new(*pos, world.clone(), amount);
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, origin, event.exp as u32);
     }
 }
 
 pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
-    let hardness = state.hardness;
+    let hardness = block.hardness;
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable

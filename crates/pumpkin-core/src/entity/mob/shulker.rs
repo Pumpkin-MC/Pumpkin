@@ -255,9 +255,7 @@ impl ShulkerEntity {
             }
             .name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
         self.store_peek(amount);
     }
@@ -514,14 +512,13 @@ impl ShulkerEntity {
             }
             self.set_attach_face(face);
             self.play_entity_sound(Sound::EntityShulkerTeleport, 1.0, 1.0);
+            entity.cancel_gateway();
             entity.set_pos(new_pos);
             entity.velocity_dirty.store(true, Ordering::Relaxed);
             world.emit_game_event_with_context(
                 GameEvent::Teleport.name(),
                 old_pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: Some(self),
-                },
+                &GameEventContext::new(Some(self), None),
             );
             let packed = old_pos.pack_difference_in_position(
                 &candidate,
@@ -643,7 +640,7 @@ impl Mob for ShulkerEntity {
             if block == &Block::BRITTLE_ICE {
                 world
                     .block_registry
-                    .on_entity_step(block, &world, self, &below, state, false);
+                    .on_entity_step(block, &world, self, &below, state);
             }
         }
     }
@@ -1008,6 +1005,10 @@ struct ShulkerLookControl {
 impl Control for ShulkerLookControl {}
 
 impl LookControlTrait for ShulkerLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.timer > 0
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         Some(self.position)
     }
@@ -1093,6 +1094,11 @@ mod tests {
                 .loaded_chunks
                 .insert(chunk, ChunkData::empty_sync(0, 0));
         }
+        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+            [Vector2::new(0, 0), Vector2::new(0, -1)]
+                .into_iter()
+                .collect(),
+        );
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         let lid = BlockPos::new(0, 63, 0);
         world.set_block_state(&lid, Block::SHULKER_BOX.default_state.id, flags);

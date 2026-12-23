@@ -89,7 +89,8 @@ impl JavaConnectionPacketReceivedEvent {
     }
 }
 
-/// A Java packet to a client below `CURRENT_MC_VERSION` before play, in the 26.3 format.
+/// A Java packet to a client below `CURRENT_MC_VERSION` before play, in the current format.
+/// The login encryption request and response are in the 26.3 format, which has the RSA fields.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct JavaConnectionPacketSentEvent {

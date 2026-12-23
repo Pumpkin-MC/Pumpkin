@@ -9,9 +9,11 @@ use super::{BrainTick, VisibilityContext};
 pub mod adult;
 pub mod armadillo_scare_detected;
 pub mod axolotl_attackables;
+mod breeze_attackables;
 pub mod dummy;
 pub mod frog_attackables;
 pub mod golem;
+pub mod hoglin_specific;
 pub mod hurt_by;
 pub mod is_in_water;
 pub mod nearest_bed;
@@ -23,6 +25,7 @@ pub mod secondary_pois;
 pub mod tempting;
 pub mod villager_babies;
 pub mod villager_hostiles;
+mod warden_entity;
 
 pub use dummy::DummySensor;
 pub use hurt_by::HurtBySensor;
@@ -58,6 +61,10 @@ pub enum SensorType {
     AxolotlAttackables,
     ArmadilloScareDetected,
     PiglinSpecific,
+    PiglinBruteSpecific,
+    HoglinSpecific,
+    BreezeAttackEntity,
+    WardenEntity,
 }
 
 impl SensorType {
@@ -84,6 +91,10 @@ impl SensorType {
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
             Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
             Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
+            Self::PiglinBruteSpecific => "minecraft:piglin_brute_specific_sensor",
+            Self::HoglinSpecific => "minecraft:hoglin_specific_sensor",
+            Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
+            Self::WardenEntity => "minecraft:warden_entity_sensor",
         }
     }
 
@@ -106,7 +117,11 @@ impl SensorType {
             | Self::VillagerBabies
             | Self::VillagerHostiles
             | Self::AxolotlAttackables
-            | Self::PiglinSpecific => DEFAULT_SCAN_RATE,
+            | Self::PiglinSpecific
+            | Self::PiglinBruteSpecific
+            | Self::HoglinSpecific
+            | Self::BreezeAttackEntity
+            | Self::WardenEntity => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
@@ -137,6 +152,10 @@ impl SensorType {
                 Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
             }
             Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
+            Self::PiglinBruteSpecific => Box::new(piglin_specific::PiglinBruteSpecificSensor),
+            Self::HoglinSpecific => Box::new(hoglin_specific::HoglinSpecificSensor),
+            Self::WardenEntity => Box::new(warden_entity::WardenEntitySensor),
+            Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
         }
     }
 

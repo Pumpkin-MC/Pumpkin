@@ -24,15 +24,9 @@ pub fn read_gzip_compound_tag(input: impl Read + Seek) -> Result<NbtCompound, Er
 ///
 /// The root name is written as an empty string.
 pub fn write_gzip_compound_tag(compound: NbtCompound, output: impl Write) -> Result<(), Error> {
-    // Create a GZip encoder that writes to the output
+    let bytes = Nbt::from(compound).try_write()?;
     let mut encoder = GzEncoder::new(output, Compression::default());
-
-    // Create an NBT wrapper and write directly to the encoder
-    let nbt = Nbt::new(String::new(), compound);
-    nbt.write_to_writer(&mut encoder)
-        .map_err(Error::Incomplete)?;
-
-    // Finish the encoder to ensure all data is written
+    encoder.write_all(&bytes).map_err(Error::Incomplete)?;
     encoder.finish().map_err(Error::Incomplete)?;
 
     Ok(())
@@ -121,6 +115,18 @@ mod tests {
             read_gzip_compound_tag(Cursor::new(buffer)).expect("Failed to decompress compound");
 
         assert_eq!(read_compound.get_int("test_value"), Some(12345));
+    }
+
+    #[test]
+    fn gzip_rejects_oversized_modified_utf8() {
+        let mut child = NbtCompound::new();
+        child.put_string("text", "\0".repeat(32_768));
+        let mut root = NbtCompound::new();
+        root.put_compound("child", child);
+        assert!(matches!(
+            write_gzip_compound_tag_to_bytes(root),
+            Err(crate::Error::LargeLength(65_536))
+        ));
     }
 
     #[test]
