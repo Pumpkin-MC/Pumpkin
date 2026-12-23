@@ -1246,6 +1246,12 @@ impl GenerationSchedule {
                     );
                 }
                 debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
+                // A public holder is `Full` and has no tasks left, so no read is sent for it. The
+                // unpublish below thus cannot bypass `Level::hold_unloads` during tick collection.
+                debug_assert!(
+                    !holder.public,
+                    "read a chunk that is still public at {pos:?}"
+                );
 
                 let stage = StagedChunkEnum::from(chunk.get_stage_id());
                 self.drop_satisfied_tasks(&mut holder, stage);
