@@ -424,6 +424,10 @@ interface %world {
         teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
+        /// Moves the entity by `delta` the way its own movement does, stopping at blocks.
+        /// Players are moved by their client, so this does nothing for them.
+        @since(version = 0.2.1)
+        move-by: async func(delta: position);
 
         get-pose: func() -> entity-pose;
         set-pose: async func(pose: entity-pose);

@@ -921,6 +921,19 @@ async fn teleport_entity(
 }
 
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn move_by(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+        delta: Position,
+    ) -> wasmtime::Result<()> {
+        let entity = accessor.get_res(&entity)?;
+        run_blocking(accessor, move || {
+            let motion = Vector3::new(delta.0, delta.1, delta.2);
+            entity.move_entity(&*entity, motion);
+        })
+        .await
+    }
+
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
