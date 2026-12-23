@@ -6,12 +6,11 @@ use pumpkin_data::{
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::{BlockHitResult, registry::BlockActionResult};
+use crate::block::{BlockHitResult, BlockPlaceContext, registry::BlockActionResult};
 use crate::entity::{
     EntityBase,
     player::{ClientMove, ClientMoveOutcome, Player},
@@ -267,26 +266,14 @@ impl SimulatedPlayer {
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
-                let use_item_on = SUseItemOn {
-                    hand: VarInt(i32::from(hand.packet_id())),
-                    position: *position,
-                    face: VarInt(i32::from(face.to_index())),
+                let place_context = BlockPlaceContext {
+                    clicked_pos: *position,
+                    clicked_face: face,
                     cursor_pos,
-                    inside_block: true,
-                    is_against_world_border: false,
-                    sequence: VarInt(0),
                 };
                 let placed = server
                     .block_registry
-                    .place_block(
-                        &self.player,
-                        placed_block,
-                        &server,
-                        &use_item_on,
-                        *position,
-                        face,
-                        &held,
-                    )
+                    .place_block(&self.player, placed_block, &server, &place_context, &held)
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {
@@ -347,6 +334,7 @@ impl SimulatedPlayer {
         &self,
         position: pumpkin_util::math::vector3::Vector3<f64>,
     ) -> SimulatedPlayerResult<()> {
+        self.player.get_entity().cancel_gateway();
         self.player.get_entity().set_pos(position);
         Ok(())
     }

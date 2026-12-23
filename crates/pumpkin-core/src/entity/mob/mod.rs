@@ -1389,7 +1389,7 @@ impl MobEntity {
 
         if damaged {
             // Vanilla `Mob.doHurtTarget` then `LivingEntity.causeExtraKnockback`.
-            let knockback = crate::enchantment::EnchantmentHelper::modify_knockback(
+            let knockback = crate::enchantment::EnchantmentHelper::modify_melee_knockback(
                 &weapon,
                 self.living_entity
                     .get_attribute_value(&Attributes::ATTACK_KNOCKBACK) as f32,
@@ -1411,6 +1411,8 @@ impl MobEntity {
 
             self.living_entity.set_last_hurt_mob(target);
         }
+
+        crate::enchantment::EnchantmentHelper::on_post_piercing_attack(caller, &self.living_entity);
 
         damaged
     }
