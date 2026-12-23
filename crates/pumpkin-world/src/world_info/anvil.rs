@@ -483,7 +483,7 @@ fn update_level_dat(
     replace_compound(&path, root, Some(&path_old))
 }
 
-fn replace_compound(
+pub(super) fn replace_compound(
     path: &Path,
     root: NbtCompound,
     backup: Option<&Path>,
@@ -491,8 +491,11 @@ fn replace_compound(
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let file = File::create_new(&temp)?;
     let result = (|| {
-        write_gzip_compound_tag(root, file)
+        let mut writer = std::io::BufWriter::new(file);
+        write_gzip_compound_tag(root, &mut writer)
             .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        std::io::Write::flush(&mut writer)?;
+        drop(writer);
         if let Some(backup) = backup
             && path.try_exists()?
         {

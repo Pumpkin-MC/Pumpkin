@@ -327,6 +327,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:hopper_chain_three_hoppers_to_chest", containers_and_hoppers_extended::test_hopper_chain_three_hoppers_to_chest);
         register_test_function("pumpkin:hopper_locked_by_redstone_stops_transfer", containers_and_hoppers_extended::test_hopper_locked_by_redstone_stops_transfer);
         register_test_function("pumpkin:hopper_unlocks_when_redstone_removed", containers_and_hoppers_extended::test_hopper_unlocked_resumes_transfer);
+        register_test_function("pumpkin:hopper_shelf_transfers", containers_and_hoppers_extended::test_hopper_shelf_transfers);
         register_test_function("pumpkin:hopper_feeds_furnace_top_and_side", containers_and_hoppers_extended::test_hopper_feeds_furnace_top_and_side);
         register_test_function("pumpkin:blast_furnace_smelts_raw_iron", containers_and_hoppers_extended::test_blast_furnace_smelts_raw_iron);
         register_test_function("pumpkin:smoker_cooks_raw_beef", containers_and_hoppers_extended::test_smoker_cooks_raw_beef);
@@ -421,6 +422,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
 
         // redstone_parity
+        register_test_function("pumpkin:shelf_reconnects_on_waterlogging", redstone_parity::test_shelf_reconnects_on_waterlogging);
+        register_test_function("pumpkin:shelf_swaps_hotbar", redstone_parity::test_shelf_swaps_hotbar);
         register_test_function("pumpkin:redstone_parity_qc_piston_bud_extend_and_retract", redstone_parity::test_redstone_qc_piston_bud_extend_and_retract);
         register_test_function("pumpkin:redstone_parity_qc_dropper_and_dispenser_bud", redstone_parity::test_redstone_qc_dropper_and_dispenser_bud);
         register_test_function("pumpkin:redstone_parity_transparent_block_one_way_dust_diode", redstone_parity::test_redstone_transparent_block_one_way_dust_diode);

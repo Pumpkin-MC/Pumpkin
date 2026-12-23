@@ -3489,12 +3489,20 @@ impl Player {
             if let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
-                let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                client.try_send_packet(&CBlockEntityData::new(
-                    pos,
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ));
+                match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
+                    Ok(bytes) => {
+                        client.try_send_packet(&CBlockEntityData::new(
+                            pos,
+                            VarInt(block_entity.get_id() as i32),
+                            bytes.as_ref().into(),
+                        ));
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            "Failed to serialize block entity resync at {pos:?}: {error}"
+                        );
+                    }
+                }
             }
         }
     }

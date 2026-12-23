@@ -1117,7 +1117,7 @@ async fn generated_wet_vein_resumes_after_neighbor_unload_without_ticking_twice(
     let north = ChunkData::empty_sync(0, -1);
     north.set_block_absolute_y(8, 64, 15, Block::STONE.default_state.id);
     for (encode, retain, discharged) in [
-        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        ChunkData::internal_to_bytes,
         ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ]
     .into_iter()
@@ -1415,7 +1415,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
             assert_eq!(world.get_block_state_id(&pos), initial);
             assert_eq!(world.get_block_state_id(&pos.east()), air);
 
-            let saved = chunk.internal_to_bytes();
+            let saved = chunk.internal_to_bytes()?;
             let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
             world.level.loaded_chunks.insert(owner, resumed.clone());
             let north = ChunkData::empty_sync(0, -1);

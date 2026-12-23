@@ -231,11 +231,21 @@ impl BlockBehaviour for CommandBlock {
         if let Some(client) = args.player.client.java() {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_nbt(&mut nbt);
-            client.try_send_packet(&CBlockEntityData::new(
-                *args.position,
-                VarInt(entity.get_id() as i32),
-                pumpkin_nbt::Nbt::from(nbt).write_unnamed().as_ref().into(),
-            ));
+            match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
+                Ok(bytes) => {
+                    client.try_send_packet(&CBlockEntityData::new(
+                        *args.position,
+                        VarInt(entity.get_id() as i32),
+                        bytes.as_ref().into(),
+                    ));
+                }
+                Err(error) => {
+                    tracing::error!(
+                        "Failed to serialize command block NBT at {:?}: {error}",
+                        args.position
+                    );
+                }
+            }
         }
         BlockActionResult::SuccessServer
     }
