@@ -568,6 +568,12 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
         }
     }
     let mut result_nbt = json_to_nbt_tag(value);
+    if let NbtTag::Compound(result) = &mut result_nbt
+        && result.get("id").is_none()
+        && let Some(item) = value.get("item").and_then(Value::as_str)
+    {
+        result.put_string("id", item.to_owned());
+    }
     if let Some(components) = value.get("components") {
         for (key, value) in components.as_object()? {
             let component = DataComponent::try_from_name(key.trim_start_matches('!'))?;
@@ -740,7 +746,7 @@ mod tests {
 
     #[test]
     fn smithing_accepts_legacy_ingredients() {
-        let input = r#"{"type":"smithing_transform","template":{"item":"stick"},"base":[{"item":"diamond_sword"},"iron_sword"],"addition":{"tag":"minecraft:trimmable_armor"},"result":{"id":"minecraft:netherite_sword"}}"#;
+        let input = r#"{"type":"smithing_transform","template":{"item":"stick"},"base":[{"item":"diamond_sword"},"iron_sword"],"addition":{"tag":"minecraft:trimmable_armor"},"result":{"item":"minecraft:netherite_sword"}}"#;
         let mut recipes = vec![parse_recipe("test", "legacy", input).unwrap()];
         resolve_smithing_tags(&mut recipes, None);
         let [DynamicRecipe::SmithingTransform(recipe)] = recipes.as_slice() else {
@@ -749,6 +755,7 @@ mod tests {
         assert!(recipe.template.as_ref().unwrap().match_item(&Item::STICK));
         assert!(recipe.base.match_item(&Item::DIAMOND_SWORD));
         assert!(recipe.base.match_item(&Item::IRON_SWORD));
+        assert_eq!(recipe.result.item, &Item::NETHERITE_SWORD);
         assert!(
             recipe
                 .addition
@@ -770,7 +777,11 @@ mod tests {
                 "minecraft:food": {"nutrition": 1, "saturation": 0.6},
                 "minecraft:consumable": {"animation": "eat", "consume_seconds": 0.5, "on_consume_effects": [
                     {"type":"teleport_randomly","diameter":16.0},
-                    {"type":"minecraft:apply_effects","probability":0.25,"effects":[{"id":"minecraft:speed","amplifier":0,"duration":20}]}
+                    {"type":"minecraft:apply_effects","probability":0.25,"effects":[{"id":"minecraft:speed","amplifier":0,"duration":20}]},
+                    {"type":"teleport_randomly"},
+                    {"type":"apply_effects","effects":[]},
+                    {"type":"teleport_randomly","diameter":"invalid"},
+                    {"type":"apply_effects","probability":"invalid","effects":[]}
                 ]},
                 "minecraft:use_effects": {"speed_multiplier": 0.75}
             }}
@@ -793,12 +804,16 @@ mod tests {
         let [
             ConsumeEffect::TeleportRandomly(diameter),
             ConsumeEffect::ApplyEffects((effects, probability)),
+            ConsumeEffect::TeleportRandomly(default_diameter),
+            ConsumeEffect::ApplyEffects((_, default_probability)),
         ] = consumable.effects.as_ref()
         else {
-            panic!("expected both declared consume effects");
+            panic!("expected four valid consume effects");
         };
         assert_eq!(*diameter, 16.0);
         assert_eq!(*probability, 0.25);
+        assert_eq!(*default_diameter, 16.0);
+        assert_eq!(*default_probability, 1.0);
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].effect_id, "minecraft:speed");
         assert_eq!(effects[0].duration, 20);

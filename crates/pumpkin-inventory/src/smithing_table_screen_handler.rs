@@ -401,32 +401,31 @@ impl SmithingOutputSlot {
 
         // Splitting the last item leaves its type on a zero-count stack.
         let complete = !template.is_empty() && !addition.is_empty();
-        if complete {
-            if let Some(recipe) =
+        if complete
+            && let Some(recipe) =
                 get_smithing_transform_recipe(template.item, base.item, addition.item)
-            {
-                let mut result = ItemStack::from(&recipe.result);
-                for (id, value) in recipe.result.components {
-                    result.patch.push((*id, Some(value.clone_dyn())));
-                }
-                return Some((recipe.recipe_id.to_owned(), Self::transform(base, result)));
+        {
+            let mut result = ItemStack::from(&recipe.result);
+            for (id, value) in recipe.result.components {
+                result.patch.push((*id, Some(value.clone_dyn())));
             }
-            if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item)
-            {
-                let pattern = TrimPattern::from_name(recipe.pattern)?;
-                return Some((
-                    recipe.recipe_id.to_owned(),
-                    Self::apply_trim(base, addition, pattern),
-                ));
-            }
+            return Some((recipe.recipe_id.to_owned(), Self::transform(base, result)));
         }
+        // Datapack transforms historically take priority over built-in trims.
+        let builtin_trim = complete
+            .then(|| get_smithing_trim_recipe(template.item, base.item, addition.item))
+            .flatten();
 
         let matches = |ingredient: &Option<OwnedRecipeIngredient>, stack: &ItemStack| {
             ingredient.as_ref().map_or(stack.is_empty(), |i| {
                 !stack.is_empty() && i.match_item(stack.item)
             })
         };
-        for recipe in self.recipe_provider.as_ref()?.get_dynamic_recipes() {
+        let recipes = self
+            .recipe_provider
+            .as_deref()
+            .map_or_else(Vec::new, RecipeProvider::get_dynamic_recipes);
+        for recipe in recipes {
             match recipe {
                 DynamicRecipe::SmithingTransform(r)
                     if matches(&r.template, template)
@@ -436,7 +435,8 @@ impl SmithingOutputSlot {
                     return Some((r.recipe_id, Self::transform(base, r.result)));
                 }
                 DynamicRecipe::SmithingTrim(r)
-                    if complete
+                    if builtin_trim.is_none()
+                        && complete
                         && r.template.match_item(template.item)
                         && r.base.match_item(base.item)
                         && r.addition.match_item(addition.item) =>
@@ -446,7 +446,12 @@ impl SmithingOutputSlot {
                 _ => {}
             }
         }
-        None
+        let recipe = builtin_trim?;
+        let pattern = TrimPattern::from_name(recipe.pattern)?;
+        Some((
+            recipe.recipe_id.to_owned(),
+            Self::apply_trim(base, addition, pattern),
+        ))
     }
 
     fn transform(base: &ItemStack, template: ItemStack) -> ItemStack {
@@ -914,6 +919,37 @@ mod tests {
         let result = handler.output_inventory.get_stack(0);
         assert_eq!(result.get_data_component::<DamageImpl>().unwrap().damage, 5);
         assert!(!handler.get_behaviour().slots[3].can_take_for_pick_all());
+    }
+
+    #[test]
+    fn smithing_datapack_transform_precedes_builtin_trim() {
+        let handler = menu(vec![DynamicRecipe::SmithingTransform(
+            OwnedSmithingTransformRecipe {
+                recipe_id: "test:transform".into(),
+                template: Some(ingredient("sentry_armor_trim_smithing_template")),
+                base: ingredient("diamond_chestplate"),
+                addition: Some(ingredient("gold_ingot")),
+                result: ItemStack::new(1, &Item::NETHERITE_CHESTPLATE),
+            },
+        )]);
+        for (index, item) in [
+            &Item::SENTRY_ARMOR_TRIM_SMITHING_TEMPLATE,
+            &Item::DIAMOND_CHESTPLATE,
+            &Item::GOLD_INGOT,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            handler
+                .input_inventory
+                .set_stack(index, ItemStack::new(1, item));
+        }
+        handler.update_output();
+        assert_eq!(
+            handler.output_inventory.get_stack(0).item,
+            &Item::NETHERITE_CHESTPLATE
+        );
+        assert_eq!(handler.recipe_used().as_deref(), Some("test:transform"));
     }
 
     #[test]

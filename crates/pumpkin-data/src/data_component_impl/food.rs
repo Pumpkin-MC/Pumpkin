@@ -240,7 +240,8 @@ impl ConsumeEffect {
             "clear_all_effects" => Some(Self::ClearAllEffects),
             "teleport_randomly" => {
                 let dst = compound
-                    .get_numeric_float("diameter")
+                    .get("diameter")
+                    .map_or(Some(16.0), NbtTag::as_numeric_float)
                     .filter(|value| value.is_finite())?;
                 Some(Self::TeleportRandomly(dst))
             }
@@ -250,7 +251,8 @@ impl ConsumeEffect {
             }
             "apply_effects" => {
                 let probability = compound
-                    .get_numeric_float("probability")
+                    .get("probability")
+                    .map_or(Some(1.0), NbtTag::as_numeric_float)
                     .filter(|value| value.is_finite())?;
                 let effects_vec: Vec<StatusEffectInstance> = compound
                     .get_list("effects")?

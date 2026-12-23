@@ -66,6 +66,9 @@ fn take_smithing_result(
     count: u8,
     updates: &mut Vec<SlotUpdate>,
 ) -> bool {
+    if !handler.can_use(player) {
+        return false;
+    }
     handler.update_output();
     let slot = &handler.get_behaviour().slots[3];
     let current = slot.get_cloned_stack();
@@ -1080,13 +1083,26 @@ impl BedrockClient {
     }
 }
 
-/// Whether an equipment or beacon payment slot is unavailable on the open screen.
-/// Such requests are rejected whole, before any stack changes.
+/// Reject unavailable slots and disallowed smithing result references before
+/// applying any actions in the request.
 fn touches_unroutable_slot(
     screen_handler: &dyn ScreenHandler,
     action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
 ) -> bool {
     use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+    let smithing = screen_handler.as_any().is::<SmithingTableScreenHandler>();
+    if smithing {
+        let is_result = |slot| get_output_screen_slot(screen_handler, slot).is_some();
+        let invalid_result = match action {
+            A::Take { destination, .. } | A::Place { destination, .. } => is_result(destination),
+            A::Swap { slot1, slot2 } => is_result(slot1) || is_result(slot2),
+            A::Destroy { source, .. } | A::Consume { source, .. } => is_result(source),
+            _ => false,
+        };
+        if invalid_result {
+            return true;
+        }
+    }
     let slots = match action {
         A::Take {
             source,
@@ -1106,6 +1122,10 @@ fn touches_unroutable_slot(
     };
     slots.into_iter().flatten().any(|slot| {
         let name = slot.container_name.container_name;
+        if smithing && name != ContainerName::Cursor {
+            return map_bedrock_container_slot(screen_handler, name, slot.slot_id)
+                .is_none_or(|index| index >= screen_handler.get_behaviour().slots.len());
+        }
         matches!(
             name,
             ContainerName::Armor | ContainerName::Offhand | ContainerName::BeaconPayment
@@ -1496,6 +1516,14 @@ fn get_output_screen_slot(
     screen_handler: &dyn ScreenHandler,
     source: &ItemStackRequestSlotInfo,
 ) -> Option<usize> {
+    if screen_handler.as_any().is::<SmithingTableScreenHandler>() {
+        return map_bedrock_container_slot(
+            screen_handler,
+            source.container_name.container_name,
+            source.slot_id,
+        )
+        .filter(|&index| index == 3);
+    }
     match source.container_name.container_name {
         ContainerName::CreatedOutput | ContainerName::CraftingOutputPreview => {
             map_bedrock_container_slot(
@@ -1935,19 +1963,12 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn smithing_result_take_keeps_the_next_recipe_preview()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support;
+    fn smithing_preview_recipes() -> [pumpkin_protocol::codec::recipe::DynamicRecipe; 2] {
         use pumpkin_protocol::codec::recipe::{
             DynamicRecipe, OwnedRecipeIngredient, OwnedSmithingTransformRecipe,
         };
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
-        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
         let ingredient = |id: &str| OwnedRecipeIngredient::Simple(format!("minecraft:{id}"));
-        for (id, addition, result) in [
+        [
             (
                 "test:with_addition",
                 Some(ingredient("gold_ingot")),
@@ -1958,20 +1979,30 @@ mod tests {
                 None,
                 ItemStack::new(1, &Item::EMERALD),
             ),
-        ] {
-            server
-                .recipe_manager
-                .add_recipe(DynamicRecipe::SmithingTransform(
-                    OwnedSmithingTransformRecipe {
-                        recipe_id: id.into(),
-                        template: None,
-                        base: ingredient("stick"),
-                        addition,
-                        result,
-                    },
-                ));
+        ]
+        .map(|(id, addition, result)| {
+            DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
+                recipe_id: id.into(),
+                template: None,
+                base: ingredient("stick"),
+                addition,
+                result,
+            })
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn smithing_result_take_keeps_the_next_recipe_preview()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+        for recipe in smithing_preview_recipes() {
+            server.recipe_manager.add_recipe(recipe);
         }
-        let handler = SmithingTableScreenHandler::new(
+        let mut handler = SmithingTableScreenHandler::new(
             1,
             player.inventory(),
             Some(server.recipe_manager.clone()),
@@ -2012,22 +2043,28 @@ mod tests {
             handler.recipe_used().as_deref(),
             Some("test:without_addition")
         );
-        assert!(!take_smithing_result(
-            &handler,
-            player.as_ref(),
-            &direct,
-            &original,
-            4,
-            &mut updates
-        ));
-        assert!(take_smithing_result(
-            &handler,
-            player.as_ref(),
-            &direct,
-            &next,
-            1,
-            &mut updates
-        ));
+        for (accessible, stack, count, accepted) in [
+            (true, &original, 4, false),
+            (false, &next, 1, false),
+            (true, &next, 1, true),
+        ] {
+            handler = handler.with_access_check(move || accessible);
+            assert_eq!(
+                take_smithing_result(
+                    &handler,
+                    player.as_ref(),
+                    &direct,
+                    stack,
+                    count,
+                    &mut updates
+                ),
+                accepted
+            );
+            assert_eq!(
+                handler.input_inventory.get_stack(1).item_count,
+                u8::from(!accepted)
+            );
+        }
         assert_eq!(
             handler.take_crafted_recipes(),
             ["test:with_addition", "test:without_addition"]
@@ -2037,6 +2074,39 @@ mod tests {
         server.stop();
         server.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn smithing_result_aliases_and_invalid_destinations() {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let handler = SmithingTableScreenHandler::new(1, &inventory, None);
+        assert_eq!(
+            get_output_screen_slot(&handler, &make_slot(ContainerName::LevelEntity, 3)),
+            Some(3)
+        );
+        for (name, slot_id, rejected) in [
+            (ContainerName::Inventory, 255, true),
+            (ContainerName::HotBar, 255, true),
+            (ContainerName::LevelEntity, 3, true),
+            (ContainerName::Cursor, 0, false),
+            (ContainerName::Inventory, 9, false),
+        ] {
+            let action = A::Take {
+                count: 1,
+                source: make_slot(ContainerName::LevelEntity, 3),
+                destination: make_slot(name, slot_id),
+            };
+            assert_eq!(touches_unroutable_slot(&handler, &action), rejected);
+        }
+        let swap = A::Swap {
+            slot1: make_slot(ContainerName::LevelEntity, 3),
+            slot2: make_slot(ContainerName::Inventory, 9),
+        };
+        assert!(touches_unroutable_slot(&handler, &swap));
     }
 
     #[tokio::test]
