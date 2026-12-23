@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 80] = [
+const MINECRAFT: [&str; 118] = [
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
@@ -102,6 +102,45 @@ const MINECRAFT: [&str; 80] = [
     "net/minecraft/world/phys/shapes/",
     "net/minecraft/core/AxisCycle",
     "net/minecraft/core/Direction",
+    "net/minecraft/world/entity/MoverType",
+    "net/minecraft/world/entity/MobSpawnType",
+    "net/minecraft/world/entity/HumanoidArm",
+    "net/minecraft/world/Difficulty",
+    "net/minecraft/world/DifficultyInstance",
+    "net/minecraft/world/InteractionResult",
+    "net/minecraft/world/InteractionResultHolder",
+    "net/minecraft/world/ItemInteractionResult",
+    "net/minecraft/world/effect/MobEffectUtil",
+    "net/minecraft/world/entity/PortalProcessor",
+    "net/minecraft/world/entity/SlotAccess",
+    "net/minecraft/world/entity/projectile/ProjectileDeflection",
+    "net/minecraft/world/item/UseAnim",
+    "net/minecraft/world/level/gameevent/GameEvent$Context",
+    // What tells the clients about them, which write their own bytes.
+    "net/minecraft/server/level/ServerEntity",
+    "net/minecraft/network/protocol/Packet",
+    "net/minecraft/network/protocol/PacketType",
+    "net/minecraft/network/protocol/PacketFlow",
+    "net/minecraft/network/protocol/BundlePacket",
+    "net/minecraft/network/protocol/game/GamePacketTypes",
+    "net/minecraft/network/protocol/game/VecDeltaCodec",
+    "net/minecraft/network/protocol/game/ClientboundAddEntityPacket",
+    "net/minecraft/network/protocol/game/ClientboundAnimatePacket",
+    "net/minecraft/network/protocol/game/ClientboundBundlePacket",
+    "net/minecraft/network/protocol/game/ClientboundDamageEventPacket",
+    "net/minecraft/network/protocol/game/ClientboundEntityEventPacket",
+    "net/minecraft/network/protocol/game/ClientboundHurtAnimationPacket",
+    "net/minecraft/network/protocol/game/ClientboundMoveEntityPacket",
+    "net/minecraft/network/protocol/game/ClientboundProjectilePowerPacket",
+    "net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket",
+    "net/minecraft/network/protocol/game/ClientboundRotateHeadPacket",
+    "net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket",
+    "net/minecraft/network/protocol/game/ClientboundSetEntityLinkPacket",
+    "net/minecraft/network/protocol/game/ClientboundSetEntityMotionPacket",
+    "net/minecraft/network/protocol/game/ClientboundSetEquipmentPacket",
+    "net/minecraft/network/protocol/game/ClientboundSetPassengersPacket",
+    "net/minecraft/network/protocol/game/ClientboundTeleportEntityPacket",
+    "net/minecraft/network/protocol/game/ClientboundUpdateAttributesPacket",
 ];
 /// DataFixerUpper's, without its data fixers.
 const DATA_FIXER_UPPER: [&str; 4] = [
@@ -109,6 +148,24 @@ const DATA_FIXER_UPPER: [&str; 4] = [
     "com/mojang/datafixers/kinds/",
     "com/mojang/datafixers/util/",
     "com/mojang/datafixers/Products",
+];
+
+/// JOML's without its 4x4 matrices, which only the client uses, nor its memory access
+/// (`MemUtil`, `Options` and `Runtime` are the compiler's models).
+const JOML: [&str; 13] = [
+    "org/joml/Math",
+    "org/joml/Matrix3f",
+    "org/joml/Matrix3fc",
+    "org/joml/Quaternionf",
+    "org/joml/Quaternionfc",
+    "org/joml/Vector3f",
+    "org/joml/Vector3fc",
+    "org/joml/Vector3d",
+    "org/joml/Vector3dc",
+    "org/joml/Vector4f",
+    "org/joml/Vector4fc",
+    "org/joml/AxisAngle4d",
+    "org/joml/AxisAngle4f",
 ];
 
 fn selected(name: &str, among: &[&str]) -> bool {
@@ -125,7 +182,7 @@ fn selected(name: &str, among: &[&str]) -> bool {
 
 /// What `library_jar` takes, for the name of the file that keeps it.
 pub fn library_selection() -> String {
-    [MINECRAFT.join(" "), DATA_FIXER_UPPER.join(" ")].join(" ")
+    [MINECRAFT.join(" "), DATA_FIXER_UPPER.join(" "), JOML.join(" ")].join(" ")
 }
 
 /// Mojang's names by the official (obfuscated) ones.
@@ -400,14 +457,20 @@ pub fn library_jar(server: &Path, proguard: &str, target: &Path) -> Result<()> {
     for (name, bytes) in &mut classes {
         *bytes = renamed(bytes, &names).map_err(|error| format!("{name}: {error}"))?;
     }
-    let mut codecs = nested(&mut bundler, "META-INF/libraries/com/mojang/datafixerupper/")?;
-    for index in 0..codecs.len() {
-        let mut entry = codecs.by_index(index)?;
-        let Some(name) = entry.name().strip_suffix(".class").map(str::to_owned) else { continue };
-        if selected(&name, &DATA_FIXER_UPPER) {
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            classes.push((name, bytes));
+    let libraries: [(&str, &[&str]); 2] = [
+        ("META-INF/libraries/com/mojang/datafixerupper/", &DATA_FIXER_UPPER),
+        ("META-INF/libraries/org/joml/joml/", &JOML),
+    ];
+    for (prefix, among) in libraries {
+        let mut library = nested(&mut bundler, prefix)?;
+        for index in 0..library.len() {
+            let mut entry = library.by_index(index)?;
+            let Some(name) = entry.name().strip_suffix(".class").map(str::to_owned) else { continue };
+            if selected(&name, among) {
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                classes.push((name, bytes));
+            }
         }
     }
     classes.sort();

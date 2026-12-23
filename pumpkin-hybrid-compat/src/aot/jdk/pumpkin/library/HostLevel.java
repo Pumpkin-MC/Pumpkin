@@ -1,0 +1,50 @@
+/*
+ * What the host answers about a level under `pumpkin.codecs.Level`, whose methods follow
+ * vanilla's over it. No class file of it is compiled: its calls are the server's. Kept here as
+ * the contract.
+ */
+package pumpkin.library;
+
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.LevelReader;
+
+public final class HostLevel {
+    private HostLevel() {}
+
+    /** Every entity and player whose box meets this one, without `except`. */
+    public static native List<Entity> entities(
+        LevelReader level, Entity except, double x1, double y1, double z1, double x2, double y2, double z2);
+
+    public static native List<Player> players(LevelReader level);
+
+    /** The blocks' collision boxes that meet this one: block x, y, z and six corners each. */
+    public static native double[] collisions(
+        BlockGetter level, Entity entity, double x1, double y1, double z1, double x2, double y2, double z2);
+
+    /** Whether a block that suffocates (0), any liquid (1) or an unloaded chunk (2) is in the box. */
+    public static native boolean any(
+        LevelReader level, int what, double x1, double y1, double z1, double x2, double y2, double z2);
+
+    /** Whether the world border stops the entity at this box. */
+    public static native boolean border(
+        LevelReader level, Entity entity, double x1, double y1, double z1, double x2, double y2, double z2);
+
+    /** The world's difficulty, by its id. */
+    public static native int difficulty(LevelReader level);
+
+    /** Particles for who is near: position, offset and speed; how many players see them. */
+    public static native int particles(LevelReader level, Object particle, int count, double[] where);
+
+    /** A sound event, or a holder of one, for the level's players but `except`: x, y, z, volume, pitch. */
+    public static native void sound(LevelReader level, Player except, Object sound, Object source, double[] how);
+
+    /** Vanilla's numbered effect at a block, for the level's players but `except`. */
+    public static native void event(LevelReader level, Player except, int type, BlockPos at, int data);
+
+    /** Sends a packet's bytes to who tracks the entity, and to itself when it is a player. */
+    public static native void broadcast(int entity, boolean self, String packet, byte[] bytes);
+}

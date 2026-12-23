@@ -92,6 +92,9 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod level;
+mod bodies;
+pub(crate) mod living;
 mod entities;
 mod fabric_registries;
 mod hosted_objects;
@@ -506,6 +509,8 @@ const DIMENSION_TYPES: [&str; 3] = [
 #[derive(Clone)]
 enum Object {
     World(Arc<World>),
+    /// A level's light of one kind: whether the sky's.
+    Light(Arc<World>, bool),
     Server(Arc<Server>),
     Block(&'static Block),
     State(pumpkin_data::RawBlockStateId),
@@ -563,6 +568,8 @@ enum Object {
     ModEntityType(usize),
     /// Width, height, eye height and whether they are fixed.
     EntityDimensions(f32, f32, f32, bool),
+    /// `UniformInt.of(min, max)`.
+    UniformInt(i32, i32),
     /// An `AttributeSupplier.Builder` (by `entities` index) and an attribute, by key.
     AttributeBuilder(usize),
     Attribute(String),
@@ -833,11 +840,15 @@ enum Object {
     /// A biome tag's holder set, by the biomes' ids, and a biome's holder.
     BiomeTag(Rc<Vec<u8>>),
     BiomeHolder(u8),
+    /// A damage type's holder, by its key.
+    DamageHolder(String),
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
     ModItem(usize),
     Inert,
+    /// A player that left, by UUID and entity id.
+    Left(uuid::Uuid, i32),
     /// What an item's `use` sees: the player, a hand and the stack in it, a stack of the call,
     /// the level's random, a sound and its source, an orb to add and what `use` returned.
     Player(Arc<Player>),
@@ -896,6 +907,8 @@ enum Object {
     AdventureSerializer(String),
     /// An entity other than a player, as an event names it.
     Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
+    /// A player's `Abilities`, `FoodData`, `GameProfile` or game mode, by which it is.
+    PlayerPart(&'static str, Arc<Player>),
     /// A `Charset` by its name; the server reads and writes UTF-8 whichever a mod names.
     Charset(&'static str),
     /// An entity's `EntityType`.
@@ -944,6 +957,8 @@ enum Kind {
     TeamColor,
     /// `EntityArgument.{player,players,entity,entities}()`.
     Entity(EntityArgumentType),
+    /// A mod's own `ArgumentType`, an object of the module.
+    Mod(i64),
 }
 
 /// A Brigadier node the mod builds, with its lambdas' targets.
@@ -990,11 +1005,11 @@ impl Spec {
     }
 }
 
-/// Takes a player that left out of the objects the module may keep, so its data is freed.
+/// Takes a player that left, whom a creature may still remember, out of the objects the module may keep, so its data is freed.
 fn forget_player(player: &Arc<Player>) {
     for known in CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
         if matches!(&known.0, Object::Player(other) | Object::Connection(other) if Arc::ptr_eq(other, player)) {
-            known.0 = Object::Inert;
+            known.0 = Object::Left(player.gameprofile.id, player.living_entity.entity.entity_id);
         }
     }
 }
@@ -1024,6 +1039,12 @@ fn add(object: Object) -> i64 {
     if let Some(word) = values::of_server(&object) {
         return word;
     }
+    // Vanilla's one empty stack, which codecs and synched data compare by identity.
+    if let Object::Stack(stack) = &object
+        && stack.try_borrow().is_ok_and(|stack| stack.is_empty())
+    {
+        return constant(object, |known| matches!(known, Object::Stack(other) if other.borrow().is_empty()));
+    }
     // In the permanent arena a static may keep the object, as a config's `File`: it lasts.
     if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() && lasting(&object) {
         // A level or the server is one object, as Java's: identity-stable, so a mod's map
@@ -1051,6 +1072,29 @@ fn add(object: Object) -> i64 {
             Object::Player(player) => {
                 let player = player.clone();
                 return constant(object, |known| matches!(known, Object::Player(other) if Arc::ptr_eq(other, &player)));
+            }
+            // What a creature reads each tick, one object for each.
+            &Object::FluidState(fluid) => {
+                return constant(object, |known| matches!(known, Object::FluidState(other) if other.id == fluid.id));
+            }
+            &Object::BlockHolder(block) => {
+                return constant(object, |known| matches!(known, Object::BlockHolder(other) if other.id == block.id));
+            }
+            &Object::ItemHolder(item) => {
+                return constant(object, |known| matches!(known, Object::ItemHolder(other) if *other == item));
+            }
+            Object::LevelRandom => return constant(object, |known| matches!(known, Object::LevelRandom)),
+            Object::RegistryAccess => return constant(object, |known| matches!(known, Object::RegistryAccess)),
+            &Object::BiomeHolder(id) => {
+                return constant(object, |known| matches!(known, Object::BiomeHolder(other) if *other == id));
+            }
+            Object::LevelDimension(world) => {
+                let world = world.clone();
+                return constant(object, |known| matches!(known, Object::LevelDimension(other) if Arc::ptr_eq(other, &world)));
+            }
+            Object::Light(world, sky) => {
+                let (world, sky) = (world.clone(), *sky);
+                return constant(object, |known| matches!(known, Object::Light(other, of) if *of == sky && Arc::ptr_eq(other, &world)));
             }
             Object::Entity(entity) => {
                 let id = entity.get_entity().entity_uuid;
@@ -1090,9 +1134,12 @@ fn lasting(object: &Object) -> bool {
             | Object::Server(_)
             | Object::Player(_)
             | Object::Entity(_)
+            | Object::PlayerPart(..)
             | Object::Connection(_)
             | Object::PlayerList(_)
             | Object::BiomeHolder(_)
+            | Object::DamageHolder(_)
+            | Object::UniformInt(..)
             | Object::NeoBus(_)
             | Object::NeoContainer(_)
             | Object::NeoDist(_)
@@ -1187,6 +1234,12 @@ fn lasting(object: &Object) -> bool {
             | Object::Loader
             | Object::RegistryAccess
             | Object::Inert
+            | Object::Left(..)
+            | Object::Light(..)
+            | Object::FluidState(_)
+            | Object::LevelDimension(_)
+            | Object::ItemHolder(_)
+            | Object::BlockHolder(_)
             | Object::BukkitPlugin(_)
             | Object::BukkitServer
             | Object::BukkitManager
@@ -1245,6 +1298,20 @@ fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R
 /// The module's string of `text`, for the stages that make one.
 pub(super) fn string_of(text: &str) -> i64 {
     string(text)
+}
+
+thread_local! {
+    /// With `PUMPKIN_AOT_TRACE`, the last slots this thread served: what a failed call did.
+    static LAST_CALLS: RefCell<std::collections::VecDeque<String>> = const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Names what the module asked just before a call failed.
+fn trace_last_calls() {
+    LAST_CALLS.with(|last| {
+        for call in last.borrow_mut().drain(..) {
+            eprintln!("ANTES {call}");
+        }
+    });
 }
 
 fn trace_on() -> bool {
@@ -1309,6 +1376,15 @@ fn constant_key(object: &Object) -> Option<u64> {
         Object::World(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
         Object::Server(server) => (Arc::as_ptr(server) as usize).hash(&mut hasher),
         Object::Player(player) => (Arc::as_ptr(player) as usize).hash(&mut hasher),
+        Object::LevelDimension(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
+        Object::Light(world, sky) => (Arc::as_ptr(world) as usize, sky).hash(&mut hasher),
+        Object::FluidState(fluid) => fluid.id.hash(&mut hasher),
+        Object::BlockHolder(block) => block.id.hash(&mut hasher),
+        Object::ItemHolder(item) => item.hash(&mut hasher),
+        Object::BiomeHolder(id) => id.hash(&mut hasher),
+        Object::LevelRandom | Object::RegistryAccess => {}
+        // Only the empty one is a constant.
+        Object::Stack(_) => {}
         Object::Entity(entity) => entity.get_entity().entity_uuid.hash(&mut hasher),
         Object::RegistryKey(name)
         | Object::BuiltInRegistry(name)
@@ -1785,6 +1861,14 @@ pub(super) fn mod_block_entities() -> Vec<pumpkin_core::block::entities::Dynamic
 
 pub(super) use items::mod_entry_keys;
 
+/// How the engine makes the code mods' entities, once the module compiles Minecraft's own.
+pub(super) fn mod_entity_factories()
+    -> HashMap<&'static str, pumpkin_core::entity::r#type::DynamicEntityFactory>
+{
+    let compiled = MODULE.get().is_some_and(|module| module.compiles("net/minecraft/world/entity/Entity"));
+    if compiled { living::factories(entities::registered()) } else { HashMap::new() }
+}
+
 pub(super) fn mod_entity_types()
     -> Vec<(pumpkin_data::entity::EntityType, &'static pumpkin_data::entity::EntityType)>
 {
@@ -2145,6 +2229,15 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     {
         eprintln!("SLOWSLOT {}.{} {} ms", slot.class, slot.name, started.elapsed().as_millis());
     }
+    if trace_on() {
+        LAST_CALLS.with(|last| {
+            let mut last = last.borrow_mut();
+            if last.len() == 48 {
+                last.pop_front();
+            }
+            last.push_back(format!("{}.{} {arguments:x?} -> {answer:x?}", slot.class, slot.name));
+        });
+    }
     static TRACE_CALLS: OnceLock<bool> = OnceLock::new();
     if *TRACE_CALLS.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some()) {
         eprintln!("CALL {}.{} -> {answer:?}", slot.class, slot.name);
@@ -2451,6 +2544,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 | "LevelHeightAccessor"
                 | "CommonLevelAccessor"
                 | "LevelTimeAccess"
+                | "BlockAndTintGetter"
+                | "CollisionGetter"
+                | "PathNavigationRegion"
+                | "EntityGetter"
+                | "LevelSimulatedReader"
+                | "SignalGetter"
         ) {
         "ServerLevel"
     } else {
@@ -2471,6 +2570,15 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if let Some(answer) = hot(class, name, this.as_ref()) {
         return Some(answer);
+    }
+    if let Some(answer) = level::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = living::serve((class, name), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = bodies::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
     }
     if let Some(answer) = deferred::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
         return answer;
@@ -3078,7 +3186,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("PlayerList", "getPlayer") if slot.descriptor.starts_with("(Ljava/util/UUID;)") => {
             let Object::PlayerList(server) = this? else { return None };
-            let id = uuid::Uuid::parse_str(&texts::shown(arguments[0])).ok()?;
+            let id = living::uuid_of(arguments[0])?;
             server.get_player_by_uuid(id).map_or(0, |player| add(Object::Player(player)))
         }
         ("PlayerList", "getPlayerCount") => {
@@ -4060,7 +4168,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             state_id(this)?.to_state().replaceable().into()
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "canOcclude") => state_id(this)?.to_state().can_occlude().into(),
-        ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolidRender") if slot.descriptor == "()Z" => {
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolidRender") => {
             state_id(this)?.to_state().is_solid_render().into()
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolid") => state_id(this)?.to_state().is_solid().into(),
@@ -4711,13 +4819,22 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             (old != new).into()
         }
         ("ServerLevel" | "Level", "dimensionType") => add(Object::LevelDimension(world(this)?)),
-        ("DimensionType", "hasCeiling" | "hasSkyLight" | "minY" | "height" | "logicalHeight" | "coordinateScale")
+        (
+            "DimensionType",
+            "ultraWarm" | "natural" | "piglinSafe" | "bedWorks" | "hasRaids" | "ambientLight" | "hasCeiling" | "hasSkyLight"
+            | "minY" | "height" | "logicalHeight" | "coordinateScale",
+        )
             if matches!(this, Some(Object::LevelDimension(_))) =>
         {
             let Some(Object::LevelDimension(world)) = this else { return None };
             let dimension = &world.dimension;
             match name {
                 "hasCeiling" => dimension.has_ceiling.into(),
+                // As vanilla's three dimensions have them; Pumpkin's keeps none.
+                "ultraWarm" | "piglinSafe" => i64::from(dimension.minecraft_name.ends_with("nether")),
+                "natural" | "bedWorks" => i64::from(!dimension.minecraft_name.ends_with("nether") && !dimension.minecraft_name.ends_with("end")),
+                "hasRaids" => i64::from(!dimension.minecraft_name.ends_with("nether")),
+                "ambientLight" => dimension.ambient_light.to_bits().into(),
                 "hasSkyLight" => dimension.has_skylight.into(),
                 "minY" => i64::from(dimension.min_y),
                 "height" => i64::from(dimension.height),
@@ -5230,6 +5347,7 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
                 with_suggestions!(argument_node(name, IntegerArgumentType::new(min, max)))
             }
             Kind::Entity(kind) => with_suggestions!(argument_node(name, kind)),
+            Kind::Mod(argument) => with_suggestions!(argument_node(name, ModArgument(argument))),
             Kind::Dimension => {
                 with_suggestions!(argument_node(name, ResourceKeyArgument(DIMENSION_REGISTRY)))
             }
@@ -5237,6 +5355,77 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
         builder = builder.then(node);
     }
     builder
+}
+
+/// A mod's own `ArgumentType`: its `parse` reads the text with the module's `StringReader`.
+struct ModArgument(i64);
+
+/// What a mod's argument type read: an object of the module, kept for its life.
+struct ModValue(i64);
+
+impl pumpkin_core::command::argument_types::argument_type::ArgumentType<CommandSource> for ModArgument {
+    type Item = ModValue;
+
+    fn parse(
+        &self,
+        reader: &mut pumpkin_core::command::string_reader::StringReader,
+    ) -> std::result::Result<ModValue, CommandSyntaxError> {
+        static FAILED: LiteralCommandErrorType =
+            LiteralCommandErrorType::new("Falló un argumento compilado del mod");
+        const PARSE: &str = "(Ljava/lang/Object;Ljava/lang/String;[I)Ljava/lang/Object;";
+        let module = MODULE.get().ok_or_else(|| FAILED.create_without_context())?;
+        let text = reader.string().to_owned();
+        // Java counts UTF-16 units, the engine bytes.
+        let start = text[..reader.cursor()].encode_utf16().count() as i32;
+        let (outcome, end) = module
+            .in_permanent_arena(|| {
+                together(|| {
+                    let cursor = pumpkin_hybrid_compat::aot::general_runtime::int_array(&[start]);
+                    let outcome = module.call(values::HELPERS, "parse", PARSE, &[self.0, string_of(&text), cursor]);
+                    let error = match &outcome {
+                        Ok((10, word)) => match argument(*word) {
+                            Some(Object::SyntaxError(text)) => Some(text),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    Some((outcome.map(|(status, word)| (status, word, error)), pumpkin_hybrid_compat::aot::general_runtime::read_int_array(cursor)?.first().copied()?))
+                })
+            })
+            .ok()
+            .flatten()
+            .ok_or_else(|| FAILED.create_without_context())?;
+        let mut units = 0;
+        let end = text
+            .char_indices()
+            .find(|(_, c)| {
+                let here = units >= end;
+                units += c.len_utf16() as i32;
+                here
+            })
+            .map_or(text.len(), |(at, _)| at);
+        reader.set_cursor(end);
+        match outcome {
+            Ok((0, word, _)) => Ok(ModValue(word)),
+            Ok((_, _, Some(error))) => {
+                Err(CommandSyntaxError::create_without_context(&MOD_ERROR, TextComponent::text(error)))
+            }
+            Ok((status, ..)) => {
+                warn(&format!("un argumento del mod terminó con el estado {status}"));
+                Err(FAILED.create_without_context())
+            }
+            Err(error) => {
+                warn(&format!("un argumento del mod: {error}"));
+                Err(FAILED.create_without_context())
+            }
+        }
+    }
+
+    // shortcut: the client highlights it as free text; Fabric sends the mod's own parser id.
+    fn client_side_parser(&self) -> pumpkin_core::command::argument_types::argument_type::JavaClientArgumentType {
+        use pumpkin_core::command::argument_types::argument_type::ArgumentType;
+        ArgumentType::<CommandSource>::client_side_parser(&StringArgumentType::GreedyPhrase)
+    }
 }
 
 /// A command's `Command` lambda, run on the context of the call.
@@ -5395,6 +5584,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             )
         )
         .into(),
+        ("Throwable", "instanceof") => matches!(this, Some(Object::SyntaxError(_))).into(),
         ("CommandSyntaxException", "static.BUILT_IN_EXCEPTIONS")
         | ("BuiltInExceptionProvider", _) => {
             constant(Object::Inert, |known| matches!(known, Object::Inert))
@@ -5446,10 +5636,16 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 Some(Object::TeamColorType) => Kind::TeamColor,
                 Some(Object::IntegerType(min, max)) => Kind::Integer(min, max),
                 Some(Object::DimensionType) => Kind::Dimension,
-                // shortcut: custom mod `ArgumentType`s (or `StringRepresentableArgument` subclasses)
-                // are registered as quotable phrases.
+                // shortcut: `StringRepresentableArgument` subclasses are quotable phrases.
                 Some(Object::Inert | Object::Hosted(_)) => Kind::Phrase,
-                None if arguments[1] != 0 => Kind::Phrase,
+                None if arguments[1] != 0 => {
+                    if module.compiles("net/minecraft/world/entity/Entity") {
+                        pumpkin_hybrid_compat::aot::general_runtime::retain();
+                        Kind::Mod(arguments[1])
+                    } else {
+                        Kind::Phrase
+                    }
+                }
                 _ => return None,
             };
             add(Object::Builder(Rc::new(RefCell::new(Node {
@@ -5730,6 +5926,8 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             let name = read_string(arguments[0])?;
             if let Ok(value) = context.get_argument::<i32>(&name) {
                 integer(*value)
+            } else if let Ok(value) = context.get_argument::<ModValue>(&name) {
+                value.0
             } else {
                 string(context.get_argument::<String>(&name).ok()?)
             }

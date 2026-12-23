@@ -52,6 +52,7 @@ mod placed_features;
 mod pot_food;
 mod pot_loot;
 mod predicates;
+mod profile;
 mod random_item;
 mod reborn_payload;
 mod registry_tags;
@@ -508,6 +509,7 @@ fn register_cooking(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
 }
 
 fn main() -> Result<()> {
+    profile::start();
     let mut args = std::env::args_os().skip(1);
     if args
         .next()
@@ -979,6 +981,7 @@ async fn run() -> Result<()> {
         filament_entity_jars,
         &filament_models,
         server_mixins::mod_entity_types(),
+        server_mixins::mod_entity_factories(),
     )?;
     entity_type_tag_jars.push((PathBuf::from("filament"), filament_entity_tags));
     let biome_sounds = biome_jars

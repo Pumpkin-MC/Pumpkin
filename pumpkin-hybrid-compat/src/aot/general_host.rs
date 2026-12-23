@@ -57,7 +57,7 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 35] = [
+const SERVER_FILES: [&str; 36] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     // What the library's models ask of the server's entities.
@@ -66,6 +66,8 @@ const SERVER_FILES: [&str; 35] = [
     "pumpkin/library/HostCodecs",
     // The server's clock (`System.currentTimeMillis` and `nanoTime`).
     "pumpkin/library/HostClock",
+    // What a creature asks of its level, which the companion of `Level` puts in vanilla's terms.
+    "pumpkin/library/HostLevel",
     // The lookup a Forge mod hands its bus group with a class to register: the server's, which
     // finds the class's listeners itself.
     "java/lang/invoke/MethodHandles",
@@ -368,12 +370,14 @@ pub(super) fn unwire(b: &mut FunctionBuilder<'_>, wire: Wire, word: Value) -> Op
 }
 
 /// A type compiled with a mod that the server's enums also are, as `DyeColor` is an `Enum` and a
-/// `StringRepresentable`: the server says which of its objects are one.
+/// `StringRepresentable`, or as Brigadier's argument types: the server says which of its objects
+/// are one.
 fn server_implements(class: &str, plain: &Plain) -> bool {
-    (class == "net/minecraft/util/StringRepresentable" && plain.mixed.contains(class))
+    (matches!(class, "net/minecraft/util/StringRepresentable" | "com/mojang/brigadier/arguments/ArgumentType")
+        && plain.mixed.contains(class))
         || plain.shared.contains(class)
         || (plain.jar_interfaces.contains(class) && shared_name(class) && against_minecraft(&plain.host_classes))
-        || (class == "java/lang/Enum" && against_minecraft(&plain.host_classes))
+        || (matches!(class, "java/lang/Enum" | "java/lang/Throwable") && against_minecraft(&plain.host_classes))
 }
 
 /// The wire types of a method descriptor, when every type can cross.

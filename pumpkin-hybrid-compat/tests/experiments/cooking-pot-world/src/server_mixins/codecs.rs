@@ -176,7 +176,11 @@ pub(super) fn serve(
             Object::Nbt(tag) => string(&text(tag)?),
             _ => return None,
         },
-        (_, "getAsByte" | "getAsShort" | "getAsInt" | "getAsLong" | "getAsFloat" | "getAsDouble") => match this? {
+        (
+            _,
+            "getAsByte" | "getAsShort" | "getAsInt" | "getAsLong" | "getAsFloat" | "getAsDouble" | "byteValue" | "shortValue"
+            | "intValue" | "longValue" | "floatValue" | "doubleValue",
+        ) => match this? {
             Object::Nbt(tag) => number_word(tag, returned)?,
             _ => return None,
         },

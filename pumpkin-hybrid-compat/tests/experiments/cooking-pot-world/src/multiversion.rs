@@ -37,7 +37,7 @@ use pumpkin_java_multiversion::{
     legacy::{KNOWN_VERSIONS, ids},
     packet::translator::{JavaConnectionState, PacketTranslator},
     remap::{self, extra::ExtraIds},
-    translate::{chunk, entity_data, tags},
+    translate::{chunk, entity_data, registry, tags},
 };
 use pumpkin_protocol::ConnectionState;
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
@@ -146,6 +146,10 @@ pub(super) fn registry_sync(
         }
         entries.push(all);
     }
+    let numbers = vanilla.iter().zip(&entries).map(|((registry, _), entries)| {
+        ((*registry).to_owned(), entries.iter().map(|&(name, id)| (name.to_owned(), id)).collect())
+    });
+    let _ = CLIENT_IDS.set(numbers.collect());
     // The client numbers the block states itself, block after block in the order of their ids.
     let states = blocks.iter().flat_map(|block| block.states);
     extra.block_states = states.map(|state| state.id.as_u32()).zip(BLOCK_STATES_1_21_1..).collect();
@@ -163,6 +167,89 @@ pub(super) fn registry_sync(
         .map(|((key, _), entries)| Registry { key, optional: false, entries })
         .collect();
     Ok(Some(("fabric:registry/sync/direct", encode_direct(&registries)?)))
+}
+
+/// The number each entry of the synced registries has for the clients.
+static CLIENT_IDS: std::sync::OnceLock<BTreeMap<String, BTreeMap<String, u16>>> = std::sync::OnceLock::new();
+
+/// The client's number of a registry's entry: vanilla's order, then the mods' entries.
+// shortcut: only 1.21.1's, as `registry_sync`.
+pub(super) fn client_id(registry: &str, key: &str) -> Option<i32> {
+    if registry == "minecraft:damage_type" {
+        let name = key.strip_prefix("minecraft:").unwrap_or(key);
+        let current = registry::current_names("damage_type")?.iter().position(|known| *known == name)? as u32;
+        let id = registry::id_remap("damage_type", JavaMinecraftVersion::V_1_21, "generic").map_or(current, |remap| remap.get(current));
+        return i32::try_from(id).ok();
+    }
+    if let Some(ids) = CLIENT_IDS.get().and_then(|known| known.get(registry)) {
+        return ids.get(key).map(|&id| id.into());
+    }
+    let vanilla = vanilla_1_21_1();
+    let (_, keys) = vanilla.iter().find(|(name, _)| *name == registry)?;
+    keys.iter().position(|known| *known == key).and_then(|id| i32::try_from(id).ok())
+}
+
+/// The id a packet about an entity has in `version`, by its type's path.
+pub(super) fn entity_packet_id(name: &str, version: JavaMinecraftVersion) -> Option<i32> {
+    use ids::clientbound::play;
+    let id = match name {
+        "add_entity" => play::ADD_ENTITY,
+        "animate" => play::ANIMATE,
+        "damage_event" => play::DAMAGE_EVENT,
+        "entity_event" => play::ENTITY_EVENT,
+        "hurt_animation" => play::HURT_ANIMATION,
+        "move_entity_pos" => play::MOVE_ENTITY_POS,
+        "move_entity_pos_rot" => play::MOVE_ENTITY_POS_ROT,
+        "move_entity_rot" => play::MOVE_ENTITY_ROT,
+        "projectile_power" => play::PROJECTILE_POWER,
+        "remove_entities" => play::REMOVE_ENTITIES,
+        "rotate_head" => play::ROTATE_HEAD,
+        "set_entity_data" => play::SET_ENTITY_DATA,
+        "set_entity_link" => play::SET_ENTITY_LINK,
+        "set_entity_motion" => play::SET_ENTITY_MOTION,
+        "set_equipment" => play::SET_EQUIPMENT,
+        "set_passengers" => play::SET_PASSENGERS,
+        "teleport_entity" => play::TELEPORT_ENTITY,
+        "update_attributes" => play::UPDATE_ATTRIBUTES,
+        _ => return None,
+    }
+    .to_id(version);
+    (id >= 0).then_some(id)
+}
+
+/// Whether one of the engine's packets is about an entity of the module, which tells of it itself.
+fn of_module_entity(packet: i32, payload: &[u8]) -> bool {
+    use ids::clientbound::play;
+    [
+        play::ADD_ENTITY,
+        play::ANIMATE,
+        play::DAMAGE_EVENT,
+        play::ENTITY_POSITION_SYNC,
+        play::HURT_ANIMATION,
+        play::MOVE_ENTITY_POS,
+        play::MOVE_ENTITY_POS_ROT,
+        play::MOVE_ENTITY_ROT,
+        play::ROTATE_HEAD,
+        play::SET_ENTITY_DATA,
+        play::SET_ENTITY_MOTION,
+        play::SET_EQUIPMENT,
+        play::TELEPORT_ENTITY,
+        play::UPDATE_ATTRIBUTES,
+    ]
+    .iter()
+    .any(|id| id.current() == packet)
+        && first_var_int(payload).is_some_and(super::server_mixins::living::is_module_entity)
+}
+
+fn first_var_int(bytes: &[u8]) -> Option<i32> {
+    let mut value = 0u32;
+    for (at, byte) in bytes.iter().take(5).enumerate() {
+        value |= u32::from(byte & 0x7f) << (7 * at);
+        if byte & 0x80 == 0 {
+            return Some(value as i32);
+        }
+    }
+    None
 }
 
 /// Admits only `version`'s clients and registers the translating handlers.
@@ -297,6 +384,10 @@ impl EventRwHandler<PacketSentEvent> for Translator {
             let Some(version) = version(&event.player) else {
                 return;
             };
+            if of_module_entity(event.packet_id, &event.payload) {
+                event.cancelled = true;
+                return;
+            }
             let viewer = viewer(&event.player);
             let join = event.packet_id == ids::clientbound::play::LOGIN.current();
             if join {
@@ -409,6 +500,13 @@ impl EventRwHandler<PlayerLeaveEvent> for Translator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packet_starts_with_its_entity() {
+        assert_eq!(first_var_int(&[0x05, 0xff]), Some(5));
+        assert_eq!(first_var_int(&[0xac, 0x02]), Some(300));
+        assert_eq!(first_var_int(&[0x80]), None);
+    }
 
     #[test]
     fn releases_map_to_their_protocol() {

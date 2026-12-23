@@ -833,13 +833,14 @@ pub(super) fn install(
     jars: Vec<EntityJar>,
     models: &BTreeMap<String, (PathBuf, FilamentModel)>,
     extra_types: Vec<(EntityType, &'static EntityType)>,
+    extra_factories: HashMap<&'static str, DynamicEntityFactory>,
 ) -> Result<(FilamentResourcePack, Vec<TagDefinition>)> {
     let mut tags = BTreeMap::<String, Vec<String>>::new();
     let mut targets = BTreeSet::new();
     let mut tempt = HashMap::new();
     let mut pack = FilamentResourcePack::default();
     let mut registrations = Vec::new();
-    let mut factories = HashMap::<_, DynamicEntityFactory>::new();
+    let mut factories = extra_factories;
     for (jar, entities) in jars {
         for (id, declaration) in entities {
             let blueprint = if let Some(animation) = &declaration.animation {

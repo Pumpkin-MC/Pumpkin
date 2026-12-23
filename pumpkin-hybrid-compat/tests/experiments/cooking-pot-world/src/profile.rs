@@ -1,0 +1,100 @@
+//! With `PUMPKIN_AOT_PROFILE=<file>`, samples the compiled module: every 10 ms of the process's
+//! CPU time the running thread's return addresses inside the module go to the file, a line each,
+//! innermost first, as offsets into `module.so` (`profile.py` names them). Diagnostics only.
+use std::io::Write as _;
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+const DEPTH: usize = 48;
+const SLOTS: usize = 1024;
+/// The module's code, once loaded, and its file's base address.
+static CODE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static SAMPLES: [[AtomicU64; DEPTH]; SLOTS] = [const { [const { AtomicU64::new(0) }; DEPTH] }; SLOTS];
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+/// Samples outside the module: the engine's, the host's or the libraries'.
+static OUTSIDE: AtomicI64 = AtomicI64::new(0);
+
+extern "C" fn sample(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    let [start, end, base] = [0, 1, 2].map(|at| CODE[at].load(Relaxed));
+    // SAFETY: the kernel gives a `SA_SIGINFO` handler the thread's registers.
+    let registers = unsafe { &(*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs };
+    let mut at = registers[libc::REG_RIP as usize] as u64;
+    let mut frame = registers[libc::REG_RBP as usize] as u64;
+    let stack = registers[libc::REG_RSP as usize] as u64;
+    if !(start..end).contains(&at) {
+        OUTSIDE.fetch_add(1, Relaxed);
+        return;
+    }
+    let slot = &SAMPLES[NEXT.fetch_add(1, Relaxed) % SLOTS];
+    let mut depth = 0;
+    while depth < DEPTH && (start..end).contains(&at) {
+        slot[depth].store(at - base, Relaxed);
+        depth += 1;
+        // A module function keeps its caller's frame at `rbp`, above the stack's top.
+        if frame < stack || frame > stack + (64 << 20) || frame % 8 != 0 {
+            break;
+        }
+        // SAFETY: a frame of this thread's stack: `[caller's frame, return address]`.
+        let next = unsafe { *(frame as *const u64) };
+        at = unsafe { *((frame + 8) as *const u64) };
+        if next <= frame {
+            break;
+        }
+        frame = next;
+    }
+    if depth < DEPTH {
+        slot[depth].store(0, Relaxed);
+    }
+}
+
+/// Starts sampling into the file the environment names, if any.
+pub fn start() {
+    let Some(path) = std::env::var_os("PUMPKIN_AOT_PROFILE") else { return };
+    let Ok(mut file) = std::fs::File::create(path) else { return };
+    std::thread::spawn(move || {
+        let mut written = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if CODE[0].load(Relaxed) == 0 {
+                let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+                let module: Vec<&str> = maps.lines().filter(|line| line.ends_with("/module.so")).collect();
+                let range = |line: &str| {
+                    let (start, end) = line.split_once(' ')?.0.split_once('-')?;
+                    Some((u64::from_str_radix(start, 16).ok()?, u64::from_str_radix(end, 16).ok()?))
+                };
+                let (Some((base, _)), Some((start, end))) = (
+                    module.first().and_then(|line| range(line)),
+                    module.iter().find(|line| line.contains(" r-xp ")).and_then(|line| range(line)),
+                ) else {
+                    continue;
+                };
+                CODE[2].store(base, Relaxed);
+                CODE[1].store(end, Relaxed);
+                CODE[0].store(start, Relaxed);
+                // SAFETY: installs a handler that only reads its thread's stack and stores atomics,
+                // and the timer that raises it.
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = sample as *const () as usize;
+                    action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
+                    libc::sigaction(libc::SIGPROF, &raw const action, std::ptr::null_mut());
+                    let every = libc::timeval { tv_sec: 0, tv_usec: 10_000 };
+                    let timer = libc::itimerval { it_interval: every, it_value: every };
+                    libc::setitimer(libc::ITIMER_PROF, &raw const timer, std::ptr::null_mut());
+                }
+            }
+            let next = NEXT.load(Relaxed);
+            let mut lines = format!("T {} {}\n", written, OUTSIDE.swap(0, Relaxed));
+            for at in written.max(next.saturating_sub(SLOTS))..next {
+                for address in &SAMPLES[at % SLOTS] {
+                    match address.load(Relaxed) {
+                        0 => break,
+                        address => lines += &format!("{address:x} "),
+                    }
+                }
+                lines.push('\n');
+            }
+            written = next;
+            let _ = file.write_all(lines.as_bytes());
+        }
+    });
+}

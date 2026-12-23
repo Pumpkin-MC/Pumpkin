@@ -565,6 +565,8 @@ impl Plain {
         }
         if host::against_minecraft(&self.host_classes) {
             types.insert("java/lang/Comparable".to_owned());
+            // Who asks for a block's shape, which the server's shapes do not read.
+            types.insert("net/minecraft/world/phys/shapes/CollisionContext".to_owned());
             // The module's lists, which a server slot fills through the runtime, as the pieces
             // of an End city's layout.
             types.insert("java/util/List".to_owned());
@@ -3922,7 +3924,7 @@ fn array_test(
     };
     if let Some(family) = family {
         // A typed array of a class in the family fits; another typed array or a primitive one
-        // does not; an array whose elements' type the module does not know is refused.
+        // does not; whether one whose elements' type the module does not know is a `C[]` is refused.
         let typed = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, tag, TYPED_BASE);
         let typed_block = b.create_block();
         let untyped_block = b.create_block();
@@ -3930,26 +3932,21 @@ fn array_test(
         b.switch_to_block(untyped_block);
         let reference = b.ins().icmp_imm_s(IntCC::Equal, tag, reference_tag);
         let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
-        // The server's array, whose elements only the server can tell.
+        // The server's array, whose elements only the server can tell, or one of the module's own
+        // made without its type (`toArray(new C[0])` through a model).
         // shortcut: its cast never fails, as a host class's above.
-        let unknown = if is_cast {
-            let trusted = b.create_block();
-            let other = b.create_block();
-            b.ins().brif(opaque, trusted, &[], other, &[]);
-            b.switch_to_block(trusted);
-            b.ins().jump(done, &[object.into()]);
-            b.switch_to_block(other);
-            reference
-        } else {
-            b.ins().bor(reference, opaque)
-        };
-        let refused = b.create_block();
+        let unknown = b.ins().bor(reference, opaque);
         let primitive = b.create_block();
-        b.ins().brif(unknown, refused, &[], primitive, &[]);
-        b.switch_to_block(refused);
-        refuse(b, status, result);
-        let unknown_result = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
-        b.ins().jump(done, &[unknown_result.into()]);
+        if is_cast {
+            b.ins().brif(unknown, done, &[object.into()], primitive, &[]);
+        } else {
+            let refused = b.create_block();
+            b.ins().brif(unknown, refused, &[], primitive, &[]);
+            b.switch_to_block(refused);
+            refuse(b, status, result);
+            let unknown_result = b.ins().iconst(types::I32, 0);
+            b.ins().jump(done, &[unknown_result.into()]);
+        }
         b.switch_to_block(primitive);
         if is_cast {
             throw(b, status, result, CLASS_CAST);
@@ -7082,6 +7079,11 @@ pub fn long_tag() -> i32 {
     Element::Long as i32 + 1
 }
 
+/// The tag of a `double[]` header.
+pub fn double_tag() -> i32 {
+    Element::Double as i32 + 1
+}
+
 /// The tag of an `int[]` header.
 pub fn int_tag() -> i32 {
     Element::Int as i32 + 1
@@ -7118,7 +7120,11 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 162] = [
+const LIBRARY_MODELS: [&[u8]; 166] = [
+    include_bytes!("jdk/library/IntSet.class"),
+    include_bytes!("jdk/library/IntOpenHashSet.class"),
+    include_bytes!("jdk/library/ImmutableStringReader.class"),
+    include_bytes!("jdk/library/StringReader.class"),
     include_bytes!("jdk/library/AbstractIterator.class"),
     // What Minecraft's own classes use, compiled with the mod (`remap::official`).
     include_bytes!("jdk/library/AbstractDoubleList.class"),
@@ -7323,12 +7329,31 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 24] = [
+const CODEC_MODELS: [&[u8]; 47] = [
+    include_bytes!("jdk/codecs/NonNullList.class"),
+    include_bytes!("jdk/codecs/EnchantmentHelper.class"),
+    include_bytes!("jdk/codecs/DebugPackets.class"),
+    include_bytes!("jdk/codecs/PowderSnowBlock.class"),
+    include_bytes!("jdk/codecs/Equipable.class"),
+    include_bytes!("jdk/codecs/PlayerTeam.class"),
+    include_bytes!("jdk/codecs/ArrayDeque.class"),
+    include_bytes!("jdk/codecs/MemUtil.class"),
+    include_bytes!("jdk/codecs/Options.class"),
+    include_bytes!("jdk/codecs/Runtime.class"),
+    include_bytes!("jdk/codecs/System.class"),
+    include_bytes!("jdk/codecs/MutableInt.class"),
+    include_bytes!("jdk/codecs/MutableLong.class"),
+    include_bytes!("jdk/codecs/MutableObject.class"),
+    include_bytes!("jdk/codecs/ObjectUtils.class"),
+    include_bytes!("jdk/codecs/Validate.class"),
+    include_bytes!("jdk/codecs/ArgumentType.class"),
     include_bytes!("jdk/codecs/Block.class"),
     include_bytes!("jdk/codecs/BlockPos.class"),
     include_bytes!("jdk/codecs/ByteBuf.class"),
+    include_bytes!("jdk/codecs/ClientboundCustomPayloadPacket.class"),
     include_bytes!("jdk/codecs/CompoundTag.class"),
     include_bytes!("jdk/codecs/DyeColor.class"),
+    include_bytes!("jdk/codecs/Entities$Tracker.class"),
     include_bytes!("jdk/codecs/Entities.class"),
     include_bytes!("jdk/codecs/ExtraCodecs$1.class"),
     include_bytes!("jdk/codecs/ExtraCodecs.class"),
@@ -7336,13 +7361,17 @@ const CODEC_MODELS: [&[u8]; 24] = [
     include_bytes!("jdk/codecs/HolderLookup_Provider.class"),
     include_bytes!("jdk/codecs/HostCodec.class"),
     include_bytes!("jdk/codecs/HostStreamCodec.class"),
+    include_bytes!("jdk/codecs/Level.class"),
     include_bytes!("jdk/codecs/ListTag.class"),
     include_bytes!("jdk/codecs/MinMaxBounds_Doubles.class"),
     include_bytes!("jdk/codecs/NbtUtils.class"),
     include_bytes!("jdk/codecs/NumericTag.class"),
+    include_bytes!("jdk/codecs/Packets.class"),
     include_bytes!("jdk/codecs/Payloads.class"),
+    include_bytes!("jdk/codecs/ProfilerFiller.class"),
     include_bytes!("jdk/codecs/Registry.class"),
     include_bytes!("jdk/codecs/ResourceLocation.class"),
+    include_bytes!("jdk/codecs/ServerChunkCache.class"),
     include_bytes!("jdk/codecs/StringRepresentable.class"),
     include_bytes!("jdk/codecs/TagKey.class"),
     include_bytes!("jdk/codecs/Unpooled.class"),
@@ -7658,10 +7687,14 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
     if fml.is_none() && seen.contains(CODEC_MARKER) {
         for bytes in CODEC_MODELS {
             let name = cafebabe::parse_class(bytes)?.this_class.to_string();
-            if seen.insert(name.clone()) {
-                classes.push(bytes.to_vec());
-                mod_classes.push(name);
+            let brought = !seen.insert(name.clone());
+            if brought && name == "kotlin/collections/ArrayDeque" {
+                classes.retain(|class| cafebabe::parse_class(class).is_ok_and(|class| *class.this_class != *name));
+            } else if brought {
+                continue;
             }
+            classes.push(bytes.to_vec());
+            mod_classes.push(name);
         }
     }
     if libraries && !mod_classes.is_empty() {
@@ -8791,6 +8824,15 @@ fn compile_woven(
         let id = emitter.module.declare_anonymous_function(&signature)?;
         ids.insert(method, (id, parameters, result));
     }
+    // What a profile's symbols (`.Lfn<hex id>`) are.
+    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+        for ((class, name, descriptor), (id, ..)) in &ids {
+            eprintln!("FN {:x} {class}.{name}{descriptor}", id.as_u32());
+        }
+        for ((class, name, descriptor), id) in &bodies {
+            eprintln!("FN {:x} {class}.{name}{descriptor}", id.as_u32());
+        }
+    }
     // `equals` and `hashCode` through `Object` call the compiled overrides.
     let object_helpers = emitter.object_helpers(&plain, &ids)?;
     emitter.search = Some(emitter.search_helper(object_helpers.equals)?);
@@ -8877,7 +8919,7 @@ fn compile_woven(
         layouts: plain
             .classes
             .iter()
-            .filter(|(name, _)| name.starts_with("net/minecraft/") || *name == "java/lang/Enum")
+            .filter(|(name, _)| name.starts_with("net/minecraft/") || matches!(name.as_str(), "java/lang/Enum" | "java/util/UUID"))
             .filter_map(|(name, layout)| {
                 let fields = layout.fields.iter().map(|(field, &(_, _, offset))| (field.clone(), offset)).collect();
                 Some((name.clone(), (*plain.ids.get(name)?, layout.size, fields)))

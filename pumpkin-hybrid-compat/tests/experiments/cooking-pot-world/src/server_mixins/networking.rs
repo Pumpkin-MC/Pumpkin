@@ -65,7 +65,7 @@ fn registries() -> i64 {
 
 /// `ServerPlayNetworking.send(player, payload)`: the payload's bytes, as its registered codec
 /// writes them, on its type's channel.
-fn send(player: &Player, payload: i64) -> Option<()> {
+pub(super) fn send(player: &Player, payload: i64) -> Option<()> {
     let channel = channel_of(helper(
         "type",
         "(Lnet/minecraft/network/protocol/common/custom/CustomPacketPayload;)Lnet/minecraft/network/protocol/common/custom/CustomPacketPayload$Type;",

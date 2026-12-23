@@ -1,0 +1,500 @@
+//! What a mod's creatures ask of the level they are in: its blocks' shapes and fluids, its
+//! light and weather, its border and who is near. The rest of a level's queries are the
+//! module's, over these (`pumpkin.codecs.Level`).
+
+use super::{Object, add, argument, constant, living, position, world};
+use pumpkin_core::{entity::EntityBase, world::World};
+use pumpkin_data::{BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}};
+use pumpkin_hybrid_compat::aot::general_runtime::{array_list, double_array, list_push, object_array, read_array, read_byte_array, read_string, string};
+use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
+use std::sync::{Arc, PoisonError};
+
+fn double(word: i64) -> f64 {
+    f64::from_bits(word as u64)
+}
+
+fn bits(value: f64) -> i64 {
+    value.to_bits() as i64
+}
+
+fn single(value: f32) -> i64 {
+    value.to_bits().into()
+}
+
+/// Six words as a box's corners.
+fn bounds(words: &[i64]) -> Option<BoundingBox> {
+    let corners: [f64; 6] = std::array::from_fn(|at| words.get(at).copied().map_or(0.0, double));
+    let [x1, y1, z1, x2, y2, z2] = corners;
+    (words.len() == 6).then(|| BoundingBox { min: Vector3::new(x1, y1, z1), max: Vector3::new(x2, y2, z2) })
+}
+
+fn blocks_in(area: &BoundingBox) -> impl Iterator<Item = BlockPos> {
+    BlockPos::iterate(BlockPos::floored_v(area.min), BlockPos::floored_v(area.max))
+}
+
+/// An entity of the server's, the module's own object when it is one of its.
+fn entity_word(world: &World, entity: Arc<dyn EntityBase>) -> i64 {
+    match world.get_player_by_uuid(entity.get_entity().entity_uuid) {
+        Some(player) => add(Object::Player(player)),
+        None => add(Object::Entity(entity)),
+    }
+}
+
+fn list(words: impl IntoIterator<Item = i64>) -> Option<i64> {
+    let made = array_list()?;
+    for word in words {
+        list_push(made, word)?;
+    }
+    Some(made)
+}
+
+/// `pumpkin.library.HostLevel`, the contract of these.
+fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
+    if name == "broadcast" {
+        let (packet, bytes) = (read_string(arguments[2])?, read_byte_array(arguments[3])?);
+        living::broadcast(arguments[0] as i32, arguments[1] != 0, &packet, &bytes);
+        return Some(0);
+    }
+    let world = world(argument(arguments[0]))?;
+    Some(match name {
+        "entities" => {
+            let except = argument(arguments[1]).and_then(|except| living::base(&except)).map(|except| except.get_entity().entity_id);
+            let found = world.get_all_at_box(&bounds(&arguments[2..])?);
+            list(
+                found
+                    .into_iter()
+                    .filter(|entity| Some(entity.get_entity().entity_id) != except && !entity.get_entity().is_removed())
+                    .map(|entity| entity_word(&world, entity)),
+            )?
+        }
+        "players" => list(world.players.load().iter().map(|player| add(Object::Player(player.clone()))))?,
+        "collisions" => {
+            let area = bounds(&arguments[2..])?;
+            let entity = argument(arguments[1]).and_then(|entity| living::base(&entity));
+            let mut corners = Vec::new();
+            let mut push = |at: BlockPos, shape: &BoundingBox| {
+                corners.extend([at.0.x, at.0.y, at.0.z].map(f64::from));
+                corners.extend([shape.min.x, shape.min.y, shape.min.z, shape.max.x, shape.max.y, shape.max.z]);
+            };
+            if let Some(entity) = entity {
+                let (shapes, ends) = world.get_block_collisions(area, entity.as_ref());
+                let mut from = 0;
+                for (end, at) in ends {
+                    for shape in &shapes[from..end] {
+                        push(at, shape);
+                    }
+                    from = end;
+                }
+            } else {
+                // A fence reaches half a block above its own.
+                let below = BoundingBox { min: area.min.add_raw(0.0, -0.500_01, 0.0), max: area.max };
+                for at in blocks_in(&below) {
+                    for shape in world.get_block_state(&at).get_block_collision_shapes_at(&at) {
+                        let shape = shape.at_pos(at);
+                        if shape.intersects(&area) {
+                            push(at, &shape);
+                        }
+                    }
+                }
+            }
+            double_array(&corners)
+        }
+        "any" => {
+            let area = bounds(&arguments[2..])?;
+            i64::from(match arguments[1] {
+                0 => blocks_in(&area).any(|at| {
+                    let state = world.get_block_state(&at);
+                    state.is_suffocating()
+                        && state.get_block_collision_shapes_at(&at).any(|shape| shape.at_pos(at).intersects(&area))
+                }),
+                1 => blocks_in(&area).any(|at| world.get_fluid(&at).id != Fluid::EMPTY.id),
+                _ => {
+                    let [x1, z1, x2, z2] = [area.min.x, area.min.z, area.max.x, area.max.z].map(|at| at.floor() as i32);
+                    !world.has_chunks_at(x1, z1, x2, z2)
+                }
+            })
+        }
+        "border" => {
+            let entity = living::base(&argument(arguments[1])?)?;
+            i64::from(!world.no_border_collision(entity.as_ref(), bounds(&arguments[2..])?))
+        }
+        "sound" | "event" => {
+            use pumpkin_protocol::java::client::play::{CLevelEvent, CSoundEffect};
+            let except: Vec<uuid::Uuid> = match argument(arguments[1]) {
+                Some(Object::Player(player)) => vec![player.gameprofile.id],
+                _ => Vec::new(),
+            };
+            if name == "event" {
+                let at = position(argument(arguments[3]))?;
+                world.broadcast_packet_except(&except, &CLevelEvent::new(arguments[2] as i32, at, arguments[4] as i32, false));
+                return Some(0);
+            }
+            // An event the mod registered without a model of its own is silent.
+            let Some(sound) = argument(arguments[2]).and_then(|sound| sound_name(&sound)) else { return Some(0) };
+            let source = match argument(arguments[3]) {
+                Some(Object::ServerConstant(_, source)) => {
+                    pumpkin_data::sound::SoundCategory::from_name(&source.to_ascii_lowercase())
+                }
+                _ => None,
+            };
+            let how: Vec<f64> = read_array(arguments[4])?.into_iter().map(double).collect();
+            let [x, y, z, volume, pitch] = how[..] else { return None };
+            let sound = pumpkin_protocol::IdOr::Value(pumpkin_protocol::SoundEvent { sound_name: sound.into(), range: None });
+            let source = source.unwrap_or(pumpkin_data::sound::SoundCategory::Players);
+            let (at, seed) = (Vector3::new(x, y, z), rand::random());
+            world.broadcast_packet_except(&except, &CSoundEffect::new(sound, source, &at, volume as f32, pitch as f32, seed));
+            0
+        }
+        "difficulty" => world.level_info.load().difficulty as i64,
+        "particles" => {
+            let Some(Object::ServerConstant(_, particle)) = argument(arguments[1]) else { return Some(0) };
+            let Some(particle) = pumpkin_data::particle::Particle::from_name(&particle.to_ascii_lowercase()) else {
+                return Some(0);
+            };
+            let at: Vec<f64> = read_array(arguments[3])?.into_iter().map(double).collect();
+            let [x, y, z, dx, dy, dz, speed] = at[..] else { return None };
+            let offset = Vector3::new(dx as f32, dy as f32, dz as f32);
+            world.spawn_particle(Vector3::new(x, y, z), offset, speed as f32, arguments[2] as i32, particle);
+            world.players.load().len() as i64
+        }
+        _ => return None,
+    })
+}
+
+/// A game rule by its 1.21.1 field.
+fn game_rule(field: &str) -> Option<GameRule> {
+    Some(match field {
+        "RULE_DOMOBLOOT" | "MOB_DROPS" => GameRule::MobDrops,
+        "RULE_DOENTITYDROPS" | "ENTITY_DROPS" => GameRule::EntityDrops,
+        "RULE_DOBLOCKDROPS" | "BLOCK_DROPS" => GameRule::BlockDrops,
+        "RULE_MOBGRIEFING" | "MOB_GRIEFING" => GameRule::MobGriefing,
+        "RULE_MAX_ENTITY_CRAMMING" | "MAX_ENTITY_CRAMMING" => GameRule::MaxEntityCramming,
+        "RULE_SENDCOMMANDFEEDBACK" | "SEND_COMMAND_FEEDBACK" => GameRule::SendCommandFeedback,
+        "RULE_SHOWDEATHMESSAGES" | "SHOW_DEATH_MESSAGES" => GameRule::ShowDeathMessages,
+        "RULE_UNIVERSAL_ANGER" | "UNIVERSAL_ANGER" => GameRule::UniversalAnger,
+        "RULE_FORGIVE_DEAD_PLAYERS" | "FORGIVE_DEAD_PLAYERS" => GameRule::ForgiveDeadPlayers,
+        "RULE_PROJECTILESCANBREAKBLOCKS" | "PROJECTILES_CAN_BREAK_BLOCKS" => GameRule::ProjectilesCanBreakBlocks,
+        _ => return None,
+    })
+}
+
+const SOURCE: &str = "net/minecraft/sounds/SoundSource";
+/// Vanilla's `SoundSource`, in its order.
+const SOURCES: [&str; 10] =
+    ["MASTER", "MUSIC", "RECORDS", "WEATHER", "BLOCKS", "HOSTILE", "NEUTRAL", "PLAYERS", "AMBIENT", "VOICE"];
+const RULES: &str = "net/minecraft/world/level/GameRules";
+
+/// A server's constant of a class without a model, by its field.
+pub(super) fn named(class: &str, field: &str) -> i64 {
+    constant(Object::ServerConstant(class.to_owned(), field.to_owned()), |known| {
+        matches!(known, Object::ServerConstant(c, n) if c == class && n == field)
+    })
+}
+
+/// The id of a sound event.
+pub(super) fn sound_name(sound: &Object) -> Option<String> {
+    match sound {
+        Object::Sound(sound) => Some(format!("minecraft:{}", sound.to_name())),
+        Object::SoundEvent(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// `InteractionHand`'s, main hand first.
+const HANDS: [(Hand, &str); 2] = [(Hand::Right, "MAIN_HAND"), (Hand::Left, "OFF_HAND")];
+
+/// A hand as the mods compare it: always the same object.
+pub(super) fn hand(hand: Hand) -> i64 {
+    constant(Object::Hand(hand), |known| matches!(known, Object::Hand(other) if *other == hand))
+}
+
+/// A level's own members.
+fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<i64>> {
+    let at = |index: usize| arguments.get(index).and_then(|&word| position(argument(word)));
+    let level = || add(Object::World(world.clone()));
+    Some(match name {
+        "get.isClientSide" => Some(0),
+        "get.random" => Some(add(Object::LevelRandom)),
+        // The rules, the border, the teams and the chunks answer as the level, which has them.
+        "getGameRules" | "getWorldBorder" | "getScoreboard" | "getChunkSource" | "getLightEngine" => Some(level()),
+        "getDayTime" | "dayTime" => Some(world.get_time_of_day()),
+        "getMoonPhase" => Some(world.get_moon_phase() as i64),
+        "isRaining" => Some(world.is_raining().into()),
+        "isThundering" => Some(world.is_thundering().into()),
+        "isRainingAt" => at(0).map(|at| world.is_raining_at(&at).into()),
+        "isDay" => Some(world.is_bright_outside().into()),
+        "isNight" => Some((!world.dimension.has_fixed_time && world.get_sky_darken() >= 4).into()),
+        "getSkyDarken" if arguments.is_empty() => Some(world.get_sky_darken().into()),
+        "canSeeSky" => at(0).map(|at| world.can_see_sky(&at).into()),
+        "getRawBrightness" => at(0).map(|at| world.get_raw_brightness(&at, arguments[1].clamp(0, 15) as u8).into()),
+        // None: the nodes are computed from the blocks, as vanilla's are where a level has no cache.
+        "getPathTypeCache" => Some(0),
+        "getLightEmission" => at(0).map(|at| world.get_block_state(&at).luminance.into()),
+        // Vanilla's: how far a block's top is above the position below it, negative infinity for none.
+        "getBlockFloorHeight" if arguments.len() == 1 => at(0).map(|at| {
+            let top = |at: BlockPos| {
+                let state = world.get_block_state(&at);
+                let boxes = state.get_block_collision_shapes_at(&at);
+                boxes.map(|one| one.max.y).fold(f64::NEG_INFINITY, f64::max)
+            };
+            let own = top(at);
+            let below = if own.is_finite() { own } else { top(at.down()) };
+            bits(if own.is_finite() { own } else if below >= 1.0 { below - 1.0 } else { f64::NEG_INFINITY })
+        }),
+        "getMinBuildHeight" => Some(world.dimension.min_y.into()),
+        "getMaxBuildHeight" => Some((world.dimension.min_y + world.dimension.height).into()),
+        "getBiome" => {
+            let at = at(0)?;
+            Some(add(Object::BiomeHolder(world.level.get_rough_biome(&at).id)))
+        }
+        "getEntity" => {
+            let found = if descriptor.starts_with("(I)") {
+                world.get_entity_by_id(arguments[0] as i32)
+            } else {
+                living::uuid_of(arguments[0]).and_then(|id| world.get_entity_by_uuid(id))
+            };
+            Some(found.map_or(0, |entity| entity_word(world, entity)))
+        }
+        "addFreshEntity" | "addFreshEntityWithPassengers" | "addDuringTeleport" if !matches!(argument(arguments[0]), Some(Object::Orb(..))) => {
+            living::join(world, arguments[0]).map(i64::from)
+        }
+        "gameEvent" => {
+            // `(entity, event, where)` or `(event, where, context)`.
+            let by_entity = descriptor.starts_with("(Lnet/minecraft/world/entity/");
+            let (event, place) = if by_entity { (arguments[1], arguments[2]) } else { (arguments[0], arguments[1]) };
+            let place = match argument(place) {
+                Some(Object::Vec3(x, y, z)) => Vector3::new(x, y, z),
+                Some(Object::Pos(x, y, z)) => BlockPos::new(x, y, z).to_centered_f64(),
+                _ => return Some(None),
+            };
+            if let Some(Object::ServerConstant(_, event)) = argument(event) {
+                world.emit_game_event(event.to_ascii_lowercase(), place);
+            }
+            Some(0)
+        }
+        // The engine tells the clients of a block when it changes it.
+        "sendBlockUpdated" | "blockEntityChanged" | "resetEmptyTime" => Some(0),
+        "destroyBlock" => {
+            let at = at(0)?;
+            let flags = if arguments[1] == 0 { super::BlockFlags::SKIP_DROPS } else { super::BlockFlags::empty() };
+            Some(world.break_block(&at, None, super::BlockFlags::NOTIFY_ALL | flags).is_some().into())
+        }
+        "getSharedSpawnPos" => {
+            let info = world.level_info.load();
+            Some(add(Object::Pos(info.spawn_x, info.spawn_y, info.spawn_z)))
+        }
+        _ => return None,
+    })
+}
+
+fn block_state(id: BlockStateId, name: &str, arguments: &[i64]) -> Option<Option<i64>> {
+    let state = id.to_state();
+    let at = || arguments.get(1).and_then(|&word| position(argument(word)));
+    let shape = |boxes: Vec<BoundingBox>| {
+        let corners = |one: BoundingBox| [one.min.x, one.min.y, one.min.z, one.max.x, one.max.y, one.max.z];
+        add(Object::Shape(boxes.into_iter().map(corners).collect()))
+    };
+    let blocks = || pumpkin_data::block_properties::blocks_movement(state, id.to_block_id());
+    Some(match name {
+        "getCollisionShape" => Some(shape(state.get_block_collision_shapes_at(&at()?).collect())),
+        "getShape" | "getInteractionShape" | "getVisualShape" => Some(shape(state.get_block_outline_shapes_at(&at()?).collect())),
+        "getSoundType" => Some(add(Object::SoundType(state.get_sound_type().name))),
+        "blocksMotion" => Some(blocks().into()),
+        "isSuffocating" => Some(state.is_suffocating().into()),
+        "isPathfindable" => {
+            let Some(Object::ServerConstant(_, kind)) = argument(arguments[0]) else { return Some(None) };
+            Some(i64::from(match kind.as_str() {
+                "WATER" => super::fluid_of(id).matches_type(&Fluid::WATER),
+                _ => !state.is_full_cube(),
+            }))
+        }
+        "isValidSpawn" => Some((state.is_side_solid(BlockDirection::Up) && state.luminance < 14).into()),
+        "entityInside" => {
+            let (Some(world), Some(at), Some(entity)) = (world(argument(arguments[0])), at(), argument(arguments[2]).and_then(|entity| living::base(&entity)))
+            else {
+                return Some(None);
+            };
+            let server = world.server.upgrade()?;
+            server.block_registry.on_entity_collision(id.to_block(), &world, entity.as_ref(), &at, state, &server);
+            Some(0)
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<&Object>, arguments: &[i64]) -> Option<Option<i64>> {
+    if class == "HostLevel" {
+        return Some(host_level(name, arguments));
+    }
+    match (class, name, this) {
+        ("InteractionHand", field, None) if field.starts_with("static.") => {
+            Some(HANDS.iter().find(|(_, name)| *name == &field[7..]).map(|(which, _)| hand(*which)))
+        }
+        ("InteractionHand", "values", None) => {
+            Some(Some(object_array(&HANDS.map(|(which, _)| hand(which)))))
+        }
+        ("InteractionHand" | "Enum" | "Object", "ordinal" | "name" | "toString" | "hashCode", Some(Object::Hand(which))) => {
+            let ordinal = HANDS.iter().position(|(known, _)| known == which)?;
+            Some(match name {
+                "ordinal" | "hashCode" => Some(ordinal as i64),
+                _ => Some(string(HANDS[ordinal].1)),
+            })
+        }
+        ("InteractionHand", "instanceof", this) => Some(Some(matches!(this, Some(Object::Hand(_))).into())),
+        // The blocks a path may cross are the level's own.
+        ("PathNavigationRegion", "<init>", None) => {
+            Some(world(argument(arguments[0])).map(|world| add(Object::World(world))))
+        }
+        ("CampfireBlock", "isLitCampfire", None) => {
+            let Some(Object::State(id)) = argument(arguments[0]) else { return Some(None) };
+            let id = BlockStateId::from_raw(id)?;
+            // Only a lit one gives light.
+            Some(Some((id.to_block().name.ends_with("campfire") && id.to_state().luminance > 0).into()))
+        }
+        ("LightLayer", field, None) if field.starts_with("static.") => {
+            Some(Some(named("net/minecraft/world/level/LightLayer", &field[7..])))
+        }
+        ("LevelLightEngine", "getLayerListener", Some(Object::World(world))) => {
+            let Some(Object::ServerConstant(_, layer)) = argument(arguments[0]) else { return Some(None) };
+            Some(Some(add(Object::Light(world.clone(), layer == "SKY"))))
+        }
+        ("LayerLightEventListener", "getLightValue", Some(Object::Light(world, sky))) => {
+            let at = position(argument(arguments[0]))?;
+            let light = if *sky { world.get_sky_light_level(&at) } else { world.get_block_light_level(&at).unwrap_or(0) };
+            Some(Some(light.into()))
+        }
+        ("GameEvent", field, None) if field.starts_with("static.") => {
+            Some(Some(named("net/minecraft/world/level/gameevent/GameEvent", &field[7..])))
+        }
+        // Vanilla's may be null too: the server keeps no cache of the profiles it saw.
+        ("MinecraftServer", "getProfileCache", _) => Some(Some(0)),
+        // shortcut: the criteria mods add give no advancement; count them when a mod's advancements load.
+        ("SimpleCriterionTrigger", "trigger", _) => Some(Some(0)),
+        ("SoundSource", field, None) if field.starts_with("static.") => Some(Some(named(SOURCE, &field[7..]))),
+        ("Enum" | "SoundSource", _, Some(Object::ServerConstant(class, source))) if class == SOURCE => Some(match name {
+            "instanceof" => Some(1),
+            "name" | "toString" => Some(string(source)),
+            "getName" => Some(string(&source.to_ascii_lowercase())),
+            "ordinal" => SOURCES.iter().position(|known| known == source).map(|at| at as i64),
+            _ => return None,
+        }),
+        ("MinecraftServer", "getLevel", Some(Object::Server(server))) => {
+            let Some(Object::ResourceKey(key) | Object::Key(key)) = argument(arguments[0]) else { return None };
+            let worlds = server.worlds.load();
+            let world = worlds.iter().find(|world| world.dimension.minecraft_name == key);
+            Some(Some(world.map_or(0, |world| add(Object::World(world.clone())))))
+        }
+        // Vanilla's field is the sound's id without its first part: `GENERIC_SPLASH`.
+
+        ("SoundEvents", field, None) if field.starts_with("static.") => {
+            let field = field[7..].to_ascii_lowercase();
+            let same = |name: &str, first: &str| {
+                let rest = name.strip_prefix(first)?;
+                (rest.len() == field.len() && rest.bytes().zip(field.bytes()).all(|(a, b)| a == b || (a == b'.' && b == b'_')))
+                    .then_some(())
+            };
+            let id = ["entity.", "", "block.", "item."].iter().find_map(|first| {
+                pumpkin_data::sound::Sound::NAMES.iter().find(|name| same(name, first).is_some())
+            })?;
+            let sound = pumpkin_data::sound::Sound::from_name(id)?;
+            Some(Some(constant(Object::Sound(sound), |known| matches!(known, Object::Sound(other) if *other == sound))))
+        }
+        // A rule whose name the API bridge gives in 26.3's form.
+        ("GameRules", field, None) if descriptor.ends_with("GameRules$Key;") && field.strip_prefix("static.").and_then(game_rule).is_some() => {
+            Some(Some(named(RULES, &field[7..])))
+        }
+        ("GameRules", field, None) if field.starts_with("static.RULE_") => Some(Some(named(RULES, &field[7..]))),
+        ("GameRules", "getBoolean" | "getInt", Some(Object::World(world))) => {
+            let rule = match argument(arguments[0]) {
+                Some(Object::ServerConstant(class, field)) if class == RULES => game_rule(&field)?,
+                // shortcut: a mod's own rule is always true (0 as a number); keep its default and
+                // value when a mod's rule is another by default.
+                _ => return Some(Some(i64::from(name == "getBoolean"))),
+            };
+            let info = world.level_info.load();
+            Some(Some(match info.game_rules.get(&rule) {
+                GameRuleValue::Bool(value) => i64::from(*value),
+                GameRuleValue::Int(value) => *value,
+            }))
+        }
+        ("WorldBorder", _, Some(Object::World(world))) => {
+            let border = world.worldborder.lock().unwrap_or_else(PoisonError::into_inner);
+            let place = arguments.first().and_then(|&word| argument(word));
+            Some(match (name, place) {
+                ("isWithinBounds", _) if arguments.len() >= 2 => Some(border.contains(double(arguments[0]), double(arguments[1])).into()),
+                ("isWithinBounds", Some(Object::Pos(x, _, z))) => Some(border.contains_block(x, z).into()),
+                ("isWithinBounds", Some(Object::Vec3(x, _, z))) => Some(border.contains(x, z).into()),
+                ("isWithinBounds", Some(Object::Aabb([x1, y1, z1, x2, y2, z2]))) => {
+                    let area = BoundingBox { min: Vector3::new(x1, y1, z1), max: Vector3::new(x2, y2, z2) };
+                    Some(border.is_within_bounds_aabb(&area).into())
+                }
+                ("getDistanceToBorder", _) if arguments.len() == 2 => {
+                    Some(bits(border.get_distance_to_border(double(arguments[0]), double(arguments[1]))))
+                }
+                ("getDistanceToBorder", Some(entity)) => {
+                    let at = living::base(&entity)?.get_entity().pos.load();
+                    Some(bits(border.get_distance_to_border(at.x, at.z)))
+                }
+                ("isInsideCloseToBorder", Some(entity)) => {
+                    let Some(Object::Aabb([x1, y1, z1, x2, y2, z2])) = argument(arguments[1]) else { return Some(None) };
+                    let area = BoundingBox { min: Vector3::new(x1, y1, z1), max: Vector3::new(x2, y2, z2) };
+                    living::base(&entity).map(|entity| border.is_inside_close_to_border(entity.get_entity(), &area).into())
+                }
+                ("getDamageSafeZone", _) => Some(bits(border.buffer.into())),
+                ("getDamagePerBlock", _) => Some(bits(border.damage_per_block.into())),
+                _ => None,
+            })
+        }
+        // shortcut: the server's teams are not told to the mod; look them up when a mod's
+        // creature must side with its owner's team.
+        ("Scoreboard" | "ServerScoreboard", "getPlayersTeam" | "getPlayerTeam", Some(Object::World(_))) => Some(Some(0)),
+        ("ServerLevel" | "Level" | "ServerChunkCache", _, Some(Object::World(world))) => level(world, name, descriptor, arguments),
+        ("BlockState" | "BlockBehaviour$BlockStateBase", _, Some(Object::State(id))) => block_state(BlockStateId::from_raw(*id)?, name, arguments),
+        ("Block", "getFriction" | "getSpeedFactor" | "getJumpFactor", Some(Object::Block(block))) => Some(Some(single(match name {
+            "getFriction" => block.slipperiness,
+            "getSpeedFactor" => block.velocity_multiplier,
+            _ => block.jump_velocity_multiplier,
+        }))),
+        ("SoundType", _, Some(Object::SoundType(kind))) => {
+            let kind = pumpkin_data::block_properties::SOUND_TYPES.iter().find(|known| known.name == *kind)?;
+            let sound = match name {
+                "getVolume" => return Some(Some(single(kind.volume))),
+                "getPitch" => return Some(Some(single(kind.pitch))),
+                "getBreakSound" => kind.break_sound,
+                "getStepSound" => kind.step_sound,
+                "getPlaceSound" => kind.place_sound,
+                "getHitSound" => kind.hit_sound,
+                "getFallSound" => kind.fall_sound,
+                _ => return None,
+            };
+            Some(Some(add(Object::SoundEvent(format!("minecraft:{}", sound.to_name())))))
+        }
+        ("FluidState", "isSource", Some(Object::FluidState(fluid))) => {
+            Some(Some((fluid.id == Fluid::WATER.id || fluid.id == Fluid::LAVA.id).into()))
+        }
+        ("FluidState", "getHeight" | "getFlow", Some(Object::FluidState(fluid))) => {
+            let (Some(world), Some(at)) = (world(argument(arguments[0])), position(argument(arguments[1]))) else {
+                return Some(None);
+            };
+            let (_, state) = world.get_fluid_and_fluid_state(&at);
+            Some(Some(if name == "getHeight" {
+                single(world.get_fluid_height(&at, fluid, &state))
+            } else {
+                let flow = world.get_fluid_velocity(at, fluid, &state);
+                add(Object::Vec3(flow.x, flow.y, flow.z))
+            }))
+        }
+        // How far a category's creatures go from the players before they vanish.
+        ("MobCategory", "getDespawnDistance" | "getNoDespawnDistance", Some(Object::ServerConstant(_, category))) => {
+            Some(Some(match (name, category.as_str()) {
+                ("getNoDespawnDistance", _) => 32,
+                (_, "WATER_AMBIENT") => 64,
+                _ => 128,
+            }))
+        }
+        ("ParticleTypes", field, None) if field.starts_with("static.") => {
+            Some(Some(named("net/minecraft/core/particles/ParticleTypes", &field[7..])))
+        }
+        _ => None,
+    }
+}

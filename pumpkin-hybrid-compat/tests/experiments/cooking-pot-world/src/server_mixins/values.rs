@@ -29,6 +29,7 @@ pub(super) fn helper(name: &str, descriptor: &str, arguments: &[i64]) -> Option<
         Ok((0, word)) => Some(word),
         Ok((status, _)) => {
             super::warn(&format!("Entities.{name} terminó con el estado {status}"));
+            super::trace_last_calls();
             None
         }
         Err(error) => {
@@ -49,6 +50,9 @@ pub(super) fn vec3(x: f64, y: f64, z: f64) -> i64 {
 
 /// The module's object of a server value; `None` for what stays the server's.
 pub(super) fn of_server(object: &Object) -> Option<i64> {
+    if let Object::Entity(entity) = object {
+        return super::living::word_of(entity.as_ref());
+    }
     // Read before the module is asked: most objects are none of these.
     if !matches!(
         object,
@@ -186,7 +190,7 @@ pub(super) fn of_module(word: i64) -> Option<Object> {
                     .collect(),
             )
         }
-        _ => return None,
+        _ => Object::Entity(super::living::of_word(word)?),
     })
 }
 

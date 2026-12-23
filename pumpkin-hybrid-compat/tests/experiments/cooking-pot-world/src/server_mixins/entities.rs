@@ -14,6 +14,7 @@ struct ModEntityType {
     category: i64,
     size: (f32, f32),
     tracking_range: i32,
+    update_interval: i32,
     key: Option<String>,
     fire_immune: bool,
     /// The module's `AttributeSupplier` of its default attributes, where the module compiles
@@ -80,6 +81,7 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                 category: arguments[1],
                 size: (0.6, 1.8),
                 tracking_range: 5,
+                update_interval: 3,
                 key: None,
                 fire_immune: false,
                 supplier: 0,
@@ -97,11 +99,16 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.tracking_range = arguments[0] as i32;
             Some(add(Object::ModEntityTypeBuilder(index)))
         }
+        ("EntityType$Builder", "updateInterval") => {
+            let index = builder()?;
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.update_interval = arguments[0] as i32;
+            Some(add(Object::ModEntityTypeBuilder(index)))
+        }
         // What only the client or vanilla's spawning reads, which Pumpkin's entities decide.
         // shortcut: not kept; keep them when Pumpkin runs a mod's entity by its type.
         (
             "EntityType$Builder",
-            "updateInterval" | "noSummon" | "noSave" | "canSpawnFarFromPlayer" | "immuneTo" | "eyeHeight"
+            "noSummon" | "noSave" | "canSpawnFarFromPlayer" | "immuneTo" | "eyeHeight"
             | "ridingOffset" | "nameTagOffset" | "passengerAttachments" | "vehicleAttachment",
         ) => Some(add(Object::ModEntityTypeBuilder(builder()?))),
         ("EntityType$Builder", "fireImmune") => {
@@ -175,6 +182,10 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                 "value" => super::items::lookup_mod_entry("minecraft:attribute", &key),
                 "getRegisteredName" => Some(super::string_of(&key)),
                 "isBound" | "instanceof" => Some(1),
+                "is" => Some(i64::from(match argument(arguments[0]) {
+                    Some(Object::Attribute(other) | Object::ResourceKey(other) | Object::Identifier(other)) => other == key,
+                    _ => false,
+                })),
                 "unwrapKey" => Some(add(Object::ResourceKey(key))),
                 _ => return None,
             }
@@ -194,6 +205,44 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                     "(FFFI)Ljava/lang/Object;",
                     &[width.to_bits().into(), height.to_bits().into(), 0, 0],
                 ),
+            }
+        }
+        ("EntityType" | "Holder" | "Holder$Reference", _) if matches!(this, Some(Object::ModEntityType(_))) => {
+            let Some(Object::ModEntityType(kind)) = this else { return Some(None) };
+            let id = key(kind);
+            let named = |form: &dyn Fn(&str, &str) -> String| {
+                let id = id.clone()?;
+                let (space, path) = id.split_once(':')?;
+                Some(form(space, path))
+            };
+            let description = || named(&|space, path| format!("entity.{space}.{}", path.replace('/', ".")));
+            match name {
+                "instanceof" => Some(1),
+                // The type is its own holder.
+                "builtInRegistryHolder" | "value" => Some(add(Object::ModEntityType(kind))),
+                "unwrapKey" | "key" => id.map(|id| add(Object::ResourceKey(id))),
+                "getRegisteredName" => id.map(|id| super::string_of(&id)),
+                "create" if arguments.len() == 1 => create(kind, arguments[0]),
+                "getCategory" => Some(TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind)?.category),
+                "canSerialize" | "canSummon" | "trackDeltas" => Some(1),
+                "clientTrackingRange" => Some(TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind)?.tracking_range.into()),
+                "updateInterval" => Some(update_interval(kind).into()),
+                "getDescriptionId" => description().map(|text| super::string_of(&text)),
+                "getDescription" => description()
+                    .map(|key| add(super::texts::text(pumpkin_util::text::TextComponent::translate(key, [])))),
+                "toString" => description().map(|text| super::string_of(&text)),
+                "toShortString" => named(&|_, path| path.to_owned()).map(|text| super::string_of(&text)),
+                "getDefaultLootTable" => named(&|space, path| format!("{space}:entities/{path}")).map(|key| add(Object::ResourceKey(key))),
+                "is" => match argument(arguments[0]) {
+                    Some(Object::Tag(_, tag)) => {
+                        let number = pumpkin_data::entity::EntityType::from_name(&id?)?.id;
+                        let registry = pumpkin_data::tag::RegistryKey::EntityType;
+                        Some(pumpkin_data::dynamic_tag::with_ids(registry, &tag, |ids| ids.contains(&number)).unwrap_or(false).into())
+                    }
+                    Some(Object::ResourceKey(other) | Object::Identifier(other)) => Some((id? == other).into()),
+                    _ => None,
+                },
+                _ => return None,
             }
         }
         ("FabricDefaultAttributeRegistry", "register") => {
@@ -296,14 +345,43 @@ pub(super) fn attribute(key: String) -> i64 {
     constant(Object::Attribute(key.clone()), move |known| matches!(known, Object::Attribute(other) if *other == key))
 }
 
+/// A new entity of the type in the level, as the mod's factory makes it.
+pub(super) fn create(kind: usize, level: i64) -> Option<i64> {
+    let factory = TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind)?.factory;
+    match super::MODULE.get()?.run_lambda(factory, &[add(Object::ModEntityType(kind)), level])? {
+        Ok((0, word)) if word != 0 => Some(word),
+        Ok((status, _)) => {
+            super::warn(&format!("{}: su fábrica terminó con el estado {status}", key(kind).unwrap_or_default()));
+            None
+        }
+        Err(error) => {
+            super::warn(&format!("{}: {error}", key(kind).unwrap_or_default()));
+            None
+        }
+    }
+}
+
+pub(super) fn update_interval(kind: usize) -> i32 {
+    TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind).map_or(3, |entry| entry.update_interval)
+}
+
+/// The registered types, by index and key.
+pub(super) fn registered() -> Vec<(usize, &'static str)> {
+    let types = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+    types
+        .iter()
+        .enumerate()
+        .filter_map(|(kind, entry)| Some((kind, &*Box::leak(entry.key.clone()?.into_boxed_str()))))
+        .collect()
+}
+
 /// The key of a mod's entity type, once registered.
-#[allow(dead_code)]
 pub(super) fn key(index: usize) -> Option<String> {
     TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.key.clone()
 }
 
 /// Entity types registered by code mods (`Registry.register(BuiltInRegistries.ENTITY_TYPE, …)`),
-/// projected onto `BLOCK_DISPLAY` until entity runtimes render/simulate each mod type.
+/// projected onto `BLOCK_DISPLAY`; their own packets (`living`) tell the clients the real type.
 pub(super) fn dynamic_entity_types()
     -> Vec<(pumpkin_data::entity::EntityType, &'static pumpkin_data::entity::EntityType)>
 {
@@ -318,6 +396,9 @@ pub(super) fn dynamic_entity_types()
                 client_tracking_range: u32::try_from(entry.tracking_range).unwrap_or(5).max(1),
                 dimension: [entry.size.0, entry.size.1],
                 eye_height: entry.size.1 * 0.85,
+                attackable: Some(true),
+                fire_immune: entry.fire_immune,
+                update_interval: u32::try_from(entry.update_interval).unwrap_or(3).max(1),
                 resource_name: Box::leak(key.into_boxed_str()),
                 ..EntityType::BLOCK_DISPLAY.clone()
             };

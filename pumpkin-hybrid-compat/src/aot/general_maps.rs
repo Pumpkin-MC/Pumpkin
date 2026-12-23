@@ -87,6 +87,8 @@ pub(super) const KEYS: i64 = 0;
 pub(super) const VALUES: i64 = 1;
 pub(super) const ENTRIES: i64 = 2;
 const DEFAULT_CAPACITY: i64 = 16;
+// shortcut: a bin Java would make a tree stays a list, which holds the same in the order it came:
+// slower, and iterated in another order within that bin; model the tree when a mod depends on it.
 const TREEIFY_THRESHOLD: i64 = 8;
 const MIN_TREEIFY_CAPACITY: i64 = 64;
 const MAXIMUM_CAPACITY: i64 = 1 << 30;
@@ -619,7 +621,7 @@ fn emit_compute(
         store(b, node, tail, AFTER);
         b.ins().jump(appended, &[]);
         b.switch_to_block(appended);
-        // A full bin: under 64 positions the table grows, from 64 the JDK makes a tree.
+        // A full bin: under 64 positions the table grows.
         let crowded =
             b.ins()
                 .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, bin, TREEIFY_THRESHOLD - 1);
@@ -630,14 +632,8 @@ fn emit_compute(
         let small = b
             .ins()
             .icmp_imm_s(IntCC::SignedLessThan, n, MIN_TREEIFY_CAPACITY);
-        let tree = b.create_block();
         let grow = b.create_block();
-        b.ins().brif(small, grow, &[], tree, &[]);
-        b.switch_to_block(tree);
-        let code = b.ins().iconst(types::I32, super::unsupported_code());
-        b.ins().store(MemFlagsData::new(), code, status, 0);
-        let zero = b.ins().iconst(types::I64, 0);
-        b.ins().return_(&[zero]);
+        b.ins().brif(small, grow, &[], settled, &[]);
         b.switch_to_block(grow);
         b.ins().call(resize, &[map, status, arena]);
         leave_if_thrown(b, status);
@@ -1321,16 +1317,11 @@ impl Emitter<'_> {
                     .ins()
                     .icmp_imm_s(IntCC::SignedLessThan, n, MIN_TREEIFY_CAPACITY);
                 let grow = b.create_block();
-                let tree = b.create_block();
-                b.ins().brif(small, grow, &[], tree, &[]);
+                b.ins().brif(small, grow, &[], inserted, &[]);
                 b.switch_to_block(grow);
                 b.ins().call(resize, &[map, status, arena]);
                 leave_if_thrown(b, status);
                 b.ins().jump(inserted, &[]);
-                b.switch_to_block(tree);
-                let code = b.ins().iconst(types::I32, super::unsupported_code());
-                b.ins().store(MemFlagsData::new(), code, status, 0);
-                b.ins().return_(&[zero]);
                 b.switch_to_block(compare);
                 let result = b.ins().call(same, &[next, key, hash, status, arena]);
                 let matched = b.inst_results(result)[0];

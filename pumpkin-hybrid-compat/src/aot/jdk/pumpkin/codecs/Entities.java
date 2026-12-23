@@ -4,7 +4,16 @@
  */
 package pumpkin.codecs;
 
+import java.util.ArrayList;
+import java.util.UUID;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.server.level.ServerEntity;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageEffects;
 import net.minecraft.world.damagesource.DamageScaling;
 import net.minecraft.world.damagesource.DamageSource;
@@ -15,7 +24,9 @@ import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
@@ -26,14 +37,23 @@ public final class Entities {
         return EquipmentSlot.values()[ordinal];
     }
 
-    /** `Direction` (0), its `Axis` (1), `Plane` (2) or `AxisDirection` (3) of that ordinal. */
+    /** `Direction` (0), its `Axis` (1), `Plane` (2) or `AxisDirection` (3), `Pose` (4) or
+     *  `HumanoidArm` (5) of that ordinal. */
     public static Object direction(int kind, int ordinal) {
         return switch (kind) {
             case 0 -> Direction.values()[ordinal];
             case 1 -> Direction.Axis.values()[ordinal];
             case 2 -> Direction.Plane.values()[ordinal];
-            default -> Direction.AxisDirection.values()[ordinal];
+            case 3 -> Direction.AxisDirection.values()[ordinal];
+            case 4 -> net.minecraft.world.entity.Pose.values()[ordinal];
+            default -> net.minecraft.world.entity.HumanoidArm.values()[ordinal];
         };
+    }
+
+    /** The type of some damage and its entities, direct and to blame. */
+    public static Object[] damage(Object source) {
+        DamageSource of = (DamageSource) source;
+        return new Object[] {of.typeHolder(), of.getDirectEntity(), of.getEntity()};
     }
 
     public static Object dimensions(float width, float height, float eyes, int fixed) {
@@ -104,7 +124,7 @@ public final class Entities {
         }
     }
 
-    /** Position, movement, rotations, head and body rotation, on ground, removed and id. */
+    /** Position, movement, rotations, head and body rotation, on ground, removed, id and size. */
     public static double[] state(Object read) {
         Entity entity = (Entity) read;
         float body = entity instanceof LivingEntity living ? living.yBodyRot : entity.getYRot();
@@ -115,7 +135,104 @@ public final class Entities {
             entity.onGround() ? 1 : 0,
             entity.isRemoved() ? 1 + entity.getRemovalReason().ordinal() : 0,
             entity.getId(),
+            entity.getBbWidth(), entity.getBbHeight(), entity.getEyeHeight(),
         };
+    }
+
+    /** What sends an entity's changes: vanilla's `ServerEntity` and the packets it made. */
+    static final class Tracker {
+        final ServerEntity entity;
+        final Entity of;
+        final ArrayList<Object> packets = new ArrayList<>();
+
+        Tracker(ServerLevel level, Entity of, int interval, boolean movement) {
+            this.of = of;
+            entity = new ServerEntity(level, of, interval, movement, packets::add);
+        }
+
+        Object[] take() {
+            Object[] taken = packets.toArray();
+            packets.clear();
+            return taken;
+        }
+    }
+
+    public static Object tracker(ServerLevel level, Object of, int interval, int movement) {
+        return new Tracker(level, (Entity) of, interval, movement != 0);
+    }
+
+    /** The packets of this tick's changes. */
+    public static Object[] changes(Object tracker) {
+        Tracker from = (Tracker) tracker;
+        from.entity.sendChanges();
+        return from.take();
+    }
+
+    /** The packets that show the entity to a player. */
+    public static Object[] pair(Object tracker, ServerPlayer player) {
+        Tracker from = (Tracker) tracker;
+        ArrayList<Object> packets = new ArrayList<>();
+        from.entity.sendPairingData(player, packets::add);
+        from.of.startSeenByPlayer(player);
+        return packets.toArray();
+    }
+
+    public static void unpair(Object tracker, ServerPlayer player) {
+        ((Tracker) tracker).of.stopSeenByPlayer(player);
+    }
+
+    /** The payload of a mod's packet, or null for one of Minecraft's. */
+    public static Object payload(Object packet) {
+        return packet instanceof ClientboundCustomPayloadPacket custom ? custom.payload() : null;
+    }
+
+    /** The entity as the server knows it, before it joins the level. */
+    public static void identify(Object made, int id, String uuid) {
+        Entity entity = (Entity) made;
+        entity.setId(id);
+        if (uuid != null) {
+            entity.setUUID(UUID.fromString(uuid));
+        }
+    }
+
+    public static void place(Object placed, double x, double y, double z, float yaw, float pitch) {
+        ((Entity) placed).moveTo(x, y, z, yaw, pitch);
+    }
+
+    public static void push(Object pushed, double x, double y, double z) {
+        ((Entity) pushed).setDeltaMovement(x, y, z);
+        ((Entity) pushed).hasImpulse = true;
+    }
+
+    /** Why it could not, or null. */
+    public static String save(Object saved, CompoundTag into) {
+        try {
+            ((Entity) saved).saveWithoutId(into);
+            return null;
+        } catch (RuntimeException failed) {
+            return String.valueOf(failed.getMessage());
+        }
+    }
+
+    public static void load(Object loaded, CompoundTag from) {
+        ((Entity) loaded).load(from);
+    }
+
+    public static void remove(Object removed, int reason) {
+        ((Entity) removed).remove(Entity.RemovalReason.values()[reason]);
+    }
+
+    /** A player's hand on the entity; whether that did something. */
+    public static boolean interact(Object used, Player player, int hand, double x, double y, double z) {
+        Entity entity = (Entity) used;
+        InteractionHand with = hand == 0 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        return entity.interactAt(player, new Vec3(x, y, z), with).consumesAction()
+            || entity.interact(player, with).consumesAction();
+    }
+
+    /** Damage of that type by those entities (null for none). */
+    public static boolean hurt(Object hurt, Holder<DamageType> type, Object direct, Object by, float amount) {
+        return ((Entity) hurt).hurt(new DamageSource(type, (Entity) direct, (Entity) by), amount);
     }
 
     public static String uuid(Object entity) {
@@ -126,7 +243,24 @@ public final class Entities {
         return ((Entity) entity).getType();
     }
 
-    public static boolean hurt(Object entity, Object source, float amount) {
-        return ((Entity) entity).hurt((DamageSource) source, amount);
+    /** What a mod's argument type reads in `text` from `cursor[0]`, where it leaves its end. */
+    public static Object parse(Object type, String text, int[] cursor)
+        throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        com.mojang.brigadier.StringReader reader = new com.mojang.brigadier.StringReader(text);
+        reader.setCursor(cursor[0]);
+        Object value = ((com.mojang.brigadier.arguments.ArgumentType<?>) type).parse(reader);
+        cursor[0] = reader.getCursor();
+        return value;
+    }
+
+    /** Runs the classes whose statics are vanilla's entries of the entities' registries. */
+    public static void registries() {
+        Object[] first = {
+            net.minecraft.world.entity.ai.memory.MemoryModuleType.DUMMY,
+            net.minecraft.world.entity.ai.sensing.SensorType.DUMMY,
+            net.minecraft.world.entity.schedule.Activity.CORE,
+            net.minecraft.world.entity.schedule.Schedule.EMPTY,
+            net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH,
+        };
     }
 }

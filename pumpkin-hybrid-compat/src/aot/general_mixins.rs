@@ -3723,6 +3723,22 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
 /// `HostStreamCodec` of its name, which a static method made here gives.
 pub(super) fn minecraft_codecs(parsed: &mut [ClassFile<'_>]) {
     const PACKAGE: &str = "pumpkin/codecs/";
+    const LEVELS: [&str; 14] = [
+        "net/minecraft/server/level/ServerLevel",
+        "net/minecraft/world/level/BlockAndTintGetter",
+        "net/minecraft/world/level/BlockGetter",
+        "net/minecraft/world/level/CollisionGetter",
+        "net/minecraft/world/level/CommonLevelAccessor",
+        "net/minecraft/world/level/EntityGetter",
+        "net/minecraft/world/level/Level",
+        "net/minecraft/world/level/LevelAccessor",
+        "net/minecraft/world/level/LevelHeightAccessor",
+        "net/minecraft/world/level/LevelReader",
+        "net/minecraft/world/level/LevelWriter",
+        "net/minecraft/world/level/PathNavigationRegion",
+        "net/minecraft/world/level/ServerLevelAccessor",
+        "net/minecraft/world/level/WorldGenLevel",
+    ];
     const TYPES: [(&str, &str, &str, &str); 3] = [
         ("Lcom/mojang/serialization/Codec;", "HostCodec", "of", "(Ljava/lang/String;)Lcom/mojang/serialization/Codec;"),
         ("Lcom/mojang/serialization/MapCodec;", "HostCodec", "mapOf", "(Ljava/lang/String;)Lcom/mojang/serialization/MapCodec;"),
@@ -3763,9 +3779,14 @@ pub(super) fn minecraft_codecs(parsed: &mut [ClassFile<'_>]) {
             "simpleCodec" | "propertiesCodec" => format!("{PACKAGE}Block"),
             "byNameCodec" => format!("{PACKAGE}Registry"),
             "createSerializationContext" => format!("{PACKAGE}HolderLookup_Provider"),
+            // A level's queries, through whichever of its interfaces.
+            _ if LEVELS.contains(&owner) => format!("{PACKAGE}Level"),
             _ => companion(owner),
         };
-        if !owner.starts_with("net/minecraft/") && !(is_static && class.ends_with("/Block")) {
+        if !owner.starts_with("net/minecraft/")
+            && owner != "java/lang/System"
+            && !(is_static && class.ends_with("/Block"))
+        {
             return None;
         }
         let parameters = descriptor.strip_prefix('(')?.split_once(')')?.0;
@@ -7818,7 +7839,7 @@ pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, S
     }
     // What turns the mod's values into data with its codecs.
     // and what runs its entities.
-    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Entities")) {
+    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Packets" | "pumpkin/codecs/Entities")) {
         exports.extend(class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC)).map(
             |method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()),
         ));

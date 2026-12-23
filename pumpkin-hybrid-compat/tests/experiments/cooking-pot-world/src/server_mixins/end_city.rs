@@ -341,6 +341,11 @@ pub(super) fn serve(
                 ("nextDouble", _) => Some(random.next_f64().to_bits() as i64),
                 ("nextGaussian", _) => Some(random.next_gaussian().to_bits() as i64),
                 ("nextBoolean", _) => Some(i64::from(random.next_bool())),
+                ("triangle", 2) => {
+                    let spread = random.next_f64() - random.next_f64();
+                    let [mode, deviation] = [arguments[0], arguments[1]].map(|word| f64::from_bits(word as u64));
+                    Some((mode + deviation * spread).to_bits() as i64)
+                }
                 ("instanceof", _) => Some(1),
                 _ => None,
             };

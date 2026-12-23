@@ -188,6 +188,28 @@ pub(super) fn lookup_mod_entry(registry: &str, id: &str) -> Option<i64> {
         })
 }
 
+/// An entry of a registry of vanilla's whose class the module compiles: the class registers its
+/// own when it first runs, which this makes it do, and an unknown id is the registry's default.
+fn own_entry(registry: &str, id: &str) -> Option<i64> {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    let default = match registry {
+        "minecraft:memory_module_type" | "minecraft:sensor_type" => "minecraft:dummy",
+        "minecraft:activity" => "minecraft:core",
+        "minecraft:schedule" => "minecraft:empty",
+        "minecraft:attribute" => "",
+        _ => return None,
+    };
+    if !super::MODULE.get()?.compiles("net/minecraft/world/entity/ai/memory/MemoryModuleType") {
+        return None;
+    }
+    if !ASKED.is_completed() {
+        // Not inside `call_once`: the class's registrations come back to this file.
+        ASKED.call_once(|| {});
+        super::values::helper("registries", "()V", &[])?;
+    }
+    lookup_mod_entry(registry, id).or_else(|| lookup_mod_entry(registry, default))
+}
+
 fn lookup_mod_key(registry: &str, word: i64) -> Option<String> {
     MOD_ENTRIES
         .lock()
@@ -212,7 +234,7 @@ fn vanilla_constant_class(registry: &str) -> Option<&'static str> {
 }
 
 /// A registry's entries as the module sees them: vanilla's, then the mods'.
-// shortcut: only the items and the villager professions are listed; add a registry's vanilla entries when a
+// shortcut: only the items, the villager professions and the creatures' AI are listed; add a registry's vanilla entries when a
 // mod iterates it.
 fn registry_entries(registry: &str) -> Option<Vec<i64>> {
     const PROFESSIONS: [&str; 15] = [
@@ -233,6 +255,11 @@ fn registry_entries(registry: &str) -> Option<Vec<i64>> {
                 })
             })
             .collect(),
+        // Compiled with the module, whose classes register vanilla's own among the mods'.
+        "minecraft:memory_module_type" | "minecraft:sensor_type" | "minecraft:activity" | "minecraft:schedule" => {
+            own_entry(registry, "")?;
+            Vec::new()
+        }
         _ => return None,
     };
     let mods = MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -287,7 +314,7 @@ pub(super) fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) ->
 }
 
 /// The stack an object stands for, changed by `f`; a hand's stack is written back.
-fn change_stack<R>(object: &Object, f: impl FnOnce(&mut ItemStack) -> R) -> Option<R> {
+pub(super) fn change_stack<R>(object: &Object, f: impl FnOnce(&mut ItemStack) -> R) -> Option<R> {
     match object {
         Object::Stack(stack) => Some(f(&mut stack.borrow_mut())),
         Object::HandStack(player, hand) => {
@@ -650,6 +677,28 @@ pub(super) fn serve(
         {
             Some(0)
         }
+        ("Registry" | "DefaultedRegistry", "wrapAsHolder")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item" | "minecraft:block"))) =>
+        {
+            match first()? {
+                Object::Block(block) => Some(add(Object::BlockHolder(block))),
+                object => item_id(&object).map(|_| add(Object::ItemHolder(arguments[0]))),
+            }
+        }
+        ("Registry" | "DefaultedRegistry", "getTagOrEmpty")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        {
+            let Some(Object::Tag("minecraft:item", tag)) = first() else { return None };
+            let key = pumpkin_data::tag::RegistryKey::Item;
+            let ids = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.to_vec())
+                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.to_vec()))
+                .unwrap_or_default();
+            let holders = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for item in ids.into_iter().filter_map(Item::from_id) {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(holders, add(Object::ItemHolder(item_object(item))))?;
+            }
+            Some(holders)
+        }
         // The biomes' holders, in id order, which a bridge makes a stream.
         ("Registry", "holders") if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) => {
             let holders: Vec<i64> = (0..=u8::MAX)
@@ -860,7 +909,7 @@ pub(super) fn serve(
                 return Some(None);
             }
             let Some(Object::Identifier(id)) = first() else { return Some(None) };
-            if let Some(word) = lookup_mod_entry(registry, &id) {
+            if let Some(word) = lookup_mod_entry(registry, &id).or_else(|| own_entry(registry, &id)) {
                 return Some(Some(word));
             }
             if let Some(path) = id.strip_prefix("minecraft:") {
@@ -1467,6 +1516,58 @@ pub(super) fn serve(
         ))))),
         ("ItemStack", "getItem") => with_stack(&this?, |stack| item_object(stack.item)),
         ("ItemStack", "copy") => with_stack(&this?, |stack| add(Object::Stack(Rc::new(RefCell::new(stack.clone()))))),
+        ("ItemStack", "getUseDuration") => with_stack(&this?, |stack| i64::from(stack.get_max_use_time())),
+        ("ItemStack", "getMaxStackSize") => with_stack(&this?, |stack| i64::from(stack.get_max_stack_size())),
+        ("ItemStack", "shrink" | "grow" | "setCount") => {
+            let by = arguments[0] as i32;
+            change_stack(&this?, |stack| {
+                let count = i32::from(stack.item_count);
+                stack.item_count = match name {
+                    "shrink" => count - by,
+                    "grow" => count + by,
+                    _ => by,
+                }
+                .clamp(0, 99) as u8;
+            })
+            .map(|()| 0)
+        }
+        // Vanilla's `consume`: a creative player's stack stays.
+        ("ItemStack", "consume") => {
+            let kept = matches!(argument(arguments[1]), Some(Object::Player(player)) if player.is_creative());
+            let by = if kept { 0 } else { (arguments[0] as i32).clamp(0, 99) as u8 };
+            change_stack(&this?, |stack| stack.item_count = stack.item_count.saturating_sub(by)).map(|()| 0)
+        }
+        ("ItemStack", "split" | "copyWithCount" | "copyAndClear" | "consumeAndReturn") => {
+            let object = this?;
+            let mut taken = with_stack(&object, Clone::clone)?;
+            let count = match name {
+                "copyAndClear" => taken.item_count,
+                "copyWithCount" => (arguments[0] as i32).clamp(0, 99) as u8,
+                _ => (arguments[0] as i32).clamp(0, taken.item_count.into()) as u8,
+            };
+            let left = taken.item_count.saturating_sub(count);
+            taken.item_count = count;
+            if name != "copyWithCount" {
+                change_stack(&object, |stack| stack.item_count = left)?;
+            }
+            Some(add(Object::Stack(Rc::new(RefCell::new(taken)))))
+        }
+        ("ItemStack", "isSameItem" | "isSameItemSameComponents" | "matches") => {
+            let (one, other) = (with_stack(&first()?, Clone::clone)?, with_stack(&argument(arguments[1])?, Clone::clone)?);
+            let empty = one.is_empty() && other.is_empty();
+            Some(i64::from(match name {
+                "isSameItem" => one.item.id == other.item.id,
+                "matches" => empty || one.item_count == other.item_count && one.are_items_and_components_equal(&other),
+                _ => empty || one.are_items_and_components_equal(&other),
+            }))
+        }
+        ("ItemStack", "getHoverName" | "getDisplayName") => {
+            // shortcut: an item's own name in the server's English, not translated by the client.
+            with_stack(&this?, |stack| {
+                let name = stack.get_custom_name().cloned();
+                add(super::texts::text(name.unwrap_or_else(|| pumpkin_util::text::TextComponent::text(stack.get_hover_name()))))
+            })
+        }
         ("ItemStack", "isEmpty") => with_stack(&this?, |stack| i64::from(stack.is_empty())),
         // A tool's wear, as vanilla's `ItemStack` reads and changes it.
         ("ItemStack", "isDamageableItem") => with_stack(&this?, |stack| i64::from(stack.is_damageable())),
@@ -1972,7 +2073,7 @@ impl ItemBehaviour for CompiledItem {
                 word,
                 add(Object::World(world.clone())),
                 add(Object::Player(player.clone())),
-                add(Object::Hand(hand)),
+                super::level::hand(hand),
             ];
             match module.call(&class, "use", USE, &words) {
                 Ok((0, result)) => match argument(result) {

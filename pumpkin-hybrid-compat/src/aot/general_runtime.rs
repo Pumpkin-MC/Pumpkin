@@ -892,6 +892,14 @@ pub fn long_array(elements: &[i64]) -> i64 {
     built(words)
 }
 
+/// A `double[]` for the module, alive until the outer call ends.
+pub fn double_array(elements: &[f64]) -> i64 {
+    let mut words = Vec::with_capacity(elements.len() + 1);
+    words.push(elements.len() as u64 | ((super::general::double_tag() as u64) << 32));
+    words.extend(elements.iter().map(|element| element.to_bits()));
+    built(words)
+}
+
 /// An `int[]` for the module, alive until the outer call ends.
 pub fn int_array(elements: &[i32]) -> i64 {
     let bytes: Vec<u8> = elements.iter().flat_map(|element| element.to_le_bytes()).collect();

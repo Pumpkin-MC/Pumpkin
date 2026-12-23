@@ -19,6 +19,10 @@ wide-block-state-ids = ["pumpkin-data/wide-block-state-ids"]
 [profile.dev]
 debug = false
 
+# The host answers a code mod's calls, millions as Cobblemon loads.
+[profile.dev.package.cooking-pot-world-test]
+opt-level = 1
+
 [profile.dev.package.sha2]
 opt-level = 3
 
@@ -62,6 +66,7 @@ codegen-units = 16
 mimalloc = { version = "0.1", optional = true, default-features = false }
 futures-util = "0.3"
 http-body-util = "0.1"
+libc = "0.2"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 md5 = "=0.8.1"

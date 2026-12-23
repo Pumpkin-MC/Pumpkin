@@ -1164,7 +1164,35 @@ pub(super) fn serve(
             blocks.push(ModBlock { properties, class: full.to_owned(), ..ModBlock::default() });
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
-        ("UniformInt" | "ConstantInt", "of") => Some(add(Object::Inert)),
+        ("ConstantInt", "of") => Some(add(Object::Inert)),
+        ("UniformInt", "of") | ("TimeUtil", "rangeOfSeconds") => {
+            let ticks = if name == "of" { 1 } else { 20 };
+            let (min, max) = (arguments[0] as i32 * ticks, arguments[1] as i32 * ticks);
+            Some(super::constant(
+                Object::UniformInt(min, max),
+                |known| matches!(known, Object::UniformInt(from, to) if (*from, *to) == (min, max)),
+            ))
+        }
+        ("UniformInt" | "IntProvider", _) if matches!(this, Some(Object::UniformInt(..))) => {
+            let Some(Object::UniformInt(min, max)) = this else { return None };
+            match name {
+                "getMinValue" => Some(min.into()),
+                "getMaxValue" => Some(max.into()),
+                "sample" => {
+                    let (random, bounds) = (argument(arguments[0]), [min.into(), max.into()]);
+                    let method = "nextIntBetweenInclusive";
+                    super::items::serve(
+                        ("net/minecraft/util/RandomSource", "RandomSource", method, "(II)I"),
+                        random.clone(),
+                        &bounds,
+                    )
+                    .or_else(|| super::end_city::serve("RandomSource", method, random, &bounds))
+                    .flatten()
+                }
+                "instanceof" => Some(1),
+                _ => None,
+            }
+        }
         // A block's map colour: its properties', as `Block.defaultMapColor` gives it.
         ("Block" | "BlockBehaviour", "defaultMapColor") => {
             let id = match this {
