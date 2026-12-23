@@ -75,6 +75,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    chunk_replacements: Arc<std::sync::atomic::AtomicU64>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
@@ -109,6 +110,10 @@ impl GenerationSchedule {
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+        } else {
+            // Bypasses the unload gate, so chunk handles cached for this tick go stale.
+            self.chunk_replacements
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         previous
     }
@@ -177,6 +182,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    chunk_replacements: level_sched.chunk_replacements.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),

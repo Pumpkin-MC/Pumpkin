@@ -97,6 +97,9 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    /// Counts published chunks replaced in place (regeneration, a late IO load). Tick snapshots
+    /// compare it to know whether their chunk handles are still current.
+    pub(crate) chunk_replacements: Arc<AtomicU64>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
@@ -190,8 +193,9 @@ pub struct TickData {
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
     /// Sorted by position, so ties between chunks are reproducible.
     scheduled_chunks: Vec<ScheduledChunk>,
-    /// The `ScheduledChunks` revision `scheduled_chunks` was taken at.
-    scheduled_revision: Option<u64>,
+    /// The `ScheduledChunks` revision and `Level::chunk_replacements` count that
+    /// `scheduled_chunks` was taken at.
+    scheduled_revision: Option<(u64, u64)>,
     scheduled_positions: Vec<Vector2<i32>>,
     previous_scheduled: Vec<ScheduledChunk>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
@@ -502,6 +506,7 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            chunk_replacements: Arc::default(),
             finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -908,13 +913,18 @@ impl Level {
         // chunk, so recheck under the set's lock.
         for scheduled_chunk in &ticks.scheduled_chunks {
             let pos = scheduled_chunk.pos;
-            if let Some(chunk) = &scheduled_chunk.chunk {
-                let idle = |chunk: &ChunkData| {
-                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
-                };
-                if idle(chunk) {
+            let idle = |chunk: &ChunkData| {
+                !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+            };
+            if let Some(cached) = &scheduled_chunk.chunk {
+                // A busy chunk stays tracked; only a removal needs the published handle, which
+                // can differ if the chunk was replaced in place.
+                if idle(cached)
+                    && let Some(chunk) = self.loaded_chunks.get(&pos)
+                    && idle(chunk.value())
+                {
                     let mut scheduled = self.lock_scheduled_chunks();
-                    if idle(chunk) {
+                    if idle(chunk.value()) {
                         scheduled.remove(pos);
                     }
                 }
@@ -937,7 +947,9 @@ impl Level {
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) {
         let scheduled = self.lock_scheduled_chunks();
-        if ticks.scheduled_revision == Some(scheduled.revision) {
+        let replacements = self.chunk_replacements.load(Ordering::Acquire);
+        let revision = (scheduled.revision, replacements);
+        if ticks.scheduled_revision == Some(revision) {
             drop(scheduled);
             // A chunk can load while the block ticks run.
             for entry in &mut ticks.scheduled_chunks {
@@ -947,7 +959,11 @@ impl Level {
             }
             return;
         }
-        ticks.scheduled_revision = Some(scheduled.revision);
+        // A replaced chunk makes every cached handle suspect, so look all of them up again.
+        let reuse = ticks
+            .scheduled_revision
+            .is_some_and(|(_, previous)| previous == replacements);
+        ticks.scheduled_revision = Some(revision);
         ticks.scheduled_positions.clear();
         ticks.scheduled_positions.extend(scheduled.chunks.iter());
         drop(scheduled);
@@ -956,6 +972,9 @@ impl Level {
             .sort_unstable_by_key(|pos| (pos.x, pos.y));
         std::mem::swap(&mut ticks.scheduled_chunks, &mut ticks.previous_scheduled);
         ticks.scheduled_chunks.clear();
+        if !reuse {
+            ticks.previous_scheduled.clear();
+        }
         let mut previous = ticks.previous_scheduled.drain(..).peekable();
         for &pos in &ticks.scheduled_positions {
             while previous
@@ -2158,6 +2177,34 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_chunk_replaced_mid_tick_keeps_its_ticks_tracked() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        let (due, later) = (BlockPos::new(1, 64, 1), BlockPos::new(2, 64, 1));
+        level.schedule_block_tick(&Block::OBSERVER, due, 1, TickPriority::Normal);
+
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        // The chunk system republishes the chunk, like `GenerationSchedule::publish_chunk`.
+        level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        level.chunk_replacements.fetch_add(1, Ordering::Release);
+        level.schedule_fluid_tick(&Fluid::WATER, due, 0, TickPriority::Normal);
+        level.schedule_fluid_tick(&Fluid::WATER, later, 5, TickPriority::Normal);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        let ran: Vec<_> = ticks.fluid_ticks.iter().map(|t| t.position).collect();
+        assert_eq!(ran, [due], "the replacement's due tick runs in this tick");
+        // The old handle is idle, the replacement is not.
+        assert!(level.lock_scheduled_chunks().contains(pos));
         level.shutdown().await;
     }
 
