@@ -4,7 +4,7 @@ use std::{
 };
 
 use pumpkin_config::logging::LoggingConfig;
-use pumpkin_core::{GIT_HASH, GIT_HASH_FULL};
+use pumpkin_core::{FILE_ONLY_TARGET, GIT_HASH, GIT_HASH_FULL};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{
     TextComponent,
@@ -13,6 +13,7 @@ use pumpkin_util::text::{
 };
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use terminal_size::{Width, terminal_size};
+use tracing::{Level, enabled, info};
 
 use crate::dedicated_server::{CARGO_PKG_VERSION, DISCORD_URL, DONATE_URL, ISSUES_URL};
 
@@ -61,21 +62,26 @@ impl Span {
     }
 }
 
-/// The art is unreadable without colors or when its lines wrap.
-pub fn should_print(config: &LoggingConfig) -> bool {
-    config.enabled
+/// Prints the banner if the console can show it, and returns whether it did.
+pub fn try_print(config: &LoggingConfig) -> bool {
+    let width = terminal_size().map_or(INFO_WIDTH + 1, |(Width(width), _)| width.into());
+    // The art is unreadable without colors or when its lines wrap.
+    let show = config.enabled
         && config.banner
         && config.color
+        && enabled!(Level::INFO)
         && colored::control::SHOULD_COLORIZE.should_colorize()
-        && console_width().is_none_or(|width| width >= ART_WIDTH)
+        && width >= ART_WIDTH;
+    if show {
+        print(width);
+        for spans in info_lines().iter().filter(|spans| !spans.is_empty()) {
+            info!(target: FILE_ONLY_TARGET, "{}", plain_text(spans));
+        }
+    }
+    show
 }
 
-fn console_width() -> Option<usize> {
-    terminal_size().map(|(Width(width), _)| width.into())
-}
-
-pub fn print() {
-    let width = console_width().unwrap_or(INFO_WIDTH + 1);
+fn print(width: usize) {
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout);
     if width >= ART_WIDTH + MIN_GAP + MIN_INFO_WIDTH {
@@ -111,12 +117,16 @@ fn wrapped_info(width: usize) -> Vec<String> {
     info_lines()
         .iter()
         .flat_map(|spans| {
-            let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+            let text = plain_text(spans);
             wrap(&text, width)
                 .into_iter()
                 .map(|range| render(spans, &range))
         })
         .collect()
+}
+
+fn plain_text(spans: &[Span]) -> String {
+    spans.iter().map(|span| span.text.as_str()).collect()
 }
 
 /// Splits a line at spaces, or after a slash when a link is too long on its own.
@@ -223,13 +233,13 @@ fn info_lines() -> [Vec<Span>; 10] {
 
 #[cfg(test)]
 mod tests {
-    use super::{INFO_WIDTH, MIN_INFO_WIDTH, info_lines, wrap};
+    use super::{INFO_WIDTH, MIN_INFO_WIDTH, info_lines, plain_text, wrap};
 
     #[test]
     fn wrapped_info_fits_and_keeps_all_text() {
         for width in MIN_INFO_WIDTH..=INFO_WIDTH {
             for spans in info_lines() {
-                let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+                let text = plain_text(&spans);
                 let lines: Vec<&str> = wrap(&text, width).into_iter().map(|r| &text[r]).collect();
                 assert!(lines.iter().all(|line| line.len() <= width), "{lines:?}");
                 assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""));

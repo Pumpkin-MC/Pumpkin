@@ -77,10 +77,7 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
-    let show_banner = banner::should_print(&config.advanced.logging);
-    if show_banner {
-        banner::print();
-    }
+    let banner_shown = banner::try_print(&config.advanced.logging);
 
     info!(
         "{}",
@@ -121,7 +118,7 @@ pub async fn run(options: DedicatedServerOptions) {
             "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
-    if !show_banner {
+    if !banner_shown {
         print_support_links_and_warning();
     }
 
