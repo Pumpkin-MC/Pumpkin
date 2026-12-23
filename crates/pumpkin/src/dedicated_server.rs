@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 use crate::banner;
 
 pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DEVELOPMENT_NOTICE: &str = "Pumpkin is currently under heavy development!";
 pub const ISSUES_URL: &str = "https://github.com/Pumpkin-MC/Pumpkin/issues";
 pub const DISCORD_URL: &str = "https://discord.gg/wT8XjrjKkf";
 pub const DONATE_URL: &str = "https://pumpkinmc.org/donate/";
@@ -260,7 +261,7 @@ pub async fn run(options: DedicatedServerOptions) {
 fn print_support_links_and_warning() {
     warn!(
         "{}",
-        TextComponent::text("Pumpkin is currently under heavy development!")
+        TextComponent::text(DEVELOPMENT_NOTICE)
             .color_named(NamedColor::DarkRed)
             .to_pretty_console(),
     );

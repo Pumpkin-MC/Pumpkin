@@ -13,9 +13,11 @@ use pumpkin_util::text::{
 };
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use terminal_size::{Width, terminal_size};
-use tracing::{Level, enabled, info};
+use tracing::{Level, enabled, info, warn};
 
-use crate::dedicated_server::{CARGO_PKG_VERSION, DISCORD_URL, DONATE_URL, ISSUES_URL};
+use crate::dedicated_server::{
+    CARGO_PKG_VERSION, DEVELOPMENT_NOTICE, DISCORD_URL, DONATE_URL, ISSUES_URL,
+};
 
 /// Truecolor half-block art, every line padded to the same width.
 const ART: &str = include_str!("banner.ans");
@@ -75,7 +77,12 @@ pub fn try_print(config: &LoggingConfig) -> bool {
     if show {
         print(width);
         for spans in info_lines().iter().filter(|spans| !spans.is_empty()) {
-            info!(target: FILE_ONLY_TARGET, "{}", plain_text(spans));
+            let text = plain_text(spans);
+            if text == DEVELOPMENT_NOTICE {
+                warn!(target: FILE_ONLY_TARGET, "{text}");
+            } else {
+                info!(target: FILE_ONLY_TARGET, "{text}");
+            }
         }
     }
     show
@@ -220,10 +227,7 @@ fn info_lines() -> [Vec<Span>; 10] {
             CURRENT_BEDROCK_MC_PROTOCOL.to_string(),
         ),
         Vec::new(),
-        vec![Span::colored(
-            "Pumpkin is currently under heavy development!",
-            NamedColor::DarkRed,
-        )],
+        vec![Span::colored(DEVELOPMENT_NOTICE, NamedColor::DarkRed)],
         Vec::new(),
         link("Issues   ", NamedColor::DarkAqua, ISSUES_URL),
         link("Discord  ", NamedColor::DarkBlue, DISCORD_URL),
