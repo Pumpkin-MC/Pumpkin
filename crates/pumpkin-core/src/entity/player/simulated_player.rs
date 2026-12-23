@@ -206,14 +206,18 @@ impl SimulatedPlayer {
         Ok(())
     }
 
-    pub fn use_block(&self, position: &BlockPos, hand: Hand) -> SimulatedPlayerResult<()> {
+    pub fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> SimulatedPlayerResult<()> {
         let world = self.player.world();
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
-        let face = BlockDirection::North;
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,

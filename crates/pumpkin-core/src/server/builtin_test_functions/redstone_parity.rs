@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockStateId,
+    Block, BlockStateId, HorizontalFacingExt,
     block_properties::{
         AcaciaShelfLikeProperties, AttachFace, CalibratedSculkSensorLikeProperties,
         ComparatorLikeProperties, CopperBulbLikeProperties, DispenserLikeProperties, EastRedstone,
@@ -1188,14 +1188,18 @@ pub(super) async fn test_shelf_swaps_hotbar(test: GameTestContext) -> GameTestRe
 
     test.set_dimensions(5, 4, 5).await?;
     test.build_floor(5, 5, &Block::STONE).await?;
-    // The shelves face north, so their left end is in the east.
+    // Unrotated shelves face north, so their left end is in the east.
     let left = BlockPos::new(3, 1, 3);
     let center = left.west();
     let right = center.west();
+    let shelf_state = rotated(&test, Block::OAK_SHELF.default_state.id).await?;
+    let front = AcaciaShelfLikeProperties::from_state_id(shelf_state)
+        .facing
+        .to_block_direction();
     for pos in [left, center, right] {
         test.set_block_default(&pos.down(), &Block::REDSTONE_BLOCK)
             .await?;
-        test.set_block_default(&pos, &Block::OAK_SHELF).await?;
+        test.set_block(&pos, shelf_state).await?;
     }
     test.set_container_item(&left, 2, "minecraft:diamond", 5)
         .await?;
@@ -1237,19 +1241,19 @@ pub(super) async fn test_shelf_swaps_hotbar(test: GameTestContext) -> GameTestRe
     let hotbar_before = hotbar();
     let shelves_before = shelves(&[left, center, right])?;
 
-    simulated.use_block(&test.absolute_pos(&center), Hand::Right)?;
+    simulated.use_block_face(&test.absolute_pos(&center), front, Hand::Right)?;
     test.assert_true(
         shelves(&[left, center, right])? == hotbar_before && hotbar() == shelves_before,
         "Three shelves should swap the whole hotbar from left to right",
     )?;
-    simulated.use_block(&test.absolute_pos(&right), Hand::Right)?;
+    simulated.use_block_face(&test.absolute_pos(&right), front, Hand::Right)?;
     test.assert_true(
         shelves(&[left, center, right])? == shelves_before && hotbar() == hotbar_before,
         "Using another shelf of the chain should swap everything back",
     )?;
 
     test.set_air(&left).await?;
-    simulated.use_block(&test.absolute_pos(&center), Hand::Right)?;
+    simulated.use_block_face(&test.absolute_pos(&center), front, Hand::Right)?;
     test.assert_true(
         shelves(&[center, right])? == hotbar_before[3..]
             && hotbar() == [&hotbar_before[..3], &shelves_before[3..]].concat(),
