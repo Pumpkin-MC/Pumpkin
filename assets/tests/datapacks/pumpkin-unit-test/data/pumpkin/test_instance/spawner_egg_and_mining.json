@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:spawner_egg_and_mining",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}

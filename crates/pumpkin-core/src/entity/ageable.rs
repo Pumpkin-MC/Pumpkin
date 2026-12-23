@@ -139,7 +139,7 @@ pub trait AgeableMob: Mob {
         group_data: Option<crate::entity::mob::spawn::SpawnGroupData>,
     ) -> Option<crate::entity::mob::spawn::SpawnGroupData> {
         use crate::entity::mob::spawn::SpawnGroupData;
-        use rand::RngExt;
+        use pumpkin_util::random::RandomImpl;
 
         let (group_size, should_spawn_baby, baby_spawn_chance) = match group_data {
             Some(SpawnGroupData::Ageable {
@@ -155,7 +155,15 @@ pub trait AgeableMob: Mob {
         };
         if should_spawn_baby
             && group_size > 0
-            && self.get_random().random::<f32>() <= baby_spawn_chance
+            && self
+                .get_entity()
+                .world
+                .load()
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_f32()
+                <= baby_spawn_chance
         {
             self.set_baby(true);
         }

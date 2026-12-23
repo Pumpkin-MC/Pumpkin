@@ -570,25 +570,7 @@ impl VillagerEntity {
             100,
             &generator,
         )?;
-        let server = world.server.upgrade()?;
-        let map_id = server.next_map_id();
-        let map = server.map_manager.create_map(
-            map_id,
-            world.dimension.clone(),
-            target.0.x,
-            target.0.z,
-            2,
-        );
-        map.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .decorations
-            .push(crate::world::map::MapDecoration {
-                icon_type,
-                x: 0,
-                z: 0,
-                direction: 8,
-                display_name: None,
-            });
+        let map_id = crate::world::map::create_exploration_map(&world, target, 2, icon_type)?;
 
         // 26.3 trades hand out a dedicated map item that already carries its own
         // name; older data trades a plain filled map that has to be named here.
@@ -1492,7 +1474,11 @@ impl Mob for VillagerEntity {
         Some(self)
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         let profession = self
             .villager_data
             .lock()
@@ -1517,7 +1503,7 @@ impl Mob for VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !self.wants_to_pick_up(&stack) {
+        if !self.wants_to_pick_up(&stack, None) {
             return;
         }
         let mut remainder = stack.clone();
@@ -1785,7 +1771,8 @@ impl Mob for VillagerEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 GossipContainer::from_entries(entries);
         }
-        self.mob_entity.request_refresh_brain();
+        // The first tick must validate the saved job site against the restored profession.
+        self.mob_entity.refresh_brain(self);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

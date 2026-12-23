@@ -1,4 +1,5 @@
 /// Provides common types and utilities used across the entire plugin API.
+@since(version = 0.1.0)
 interface common {
     /// Used as a placeholder when codegen can't map a Rust type to a WIT one
     enum inexpressible-host-type {
@@ -6,7 +7,9 @@ interface common {
     }
 
     /// Serialized text component as a postcard byte array.
-    /// @deprecated Use the text-component resource from the text interface instead.
+    /// Use the text-component resource from the text interface instead.
+    @since(version = 0.1.0)
+    @deprecated(version = 0.1.0)
     type raw-text-component = list<u8>;
 
     /// Represents one entry in an NBT compound tag.

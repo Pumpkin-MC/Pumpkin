@@ -23,14 +23,14 @@ pub struct CLightUpdate {
 pub type CUpdateLight = CLightUpdate;
 
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
-pub struct LightData {
+pub struct LightData<A = Vec<u8>> {
     pub trust_edges: bool,
     pub sky_light_mask: BitSet,
     pub block_light_mask: BitSet,
     pub empty_sky_light_mask: BitSet,
     pub empty_block_light_mask: BitSet,
-    pub sky_light_arrays: Vec<Vec<u8>>,
-    pub block_light_arrays: Vec<Vec<u8>>,
+    pub sky_light_arrays: Vec<A>,
+    pub block_light_arrays: Vec<A>,
 }
 
 impl CLightUpdate {
@@ -65,7 +65,9 @@ impl LightData {
             block_light_arrays,
         }
     }
+}
 
+impl<A: AsRef<[u8]>> LightData<A> {
     pub fn write(
         &self,
         mut write: impl Write,
@@ -93,49 +95,28 @@ impl LightData {
             write.write_var_int(&VarInt(self.empty_block_light_mask.as_u64() as i32))?;
         }
 
-        // Sky light arrays
-        if *version >= JavaMinecraftVersion::V_1_17 {
-            write.write_var_int(&VarInt(self.sky_light_arrays.len() as i32))?;
-            for array in &self.sky_light_arrays {
-                write.write_var_int(&VarInt(array.len() as i32))?;
-                write.write_slice(array)?;
-            }
-        } else {
-            let mut array_idx = 0;
-            for i in 0..18 {
-                if self.sky_light_mask.get_bit(i)
-                    && let Some(array) = self.sky_light_arrays.get(array_idx)
-                {
-                    write.write_var_int(&VarInt(array.len() as i32))?;
-                    write.write_slice(array)?;
-                    array_idx += 1;
-                }
+        for (mask, arrays) in [
+            (&self.sky_light_mask, &self.sky_light_arrays),
+            (&self.block_light_mask, &self.block_light_arrays),
+        ] {
+            let count = if *version >= JavaMinecraftVersion::V_1_17 {
+                write.write_var_int(&VarInt(arrays.len() as i32))?;
+                arrays.len()
+            } else {
+                // Legacy packets have 18 mask bits and no explicit array count.
+                (0..18).filter(|&i| mask.get_bit(i)).count()
+            };
+            for array in arrays.iter().take(count) {
+                let bytes = array.as_ref();
+                write.write_var_int(&VarInt(bytes.len() as i32))?;
+                write.write_slice(bytes)?;
             }
         }
-
-        // Block light arrays
-        if *version >= JavaMinecraftVersion::V_1_17 {
-            write.write_var_int(&VarInt(self.block_light_arrays.len() as i32))?;
-            for array in &self.block_light_arrays {
-                write.write_var_int(&VarInt(array.len() as i32))?;
-                write.write_slice(array)?;
-            }
-        } else {
-            let mut array_idx = 0;
-            for i in 0..18 {
-                if self.block_light_mask.get_bit(i)
-                    && let Some(array) = self.block_light_arrays.get(array_idx)
-                {
-                    write.write_var_int(&VarInt(array.len() as i32))?;
-                    write.write_slice(array)?;
-                    array_idx += 1;
-                }
-            }
-        }
-
         Ok(())
     }
+}
 
+impl LightData {
     pub fn read(bytebuf: &mut &[u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
         let trust_edges = if *version >= JavaMinecraftVersion::V_1_16
             && *version <= JavaMinecraftVersion::V_1_19_4

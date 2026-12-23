@@ -65,10 +65,10 @@ mod frog_variant;
 mod game_event;
 mod game_rules;
 mod game_version;
+mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
-mod legacy_registry;
 pub mod loot_table;
 mod map_color;
 mod map_decoration;
@@ -191,6 +191,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (infested_blocks::build, "infested_blocks.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
@@ -298,7 +299,6 @@ pub fn main() {
 
         write_generated_file(&final_code, file);
     });
-    legacy_registry::write();
     println!("Done")
 }
 

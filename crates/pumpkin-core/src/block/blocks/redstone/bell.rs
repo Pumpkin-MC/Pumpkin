@@ -4,9 +4,9 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::bell::BellBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, OnSyncedBlockEventArgs,
-    PathComputationType, PlacedArgs,
+    BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, ExplodeArgs,
+    GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
+    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
@@ -41,16 +41,20 @@ pub(crate) fn ring_bell(
         return false;
     }
 
-    let (_block, state_id) = world.get_block_and_state_id(&position);
+    let (block, state_id) = world.get_block_and_state_id(&position);
+    if block != &Block::BELL {
+        return false;
+    }
+    let Some(block_entity) = world.get_block_entity(&position) else {
+        return false;
+    };
+    let Some(bell) = block_entity.as_any().downcast_ref::<BellBlockEntity>() else {
+        return false;
+    };
 
     let props = BellLikeProperties::from_state_id(state_id);
     let direction = hit_direction.unwrap_or(props.facing);
-
-    if let Some(block_entity) = world.get_block_entity(&position)
-        && let Some(be) = block_entity.as_any().downcast_ref::<BellBlockEntity>()
-    {
-        be.activate(world, direction);
-    }
+    bell.activate(world, direction);
 
     world.play_sound_fine(
         Sound::BlockBellUse,
@@ -62,9 +66,7 @@ pub(crate) fn ring_bell(
     world.emit_game_event_with_context(
         GameEvent::BlockChange.name(),
         position.to_centered_f64(),
-        &GameEventContext {
-            source_entity: event.entity.as_deref(),
-        },
+        &GameEventContext::new(event.entity.as_deref(), None),
     );
 
     true
@@ -125,6 +127,12 @@ impl WallMountedBlock for BellBlock {
 }
 
 impl BlockBehaviour for BellBlock {
+    fn explode(&self, args: ExplodeArgs<'_>) {
+        if args.explosion.can_trigger_blocks(args.world) {
+            ring_bell(*args.position, args.world, None, None);
+        }
+    }
+
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         let direction = args
             .direction
@@ -154,11 +162,6 @@ impl BlockBehaviour for BellBlock {
     fn broken(&self, args: BrokenArgs<'_>) {
         let world: &World = args.world;
         world.remove_block_entity(args.position);
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(BellBlockEntity::new(*args.position)));
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

@@ -340,6 +340,10 @@ struct BeeLookControl(LookControl);
 impl Control for BeeLookControl {}
 
 impl LookControlTrait for BeeLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.0.is_looking_at_target()
+    }
+
     fn tick(&mut self, mob: &dyn Mob) {
         if !is_angry(mob) {
             self.0.tick(mob);

@@ -125,7 +125,7 @@ pub trait NeutralMob: Mob {
         self.get_neutral_data()
             .anger_end_time
             .store(end_time, Relaxed);
-        // TODO: sync DATA_ANGER_END_TIME so the client shows the angry pose.
+        // Only the bee and the wolf sync it to the client; they override this.
     }
 
     fn set_time_to_remain_angry(&self, ticks: i32) {
@@ -237,9 +237,12 @@ pub trait NeutralMob: Mob {
         }
         let now = self.world_age();
 
-        // Grudge holder killed by someone else
-        if let Some(previous) = &target
-            && !is_alive_target(previous.as_ref())
+        // get_target filters out dead mobs before we can clear their grudge.
+        if target.is_none()
+            && let Some(previous) = self.get_mob_entity().stored_target()
+            && previous
+                .get_living_entity()
+                .is_some_and(LivingEntity::is_dead_or_dying)
             && previous.get_mob().is_some()
             && anger_target.is_some_and(|angry_at| angry_at == previous.get_entity().entity_uuid)
         {
@@ -247,7 +250,6 @@ pub trait NeutralMob: Mob {
             return;
         }
 
-        // Only the check above looks at a dead target.
         let target = target.filter(|target| is_alive_target(target.as_ref()));
         let stays_angry = self.stays_angry_with_target();
 

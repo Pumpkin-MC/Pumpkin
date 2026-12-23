@@ -3,6 +3,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::enchantment::EnchantmentHelper;
 use crate::entity::combat;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
@@ -117,6 +118,7 @@ impl ItemBehaviour for SpearItem {
             );
         }
         player.last_attacked_ticks.store(0, Ordering::Relaxed);
+        EnchantmentHelper::on_post_piercing_attack(player, &player.living_entity);
 
         let position = player.position();
         if hit_something && let Some(sound) = piercing.hit_sound.as_ref() {
@@ -246,16 +248,9 @@ impl SpearItem {
             return false;
         }
 
-        player
-            .living_entity
-            .last_attacking_id
-            .store(target_entity.entity_id, Ordering::Relaxed);
-        player.living_entity.last_attack_time.store(
-            player.get_entity().tick_count.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        player.living_entity.set_last_hurt_mob(target.as_ref());
         if was_hurt {
-            Self::apply_post_damage_effects(stack, target_entity);
+            EnchantmentHelper::on_post_attack(player, target.as_ref(), stack, DamageType::SPEAR);
         }
         if target.get_living_entity().is_some()
             && let Some(weapon) = stack.get_data_component::<WeaponImpl>()
@@ -395,12 +390,11 @@ impl SpearItem {
             );
         let mut affected = effects.knockback || dealt_damage;
         if effects.knockback && target.get_living_entity().is_some() {
-            // `handle_knockback` halves its strength, a mob's extra knockback does not.
             combat::handle_knockback(attacker, target.as_ref(), 0.8, damage);
             let knockback = f64::from(Self::knockback_level(stack))
                 + living.get_attribute_value(&Attributes::ATTACK_KNOCKBACK);
             if knockback > 0.0 {
-                combat::handle_knockback(attacker, target.as_ref(), knockback * 2.0, damage);
+                combat::handle_knockback(attacker, target.as_ref(), knockback, damage);
             }
         }
         if effects.dismount
@@ -415,18 +409,12 @@ impl SpearItem {
                 .remove_passenger(target_entity.entity_id);
         }
         if dealt_damage {
-            Self::apply_post_damage_effects(stack, target_entity);
+            EnchantmentHelper::on_post_attack(user, target.as_ref(), stack, DamageType::SPEAR);
         }
         if !affected {
             return false;
         }
-        living
-            .last_attacking_id
-            .store(target_entity.entity_id, Ordering::Relaxed);
-        living.last_attack_time.store(
-            attacker.tick_count.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        living.set_last_hurt_mob(target.as_ref());
         true
     }
 
@@ -555,17 +543,6 @@ impl SpearItem {
                     .map(|(_, level)| u32::try_from(*level).unwrap_or(0))
             })
             .unwrap_or(0)
-    }
-
-    fn apply_post_damage_effects(stack: &ItemStack, target: &Entity) {
-        let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() else {
-            return;
-        };
-        for (enchantment, level) in enchantments.enchantment.iter() {
-            if **enchantment == Enchantment::FIRE_ASPECT {
-                target.set_on_fire_for_ticks(u32::try_from(*level).unwrap_or(0) * 80);
-            }
-        }
     }
 
     fn targets_in_range(

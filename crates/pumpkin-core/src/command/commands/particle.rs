@@ -42,6 +42,10 @@ fn send_particles(
     force: bool,
     viewers: Option<Vec<Arc<Player>>>,
 ) -> Result<i32, CommandSyntaxError> {
+    // The command currently accepts only a particle name, without options.
+    let options = particle
+        .default_options()
+        .ok_or_else(|| ERROR_FAILED.create_without_context())?;
     let world = source.world().clone();
     let players: Vec<Arc<Player>> = viewers.unwrap_or_else(|| world.players.load().to_vec());
 
@@ -54,7 +58,7 @@ fn send_particles(
         speed,
         count,
         VarInt(i32::from(particle.to_id())),
-        &[],
+        options,
     );
 
     let max_dist_sq = if force { 512.0 * 512.0 } else { 32.0 * 32.0 };

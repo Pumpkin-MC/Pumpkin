@@ -23,7 +23,7 @@ use crate::{
     block::{
         blocks::{falling::FallingBlock, speleothem},
         entities::block_entity_from_nbt,
-        registry::can_replace_with_other_block,
+        placement::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
     plugin::api::events::entity::entity_change_block::EntityChangeBlockEvent,
@@ -203,7 +203,11 @@ impl FallingEntity {
                 center_pos,
                 i32::from(self.block_state_id.load().as_u16()),
             );
-            world.emit_game_event(GameEvent::BlockDestroy.name(), center);
+            world.emit_game_event_with_context(
+                GameEvent::BlockDestroy.name(),
+                center,
+                &crate::world::game_event::GameEventContext::new(Some(self), None),
+            );
         } else if let Some(event) = speleothem::stalactite_landing_sound(block)
             && !silent
         {
@@ -238,7 +242,7 @@ impl EntityBase for FallingEntity {
 
         // TODO: vanilla treats concrete powder in water as still falling (`isStuckInWater`, plus a source-fluid clip above speed 1).
         entity.move_entity(caller, velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
         if entity.on_ground.load(Ordering::Relaxed) {
             entity
                 .velocity

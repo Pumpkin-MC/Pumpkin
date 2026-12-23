@@ -13,6 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use thiserror::Error;
 
 pub mod format;
@@ -39,6 +40,20 @@ pub enum ChunkReadingError {
     ChunkNotExist,
     #[error("Failed to parse chunk from bytes: {0}")]
     ParsingError(ChunkParsingError),
+}
+
+impl ChunkReadingError {
+    #[must_use]
+    /// The chunk was saved in a version this build can't read, so it must stay untouched.
+    pub const fn is_unsupported_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+                    | ChunkParsingError::UnsupportedPumpVersion(_)
+            )
+        )
+    }
 }
 
 #[derive(Error, Debug)]
@@ -137,6 +152,14 @@ impl ChunkStructureBounds {
     }
 }
 
+pub type StructureSpawnCache = arc_swap::ArcSwapOption<StructureSpawnBounds>;
+
+pub struct StructureSpawnBounds {
+    // Generated bounds describe actual pieces. Reconstructed bounds depend on the active generator.
+    pub(crate) source: Option<std::sync::Weak<crate::generation::generator::WorldGenerator>>,
+    pub(crate) bounds: Box<[ChunkStructureBounds]>,
+}
+
 // Clone here cause we want to clone a snapshot of the chunk so we don't block writing for too long
 pub struct ChunkData {
     pub section: ChunkSections,
@@ -162,7 +185,7 @@ pub struct ChunkData {
     /// `carving_mask` and others; writing the chunk back without them loses
     /// map data that nothing here can regenerate.
     pub preserved_tags: std::sync::Mutex<NbtCompound>,
-    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    pub structure_spawn_bounds: StructureSpawnCache,
 }
 
 pub struct ChunkEntityData {
@@ -178,6 +201,21 @@ pub struct ChunkEntityData {
     pub dirty: AtomicBool,
 }
 
+impl ChunkEntityData {
+    /// Activation publishes entities under the data lock before setting the live flag.
+    #[must_use]
+    pub fn is_live_for_save(&self) -> bool {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        let _data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.live.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// Represents pure block data for a chunk.
 /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
 /// There are currently 24 subchunks per chunk.
@@ -188,7 +226,7 @@ pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
+    pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -204,6 +242,72 @@ impl RandomTickSectionCache {
     pub const fn is_randomly_ticking(&self) -> bool {
         self.random_ticking_block_count > 0 || self.random_ticking_fluid_count > 0
     }
+}
+
+/// Most sections a chunk can have: vanilla dimension types allow a height of up to 4064 blocks (254 sections).
+pub const MAX_CHUNK_SECTIONS: usize = 256;
+const RANDOM_TICK_MASK_WORDS: usize = MAX_CHUNK_SECTIONS / 64;
+
+/// Plain bits of a [`RandomTickMask`], one bit per section index.
+pub type RandomTickMaskBits = [u64; RANDOM_TICK_MASK_WORDS];
+
+/// One bit per section that holds at least one randomly ticking block or fluid.
+///
+/// Covers every section index vanilla allows (up to 256), so tall datapack dimensions cannot overflow
+/// the shift the way a single `u32` would.
+#[derive(Default)]
+pub struct RandomTickMask([AtomicU64; RANDOM_TICK_MASK_WORDS]);
+
+impl RandomTickMask {
+    #[must_use]
+    pub fn from_bits(bits: RandomTickMaskBits) -> Self {
+        Self(bits.map(AtomicU64::new))
+    }
+
+    /// Sets or clears the bit of `section_index`. Indices past [`MAX_CHUNK_SECTIONS`] are ignored.
+    pub fn set(&self, section_index: usize, ticking: bool) {
+        let Some(word) = self.0.get(section_index / 64) else {
+            debug_assert!(
+                false,
+                "section index {section_index} exceeds MAX_CHUNK_SECTIONS"
+            );
+            return;
+        };
+        let bit = 1u64 << (section_index % 64);
+        if ticking {
+            word.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            word.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, section_index: usize) -> bool {
+        self.0
+            .get(section_index / 64)
+            .is_some_and(|word| word.load(Ordering::Relaxed) & (1u64 << (section_index % 64)) != 0)
+    }
+
+    #[must_use]
+    pub fn load(&self) -> RandomTickMaskBits {
+        std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed))
+    }
+}
+
+/// Section indices whose bit is set, in ascending order.
+pub fn iter_random_tick_sections(bits: RandomTickMaskBits) -> impl Iterator<Item = usize> {
+    bits.into_iter()
+        .enumerate()
+        .flat_map(|(word_index, mut word)| {
+            std::iter::from_fn(move || {
+                if word == 0 {
+                    return None;
+                }
+                let bit = word.trailing_zeros() as usize;
+                word &= word - 1;
+                Some(word_index * 64 + bit)
+            })
+        })
 }
 
 impl ChunkSections {
@@ -428,8 +532,8 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
-        let mut mask = 0;
+    ) -> (Option<Box<[RandomTickSectionCache]>>, RandomTickMaskBits) {
+        let mut mask = RandomTickMaskBits::default();
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -438,7 +542,9 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    mask |= 1 << i;
+                    if let Some(word) = mask.get_mut(i / 64) {
+                        *word |= 1u64 << (i % 64);
+                    }
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -452,7 +558,7 @@ impl ChunkSections {
         if has_ticks {
             (Some(cache), mask)
         } else {
-            (None, 0)
+            (None, RandomTickMaskBits::default())
         }
     }
 
@@ -467,7 +573,7 @@ impl ChunkSections {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -492,7 +598,7 @@ impl ChunkSections {
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -548,6 +654,25 @@ impl ChunkSections {
                 relative_z >> 2 & 3,
             )
         }
+    }
+
+    /// Reads the biome at world quart coordinates, clamping `quart_y` to this chunk's height
+    /// like vanilla `ChunkAccess.getNoiseBiome`.
+    #[must_use]
+    pub fn get_noise_biome_quart(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u8> {
+        if self.count == 0 {
+            return None;
+        }
+        let min_quart = self.min_y >> 2;
+        let max_quart = min_quart + (self.count as i32) * 4 - 1;
+        let clamped_y = quart_y.clamp(min_quart, max_quart);
+        let rel_quart_y = (clamped_y - min_quart) as usize;
+        self.get_noise_biome(
+            rel_quart_y / 4,
+            (quart_x & 3) as usize,
+            rel_quart_y & 3,
+            (quart_z & 3) as usize,
+        )
     }
 
     /// Runs `f` with the block sections read guard held once.
@@ -687,16 +812,8 @@ impl ChunkSections {
                 }
 
                 // Update the bitmask
-                let mut mask = self
-                    .randomly_ticking_mask
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if random_tick_cache.is_randomly_ticking() {
-                    mask |= 1 << section_index;
-                } else {
-                    mask &= !(1 << section_index);
-                }
                 self.randomly_ticking_mask
-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
+                    .set(section_index, random_tick_cache.is_randomly_ticking());
             }
 
             return Some(replaced_block_state_id);
@@ -782,7 +899,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         }
     }
 
@@ -906,18 +1023,9 @@ impl ChunkData {
                                 .saturating_add(1);
                         }
 
-                        let mut mask = self
-                            .section
-                            .randomly_ticking_mask
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if random_tick_cache.is_randomly_ticking() {
-                            mask |= 1 << section_index;
-                        } else {
-                            mask &= !(1 << section_index);
-                        }
                         self.section
                             .randomly_ticking_mask
-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                            .set(section_index, random_tick_cache.is_randomly_ticking());
                     }
                 }
                 results.push((rel_x, y, rel_z, replaced_id));
@@ -1087,6 +1195,20 @@ pub enum ChunkParsingError {
     FailedReadStatus(pumpkin_nbt::Error),
     #[error("The chunk isn't generated yet")]
     ChunkNotGenerated,
+    #[error("Custom biome {0} is not registered")]
+    MissingCustomBiome(Box<str>),
+    #[error(
+        "Unsupported chunk DataVersion {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        expected = crate::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        mc_version = crate::CURRENT_MC_VERSION
+    )]
+    UnsupportedDataVersion(i32),
+    /// Written by a newer Pumpkin; loading must not regenerate and overwrite it.
+    #[error(
+        "Unsupported Pump chunk version {0} (this build reads up to {max}); it was saved by a newer Pumpkin",
+        max = crate::chunk::format::PUMP_CHUNK_VERSION
+    )]
+    UnsupportedPumpVersion(u8),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1094,7 +1216,9 @@ pub enum ChunkParsingError {
 #[derive(Error, Debug)]
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
-    ErrorSerializingChunk(pumpkin_nbt::Error),
+    ErrorSerializingChunk(#[from] pumpkin_nbt::Error),
+    #[error("The name of biome raw ID {0} is too long for Pump")]
+    BiomeNameTooLong(u8),
 }
 
 #[cfg(test)]
@@ -1102,6 +1226,33 @@ mod tests {
     use super::ChunkSections;
     use crate::chunk::palette::BlockPalette;
     use pumpkin_data::{Block, block_properties::has_random_ticks};
+
+    #[test]
+    fn random_tick_mask_covers_sections_past_32() {
+        // 254 sections = vanilla's maximum dimension height of 4064 blocks.
+        let mut sections = vec![BlockPalette::default(); 254];
+        for index in [0, 31, 32, 33, 63, 64, 200, 253] {
+            sections[index].set(0, 0, 0, Block::LAVA.default_state.id);
+        }
+
+        let (_cache, bits) = ChunkSections::build_random_tick_sections_cache(&sections);
+        let ticking: Vec<usize> = super::iter_random_tick_sections(bits).collect();
+        assert_eq!(ticking, vec![0, 31, 32, 33, 63, 64, 200, 253]);
+
+        let mask = super::RandomTickMask::from_bits(bits);
+        assert!(mask.contains(200));
+        assert!(
+            !mask.contains(8),
+            "section 8 must not alias section 40 or 200"
+        );
+        mask.set(200, false);
+        mask.set(100, true);
+        assert!(!mask.contains(200));
+        assert_eq!(
+            super::iter_random_tick_sections(mask.load()).collect::<Vec<_>>(),
+            vec![0, 31, 32, 33, 63, 64, 100, 253]
+        );
+    }
 
     #[test]
     fn random_tick_cache_initializes_from_palette_contents() {
@@ -1271,5 +1422,39 @@ mod tests {
         chunk.remove_custom_data("my_plugin", "test_key");
         assert!(!chunk.has_custom_data("my_plugin", "test_key"));
         assert!(chunk.has_custom_data("my_plugin", "number_key"));
+    }
+
+    #[test]
+    fn get_noise_biome_quart_clamps_y_and_wraps_negative_xz() {
+        let chunk = super::ChunkData::empty(-1, -1);
+        let min_quart = chunk.section.min_y >> 2;
+        let max_quart = min_quart + (chunk.section.count as i32) * 4 - 1;
+        {
+            let mut biomes = chunk
+                .section
+                .biome_sections
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            biomes[0].set(3, 0, 3, 7);
+            biomes[chunk.section.count - 1].set(3, 3, 3, 19)
+        };
+
+        // Negative world quart (-1, _, -1) masks to local quart (3, _, 3) and clamps Y.
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart - 10, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart, -1),
+            Some(19)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart + 10, -1),
+            Some(19)
+        );
     }
 }
