@@ -77,6 +77,7 @@ impl BlockBehaviour for RespawnAnchorBlock {
                 args.world
                     .get_block_interaction(ExplosionInteraction::Block),
             )
+            .with_fire(&pumpkin_data::Block::RESPAWN_ANCHOR)
             .with_damage_type(DamageType::BAD_RESPAWN_POINT);
             args.world.run_explosion(&explosion);
             return BlockActionResult::SuccessServer;
