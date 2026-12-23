@@ -15,7 +15,12 @@ use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
 
-const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::banner;
+
+pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ISSUES_URL: &str = "https://github.com/Pumpkin-MC/Pumpkin/issues";
+pub const DISCORD_URL: &str = "https://discord.gg/wT8XjrjKkf";
+pub const DONATE_URL: &str = "https://pumpkinmc.org/donate/";
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
@@ -72,6 +77,11 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
+    let show_banner = banner::should_print(&config.advanced.logging);
+    if show_banner {
+        banner::print();
+    }
+
     info!(
         "{}",
         TextComponent::text(format!(
@@ -111,7 +121,9 @@ pub async fn run(options: DedicatedServerOptions) {
             "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
-    print_support_links_and_warning();
+    if !show_banner {
+        print_support_links_and_warning();
+    }
 
     let world_dir = exec_dir.join(config.basic.get_world_path());
     if options.force_upgrade {
@@ -257,7 +269,7 @@ fn print_support_links_and_warning() {
     );
     info!(
         "Report issues on {}",
-        TextComponent::text("https://github.com/Pumpkin-MC/Pumpkin/issues")
+        TextComponent::text(ISSUES_URL)
             .color_named(NamedColor::DarkAqua)
             .to_pretty_console()
     );
@@ -266,7 +278,7 @@ fn print_support_links_and_warning() {
         TextComponent::text("Discord")
             .color_named(NamedColor::DarkBlue)
             .to_pretty_console(),
-        TextComponent::text("https://discord.gg/wT8XjrjKkf")
+        TextComponent::text(DISCORD_URL)
             .color_named(NamedColor::Aqua)
             .to_pretty_console()
     );
@@ -275,7 +287,7 @@ fn print_support_links_and_warning() {
         TextComponent::text("Donating")
             .color_named(NamedColor::DarkPurple)
             .to_pretty_console(),
-        TextComponent::text("https://pumpkinmc.org/donate/")
+        TextComponent::text(DONATE_URL)
             .color_named(NamedColor::Gold)
             .to_pretty_console()
     );

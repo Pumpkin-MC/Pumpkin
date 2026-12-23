@@ -3033,6 +3033,7 @@ name = "pumpkin"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "clap",
+ "colored",
  "console-subscriber",
  "libc",
  "pumpkin-config",
