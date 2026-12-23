@@ -106,16 +106,13 @@ pub struct GenerationSchedule {
 
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
-        let previous = self.public_chunk_map.insert(pos, chunk);
-        if previous.is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        } else {
-            // Bypasses the unload gate, so chunk handles cached for this tick go stale.
-            self.chunk_replacements
-                .fetch_add(1, std::sync::atomic::Ordering::Release);
-        }
-        previous
+        crate::level::publish_loaded_chunk(
+            &self.public_chunk_map,
+            &self.loaded_chunk_changes,
+            &self.chunk_replacements,
+            pos,
+            chunk,
+        )
     }
 
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
