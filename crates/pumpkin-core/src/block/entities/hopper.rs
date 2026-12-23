@@ -573,8 +573,10 @@ impl HopperBlockEntity {
             item = Some(one_item);
             false
         });
-        // take_one already marked the source. Restoring a count does not call setChanged
-        // again, and update_stack handles setItem when the slot was emptied.
+        // A save since `take_one` stored the slot one item short and cleared the dirty flag.
+        if item.is_none() {
+            container.mark_restored();
+        }
         item
     }
 
@@ -813,6 +815,7 @@ impl Clearable for HopperBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::entities::shelf::ShelfBlockEntity;
     use pumpkin_data::{Block, BlockDirection, item::Item};
 
     #[test]
@@ -927,6 +930,27 @@ mod tests {
 
         assert!(HopperBlockEntity::put_back(&hopper, 0, one_item).is_none());
         assert_eq!(hopper.get_stack(0).item_count, 10);
+    }
+
+    /// A save between the take and the restore clears the flag, the restored item must still be saved.
+    #[test]
+    fn put_back_marks_the_source_for_saving() {
+        for count in [1, 10] {
+            let hopper = hopper_holding(ItemStack::new(count, &Item::DIAMOND));
+            let shelf = ShelfBlockEntity::new(BlockPos::new(0, 0, 0));
+            shelf.set_stack(0, ItemStack::new(count, &Item::DIAMOND));
+            let sources: [(&dyn Inventory, &dyn BlockEntity); 2] =
+                [(&hopper, &hopper), (&shelf, &shelf)];
+
+            for (source, block_entity) in sources {
+                let one_item = HopperBlockEntity::take_one(source, 0, &diamond()).unwrap();
+                block_entity.clear_dirty();
+
+                assert!(HopperBlockEntity::put_back(source, 0, one_item).is_none());
+                assert_eq!(source.get_stack(0).item_count, count);
+                assert!(block_entity.is_dirty());
+            }
+        }
     }
 
     /// The slot says 3 because someone took 6 while the offer was out, only the one item returns.

@@ -254,6 +254,11 @@ impl Inventory for ShelfBlockEntity {
         self.mark_dirty_with_event(Some(GameEvent::BlockActivate));
     }
 
+    /// Vanilla only calls `setItem` for an emptied slot, `update_stack` already covers that.
+    fn mark_restored(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
