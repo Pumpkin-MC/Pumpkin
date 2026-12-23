@@ -1018,4 +1018,76 @@ mod tests {
         .unwrap();
         assert!(!reopened.has_chunk(region_chunk_index(pos)));
     }
+
+    #[tokio::test]
+    async fn oversized_nbt_write_preserves_existing_chunk_and_neighbor() {
+        use crate::chunk::{ChunkData, format::pump::PumpFile};
+        use pumpkin_nbt::tag::NbtTag;
+
+        async fn check<R: RegionFile>(config: R::Config) {
+            let dir = tempfile::TempDir::new().unwrap();
+            let folder = folder(dir.path());
+            let manager = ChunkFileManager::<R, ChunkData>::new(config);
+            let bad_pos = Vector2::new(0, 0);
+            let good_pos = Vector2::new(1, 0);
+
+            let bad = ChunkData::empty_sync(bad_pos.x, bad_pos.y);
+            bad.set_custom_data("plugin", "note", NbtTag::String("before".into()));
+            let good = ChunkData::empty_sync(good_pos.x, good_pos.y);
+            good.set_custom_data("plugin", "note", NbtTag::String("v1".into()));
+            manager
+                .save_chunks(
+                    &folder,
+                    vec![(bad_pos, bad.clone()), (good_pos, good.clone())],
+                )
+                .await
+                .unwrap();
+            manager.flush_all().await;
+
+            bad.set_custom_data("plugin", "note", NbtTag::String("x".repeat(65_536).into()));
+            good.set_custom_data("plugin", "note", NbtTag::String("v2".into()));
+            let err = manager
+                .save_chunks(
+                    &folder,
+                    vec![(bad_pos, bad.clone()), (good_pos, good.clone())],
+                )
+                .await;
+            assert!(matches!(
+                err,
+                Err(ChunkWritingError::ChunkSerializingError(_))
+            ));
+            assert!(bad.is_dirty());
+            manager.flush_all().await;
+
+            let path = folder.region_folder.join(R::file_name(Vector2::new(0, 0)));
+            let reopened = R::open(&path, Vector2::new(0, 0)).unwrap();
+            let bad_bytes = R::decode_chunk(
+                reopened
+                    .read_chunk(region_chunk_index(bad_pos))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let reloaded_bad = ChunkData::from_bytes(&bad_bytes, bad_pos).unwrap();
+            assert_eq!(
+                reloaded_bad.get_custom_data("plugin", "note"),
+                Some(NbtTag::String("before".into()))
+            );
+            let good_bytes = R::decode_chunk(
+                reopened
+                    .read_chunk(region_chunk_index(good_pos))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let reloaded_good = ChunkData::from_bytes(&good_bytes, good_pos).unwrap();
+            assert_eq!(
+                reloaded_good.get_custom_data("plugin", "note"),
+                Some(NbtTag::String("v2".into()))
+            );
+        }
+
+        check::<AnvilRegion>(AnvilChunkConfig::default()).await;
+        check::<PumpFile>(()).await;
+    }
 }
