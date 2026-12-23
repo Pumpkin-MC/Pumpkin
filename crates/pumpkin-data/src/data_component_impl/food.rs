@@ -67,11 +67,21 @@ impl StatusEffectInstance {
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
         let effect_id = Cow::Owned(compound.get_string("id")?.to_string());
-        let amplifier = compound.get_int("amplifier")?;
-        let duration = compound.get_int("duration")?;
-        let ambient = compound.get_bool("ambient")?;
-        let show_particles = compound.get_bool("show_particles")?;
-        let show_icon = compound.get_bool("show_icon")?;
+        let amplifier = compound
+            .get("amplifier")
+            .map_or(Some(0), NbtTag::extract_int)?;
+        let duration = compound
+            .get("duration")
+            .map_or(Some(0), NbtTag::extract_int)?;
+        let ambient = compound
+            .get("ambient")
+            .map_or(Some(false), NbtTag::extract_bool)?;
+        let show_particles = compound
+            .get("show_particles")
+            .map_or(Some(true), NbtTag::extract_bool)?;
+        let show_icon = compound
+            .get("show_icon")
+            .map_or(Some(show_particles), NbtTag::extract_bool)?;
         Some(Self {
             effect_id,
             amplifier,
@@ -222,14 +232,16 @@ impl ConsumeEffect {
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
         let r#type = compound.get_string("type")?;
-        match r#type {
+        match r#type.strip_prefix("minecraft:").unwrap_or(r#type) {
             "remove_effects" => {
                 let idset = IDSet::read(compound.get("effects")?)?;
                 Some(Self::RemoveEffects(idset))
             }
             "clear_all_effects" => Some(Self::ClearAllEffects),
             "teleport_randomly" => {
-                let dst = compound.get_float("diameter")?;
+                let dst = compound
+                    .get_numeric_float("diameter")
+                    .filter(|value| value.is_finite())?;
                 Some(Self::TeleportRandomly(dst))
             }
             "play_sound" => {
@@ -237,7 +249,9 @@ impl ConsumeEffect {
                 Some(Self::PlaySound(sound))
             }
             "apply_effects" => {
-                let probability = compound.get_float("probability")?;
+                let probability = compound
+                    .get_numeric_float("probability")
+                    .filter(|value| value.is_finite())?;
                 let effects_vec: Vec<StatusEffectInstance> = compound
                     .get_list("effects")?
                     .iter()

@@ -392,12 +392,15 @@ fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutt
 
 fn parse_smithing_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
     let item_id = |value: &Value| {
-        let id = value.as_str()?;
+        let id = value.as_str().or_else(|| value.get("item")?.as_str())?;
         (Item::from_registry_key(id)? != &Item::AIR).then(|| normalize_id(id))
     };
-    if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
-        let tag = normalize_id(tag);
-        return Some(OwnedRecipeIngredient::Tagged(tag));
+    if let Some(tag) = value
+        .as_str()
+        .and_then(|id| id.strip_prefix('#'))
+        .or_else(|| value.get("tag")?.as_str())
+    {
+        return Some(OwnedRecipeIngredient::Tagged(normalize_id(tag)));
     }
     if let Some(items) = value.as_array() {
         let ids = items.iter().map(item_id).collect::<Option<Vec<_>>>()?;
@@ -406,25 +409,80 @@ fn parse_smithing_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
     item_id(value).map(OwnedRecipeIngredient::Simple)
 }
 
-// Resolve after every enabled pack has contributed its tags.
-pub(super) fn resolve_smithing_tags(
-    recipes: &mut Vec<DynamicRecipe>,
-    tags: Option<&HashMap<String, DynamicTagEntry>>,
-) {
-    fn resolve_tag(
-        tags: Option<&HashMap<String, DynamicTagEntry>>,
-        tag: &str,
-        visiting: &mut HashSet<String>,
-        cache: &mut HashMap<String, Vec<String>>,
-        cycle_seen: &mut bool,
-    ) -> Option<Vec<String>> {
-        if let Some(items) = cache.get(tag) {
-            return Some(items.clone());
+struct SmithingTagResolver<'a> {
+    tags: Option<&'a HashMap<String, DynamicTagEntry>>,
+    dependencies: HashMap<String, HashSet<String>>,
+    cache: HashMap<String, Option<Vec<String>>>,
+}
+
+impl<'a> SmithingTagResolver<'a> {
+    fn new(tags: Option<&'a HashMap<String, DynamicTagEntry>>) -> Self {
+        fn reaches(
+            dependencies: &HashMap<String, HashSet<String>>,
+            from: &str,
+            target: &str,
+        ) -> bool {
+            let mut pending = vec![from];
+            let mut visited = HashSet::new();
+            while let Some(tag) = pending.pop() {
+                if tag == target {
+                    return true;
+                }
+                if visited.insert(tag) {
+                    pending.extend(
+                        dependencies
+                            .get(tag)
+                            .into_iter()
+                            .flatten()
+                            .map(String::as_str),
+                    );
+                }
+            }
+            false
         }
-        if !visiting.insert(tag.to_owned()) {
-            *cycle_seen = true;
-            return None;
+
+        let mut dependencies = HashMap::<String, HashSet<String>>::new();
+        if let Some(tags) = tags {
+            let mut ordered: Vec<_> = tags.iter().collect();
+            ordered.sort_unstable_by_key(|(tag, _)| *tag);
+            // Vanilla's DependencySorter adds required edges first and rejects cycle-closing edges.
+            for required in [true, false] {
+                for (tag, entry) in &ordered {
+                    for value in &entry.values {
+                        if entry.required_values.contains(value) != required {
+                            continue;
+                        }
+                        if let Some(nested) = value.strip_prefix('#') {
+                            let nested = normalize_id(nested);
+                            if tags.contains_key(&nested) && !reaches(&dependencies, &nested, tag) {
+                                dependencies
+                                    .entry((*tag).clone())
+                                    .or_default()
+                                    .insert(nested);
+                            }
+                        }
+                    }
+                }
+            }
         }
+        Self {
+            tags,
+            dependencies,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn resolve_tag(&mut self, tag: &str) -> Option<Vec<String>> {
+        if let Some(items) = self.cache.get(tag) {
+            return items.clone();
+        }
+        let values = self.resolve_values(tag);
+        self.cache.insert(tag.to_owned(), values.clone());
+        values
+    }
+
+    fn resolve_values(&mut self, tag: &str) -> Option<Vec<String>> {
+        let tags = self.tags;
         let dynamic = tags.and_then(|tags| tags.get(tag));
         let vanilla = get_tag_ids(RegistryKey::Item, tag);
         let mut values = Vec::new();
@@ -442,39 +500,44 @@ pub(super) fn resolve_smithing_tags(
                         Item::from_registry_key(id)
                             .map(|item| vec![normalize_id(item.registry_key)])
                     },
-                    |nested| resolve_tag(tags, &normalize_id(nested), visiting, cache, cycle_seen),
+                    |nested| {
+                        let nested = normalize_id(nested);
+                        // Static tags are leaves; a rejected dynamic edge must stay missing.
+                        if tags.is_some_and(|tags| tags.contains_key(&nested))
+                            && !self
+                                .dependencies
+                                .get(tag)
+                                .is_some_and(|edges| edges.contains(&nested))
+                        {
+                            return None;
+                        }
+                        self.resolve_tag(&nested)
+                    },
                 );
                 match resolved {
                     Some(items) => values.extend(items),
-                    None if entry.required_values.contains(id) => {
-                        visiting.remove(tag);
-                        return None;
-                    }
+                    None if entry.required_values.contains(id) => return None,
                     None => {}
                 }
             }
         } else if vanilla.is_none() {
-            visiting.remove(tag);
             return None;
         }
-        visiting.remove(tag);
         values.sort_unstable();
         values.dedup();
-        // A cycle ignored through an optional reference can depend on the active path.
-        if !*cycle_seen {
-            cache.insert(tag.to_owned(), values.clone());
-        }
         Some(values)
     }
+}
 
-    let mut cache = HashMap::new();
+// Resolve after every enabled pack has contributed its tags.
+pub(super) fn resolve_smithing_tags(
+    recipes: &mut Vec<DynamicRecipe>,
+    tags: Option<&HashMap<String, DynamicTagEntry>>,
+) {
+    let mut resolver = SmithingTagResolver::new(tags);
     let mut resolve = |ingredient: &mut OwnedRecipeIngredient| {
         if let OwnedRecipeIngredient::Tagged(tag) = ingredient {
-            let mut cycle_seen = false;
-            if let Some(items) =
-                resolve_tag(tags, tag, &mut HashSet::new(), &mut cache, &mut cycle_seen)
-                    .filter(|items| !items.is_empty())
-            {
+            if let Some(items) = resolver.resolve_tag(tag).filter(|items| !items.is_empty()) {
                 *ingredient = OwnedRecipeIngredient::OneOf(items);
             } else {
                 return false;
@@ -644,11 +707,16 @@ mod tests {
                 ]
             };
             for prefix in ["a", "b"] {
+                let name = format!("test:{prefix}{level}");
+                let mut entries = values.clone();
+                if level == 0 {
+                    entries.push(format!("#{name}"));
+                }
                 tags.insert(
-                    format!("test:{prefix}{level}"),
+                    name,
                     DynamicTagEntry {
                         required_values: values.clone(),
-                        values: values.clone(),
+                        values: entries,
                         ..DynamicTagEntry::default()
                     },
                 );
@@ -662,17 +730,48 @@ mod tests {
         };
         assert!(recipe.base.match_item(&Item::STICK));
         assert!(!recipe.base.match_item(&Item::CARROT));
+        // A required self-reference remains invalid.
+        let tag = tags.get_mut("test:a0").unwrap();
+        tag.required_values.push("#test:a0".into());
+        let mut recipes = vec![parse_recipe("test", "required_cycle", input).unwrap()];
+        resolve_smithing_tags(&mut recipes, Some(&tags));
+        assert!(recipes.is_empty());
+    }
+
+    #[test]
+    fn smithing_accepts_legacy_ingredients() {
+        let input = r#"{"type":"smithing_transform","template":{"item":"stick"},"base":[{"item":"diamond_sword"},"iron_sword"],"addition":{"tag":"minecraft:trimmable_armor"},"result":{"id":"minecraft:netherite_sword"}}"#;
+        let mut recipes = vec![parse_recipe("test", "legacy", input).unwrap()];
+        resolve_smithing_tags(&mut recipes, None);
+        let [DynamicRecipe::SmithingTransform(recipe)] = recipes.as_slice() else {
+            panic!("expected legacy smithing recipe");
+        };
+        assert!(recipe.template.as_ref().unwrap().match_item(&Item::STICK));
+        assert!(recipe.base.match_item(&Item::DIAMOND_SWORD));
+        assert!(recipe.base.match_item(&Item::IRON_SWORD));
+        assert!(
+            recipe
+                .addition
+                .as_ref()
+                .unwrap()
+                .match_item(&Item::DIAMOND_CHESTPLATE)
+        );
     }
 
     #[test]
     fn smithing_preserves_float_components() {
-        use pumpkin_data::data_component_impl::{ConsumableImpl, FoodImpl, UseEffectsImpl};
+        use pumpkin_data::data_component_impl::{
+            ConsumableImpl, ConsumeEffect, FoodImpl, UseEffectsImpl,
+        };
 
         let recipe = serde_json::json!({
             "type": "smithing_transform", "base": "stick",
             "result": {"id": "apple", "components": {
                 "minecraft:food": {"nutrition": 1, "saturation": 0.6},
-                "minecraft:consumable": {"animation": "eat", "consume_seconds": 0.5},
+                "minecraft:consumable": {"animation": "eat", "consume_seconds": 0.5, "on_consume_effects": [
+                    {"type":"teleport_randomly","diameter":16.0},
+                    {"type":"minecraft:apply_effects","probability":0.25,"effects":[{"id":"minecraft:speed","amplifier":0,"duration":20}]}
+                ]},
                 "minecraft:use_effects": {"speed_multiplier": 0.75}
             }}
         });
@@ -687,6 +786,24 @@ mod tests {
             .expect("food component");
         assert_eq!(food.nutrition, 1);
         assert_eq!(food.saturation, 0.6f32);
+        let consumable = recipe
+            .result
+            .get_data_component::<ConsumableImpl>()
+            .expect("consumable");
+        let [
+            ConsumeEffect::TeleportRandomly(diameter),
+            ConsumeEffect::ApplyEffects((effects, probability)),
+        ] = consumable.effects.as_ref()
+        else {
+            panic!("expected both declared consume effects");
+        };
+        assert_eq!(*diameter, 16.0);
+        assert_eq!(*probability, 0.25);
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].effect_id, "minecraft:speed");
+        assert_eq!(effects[0].duration, 20);
+        assert!(!effects[0].ambient);
+        assert!(effects[0].show_particles && effects[0].show_icon);
         assert_eq!(
             recipe
                 .result

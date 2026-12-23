@@ -58,6 +58,61 @@ fn take_crafted_output(
     crafted
 }
 
+fn take_smithing_result(
+    handler: &SmithingTableScreenHandler,
+    player: &dyn pumpkin_inventory::screen_handler::InventoryPlayer,
+    source: &ItemStackRequestSlotInfo,
+    stack: &ItemStack,
+    count: u8,
+    updates: &mut Vec<SlotUpdate>,
+) -> bool {
+    handler.update_output();
+    let slot = &handler.get_behaviour().slots[3];
+    let current = slot.get_cloned_stack();
+    if current.is_empty()
+        || count != current.item_count
+        || stack.item_count != count
+        || !current.are_items_and_components_equal(stack)
+        || !slot.can_take_items(player)
+    {
+        return false;
+    }
+    slot.on_take_item(player, &current);
+    record_specialized_container_input_updates(handler, updates);
+    let preview = slot.get_cloned_stack();
+    let remaining = if source.container_name.container_name == ContainerName::CreatedOutput {
+        ItemStack::EMPTY
+    } else {
+        &preview
+    };
+    record_update(
+        updates,
+        source.container_name.clone(),
+        source.slot_id,
+        remaining,
+    );
+    record_preview_update(
+        updates,
+        ContainerName::SmithingTableResultPreview,
+        3,
+        &preview,
+    );
+    true
+}
+
+fn smithing_result_handler<'a>(
+    handler: &'a dyn ScreenHandler,
+    source: &ItemStackRequestSlotInfo,
+) -> Option<&'a SmithingTableScreenHandler> {
+    if get_output_screen_slot(handler, source) == Some(3) {
+        handler
+            .as_any()
+            .downcast_ref::<SmithingTableScreenHandler>()
+    } else {
+        None
+    }
+}
+
 impl BedrockClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_item_stack_request(
@@ -273,6 +328,37 @@ impl BedrockClient {
                                     continue;
                                 }
 
+                                if let Some(smithing) =
+                                    smithing_result_handler(&*screen_handler, &source)
+                                {
+                                    if created_item.is_some()
+                                        || !take_smithing_result(
+                                            smithing,
+                                            player.as_ref(),
+                                            &source,
+                                            &source_stack,
+                                            count,
+                                            &mut updates,
+                                        )
+                                    {
+                                        result = 1;
+                                        break;
+                                    }
+                                    update_slot_stack(
+                                        player,
+                                        &mut *screen_handler,
+                                        &destination,
+                                        dest_stack.clone(),
+                                    );
+                                    record_update(
+                                        &mut updates,
+                                        destination.container_name.clone(),
+                                        destination.slot_id,
+                                        &dest_stack,
+                                    );
+                                    continue;
+                                }
+
                                 if let Some(out_slot) =
                                     get_output_screen_slot(&*screen_handler, &source)
                                     && !crafting_inputs_consumed
@@ -380,6 +466,26 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             }
+                            if let Some(smithing) =
+                                smithing_result_handler(&*screen_handler, &source)
+                            {
+                                let count = count.min(source_stack.item_count);
+                                if created_item.is_some()
+                                    || !take_smithing_result(
+                                        smithing,
+                                        player.as_ref(),
+                                        &source,
+                                        &source_stack,
+                                        count,
+                                        &mut updates,
+                                    )
+                                {
+                                    result = 1;
+                                    break;
+                                }
+                                player.drop_item(source_stack.copy_with_count(count));
+                                continue;
+                            }
                             if let Some(out_slot) =
                                 get_output_screen_slot(&*screen_handler, &source)
                                 && !crafting_inputs_consumed
@@ -424,6 +530,10 @@ impl BedrockClient {
                         }
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
+                            if smithing_result_handler(&*screen_handler, &source).is_some() {
+                                result = 1;
+                                break;
+                            }
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Merchant)
                                 && matches!(
@@ -1814,21 +1924,127 @@ mod tests {
         assert_eq!(updates[0].stack_id, VarInt(0));
     }
 
-    #[tokio::test]
-    async fn specialized_containers_map_output_slots_correctly() {
-        let inventory = Arc::new(PlayerInventory::new(
-            Arc::new(Mutex::new(EntityEquipment::new())),
-            Arc::new(build_equipment_slots()),
-        ));
-
-        let make_slot = |container_name: ContainerName, slot_id: u8| ItemStackRequestSlotInfo {
+    fn make_slot(container_name: ContainerName, slot_id: u8) -> ItemStackRequestSlotInfo {
+        ItemStackRequestSlotInfo {
             container_name: FullContainerName {
                 container_name,
                 dynamic_id: None,
             },
             slot_id,
             stack_id: 0,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn smithing_result_take_keeps_the_next_recipe_preview()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_protocol::codec::recipe::{
+            DynamicRecipe, OwnedRecipeIngredient, OwnedSmithingTransformRecipe,
         };
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+        let ingredient = |id: &str| OwnedRecipeIngredient::Simple(format!("minecraft:{id}"));
+        for (id, addition, result) in [
+            (
+                "test:with_addition",
+                Some(ingredient("gold_ingot")),
+                ItemStack::new(4, &Item::OAK_PLANKS),
+            ),
+            (
+                "test:without_addition",
+                None,
+                ItemStack::new(1, &Item::EMERALD),
+            ),
+        ] {
+            server
+                .recipe_manager
+                .add_recipe(DynamicRecipe::SmithingTransform(
+                    OwnedSmithingTransformRecipe {
+                        recipe_id: id.into(),
+                        template: None,
+                        base: ingredient("stick"),
+                        addition,
+                        result,
+                    },
+                ));
+        }
+        let handler = SmithingTableScreenHandler::new(
+            1,
+            player.inventory(),
+            Some(server.recipe_manager.clone()),
+        );
+        handler
+            .input_inventory
+            .set_stack(1, ItemStack::new(2, &Item::STICK));
+        handler
+            .input_inventory
+            .set_stack(2, ItemStack::new(1, &Item::GOLD_INGOT));
+        handler.update_output();
+
+        let created = make_slot(ContainerName::CreatedOutput, 0);
+        let direct = make_slot(ContainerName::SmithingTableResultPreview, 3);
+        let original = handler.output_inventory.get_stack(0);
+        let mut updates = Vec::new();
+        assert!(!take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &created,
+            &original,
+            1,
+            &mut updates
+        ));
+        assert_eq!(handler.input_inventory.get_stack(1).item_count, 2);
+        assert!(updates.is_empty());
+        assert!(take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &created,
+            &original,
+            4,
+            &mut updates
+        ));
+        let next = handler.output_inventory.get_stack(0);
+        assert_eq!(next.item, &Item::EMERALD);
+        assert_eq!(
+            handler.recipe_used().as_deref(),
+            Some("test:without_addition")
+        );
+        assert!(!take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &direct,
+            &original,
+            4,
+            &mut updates
+        ));
+        assert!(take_smithing_result(
+            &handler,
+            player.as_ref(),
+            &direct,
+            &next,
+            1,
+            &mut updates
+        ));
+        assert_eq!(
+            handler.take_crafted_recipes(),
+            ["test:with_addition", "test:without_addition"]
+        );
+        assert!(handler.input_inventory.is_empty());
+        assert!(handler.output_inventory.get_stack(0).is_empty());
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn specialized_containers_map_output_slots_correctly() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
 
         // Stonecutter
         let stonecutter = StonecutterScreenHandler::new(1, &inventory, None);
