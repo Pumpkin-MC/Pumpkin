@@ -195,3 +195,45 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrock<W> {
         Ok(())
     }
 }
+
+/// Writes Bedrock item extra-data NBT using standard little-endian fixed-width encoding.
+pub struct NbtWriteHelperBedrockLe<W: Write> {
+    writer: W,
+}
+
+impl<W: Write> NbtWriteHelperBedrockLe<W> {
+    /// Creates a standard little-endian writer over `w`.
+    pub const fn new(w: W) -> Self {
+        Self { writer: w }
+    }
+
+    define_write_number_le!(write_string_len, u16);
+}
+
+impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrockLe<W> {
+    type Writer = W;
+
+    fn writer(&mut self) -> &mut Self::Writer {
+        &mut self.writer
+    }
+
+    define_write_number_le!(write_u8, u8);
+    define_write_number_le!(write_i8, i8);
+    define_write_number_le!(write_i16, i16);
+    define_write_number_le!(write_i32, i32);
+    define_write_number_le!(write_i64, i64);
+    define_write_number_le!(write_f32, f32);
+    define_write_number_le!(write_f64, f64);
+
+    fn write_string(&mut self, value: &str) -> Result<()> {
+        let bytes = value.as_bytes();
+        let len = bytes.len();
+        if len > u16::MAX as usize {
+            return Err(Error::LargeLength(len));
+        }
+
+        self.write_string_len(len as u16)?;
+        self.writer.write_all(bytes).map_err(Error::Incomplete)?;
+        Ok(())
+    }
+}

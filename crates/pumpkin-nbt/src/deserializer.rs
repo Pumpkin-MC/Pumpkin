@@ -412,6 +412,92 @@ impl<D> NbtReadHelperBedrock<D> {
     }
 }
 
+/// Reads standard little-endian fixed-width NBT (used inside Bedrock item extra data).
+pub struct NbtReadHelperBedrockLe<D> {
+    reader: D,
+}
+
+impl<D> NbtReadHelperBedrockLe<D> {
+    /// Creates a standard little-endian reader over `r`.
+    pub const fn new(r: D) -> Self {
+        Self { reader: r }
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrockLe<D> {
+    fn get_string_len(&mut self) -> Result<u16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(u16::from_le_bytes(buf))
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrockLe<D> {
+    type Reader = D;
+
+    fn reader(&mut self) -> &mut D {
+        &mut self.reader
+    }
+
+    fn skip_string(&mut self) -> Result<()> {
+        let len = self.get_string_len()? as i64;
+        self.skip_bytes(len)
+    }
+
+    fn get_u8(&mut self) -> Result<u8> {
+        self.reader.read_u8()
+    }
+    fn get_i8(&mut self) -> Result<i8> {
+        Ok(self.reader.read_u8()? as i8)
+    }
+    fn get_i16(&mut self) -> Result<i16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i16::from_le_bytes(buf))
+    }
+    fn get_i32(&mut self) -> Result<i32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i32::from_le_bytes(buf))
+    }
+    fn get_i64(&mut self) -> Result<i64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i64::from_le_bytes(buf))
+    }
+    fn get_i32_array(&mut self, len: usize) -> Result<Vec<i32>> {
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(self.get_i32()?);
+        }
+        Ok(values)
+    }
+    fn get_i64_array(&mut self, len: usize) -> Result<Vec<i64>> {
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(self.get_i64()?);
+        }
+        Ok(values)
+    }
+    fn get_f32(&mut self) -> Result<f32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f32::from_le_bytes(buf))
+    }
+    fn get_f64(&mut self) -> Result<f64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f64::from_le_bytes(buf))
+    }
+    fn get_string(&mut self) -> Result<Cow<'a, str>> {
+        let len = self.get_string_len()? as usize;
+        self.reader.read_string(len)
+    }
+    fn get_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
+        self.reader.read_byte_array(len)
+    }
+}
+
 impl<'a, D: NbtDataSource<'a>> NbtReadHelperJava<D> {
     fn get_string_len(&mut self) -> Result<u16> {
         let mut buf = [0u8; 2];
