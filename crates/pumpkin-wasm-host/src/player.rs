@@ -3379,6 +3379,34 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         .await
     }
 
+    async fn use_on_entity(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+        hand: pumpkin::plugin::common::Hand,
+        at: Option<pumpkin::plugin::common::Position>,
+    ) -> wasmtime::Result<()> {
+        let (player, target, server) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((
+                state.get(&player)?.clone(),
+                state.take(target)?,
+                state.require_server().cloned()?,
+            ))
+        })?;
+        let hand = from_wasm_hand(hand);
+        let at = at.map(|(x, y, z)| pumpkin_util::math::vector3::Vector3::new(x, y, z));
+        run_blocking(accessor, move || {
+            if player.gamemode.load() == pumpkin_util::GameMode::Spectator {
+                return;
+            }
+            pumpkin_core::net::java::play::interact::use_on_entity(
+                &player, target, hand, at, &server,
+            );
+        })
+        .await
+    }
+
     async fn set_ender_chest_item(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
