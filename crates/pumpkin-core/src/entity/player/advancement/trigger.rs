@@ -191,31 +191,14 @@ impl Player {
         }
     }
 
-    fn evaluate_criteria(
+    fn award_matched(
         mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
-        trigger_type: &str,
-        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+        matched: Vec<(&'static pumpkin_data::Advancement, &'static str)>,
     ) {
+        if matched.is_empty() {
+            return;
+        }
         let to_finish = {
-            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
-                return;
-            };
-
-            if listeners.is_empty() {
-                return;
-            }
-
-            let mut matched = Vec::new();
-            for listener in listeners {
-                if predicate_matcher(&listener.conditions) {
-                    matched.push((listener.advancement, listener.criterion));
-                }
-            }
-
-            if matched.is_empty() {
-                return;
-            }
-
             let Some(player) = adv.player.upgrade() else {
                 return;
             };
@@ -234,6 +217,32 @@ impl Player {
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
         }
+    }
+
+    fn evaluate_criteria(
+        adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger_type: &str,
+        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+    ) {
+        let matched = {
+            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
+                return;
+            };
+
+            if listeners.is_empty() {
+                return;
+            }
+
+            let mut matched = Vec::new();
+            for listener in listeners {
+                if predicate_matcher(&listener.conditions) {
+                    matched.push((listener.advancement, listener.criterion));
+                }
+            }
+            matched
+        };
+
+        Self::award_matched(adv, matched);
     }
 
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
@@ -375,12 +384,34 @@ impl Player {
     pub fn trigger_advancement(&self, trigger: AdvancementTrigger) {
         match trigger {
             AdvancementTrigger::InventoryChanged => {
-                let mut inventory_items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
+                let mut inventory_items: Vec<predicate::IndexedInventoryItem<'_>> = Vec::new();
+                let mut held_inline = [0u16; 48];
+                let mut held_inline_len = 0usize;
+                let mut held_overflow: Option<Vec<u16>> = None;
                 let mut slots_full = 0;
                 let mut slots_empty = 0;
                 let mut slots_occupied = 0;
 
+                let mut push_held_id = |id: u16| {
+                    if let Some(vec) = &mut held_overflow {
+                        if !vec.contains(&id) {
+                            vec.push(id);
+                        }
+                    } else if !held_inline[..held_inline_len].contains(&id) {
+                        if held_inline_len < held_inline.len() {
+                            held_inline[held_inline_len] = id;
+                            held_inline_len += 1;
+                        } else {
+                            let mut vec = Vec::with_capacity(held_inline.len() + 16);
+                            vec.extend_from_slice(&held_inline);
+                            vec.push(id);
+                            held_overflow = Some(vec);
+                        }
+                    }
+                };
+
                 if let Ok(main_inv) = self.inventory.main_inventory.try_read() {
+                    inventory_items.reserve(main_inv.len());
                     for stack in main_inv.iter() {
                         if stack.is_empty() {
                             slots_empty += 1;
@@ -389,33 +420,45 @@ impl Player {
                             if stack.item_count >= 64 {
                                 slots_full += 1;
                             }
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
+                            let id = stack.item.id;
+                            push_held_id(id);
+                            inventory_items.push(predicate::IndexedInventoryItem {
+                                item_id: id,
+                                key: stack.item.registry_key,
+                                count: u32::from(stack.item_count),
+                                enchantments: &[],
+                            });
                         }
                     }
                 }
                 if let Ok(equipment) = self.inventory.entity_equipment.try_lock() {
                     for stack in equipment.equipment.values() {
                         if !stack.is_empty() {
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
+                            let id = stack.item.id;
+                            push_held_id(id);
+                            inventory_items.push(predicate::IndexedInventoryItem {
+                                item_id: id,
+                                key: stack.item.registry_key,
+                                count: u32::from(stack.item_count),
+                                enchantments: &[],
+                            });
                         }
                     }
                 }
 
-                self.trigger_criterion_event("minecraft:inventory_changed", |cond| match cond {
-                    CriterionConditions::InventoryChanged(pred) => {
-                        pred.matches(&inventory_items, slots_full, slots_empty, slots_occupied)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                let held_ids: &[u16] = held_overflow
+                    .as_deref()
+                    .unwrap_or(&held_inline[..held_inline_len]);
+                if let Ok(mut adv) = self.advancements.try_lock() {
+                    let matched = adv.match_inventory_changed(
+                        held_ids,
+                        &inventory_items,
+                        slots_full,
+                        slots_empty,
+                        slots_occupied,
+                    );
+                    Self::award_matched(adv, matched);
+                }
             }
 
             AdvancementTrigger::Location => {
@@ -716,11 +759,10 @@ impl Player {
             }
 
             AdvancementTrigger::RecipeUnlocked { recipe_id } => {
-                self.trigger_criterion_event("minecraft:recipe_unlocked", |cond| match cond {
-                    CriterionConditions::RecipeUnlocked(pred) => pred.matches(&recipe_id),
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                if let Ok(adv) = self.advancements.try_lock() {
+                    let matched = adv.match_recipe_unlocked(&recipe_id);
+                    Self::award_matched(adv, matched);
+                }
             }
 
             AdvancementTrigger::PlayerGeneratesContainerLoot { loot_table_id } => {
