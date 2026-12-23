@@ -2866,6 +2866,10 @@ impl Player {
 
     fn can_fit_pose(&self, pose: EntityPose) -> bool {
         let entity = self.get_entity();
+        // A fixed size is the same in every pose, so it can't decide between them.
+        if entity.has_fixed_dimensions() {
+            return true;
+        }
         let dimensions = entity.get_dimensions(pose);
         let position = entity.pos.load();
         let aabb = BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions);

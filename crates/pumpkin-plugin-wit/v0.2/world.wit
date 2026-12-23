@@ -475,7 +475,8 @@ interface %world {
         get-width: func() -> f32;
         get-height: func() -> f32;
         /// Keeps this entity at one size on the server, whatever its pose, age and scale, or with none gives it its own
-        /// size back. Clients are not told and go on using the size of the entity type. Not saved with the entity.
+        /// size back. Java clients are not told and go on using the size of the entity type; Bedrock clients get the new size.
+        /// Not saved with the entity.
         /// Ignored when a value is not finite or the width or height is negative.
         @since(version = 0.2.1)
         set-fixed-dimensions: func(dimensions: option<entity-dimensions>);

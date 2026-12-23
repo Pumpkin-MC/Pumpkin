@@ -2755,14 +2755,20 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
+    /// The box of a type that doesn't build it from its dimensions, unless a plugin fixed the size.
+    fn behavior_bounding_box(&self, position: Vector3<f64>) -> Option<BoundingBox> {
+        if self.has_fixed_dimensions() {
+            return None;
+        }
+        self.behavior.as_ref()?.bounding_box(self, position)
+    }
+
     fn current_bounding_box(
         &self,
         position: Vector3<f64>,
         dimensions: &EntityDimensions,
     ) -> BoundingBox {
-        self.behavior
-            .as_ref()
-            .and_then(|behavior| behavior.bounding_box(self, position))
+        self.behavior_bounding_box(position)
             .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
     }
 
@@ -2776,13 +2782,9 @@ impl Entity {
             .behavior
             .as_ref()
             .map_or(position, |behavior| behavior.dismount_position(position));
-        let bounds = self
-            .behavior
-            .as_ref()
-            .and_then(|behavior| behavior.bounding_box(self, position))
-            .unwrap_or_else(|| {
-                BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
-            });
+        let bounds = self.behavior_bounding_box(position).unwrap_or_else(|| {
+            BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
+        });
         (position, bounds)
     }
 
@@ -5359,8 +5361,12 @@ impl Entity {
         self.refresh_dimensions();
     }
 
+    pub fn has_fixed_dimensions(&self) -> bool {
+        self.fixed_dimensions.load().is_some()
+    }
+
     /// Keeps the entity at one size whatever its pose, age and scale, or with `None` gives it its
-    /// own size back. Clients still use the size of the entity type.
+    /// own size back. Java clients still use the size of the entity type.
     pub fn set_fixed_dimensions(&self, dimensions: Option<EntityDimensions>) {
         self.fixed_dimensions.store(dimensions);
         self.refresh_dimensions();
