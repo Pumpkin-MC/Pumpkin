@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
+use pumpkin_config::MAX_VIEW_DISTANCE;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::client::CSetActorMotion;
@@ -1948,8 +1949,116 @@ impl TrackedEntity {
     }
 }
 
+#[derive(Default)]
+struct EntityChunkIndex {
+    by_chunk: FxHashMap<Vector2<i32>, Vec<i32>>,
+    entity_slot: FxHashMap<i32, (Vector2<i32>, usize)>,
+}
+
+impl EntityChunkIndex {
+    fn insert(&mut self, entity_id: i32, chunk: Vector2<i32>) {
+        if let Some(&(old_chunk, _)) = self.entity_slot.get(&entity_id) {
+            if old_chunk == chunk {
+                return;
+            }
+            self.remove(entity_id);
+        }
+        let bucket = self.by_chunk.entry(chunk).or_default();
+        let idx = bucket.len();
+        bucket.push(entity_id);
+        self.entity_slot.insert(entity_id, (chunk, idx));
+    }
+
+    fn move_if_tracked(&mut self, entity_id: i32, new_chunk: Vector2<i32>) {
+        let Some(&(old_chunk, _)) = self.entity_slot.get(&entity_id) else {
+            return;
+        };
+        if old_chunk == new_chunk {
+            return;
+        }
+        self.remove(entity_id);
+        let bucket = self.by_chunk.entry(new_chunk).or_default();
+        let idx = bucket.len();
+        bucket.push(entity_id);
+        self.entity_slot.insert(entity_id, (new_chunk, idx));
+    }
+
+    fn remove(&mut self, entity_id: i32) {
+        let Some((chunk, idx)) = self.entity_slot.remove(&entity_id) else {
+            return;
+        };
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_chunk.entry(chunk) {
+            let bucket = entry.get_mut();
+            bucket.swap_remove(idx);
+            if let Some(&swapped_id) = bucket.get(idx)
+                && let Some(slot) = self.entity_slot.get_mut(&swapped_id)
+            {
+                slot.1 = idx;
+            }
+            if bucket.is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    fn collect_chunks(&self, chunks: &[Vector2<i32>], exclude_entity_id: i32) -> Vec<i32> {
+        if chunks.len() == 1 {
+            return self
+                .by_chunk
+                .get(&chunks[0])
+                .map(|bucket| {
+                    bucket
+                        .iter()
+                        .copied()
+                        .filter(|&id| id != exclude_entity_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        let mut seen = FxHashSet::default();
+        let mut ids = Vec::new();
+        for &chunk in chunks {
+            if seen.insert(chunk)
+                && let Some(bucket) = self.by_chunk.get(&chunk)
+            {
+                ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+            }
+        }
+        ids
+    }
+
+    fn collect_watched(&self, watched: Cylindrical, exclude_entity_id: i32) -> Vec<i32> {
+        if self.by_chunk.is_empty() || watched.view_distance.get() == 1 {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        if watched.view_distance.get() <= MAX_VIEW_DISTANCE {
+            let offsets = Cylindrical::get_offsets(watched.view_distance.get());
+            if offsets.len() <= self.by_chunk.len() {
+                for &(dx, dz) in offsets {
+                    if let (Some(cx), Some(cz)) = (
+                        watched.center.x.checked_add(i32::from(dx)),
+                        watched.center.y.checked_add(i32::from(dz)),
+                    ) && let Some(bucket) = self.by_chunk.get(&Vector2::new(cx, cz))
+                    {
+                        ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+                    }
+                }
+                return ids;
+            }
+        }
+        for (&chunk, bucket) in &self.by_chunk {
+            if watched.is_within_distance(chunk.x, chunk.y) {
+                ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+            }
+        }
+        ids
+    }
+}
+
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    chunk_index: RwLock<EntityChunkIndex>,
 }
 
 impl Default for EntityTracker {
@@ -1963,6 +2072,74 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            chunk_index: RwLock::new(EntityChunkIndex::default()),
+        }
+    }
+
+    /// Keeps the chunk index in sync when an entity crosses a chunk boundary.
+    pub fn on_entity_chunk_changed(&self, entity_id: i32) {
+        let Some(tracked) = self.get_tracked_entity(entity_id) else {
+            return;
+        };
+        let observed_chunk = tracked.entity.get_entity().chunk_pos.load();
+        {
+            let index = self
+                .chunk_index
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if index
+                .entity_slot
+                .get(&entity_id)
+                .is_none_or(|&(indexed_chunk, _)| indexed_chunk == observed_chunk)
+            {
+                return;
+            }
+        }
+        let mut index = self
+            .chunk_index
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current_chunk = tracked.entity.get_entity().chunk_pos.load();
+        index.move_if_tracked(entity_id, current_chunk);
+    }
+
+    fn insert_tracked(&self, entity_id: i32, tracked: &Arc<TrackedEntity>) {
+        // Hold the DashMap shard entry across the leaf `chunk_index` lock so concurrent
+        // add/remove/respawn calls on the same `entity_id` cannot interleave out of order.
+        let replaced = match self.entity_map.entry(entity_id) {
+            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                let mut index = self
+                    .chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let chunk = tracked.entity.get_entity().chunk_pos.load();
+                index.insert(entity_id, chunk);
+                Some(entry.insert(tracked.clone()))
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let mut index = self
+                    .chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let chunk = tracked.entity.get_entity().chunk_pos.load();
+                index.insert(entity_id, chunk);
+                entry.insert(tracked.clone());
+                None
+            }
+        };
+        drop(replaced);
+    }
+
+    fn remove_tracked(&self, entity_id: i32) -> Option<Arc<TrackedEntity>> {
+        match self.entity_map.entry(entity_id) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => {
+                self.chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(entity_id);
+                Some(entry.remove())
+            }
+            dashmap::mapref::entry::Entry::Vacant(_) => None,
         }
     }
 
@@ -2023,23 +2200,33 @@ impl EntityTracker {
             update_interval,
             track_deltas,
         ));
-        self.entity_map.insert(entity_id, tracked.clone());
+        self.insert_tracked(entity_id, &tracked);
 
         let players = world.players.load();
         tracked.update_players(players.as_ref(), world);
     }
 
-    /// Must only be called after the player's own `CLogin` packet has been sent.
+    /// Must only be called after the player's own `CLogin` packet has been sent and while
+    /// the player has no existing pairings in this world.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let entity_id = player_arc.get_entity().entity_id;
-        for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
-            tracked.update_player(player_arc, world);
+        let watched = player_arc.watched_section.load();
+        let ids = self
+            .chunk_index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collect_watched(watched, entity_id);
+        for id in ids {
+            if let Some(tracked) = self.get_tracked_entity(id) {
+                tracked.update_player(player_arc, world);
+            }
         }
     }
 
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
-        if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+        let entity_id = entity.get_entity().entity_id;
+        if let Some(tracked) = self.remove_tracked(entity_id) {
             tracked.broadcast_removed(world);
         }
         self.add_entity(entity, world);
@@ -2064,13 +2251,16 @@ impl EntityTracker {
         if chunks.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for tracked in self.tracking_snapshot(|tracked| {
-            tracked.entity_id != entity_id
-                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
-        }) {
-            tracked.update_player(player, world);
+        let ids = self
+            .chunk_index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collect_chunks(chunks, entity_id);
+        for id in ids {
+            if let Some(tracked) = self.get_tracked_entity(id) {
+                tracked.update_player(player, world);
+            }
         }
     }
 
@@ -2084,7 +2274,7 @@ impl EntityTracker {
             }
         }
 
-        if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+        if let Some(tracked) = self.remove_tracked(entity_id) {
             tracked.broadcast_removed(world);
         }
     }
@@ -2097,9 +2287,11 @@ impl EntityTracker {
     }
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
-        if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
+        let entity_id = entity.get_entity().entity_id;
+        if let Some(tracked) = self.get_tracked_entity(entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
             tracked.last_section_pos.store(new_pos);
+            self.on_entity_chunk_changed(entity_id);
             let players = world.players.load();
             tracked.update_players(players.as_ref(), world);
         }
@@ -2137,6 +2329,9 @@ impl EntityTracker {
                 } else {
                     *moved_slot = true;
                     let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                    if chunk_changed {
+                        self.on_entity_chunk_changed(tracked.entity_id);
+                    }
                     tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
                     if section_changed {
                         tracked.last_section_pos.store(new_pos);
@@ -2831,6 +3026,186 @@ mod tests {
                 equipment, keep_alive, spawn, equipment, status, removal
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_index_tracks_insert_move_remove_and_watched_queries() {
+        use std::num::NonZero;
+
+        let nz = |v: u8| NonZero::new(v).unwrap_or(NonZero::<u8>::MIN);
+        let mut index = EntityChunkIndex::default();
+        let c0 = Vector2::new(0, 0);
+        let c1 = Vector2::new(1, 0);
+        let far = Vector2::new(100, 100);
+
+        assert!(index.collect_chunks(&[], -1).is_empty());
+
+        index.insert(10, c0);
+        index.insert(20, c0);
+        index.insert(30, c0);
+        index.insert(10, c0); // idempotent
+        index.insert(40, far);
+
+        let mut in_c0 = index.collect_chunks(&[c0], -1);
+        in_c0.sort_unstable();
+        assert_eq!(in_c0, vec![10, 20, 30]);
+        assert_eq!(index.collect_chunks(&[c0], 20).len(), 2);
+
+        // Moving entity 10 swap-removes index 0 and updates swapped entity 30's slot.
+        index.move_if_tracked(10, c1);
+        index.move_if_tracked(999, c1); // untracked id is ignored
+        let mut after_move_c0 = index.collect_chunks(&[c0], -1);
+        after_move_c0.sort_unstable();
+        assert_eq!(after_move_c0, vec![20, 30]);
+        assert_eq!(index.collect_chunks(&[c1], -1), vec![10]);
+
+        // Duplicate chunks in multi-chunk query must not duplicate entity IDs.
+        let mut multi = index.collect_chunks(&[c0, c1, c0], 20);
+        multi.sort_unstable();
+        assert_eq!(multi, vec![10, 30]);
+
+        // Removing tail (20) then sole remaining (30) evicts the empty bucket cleanly.
+        index.remove(20);
+        assert_eq!(index.collect_chunks(&[c0], -1), vec![30]);
+        index.remove(30);
+        assert!(!index.by_chunk.contains_key(&c0));
+        assert!(index.collect_chunks(&[c0], -1).is_empty());
+
+        // Sparse-world watched query (by_chunk.len() < offsets.len()).
+        assert_eq!(
+            index.collect_watched(Cylindrical::new(c0, nz(8)), -1),
+            vec![10]
+        );
+
+        // View distance 1 matches nothing.
+        let watched_vd1 = Cylindrical::new(c0, NonZero::<u8>::MIN);
+        assert!(index.collect_watched(watched_vd1, -1).is_empty());
+
+        // View distance > MAX_VIEW_DISTANCE falls back cleanly without clamping.
+        let huge_vd = MAX_VIEW_DISTANCE.saturating_add(1);
+        let edge = Vector2::new(i32::from(huge_vd) + 1, 0);
+        index.insert(50, edge);
+        let mut wide = index.collect_watched(Cylindrical::new(c0, nz(huge_vd)), -1);
+        wide.sort_unstable();
+        assert_eq!(wide, vec![10, 50]);
+        index.remove(50);
+
+        // Dense-world watched query (offsets.len() <= by_chunk.len()), plus i32::MAX safety.
+        for cx in 50..80 {
+            for cz in 50..80 {
+                index.insert(1000 + cx * 100 + cz, Vector2::new(cx, cz));
+            }
+        }
+        assert_eq!(
+            index.collect_watched(Cylindrical::new(c0, nz(2)), -1),
+            vec![10]
+        );
+        let max_corner = Vector2::new(i32::MAX, i32::MAX);
+        index.insert(77, max_corner);
+        assert_eq!(
+            index.collect_watched(Cylindrical::new(max_corner, nz(2)), -1),
+            vec![77]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunk_index_stays_in_sync_across_set_pos_respawn_and_remove()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let vd = std::num::NonZero::new(8).ok_or("nonzero view distance")?;
+        let dest_chunk = Vector2::new(2, 0);
+
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "ChunkIdxViewer")?;
+        viewer
+            .watched_section
+            .store(Cylindrical::new(Vector2::new(0, 0), vd));
+        viewer
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mark_sent_out_of_band(dest_chunk);
+
+        let mob = crate::entity::r#type::from_type(
+            &EntityType::ZOMBIE,
+            Vector3::new(8.0, 64.0, 8.0),
+            &world,
+            Uuid::new_v4(),
+        );
+        let mob_id = mob.get_entity().entity_id;
+        world.entity_tracker.add_entity(&mob, &world);
+
+        let chunk_ids = |chunk| {
+            world
+                .entity_tracker
+                .chunk_index
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .collect_chunks(&[chunk], -1)
+        };
+
+        // Move mob from chunk (0, 0) into chunk (2, 0).
+        mob.get_entity().set_pos(Vector3::new(34.0, 64.0, 8.0));
+        assert_eq!(mob.get_entity().chunk_pos.load(), dest_chunk);
+        assert!(chunk_ids(Vector2::new(0, 0)).is_empty());
+        assert_eq!(chunk_ids(dest_chunk), vec![mob_id]);
+
+        world
+            .entity_tracker
+            .update_player_chunks(&viewer, &world, &[Vector2::new(0, 0)]);
+        assert!(
+            !world
+                .entity_tracker
+                .get_tracked_entity(mob_id)
+                .is_some_and(|t| t.is_seen_by(&viewer.gameprofile.id))
+        );
+        world
+            .entity_tracker
+            .update_player_chunks(&viewer, &world, &[dest_chunk]);
+        assert!(
+            world
+                .entity_tracker
+                .get_tracked_entity(mob_id)
+                .is_some_and(|t| t.is_seen_by(&viewer.gameprofile.id))
+        );
+
+        let (fresh_viewer, _fresh_peer) =
+            java_sound_recipient(&server, &world, "ChunkIdxFreshViewer")?;
+        fresh_viewer
+            .watched_section
+            .store(Cylindrical::new(Vector2::new(0, 0), vd));
+        fresh_viewer
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mark_sent_out_of_band(dest_chunk);
+        world
+            .entity_tracker
+            .pair_new_player_with_tracked_entities(&fresh_viewer, &world);
+        assert!(
+            world
+                .entity_tracker
+                .get_tracked_entity(mob_id)
+                .is_some_and(|t| t.is_seen_by(&fresh_viewer.gameprofile.id))
+        );
+
+        world.entity_tracker.respawn_entity(&mob, &world);
+        assert_eq!(chunk_ids(dest_chunk), vec![mob_id]);
+        world.entity_tracker.remove_entity(mob.as_ref(), &world);
+        assert!(chunk_ids(dest_chunk).is_empty());
+        assert!(
+            !world
+                .entity_tracker
+                .chunk_index
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entity_slot
+                .contains_key(&mob_id)
+        );
+
+        server.shutdown().await;
         Ok(())
     }
 }

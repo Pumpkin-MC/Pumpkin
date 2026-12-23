@@ -2814,13 +2814,11 @@ impl Entity {
                 self.last_biome_update_pos.store(new_bp);
 
                 let chunk_pos = self.chunk_pos.load();
-                if get_section_cord(floor_x) != chunk_pos.x
-                    || get_section_cord(floor_z) != chunk_pos.y
-                {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                let new_chunk_x = get_section_cord(floor_x);
+                let new_chunk_z = get_section_cord(floor_z);
+                if new_chunk_x != chunk_pos.x || new_chunk_z != chunk_pos.y {
+                    self.chunk_pos.store(Vector2::new(new_chunk_x, new_chunk_z));
+                    world.entity_tracker.on_entity_chunk_changed(self.entity_id);
                 }
             }
             if let Some(behavior) = &self.behavior {
