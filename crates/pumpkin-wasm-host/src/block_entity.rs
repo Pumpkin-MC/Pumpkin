@@ -314,6 +314,8 @@ impl HostContainerBlockEntity for PluginHostState {
         if removed.is_empty() {
             Ok(None)
         } else {
+            // Shelves do not mark themselves here, like vanilla `removeItemNoUpdate`.
+            inventory.mark_dirty();
             Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(removed)))?))
         }
     }
@@ -321,6 +323,7 @@ impl HostContainerBlockEntity for PluginHostState {
     fn clear(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<()> {
         let inventory = self.get(&res)?.inventory.clone();
         inventory.clear();
+        inventory.mark_dirty();
         Ok(())
     }
 

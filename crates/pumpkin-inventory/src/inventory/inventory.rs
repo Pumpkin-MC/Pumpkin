@@ -95,6 +95,13 @@ pub trait Inventory: Send + Sync + Clearable {
 
     fn mark_dirty(&self) {}
 
+    /// Marks the inventory for saving after a failed transfer put its item back.
+    ///
+    /// Override it when `mark_dirty` has side effects vanilla skips while restoring a count.
+    fn mark_restored(&self) {
+        self.mark_dirty();
+    }
+
     fn read_data(&self, nbt: &NbtCompound, stacks: &mut [ItemStack]) {
         sync_read_items_from_nbt(nbt, stacks);
     }

@@ -146,10 +146,11 @@ impl ContainerImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut items = Vec::new();
         if let NbtTag::List(l) = tag {
-            if l.len() > Self::MAX_SIZE {
-                return None;
-            }
             for item_tag in l {
+                // Vanilla keeps the item and drops the entries past the limit.
+                if items.len() == Self::MAX_SIZE {
+                    break;
+                }
                 if let NbtTag::Compound(c) = item_tag
                     && let Some(slot) = c
                         .get_numeric_int("slot")
@@ -637,6 +638,31 @@ mod tests {
         };
         assert_eq!((first.item, first.item_count), (&Item::DIAMOND, 6));
         assert_eq!((last.item, last.item_count), (&Item::EMERALD, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn container_ignores_entries_past_the_limit() -> Result<(), &'static str> {
+        let entries = (0..=ContainerImpl::MAX_SIZE)
+            .map(|index| {
+                let mut entry = NbtCompound::new();
+                entry.put_int("slot", 0);
+                let item = if index < ContainerImpl::MAX_SIZE {
+                    "minecraft:diamond"
+                } else {
+                    "minecraft:emerald"
+                };
+                entry.put_string("item", item.to_string());
+                NbtTag::Compound(entry)
+            })
+            .collect();
+
+        let contents = ContainerImpl::read_data(&NbtTag::List(entries)).ok_or("lost container")?;
+        let slots = contents.slots();
+        let [Some(stack)] = slots.as_slice() else {
+            return Err("expected one slot");
+        };
+        assert_eq!(stack.item, &Item::DIAMOND);
         Ok(())
     }
 }

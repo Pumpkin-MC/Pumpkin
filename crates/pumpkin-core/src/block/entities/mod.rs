@@ -1,6 +1,6 @@
 use std::{any::Any, sync::Arc};
 
-use pumpkin_data::data_component_impl::LockImpl;
+use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -483,17 +483,20 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {
-    let contents: Vec<(u8, ItemStack)> = items
+    let contents = container_contents(items);
+    if !contents.items.is_empty() {
+        stack.set_data_component(contents);
+    }
+}
+
+fn container_contents(items: &[ItemStack]) -> ContainerImpl {
+    let items = items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.is_empty())
         .map(|(slot, item)| (slot as u8, item.clone()))
         .collect();
-    if !contents.is_empty() {
-        stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
-        });
-    }
+    ContainerImpl { items }
 }
 
 #[must_use]
