@@ -1,3 +1,4 @@
+use crate::server::server_test_manager::server_world;
 use pumpkin_data::{
     Block,
     block_properties::{
@@ -7,7 +8,7 @@ use pumpkin_data::{
     },
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult, GameTestRotation};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{GameMode, math::position::BlockPos, math::vector3::Vector3};
 
 pub(super) async fn test_cobblestone_wall_connects_north_south_straight(
     test: GameTestContext,
@@ -240,13 +241,26 @@ pub(super) async fn test_dirt_path_turns_to_dirt_under_solid_block(
     let path = BlockPos::new(1, 1, 1);
     let above = BlockPos::new(1, 2, 1);
     test.set_block_default(&path, &Block::DIRT_PATH).await?;
-    test.set_block_default(&above, &Block::STONE).await?;
+    // Honey is solid but inset, so the cow overlaps the path without touching the obstruction.
+    let cow = test
+        .spawn_entity("minecraft:cow", Vector3::new(2.4, 1.9375, 1.5))
+        .await?;
+    cow.set_no_ai(true)?;
+    let cow_id = cow.entity_id();
+    test.set_block_default(&above, &Block::HONEY_BLOCK).await?;
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(
-            move |test| async move { test.assert_block_present(&path, &Block::DIRT).await },
-        )
+        .then_execute(move |test| async move {
+            test.assert_block_present(&path, &Block::DIRT).await?;
+            let cow = server_world(&test)?
+                .get_entity_by_id(cow_id)
+                .ok_or_else(|| test.fail("Missing cow"))?;
+            test.assert_true(
+                cow.get_entity().pos.load() == test.absolute_vec(Vector3::new(2.4, 2.0, 1.5)),
+                "The dirt path should lift the cow onto the dirt",
+            )
+        })
         .then_succeed();
     Ok(())
 }
@@ -259,13 +273,27 @@ pub(super) async fn test_farmland_turns_to_dirt_under_solid_block(
     let farm = BlockPos::new(1, 1, 1);
     let above = BlockPos::new(1, 2, 1);
     test.set_block_default(&farm, &Block::FARMLAND).await?;
-    test.set_block_default(&above, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player(
+            "Farmer",
+            Vector3::new(2.25, 1.9375, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    test.set_block_default(&above, &Block::HONEY_BLOCK).await?;
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(
-            move |test| async move { test.assert_block_present(&farm, &Block::DIRT).await },
-        )
+        .then_execute(move |test| {
+            let player = player.clone();
+            async move {
+                test.assert_block_present(&farm, &Block::DIRT).await?;
+                test.assert_true(
+                    player.position() == test.absolute_vec(Vector3::new(2.25, 2.0, 1.5)),
+                    "Farmland should lift the player onto the dirt",
+                )
+            }
+        })
         .then_succeed();
     Ok(())
 }

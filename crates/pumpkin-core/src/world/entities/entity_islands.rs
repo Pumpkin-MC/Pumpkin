@@ -26,9 +26,10 @@ use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
         EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityTeleportEvent, EntityToggleSitEvent,
+        PigZombieAngerEvent, StriderTemperatureChangeEvent,
     },
+    player::PlayerTeleportEvent,
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
 };
@@ -147,6 +148,9 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()
+        // Trampling farmland can lift both mobs and players through teleport callbacks.
+        || plugins.has_handlers::<EntityTeleportEvent>()
+        || plugins.has_handlers::<PlayerTeleportEvent>()
         || plugins.has_handlers::<GenericGameEvent>()
         || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.

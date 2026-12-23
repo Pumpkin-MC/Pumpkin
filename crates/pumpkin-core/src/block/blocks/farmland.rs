@@ -22,15 +22,19 @@ type FarmlandProperties = FarmlandLikeProperties;
 #[pumpkin_block("minecraft:farmland")]
 pub struct FarmlandBlock;
 
+pub(super) fn turn_to_dirt(world: &Arc<World>, pos: &BlockPos, state: &BlockState) {
+    let dirt = Block::DIRT.default_state;
+    crate::block::push_entities_up(world, state, dirt, pos);
+    // A teleport event may have replaced the block during the lift.
+    world.set_block_state_if(pos, dirt.id, BlockFlags::NOTIFY_ALL, |current| {
+        current == state.id
+    });
+}
+
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if !can_place_at(args.world.as_ref(), args.position) {
-            args.world.set_block_state(
-                args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+            turn_to_dirt(args.world, args.position, args.state_id.to_state());
         }
     }
 
@@ -67,7 +71,8 @@ impl BlockBehaviour for FarmlandBlock {
                     entity_pos.z.floor() as i32,
                 ))
             });
-            if args.world.get_block(&pos) == &Block::FARMLAND
+            let (block, state) = args.world.get_block_and_state(&pos);
+            if block == &Block::FARMLAND
                 && f64::from(rand::rng().random::<f32>()) < args.fall_distance - 0.5
             {
                 let can_trample = args.entity.get_player().map_or_else(
@@ -76,11 +81,7 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample && dim.width * dim.width * dim.height > 0.512 {
-                    args.world.set_block_state(
-                        &pos,
-                        Block::DIRT.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
-                    );
+                    turn_to_dirt(args.world, &pos, state);
                 }
             }
         }
@@ -119,12 +120,7 @@ impl BlockBehaviour for FarmlandBlock {
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
             {
-                //TODO push entities up
-                args.world.set_block_state(
-                    args.position,
-                    Block::DIRT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+                turn_to_dirt(args.world, args.position, args.state_id.to_state());
             }
         } else {
             let event =
