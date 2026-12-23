@@ -421,6 +421,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
 
         // redstone_parity
+        register_test_function("pumpkin:shelf_reconnects_on_waterlogging", redstone_parity::test_shelf_reconnects_on_waterlogging);
         register_test_function("pumpkin:redstone_parity_qc_piston_bud_extend_and_retract", redstone_parity::test_redstone_qc_piston_bud_extend_and_retract);
         register_test_function("pumpkin:redstone_parity_qc_dropper_and_dispenser_bud", redstone_parity::test_redstone_qc_dropper_and_dispenser_bud);
         register_test_function("pumpkin:redstone_parity_transparent_block_one_way_dust_diode", redstone_parity::test_redstone_transparent_block_one_way_dust_diode);

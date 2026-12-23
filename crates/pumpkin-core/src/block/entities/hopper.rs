@@ -573,7 +573,8 @@ impl HopperBlockEntity {
             item = Some(one_item);
             false
         });
-        container.mark_dirty();
+        // take_one already marked the source. Restoring a count does not call setChanged
+        // again, and update_stack handles setItem when the slot was emptied.
         item
     }
 
@@ -616,6 +617,7 @@ impl HopperBlockEntity {
             )
             .is_empty()
             {
+                container.mark_dirty();
                 return true;
             }
             if let Some(leftover) = Self::put_back(self, slot, one_item) {

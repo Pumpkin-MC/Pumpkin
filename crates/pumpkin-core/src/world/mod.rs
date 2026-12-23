@@ -7717,7 +7717,9 @@ impl World {
             );
         }
 
-        if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && is_new_block {
+        if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
+            && replaced_block_state_id != block_state_id
+        {
             self.on_block_placed(
                 position,
                 new_block,
@@ -7725,8 +7727,7 @@ impl World {
                 replaced_block_state_id,
                 block_moved,
             );
-        } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-            && is_new_block
+        } else if is_new_block
             && new_block.has_block_entity()
             && self.get_block_entity(position).is_none()
             && let Some(entity) =
@@ -7783,6 +7784,9 @@ impl World {
             replaced_block_state_id,
             moved,
         );
+        if new_block == replaced_block_state_id.to_block() {
+            return;
+        }
         let new_fluid = self.get_fluid(position);
         self.block_registry.on_placed_fluid(
             self,

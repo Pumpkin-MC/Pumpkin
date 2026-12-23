@@ -325,15 +325,7 @@ impl BeaconAccess for BeaconBlockEntity {
         let Some(player) = player.as_any().downcast_ref::<Player>() else {
             return false;
         };
-        player.can_interact_with_block_at(&self.position, 4.0)
-            && player
-                .world()
-                .get_live_block_entity(&self.position)
-                .is_some_and(|be| {
-                    be.as_any()
-                        .downcast_ref::<Self>()
-                        .is_some_and(|be| std::ptr::eq(be, self))
-                })
+        self.still_valid_for(player)
     }
 
     fn select_effects(

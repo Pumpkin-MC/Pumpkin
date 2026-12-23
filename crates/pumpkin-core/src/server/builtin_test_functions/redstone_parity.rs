@@ -1,12 +1,13 @@
 use pumpkin_data::{
     Block, BlockStateId,
     block_properties::{
-        AttachFace, CalibratedSculkSensorLikeProperties, ComparatorLikeProperties,
-        CopperBulbLikeProperties, DispenserLikeProperties, EastRedstone, Facing, HorizontalFacing,
-        LeverLikeProperties, ModeComparator, NorthRedstone, ObserverLikeProperties,
-        RedstoneOreLikeProperties, RedstoneWallTorchProperties, RedstoneWireLikeProperties,
-        RepeaterLikeProperties, SculkSensorLikeProperties, SculkSensorPhase, SlabType,
-        SouthRedstone, StickyPistonLikeProperties, StoneSlabProperties, WestRedstone,
+        AcaciaShelfLikeProperties, AttachFace, CalibratedSculkSensorLikeProperties,
+        ComparatorLikeProperties, CopperBulbLikeProperties, DispenserLikeProperties, EastRedstone,
+        Facing, HorizontalFacing, LeverLikeProperties, ModeComparator, NorthRedstone,
+        ObserverLikeProperties, RedstoneOreLikeProperties, RedstoneWallTorchProperties,
+        RedstoneWireLikeProperties, RepeaterLikeProperties, SculkSensorLikeProperties,
+        SculkSensorPhase, SideChainPart, SlabType, SouthRedstone, StickyPistonLikeProperties,
+        StoneSlabProperties, WestRedstone,
     },
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
@@ -1120,5 +1121,51 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
             .await
         })
         .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_shelf_reconnects_on_waterlogging(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(6, 4, 5).await?;
+    let first = BlockPos::new(1, 1, 2);
+    let second = first.east();
+    let third = second.east();
+    let fourth = third.east();
+    for (pos, block) in [
+        (first, &Block::OAK_SHELF),
+        (second, &Block::OAK_SHELF),
+        (third, &Block::BIRCH_SHELF),
+        (fourth, &Block::OAK_SHELF),
+    ] {
+        test.set_block(&pos, rotated(&test, block.default_state.id).await?)
+            .await?;
+        test.set_block_default(&pos.down(), &Block::REDSTONE_BLOCK)
+            .await?;
+    }
+
+    let part = |id| AcaciaShelfLikeProperties::from_state_id(id).r#side_chain;
+    test.assert_true(
+        part(test.block_state_id(&second).await) == SideChainPart::Center
+            && part(test.block_state_id(&fourth).await) == SideChainPart::Unconnected,
+        "The first three shelves should form a chain",
+    )?;
+    test.set_air(&second).await?;
+    let mut state = AcaciaShelfLikeProperties::from_state_id(test.block_state_id(&third).await);
+    test.assert_true(
+        state.r#side_chain == SideChainPart::Unconnected,
+        "Breaking the middle shelf should split the chain",
+    )?;
+
+    // Waterlogging runs onPlace again, even without a power change.
+    state.waterlogged = true;
+    test.set_block(&third, state.to_state_id(&Block::BIRCH_SHELF))
+        .await?;
+    test.assert_true(
+        part(test.block_state_id(&third).await) == SideChainPart::Right
+            && part(test.block_state_id(&fourth).await) == SideChainPart::Left,
+        "The last two shelves should reconnect",
+    )?;
+    test.succeed();
     Ok(())
 }

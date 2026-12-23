@@ -128,8 +128,11 @@ impl std::fmt::Debug for ContainerImpl {
     }
 }
 impl ContainerImpl {
-    // ItemContainerContents.fromSlots uses the last entry for each slot.
-    fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
+    pub const MAX_SIZE: usize = 256;
+
+    /// Returns slots through the last item, keeping the last entry for each index.
+    #[must_use]
+    pub fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
         let Some(max) = self.items.iter().map(|(slot, _)| *slot).max() else {
             return Vec::new();
         };
@@ -143,14 +146,19 @@ impl ContainerImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut items = Vec::new();
         if let NbtTag::List(l) = tag {
+            if l.len() > Self::MAX_SIZE {
+                return None;
+            }
             for item_tag in l {
                 if let NbtTag::Compound(c) = item_tag
-                    && let Some(slot) = c.get_int("slot")
-                    && let Some(item_compound) = c.get_compound("item")
-                    && let Some(stack) =
-                        crate::item_stack::ItemStack::read_item_stack(item_compound)
+                    && let Some(slot) = c
+                        .get_numeric_int("slot")
+                        .and_then(|slot| u8::try_from(slot).ok())
+                    && let Some(stack) = c
+                        .get("item")
+                        .and_then(crate::item_stack::ItemStack::read_item_stack_template)
                 {
-                    items.push((slot as u8, stack));
+                    items.push((slot, stack));
                 }
             }
         }
@@ -599,4 +607,36 @@ impl DataComponentImpl for SignTextBackImpl {
         )
     }
     default_impl!(SignTextBack);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::item::Item;
+
+    #[test]
+    fn container_accepts_both_item_template_forms() -> Result<(), &'static str> {
+        let mut short = NbtCompound::new();
+        short.put_int("slot", 2);
+        short.put_string("item", "minecraft:emerald".to_string());
+        let mut stack = NbtCompound::new();
+        stack.put_string("id", "minecraft:diamond".to_string());
+        stack.put_int("count", 6);
+        let mut full = NbtCompound::new();
+        full.put_int("slot", 0);
+        full.put_compound("item", stack);
+
+        let contents = ContainerImpl::read_data(&NbtTag::List(vec![
+            NbtTag::Compound(short),
+            NbtTag::Compound(full),
+        ]))
+        .ok_or("missing container")?;
+        let slots = contents.slots();
+        let [Some(first), None, Some(last)] = slots.as_slice() else {
+            return Err("lost a template or its slot");
+        };
+        assert_eq!((first.item, first.item_count), (&Item::DIAMOND, 6));
+        assert_eq!((last.item, last.item_count), (&Item::EMERALD, 1));
+        Ok(())
+    }
 }

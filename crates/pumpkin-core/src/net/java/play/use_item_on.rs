@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::block::BlockPlaceContext;
-use crate::item::registry::should_try_block_placement;
+use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
@@ -114,8 +114,11 @@ impl JavaClient {
 
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
-        // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty()
+        let defer_item_stat =
+            !item.is_empty() && should_defer_use_on_stat(world.get_block(&position));
+        // TODO: move the remaining blocks to their own use statistics before deferring all items.
+        if !defer_item_stat
+            && !item.is_empty()
             && server
                 .item_registry
                 .should_record_use_on(item.item, || world.get_block(&position))
@@ -216,6 +219,10 @@ impl JavaClient {
             if player.gamemode.load() != GameMode::Creative {
                 item.decrement(1);
             }
+        }
+
+        if defer_item_stat && (should_try_decrement || item_result.consumes_action()) {
+            crate::item::record_item_use(player, before.item);
         }
 
         // placement events may also have moved the player
