@@ -183,13 +183,14 @@ impl JavaClient {
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
                     let gamemode = player.gamemode.load();
-                    // Vanilla STOP_DESTROY_BLOCK only applies to the current destroy target.
-                    let is_mining_target = player.mining.load(Ordering::Relaxed)
-                        && *player
-                            .mining_pos
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            == location;
+                    // Vanilla STOP_DESTROY_BLOCK only applies to the last started target. `mining`
+                    // may be off: a client whose target left its reach and came back aborts,
+                    // then resumes the dig without a new start.
+                    let is_mining_target = *player
+                        .mining_pos
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        == location;
                     if gamemode != GameMode::Creative && !is_mining_target {
                         self.update_sequence(player_action.sequence.0);
                         return;

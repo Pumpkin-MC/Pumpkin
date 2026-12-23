@@ -23,7 +23,7 @@ use crate::{
     block::{
         blocks::{falling::FallingBlock, speleothem},
         entities::block_entity_from_nbt,
-        registry::can_replace_with_other_block,
+        placement::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
     plugin::api::events::entity::entity_change_block::EntityChangeBlockEvent,

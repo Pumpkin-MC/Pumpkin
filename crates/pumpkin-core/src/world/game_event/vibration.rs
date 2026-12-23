@@ -1,6 +1,7 @@
-use super::{World, game_event::GameEventContext};
+use super::GameEventContext;
 use crate::entity::{EntityBase, player::advancement::trigger::AdvancementTrigger};
 use crate::net::ClientPlatform;
+use crate::world::World;
 use pumpkin_data::{
     BlockDirection,
     game_event::GameEvent,

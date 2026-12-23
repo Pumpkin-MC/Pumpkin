@@ -104,6 +104,19 @@ impl MovingBlocks {
             .remove_if(&chunk, |_, positions| positions.is_empty());
     }
 
+    /// Positions of the moving blocks in the chunks that pass `in_chunk`.
+    #[must_use]
+    pub fn in_chunks(&self, in_chunk: impl Fn(Vector2<i32>) -> bool) -> Vec<BlockPos> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        self.by_chunk
+            .iter()
+            .filter(|chunk| in_chunk(*chunk.key()))
+            .flat_map(|chunk| chunk.value().clone())
+            .collect()
+    }
+
     /// Moving blocks whose shape can reach into `area`: their cell is at most one block away.
     #[must_use]
     pub fn near(&self, area: &BoundingBox) -> Vec<BlockPos> {
