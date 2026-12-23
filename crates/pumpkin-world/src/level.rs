@@ -79,6 +79,8 @@ pub(crate) fn publish_loaded_chunk(
 ) -> Option<SyncChunk> {
     match chunks.entry(pos) {
         Entry::Occupied(mut entry) => {
+            // TODO: vanilla never swaps a registered chunk, and ticks already collected from the
+            // old chunk can still reach `World`. Unload and reload through `changes` instead.
             replacements.fetch_add(1, Ordering::SeqCst);
             let previous = entry.insert(chunk);
             replacements.fetch_add(1, Ordering::SeqCst);
