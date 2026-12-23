@@ -9,33 +9,71 @@ use pumpkin_util::text::{
     color::{NamedColor, RGBColor},
 };
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
+use terminal_size::{Width, terminal_size};
 
 use crate::dedicated_server::{CARGO_PKG_VERSION, DISCORD_URL, DONATE_URL, ISSUES_URL};
 
 /// Truecolor half-block art, every line padded to the same width.
 const ART: &str = include_str!("banner.ans");
+/// Columns the art takes up, including the space in front of it.
+const ART_WIDTH: usize = 31;
+/// Columns of the longest info line, the issues link.
+const INFO_WIDTH: usize = "Issues   ".len() + ISSUES_URL.len();
+/// Art line the info starts next to.
+const INFO_ROW: usize = 3;
+const MIN_GAP: usize = 2;
+const MAX_GAP: usize = 6;
 const ORANGE: RGBColor = RGBColor::new(255, 135, 20);
 
-/// The art is unreadable without colors, so it needs a console that shows them.
+/// The art is unreadable without colors or when its lines wrap.
 pub fn should_print(config: &LoggingConfig) -> bool {
     config.enabled
         && config.banner
         && config.color
         && colored::control::SHOULD_COLORIZE.should_colorize()
+        && console_width().is_none_or(|width| width >= ART_WIDTH)
+}
+
+fn console_width() -> Option<usize> {
+    terminal_size().map(|(Width(width), _)| width.into())
+}
+
+/// Returns the space between the art and the info, or `None` if they do not fit side by side.
+fn side_by_side_gap() -> Option<usize> {
+    let Some(width) = console_width() else {
+        return Some(MAX_GAP);
+    };
+    width
+        .checked_sub(ART_WIDTH + INFO_WIDTH)
+        .filter(|gap| *gap >= MIN_GAP)
+        .map(|gap| gap.min(MAX_GAP))
 }
 
 pub fn print() {
     let info = info_lines();
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout);
-    for (index, art) in ART.lines().enumerate() {
-        let text = info.get(index).map_or("", String::as_str);
-        let _ = writeln!(stdout, " {art}      {text}");
+    if let Some(gap) = side_by_side_gap() {
+        for (index, art) in ART.lines().enumerate() {
+            let text = index
+                .checked_sub(INFO_ROW)
+                .and_then(|row| info.get(row))
+                .map_or("", String::as_str);
+            let _ = writeln!(stdout, " {art}{:gap$}{text}", "");
+        }
+    } else {
+        for art in ART.lines() {
+            let _ = writeln!(stdout, " {art}");
+        }
+        let _ = writeln!(stdout);
+        for text in &info {
+            let _ = writeln!(stdout, " {text}");
+        }
     }
     let _ = writeln!(stdout);
 }
 
-fn info_lines() -> [String; 13] {
+fn info_lines() -> [String; 10] {
     let named = |text: &str, color| {
         TextComponent::text(text.to_string())
             .color_named(color)
@@ -52,9 +90,6 @@ fn info_lines() -> [String; 13] {
         .to_pretty_console();
 
     [
-        String::new(),
-        String::new(),
-        String::new(),
         format!(
             "{} v{} ({commit})",
             TextComponent::text("Pumpkin")
