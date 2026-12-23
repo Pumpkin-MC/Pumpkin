@@ -442,6 +442,7 @@ pub(super) fn serve(
         ("Component$Serializer", "fromJson") => (|| {
             Some(add(text(serde_json::from_str(&read_string(arguments[0])?).ok()?)))
         })(),
+        ("ChatFormatting", "instanceof") => Some(matches!(this, Some(Object::Formatting(_))).into()),
         ("ChatFormatting", "isColor") => match this {
             Some(Object::Formatting(id)) => Some((*id < 16).into()),
             _ => None,
