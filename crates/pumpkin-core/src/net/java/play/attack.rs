@@ -26,7 +26,7 @@ impl JavaClient {
         if !player.can_interact_with_entity(target.as_ref(), 1.0) {
             return;
         }
-        if is_invalid_attack_target(player, target.as_ref()) {
+        if !attack_target(player, target, server) {
             self.try_kick(&TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
@@ -36,42 +36,56 @@ impl JavaClient {
                 "Player {} tried to attack an invalid entity",
                 player.gameprofile.name
             );
-            return;
         }
-        let event = server.plugin_manager.fire_blocking(
-            server,
-            PlayerInteractEntityEvent::new(
-                player,
-                target,
-                ActionType::Attack,
-                None,
-                player_entity.is_sneaking(),
-            ),
-        );
-        let config = &server.advanced_config.pvp;
-        if event.cancelled || event.action != ActionType::Attack || !config.enabled {
-            return;
-        }
-        let target = event.target;
-        if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
-            return;
-        }
-        let player_target = world.get_player_by_id(target.get_entity().entity_id);
-        if let Some(player_victim) = &player_target {
-            if player_victim.living_entity.health.load() <= 0.0 {
-                return;
-            }
-            if config.protect_creative && player_victim.gamemode.load() == GameMode::Creative {
-                world.play_sound(
-                    Sound::EntityPlayerAttackNodamage,
-                    SoundCategory::Players,
-                    &player_victim.position(),
-                );
-                return;
-            }
-        }
-        player.attack(&target);
     }
+}
+
+/// The rest of vanilla `handleAttack` once the target is in reach: the event, the pvp rules and
+/// the hit. Returns false for a target that can never be attacked.
+pub fn attack_target(
+    player: &Arc<Player>,
+    target: Arc<dyn EntityBase>,
+    server: &Arc<Server>,
+) -> bool {
+    if is_invalid_attack_target(player, target.as_ref()) {
+        return false;
+    }
+    let player_entity = &player.get_entity();
+    let world = player_entity.world.load_full();
+    let event = server.plugin_manager.fire_blocking(
+        server,
+        PlayerInteractEntityEvent::new(
+            player,
+            target,
+            ActionType::Attack,
+            None,
+            player_entity.is_sneaking(),
+        ),
+    );
+    let config = &server.advanced_config.pvp;
+    if event.cancelled || event.action != ActionType::Attack || !config.enabled {
+        return true;
+    }
+    let target = event.target;
+    if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
+        return true;
+    }
+    let player_target = world.get_player_by_id(target.get_entity().entity_id);
+    if let Some(player_victim) = &player_target {
+        if player_victim.living_entity.health.load() <= 0.0 {
+            return true;
+        }
+        if config.protect_creative && player_victim.gamemode.load() == GameMode::Creative {
+            world.play_sound(
+                Sound::EntityPlayerAttackNodamage,
+                SoundCategory::Players,
+                &player_victim.position(),
+            );
+            return true;
+        }
+    }
+    player.attack(&target);
+    true
 }
 
 /// Vanilla `handleAttack`: items, experience orbs, the player itself and arrows that can't be

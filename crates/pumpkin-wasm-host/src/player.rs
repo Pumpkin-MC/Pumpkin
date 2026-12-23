@@ -3648,6 +3648,28 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         run_blocking(accessor, move || player.kill()).await
     }
 
+    async fn attack(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        let (player, target, server) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((
+                state.get(&player)?.clone(),
+                state.take(target)?,
+                state.require_server().cloned()?,
+            ))
+        })?;
+        run_blocking(accessor, move || {
+            if player.gamemode.load() == pumpkin_util::GameMode::Spectator {
+                return;
+            }
+            pumpkin_core::net::java::play::attack::attack_target(&player, target, &server);
+        })
+        .await
+    }
+
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
