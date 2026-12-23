@@ -392,23 +392,25 @@ impl HopperBlockEntity {
         Ok(false)
     }
 
-    /// Takes one `approved` item out of `source` and offers it to `into`, restoring it on failure.
+    /// Returns whether any of the approved items moved, restoring the remainder to the source.
     fn transfer_one(
         source: &dyn Inventory,
         slot: usize,
         approved: &ItemStack,
         into: &dyn Inventory,
     ) -> Result<bool, ItemStack> {
-        let Some(one_item) = Self::take_one(source, slot, approved) else {
+        let Some(taken) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
-        let leftover = Self::add_item(Some(source), into, one_item, None);
+        let count = taken.item_count;
+        let leftover = Self::add_item(Some(source), into, taken, None);
         if leftover.is_empty() {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
         }
-        Self::put_back(source, slot, leftover).map_or(Ok(false), Err)
+        let moved = leftover.item_count < count;
+        Self::put_back(source, slot, leftover).map_or(Ok(moved), Err)
     }
 
     fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
@@ -730,10 +732,10 @@ impl HopperBlockEntity {
 
     /// The slot half of vanilla `tryMoveInItem`. Returns whether anything moved.
     ///
-    /// An empty slot takes at most `max_count` items, what the container allows per slot. Vanilla
-    /// `setItem` would cut the excess off, here it stays in `stack`.
+    /// Keep any excess in `stack` when vanilla `setItem` would truncate it.
     fn merge_into_slot(dst: &mut ItemStack, stack: &mut ItemStack, max_count: u8) -> bool {
         if dst.is_empty() {
+            let max_count = max_count.min(stack.get_max_stack_size());
             *dst = if stack.item_count > max_count {
                 stack.split(max_count)
             } else {
@@ -908,6 +910,23 @@ mod tests {
         ));
         assert_eq!(hopper.get_stack(0).item_count, 64);
         assert!(shelf.is_empty());
+    }
+
+    #[test]
+    fn partial_bookshelf_pull_respects_the_item_limit_and_restores_the_remainder() {
+        use crate::block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity;
+
+        let shelf = ChiseledBookshelfBlockEntity::new(BlockPos::new(0, 64, 0));
+        shelf.set_stack(0, ItemStack::new(65, &Item::BOOK));
+        let hopper = hopper_holding(ItemStack::EMPTY.clone());
+        for slot in 1..hopper.size() {
+            hopper.set_stack(slot, ItemStack::new(64, &Item::STONE));
+        }
+
+        let result = HopperBlockEntity::try_take_from_source(&hopper, &shelf);
+        assert_eq!(hopper.get_stack(0).item_count, 64);
+        assert_eq!(shelf.get_stack(0).item_count, 1);
+        assert!(matches!(result, Ok(true)));
     }
 
     #[test]
