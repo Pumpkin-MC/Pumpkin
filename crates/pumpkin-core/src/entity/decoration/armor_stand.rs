@@ -303,9 +303,7 @@ impl ArmorStandEntity {
             entity.world.load().emit_game_event_with_context(
                 GameEvent::EntityDamage.name(),
                 entity.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: source,
-                },
+                &crate::world::game_event::GameEventContext::new(source, None),
             );
         }
     }
