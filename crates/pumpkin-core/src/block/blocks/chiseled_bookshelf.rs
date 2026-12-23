@@ -5,8 +5,8 @@ use pumpkin_macros::pumpkin_block;
 use crate::block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity;
 use crate::{
     block::{
-        BlockBehaviour, GetComparatorOutputArgs, NormalUseArgs, OnPlaceArgs, PlacedArgs,
-        UseWithItemArgs, registry::BlockActionResult,
+        BlockBehaviour, GetComparatorOutputArgs, NormalUseArgs, OnPlaceArgs, UseWithItemArgs,
+        registry::BlockActionResult,
     },
     entity::{EntityBase, player::Player},
     world::World,
@@ -110,11 +110,6 @@ impl BlockBehaviour for ChiseledBookshelfBlock {
         }
 
         BlockActionResult::Pass
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = ChiseledBookshelfBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

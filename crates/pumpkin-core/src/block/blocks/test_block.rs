@@ -1,16 +1,13 @@
-use std::sync::Arc;
-
 use pumpkin_data::Block;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::{GameMode, PermissionLvl};
 
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::test_block::{TestBlockBlockEntity, TestBlockMode};
-use crate::block::entities::test_instance_block::TestInstanceBlockBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, EmitsRedstonePowerArgs, GetRedstonePowerArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnScheduledTickArgs, PlacedArgs,
+    OnNeighborUpdateArgs, OnScheduledTickArgs,
 };
 
 #[pumpkin_block("minecraft:test_block")]
@@ -29,12 +26,6 @@ impl BlockBehaviour for TestBlock {
         };
         args.world.update_block_entity(&block_entity);
         BlockActionResult::SuccessServer
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let mode = TestBlockMode::from_block_state(args.state_id).unwrap_or(TestBlockMode::Start);
-        let entity = TestBlockBlockEntity::new_with_mode(*args.position, mode);
-        args.world.add_block_entity(Arc::new(entity));
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
@@ -111,10 +102,5 @@ impl BlockBehaviour for TestInstanceBlock {
         };
         args.world.update_block_entity(&block_entity);
         BlockActionResult::SuccessServer
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = TestInstanceBlockBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
     }
 }
