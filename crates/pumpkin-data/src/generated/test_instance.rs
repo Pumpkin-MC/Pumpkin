@@ -345,6 +345,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:hopper_pushes_sideways_into_barrel" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_pushes_sideways_into_barrel.json"
         )),
+        "pumpkin:hopper_shelf_transfers" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_shelf_transfers.json"
+        )),
         "pumpkin:hopper_transfers_to_chest" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_transfers_to_chest.json"
         )),
@@ -750,6 +753,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shelf_reconnects_on_waterlogging" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shelf_reconnects_on_waterlogging.json"
         )),
+        "pumpkin:shelf_swaps_hotbar" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shelf_swaps_hotbar.json"
+        )),
         "pumpkin:shrieker_preserves_placed_state" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_preserves_placed_state.json"
         )),
@@ -1125,6 +1131,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:hopper_pulls_from_chest_above",
         "pumpkin:hopper_pulls_item_entity_from_above",
         "pumpkin:hopper_pushes_sideways_into_barrel",
+        "pumpkin:hopper_shelf_transfers",
         "pumpkin:hopper_transfers_to_chest",
         "pumpkin:hopper_unlocks_when_redstone_removed",
         "pumpkin:impulse_command_block_setblock_on_power",
@@ -1260,6 +1267,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shelf_reconnects_on_waterlogging",
+        "pumpkin:shelf_swaps_hotbar",
         "pumpkin:shrieker_preserves_placed_state",
         "pumpkin:shrieker_vibration_and_duration",
         "pumpkin:shulker_box_open_blocked",
