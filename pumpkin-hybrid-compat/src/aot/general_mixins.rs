@@ -4083,6 +4083,9 @@ pub(super) fn char_calls(parsed: &mut [ClassFile<'_>]) -> bool {
                                 "regionMatchesIgnoreCase",
                                 "(Ljava/lang/String;ZILjava/lang/String;II)Z",
                             )),
+                            ("java/lang/String", "getBytes", "(Ljava/nio/charset/Charset;)[B") => {
+                                Some(("getBytes", "(Ljava/lang/String;Ljava/nio/charset/Charset;)[B"))
+                            }
                             ("java/lang/String", "getChars", "(II[CI)V") => Some((
                                 "getChars",
                                 "(Ljava/lang/String;II[CI)V",
@@ -5341,6 +5344,21 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 continue;
             };
             for bytecode in code.bytecode.iter_mut() {
+                // `list.subList(from, to).clear()`, the JDK's idiom to cut a range out: the
+                // frontend's `subList` is a copy, so the cut is the list's.
+                for at in 1..bytecode.opcodes.len() {
+                    if let (Opcode::Invokeinterface(part, _) | Opcode::Invokevirtual(part), Opcode::Invokeinterface(cut, _)) =
+                        (&bytecode.opcodes[at - 1].1, &bytecode.opcodes[at].1)
+                        && lists(&part.class_name)
+                        && part.name_and_type.name == "subList"
+                        && cut.class_name == "java/util/List"
+                        && cut.name_and_type.name == "clear"
+                    {
+                        bytecode.opcodes[at - 1].1 =
+                            Opcode::Invokestatic(member_ref(LISTS, "removeRange", "(Ljava/util/List;II)V"));
+                        bytecode.opcodes[at].1 = Opcode::Nop;
+                    }
+                }
                 for (_, opcode) in &mut bytecode.opcodes {
                     if let Some(call) = replacement(opcode) {
                         *opcode = call;

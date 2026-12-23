@@ -595,6 +595,8 @@ enum Object {
     ModProfession(String),
     /// A `MobEffectInstance`: its effect's `MobEffects` field, duration and amplifier.
     EffectInstance(String, i32, i32),
+    /// A `BlockParticleOption`: its type's field and the block state it shows.
+    BlockParticle(String, pumpkin_data::RawBlockStateId),
     /// A text's `Style`, its events, their `Action`s and its contents.
     TextStyle(Box<pumpkin_util::text::style::Style>),
     Click(Box<pumpkin_util::text::click::ClickEvent>),
@@ -1230,6 +1232,7 @@ fn lasting(object: &Object) -> bool {
             | Object::DataAccessor(..)
             | Object::PoiType(..)
             | Object::EffectInstance(..)
+            | Object::BlockParticle(..)
             | Object::Logger
             | Object::Loader
             | Object::RegistryAccess
@@ -1393,6 +1396,8 @@ fn constant_key(object: &Object) -> Option<u64> {
         | Object::HeightmapType(name)
         | Object::OpaquePredicate(name) => name.hash(&mut hasher),
         Object::Tag(registry, id) => (registry, id).hash(&mut hasher),
+        Object::ServerConstant(class, field) => (class, field).hash(&mut hasher),
+        Object::HostedClass(class) => class.hash(&mut hasher),
         _ => return None,
     }
     Some(hasher.finish())

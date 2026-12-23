@@ -790,7 +790,8 @@ impl Emitter<'_> {
                 let at = slot(b, elements, index);
                 Some(b.ins().load(types::I64, flags(), at, 0))
             }
-            // shortcut: subList returns an independent ArrayList copy rather than a backed view;
+            // shortcut: subList returns an independent ArrayList copy rather than a backed view
+            // (`subList(…).clear()` is `Lists.removeRange`);
             // model a backed SubList view if a mod mutates a subList expecting parent updates.
             C::SubList => {
                 let size = b.ins().load(types::I64, flags(), this, SIZE);

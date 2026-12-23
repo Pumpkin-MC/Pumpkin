@@ -7,6 +7,7 @@
  */
 package pumpkin.library;
 
+import java.nio.charset.Charset;
 import java.util.Objects;
 
 public final class Chars {
@@ -23,6 +24,48 @@ public final class Chars {
                 || c == 0x2029
                 || c == 0x205F
                 || c == 0x3000;
+    }
+
+    /** `String.getBytes(Charset)`. shortcut: UTF-8 only, others when a mod writes them. */
+    public static byte[] getBytes(String text, Charset charset) {
+        if (!charset.name().equals("UTF-8")) {
+            throw new UnsupportedOperationException(charset.name());
+        }
+        byte[] out = new byte[text.length() * 3];
+        int size = 0;
+        for (int i = 0; i < text.length(); i++) {
+            int c = text.charAt(i);
+            if (c >= 0xD800 && c < 0xE000) {
+                int low = c < 0xDC00 && i + 1 < text.length() ? text.charAt(i + 1) : 0;
+                if (low >= 0xDC00 && low < 0xE000) {
+                    c = 0x10000 + ((c - 0xD800) << 10) + low - 0xDC00;
+                    i++;
+                } else {
+                    c = '?';
+                }
+            }
+            if (c < 0x80) {
+                out[size++] = (byte) c;
+                continue;
+            }
+            if (c < 0x800) {
+                out[size++] = (byte) (0xC0 | c >> 6);
+            } else {
+                if (c < 0x10000) {
+                    out[size++] = (byte) (0xE0 | c >> 12);
+                } else {
+                    out[size++] = (byte) (0xF0 | c >> 18);
+                    out[size++] = (byte) (0x80 | c >> 12 & 63);
+                }
+                out[size++] = (byte) (0x80 | c >> 6 & 63);
+            }
+            out[size++] = (byte) (0x80 | c & 63);
+        }
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) {
+            bytes[i] = out[i];
+        }
+        return bytes;
     }
 
     public static char toLowerCase(char c) {

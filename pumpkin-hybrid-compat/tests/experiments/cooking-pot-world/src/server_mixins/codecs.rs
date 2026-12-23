@@ -8,8 +8,8 @@ use pumpkin_data::{item::Item, item_stack::ItemStack};
 use pumpkin_hybrid_compat::aot::general_runtime::{
     byte_array, int_array, long_array, object_array, read_array, read_byte_array, read_int_array, read_string, string,
 };
-use pumpkin_nbt::Nbt;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::serializer::NbtWriteHelperJava;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::{VarInt, ser::NetworkWriteExt};
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
@@ -333,12 +333,11 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                     let tag = if arguments[1] == 0 { NbtTag::End } else { tag_of(arguments[1])? };
                     let mut bytes = vec![tag.get_type_id()];
                     if !matches!(tag, NbtTag::End) {
-                        let NbtTag::Compound(tag) = tag else { return Some(0) };
-                        bytes = Nbt::new(String::new(), tag).write_unnamed().to_vec();
+                        tag.serialize_data(&mut NbtWriteHelperJava::new(&mut bytes)).ok()?;
                     }
                     byte_array(&bytes)
                 }
-                _ => match to_bytes(&kind, &argument(arguments[1])?) {
+                _ => match argument(arguments[1]).and_then(|value| to_bytes(&kind, &value)) {
                     Some(bytes) => byte_array(&bytes),
                     None => {
                         unserved(&kind);
@@ -359,11 +358,11 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                 "nbt" => {
                     let mut cursor = std::io::Cursor::new(bytes.as_slice());
                     let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-                    let read = Nbt::read_unnamed(&mut reader).ok();
+                    let read = NbtTag::deserialize(&mut reader).ok();
                     match read {
-                        Some(nbt) => {
+                        Some(tag) => {
                             READ.set(cursor.position() as i64);
-                            new_compound(nbt.root_tag)
+                            object_of(&tag)?
                         }
                         None => 0,
                     }

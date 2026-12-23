@@ -147,14 +147,23 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
         }
         "difficulty" => world.level_info.load().difficulty as i64,
         "particles" => {
-            let Some(Object::ServerConstant(_, particle)) = argument(arguments[1]) else { return Some(0) };
-            let Some(particle) = pumpkin_data::particle::Particle::from_name(&particle.to_ascii_lowercase()) else {
-                return Some(0);
-            };
             let at: Vec<f64> = read_array(arguments[3])?.into_iter().map(double).collect();
             let [x, y, z, dx, dy, dz, speed] = at[..] else { return None };
             let offset = Vector3::new(dx as f32, dy as f32, dz as f32);
-            world.spawn_particle(Vector3::new(x, y, z), offset, speed as f32, arguments[2] as i32, particle);
+            let (from, count) = (Vector3::new(x, y, z), arguments[2] as i32);
+            match argument(arguments[1]) {
+                Some(Object::ServerConstant(_, particle)) => {
+                    let Some(particle) = pumpkin_data::particle::Particle::from_name(&particle.to_ascii_lowercase()) else {
+                        return Some(0);
+                    };
+                    world.spawn_particle(from, offset, speed as f32, count, particle);
+                }
+                Some(Object::BlockParticle(kind, state)) if kind == "BLOCK" => {
+                    world.spawn_block_particle(from, offset, speed as f32, count, state);
+                }
+                // shortcut: other particles with data (dust, a falling block's) are not sent.
+                _ => return Some(0),
+            }
             world.players.load().len() as i64
         }
         _ => return None,
@@ -363,6 +372,10 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             let light = if *sky { world.get_sky_light_level(&at) } else { world.get_block_light_level(&at).unwrap_or(0) };
             Some(Some(light.into()))
         }
+        ("BlockParticleOption", "<init>", _) => match (argument(arguments[0])?, argument(arguments[1])?) {
+            (Object::ServerConstant(_, kind), Object::State(state)) => Some(Some(add(Object::BlockParticle(kind, state)))),
+            _ => Some(None),
+        },
         ("GameEvent", field, None) if field.starts_with("static.") => {
             Some(Some(named("net/minecraft/world/level/gameevent/GameEvent", &field[7..])))
         }

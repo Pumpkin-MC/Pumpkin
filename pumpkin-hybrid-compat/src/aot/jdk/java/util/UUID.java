@@ -1,8 +1,7 @@
 /*
  * The general frontend's `java.util.UUID`: its two halves, the canonical text and the JDK's
- * equality, hash and order, `fromString`, and `randomUUID` from a generator seeded with the
- * clock. `nameUUIDFromBytes` is left out, so calls to it stay unmodelled. Compiled into
- * `library/` by
+ * equality, hash and order, `fromString`, `nameUUIDFromBytes`, and `randomUUID` from a
+ * generator seeded with the clock. Compiled into `library/` by
  *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> <file>
  */
 package java.util;
@@ -55,6 +54,51 @@ public final class UUID implements Comparable<UUID> {
         long most = (random.nextLong() & ~0xf000L) | 0x4000L;
         long least = (random.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L;
         return new UUID(most, least);
+    }
+
+    /** A version 3 UUID: the name's MD5. */
+    public static UUID nameUUIDFromBytes(byte[] name) {
+        byte[] data = new byte[((name.length + 8) / 64 + 1) * 64];
+        for (int i = 0; i < name.length; i++) {
+            data[i] = name[i];
+        }
+        data[name.length] = (byte) 0x80;
+        for (int i = 0; i < 8; i++) {
+            data[data.length - 8 + i] = (byte) (((long) name.length * 8) >>> (8 * i));
+        }
+        int[] shifts = {7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
+        int a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+        for (int block = 0; block < data.length; block += 64) {
+            int a = a0, b = b0, c = c0, d = d0;
+            for (int i = 0; i < 64; i++) {
+                int round = i / 16;
+                int mixed = round == 0 ? (b & c) | (~b & d) : round == 1 ? (d & b) | (~d & c) : round == 2 ? b ^ c ^ d : c ^ (b | ~d);
+                int at = block + 4 * ((round == 0 ? i : round == 1 ? 5 * i + 1 : round == 2 ? 3 * i + 5 : 7 * i) & 15);
+                int word = little(data, at);
+                int sine = (int) (long) (Math.abs(Math.sin(i + 1)) * 4294967296.0);
+                int sum = a + mixed + sine + word;
+                int shift = shifts[4 * round + (i & 3)];
+                a = d;
+                d = c;
+                c = b;
+                b += (sum << shift) | (sum >>> (32 - shift));
+            }
+            a0 += a;
+            b0 += b;
+            c0 += c;
+            d0 += d;
+        }
+        long most = ((long) swapped(a0) << 32) | (swapped(b0) & 0xffffffffL);
+        long least = ((long) swapped(c0) << 32) | (swapped(d0) & 0xffffffffL);
+        return new UUID((most & ~0xf000L) | 0x3000L, (least & 0x3fffffffffffffffL) | 0x8000000000000000L);
+    }
+
+    private static int swapped(int value) {
+        return value << 24 | (value & 0xff00) << 8 | (value >>> 8 & 0xff00) | value >>> 24;
+    }
+
+    private static int little(byte[] data, int at) {
+        return (data[at] & 255) | (data[at + 1] & 255) << 8 | (data[at + 2] & 255) << 16 | (data[at + 3] & 255) << 24;
     }
 
     /** The JDK's parse of the five dash-separated hex fields. */

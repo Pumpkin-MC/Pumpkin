@@ -152,6 +152,23 @@ public final class Lists {
         return modified;
     }
 
+    /** `list.subList(from, to).clear()`: the later elements move down. */
+    public static void removeRange(List<Object> list, int from, int to) {
+        int size = list.size();
+        if (from < 0 || to > size) {
+            throw new IndexOutOfBoundsException();
+        }
+        if (from > to) {
+            throw new IllegalArgumentException();
+        }
+        for (int i = to; i < size; i++) {
+            list.set(from + i - to, list.get(i));
+        }
+        for (int i = size - 1; i >= size - (to - from); i--) {
+            list.remove(i);
+        }
+    }
+
     /** `ArrayList.removeIf`: the filter sees every element in order, then the rest stay. */
     public static boolean removeIf(List<Object> list, Predicate<Object> filter) {
         Objects.requireNonNull(filter);

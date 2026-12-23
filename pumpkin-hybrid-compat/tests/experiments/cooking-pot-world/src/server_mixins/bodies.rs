@@ -424,6 +424,9 @@ fn of_living(body: &Arc<dyn EntityBase>, alive: &LivingEntity, name: &str, argum
 fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i64]) -> Option<Option<i64>> {
     let part = |part: &'static str| add(Object::PlayerPart(part, player.clone()));
     Some(Some(match name {
+        "getServer" | "get.server" => add(Object::Server(player.world().server.upgrade()?)),
+        // shortcut: a player's bobber and seen credits are not told to the mod.
+        "get.fishing" | "get.seenCredits" => 0,
         "getAbilities" => part("abilities"),
         "getFoodData" => part("food"),
         "getGameProfile" => part("profile"),

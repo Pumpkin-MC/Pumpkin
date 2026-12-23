@@ -6307,7 +6307,8 @@ impl Emitter<'_> {
                             host::unwire(&mut b, wire, word)
                         } else {
                             // Only a server object's call is refused here, at run time.
-                            let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
+                            let code = b.ins().iconst(types::I32, unsupported_code());
                             b.ins().store(MemFlagsData::new(), code, status, 0);
                             (returned != Kind::Void).then(|| zero(&mut b, returned))
                         };
@@ -9454,6 +9455,15 @@ public class DiffTest {
           .append('|').append(imm.subList(1, 3).get(0)).append('|').append(imm.subList(2, 2).size());
         try { al.subList(-1, 2); sb.append("|no-oob"); } catch (IndexOutOfBoundsException e) { sb.append("|oob"); }
         try { al.subList(3, 1); sb.append("|no-iae"); } catch (IllegalArgumentException e) { sb.append("|iae"); }
+        List<String> cut = new ArrayList<>(imm);
+        cut.subList(1, 3).clear();
+        sb.append("|cut=").append(cut.size()).append(cut.get(0)).append(cut.get(1));
+        cut.subList(1, cut.size()).clear();
+        sb.append('|').append(cut.size()).append(cut.get(0));
+        for (String name : new String[] {"", "tm_toast", "\u00f1 \u20ac \ud83d\ude00 un nombre que ocupa mas de un bloque de MD5"}) {
+            byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
+            sb.append("|md5=").append(bytes.length).append(java.util.UUID.nameUUIDFromBytes(bytes));
+        }
         sb.append('\n');
 
         sb.append("hash=").append(Integer.hashCode(42))
