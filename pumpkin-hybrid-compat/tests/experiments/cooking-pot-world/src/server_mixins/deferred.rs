@@ -64,7 +64,8 @@ fn dye(ordinal: u8) -> i64 {
 
 /// Vanilla block classes a mod's block is of or extends, and a vanilla block of that class whose state
 /// properties its `createBlockStateDefinition` adds; `None` for a class that adds none.
-// shortcut: the states only; the block's behaviour (a trapdoor opening) is a plain block's.
+// shortcut: the states only for those `blocks::ENGINE` does not name, whose behaviour is a plain
+// block's.
 const SUPER_STATES: [(&str, Option<&str>); 50] = [
     ("Block", None),
     ("BaseEntityBlock", None),
@@ -127,12 +128,13 @@ fn made_block(class: String, properties: Properties) -> ModBlock {
 
 /// The state properties of a vanilla block class and their defaults.
 fn class_states(class: &str) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
-    class
-        .strip_prefix("net/minecraft/world/level/block/")
-        .and_then(|class| SUPER_STATES.iter().find(|(known, _)| *known == class)?.1)
-        .and_then(Block::from_name)
-        .map(vanilla_states)
-        .unwrap_or_default()
+    model_of(class).map(vanilla_states).unwrap_or_default()
+}
+
+/// A vanilla block of a vanilla block class that has state properties.
+pub(super) fn model_of(class: &str) -> Option<&'static Block> {
+    let class = class.strip_prefix("net/minecraft/world/level/block/")?;
+    Block::from_name(SUPER_STATES.iter().find(|(known, _)| *known == class)?.1?)
 }
 
 /// Vanilla block classes' own state properties: a block of the class, and the key.

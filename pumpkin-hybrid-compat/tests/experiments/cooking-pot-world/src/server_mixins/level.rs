@@ -4,7 +4,7 @@
 
 use super::{Object, add, argument, constant, living, position, world};
 use pumpkin_core::{entity::EntityBase, world::World};
-use pumpkin_data::{BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}};
+use pumpkin_data::{Block, BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}};
 use pumpkin_hybrid_compat::aot::general_runtime::{array_list, double_array, list_push, object_array, read_array, read_byte_array, read_string, string};
 use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
 use std::sync::{Arc, PoisonError};
@@ -57,6 +57,9 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
     }
     if name == "placedFeature" {
         return super::features::placed(arguments);
+    }
+    if name == "building" {
+        return super::features::building(arguments);
     }
     let world = world(argument(arguments[0]))?;
     Some(match name {
@@ -566,11 +569,21 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("Scoreboard" | "ServerScoreboard", "getPlayersTeam" | "getPlayerTeam", Some(Object::World(_))) => Some(Some(0)),
         ("ServerLevel" | "Level" | "ServerChunkCache", _, Some(Object::World(world))) => level(world, name, descriptor, arguments),
         ("BlockState" | "BlockBehaviour$BlockStateBase", _, Some(Object::State(id))) => block_state(BlockStateId::from_raw(*id)?, name, arguments),
-        ("Block", "getFriction" | "getSpeedFactor" | "getJumpFactor", Some(Object::Block(block))) => Some(Some(single(match name {
-            "getFriction" => block.slipperiness,
-            "getSpeedFactor" => block.velocity_multiplier,
-            _ => block.jump_velocity_multiplier,
-        }))),
+        ("Block", "getFriction" | "getSpeedFactor" | "getJumpFactor", Some(block)) => {
+            let block = super::deferred::block_of(block)?;
+            Some(Some(single(match name {
+                "getFriction" => block.slipperiness,
+                "getSpeedFactor" => block.velocity_multiplier,
+                _ => block.jump_velocity_multiplier,
+            })))
+        }
+        // What a mob's path asks: whether a hand opens it, as every door but the iron one.
+        ("DoorBlock", "type", Some(block)) => {
+            let hand = super::deferred::block_of(block)?.id != Block::IRON_DOOR.id;
+            let kind = if hand { "OAK" } else { "IRON" };
+            Some(Some(add(Object::ServerConstant("net/minecraft/world/level/block/state/properties/BlockSetType".to_owned(), kind.to_owned()))))
+        }
+        ("BlockSetType", "canOpenByHand", Some(Object::ServerConstant(_, kind))) => Some(Some((kind != "IRON").into())),
         ("SoundType", _, Some(Object::SoundType(kind))) => {
             let kind = pumpkin_data::block_properties::SOUND_TYPES.iter().find(|known| known.name == *kind)?;
             let sound = match name {

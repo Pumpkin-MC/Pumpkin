@@ -4,7 +4,7 @@
 
 use super::{MODULE, Object, add, constant};
 use pumpkin_data::BlockDirection;
-use pumpkin_hybrid_compat::aot::general_runtime::{GeneralModule, in_permanent, read_array};
+use pumpkin_hybrid_compat::aot::general_runtime::{GeneralModule, in_permanent, read_array, retain_word};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -127,6 +127,7 @@ fn shape(boxes: &[[f64; 6]]) -> Option<i64> {
         made = helper("noShape", "()Ljava/lang/Object;", &[])?;
     }
     if lasts {
+        retain_word(made);
         KNOWN.lock().unwrap_or_else(PoisonError::into_inner).insert(key, made);
     }
     Some(made)

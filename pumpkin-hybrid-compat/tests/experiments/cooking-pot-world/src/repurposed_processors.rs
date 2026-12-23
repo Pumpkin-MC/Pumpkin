@@ -414,15 +414,15 @@ pub(super) fn install_spawners<'a>(jars: impl Iterator<Item = &'a std::path::Pat
 
 static INSTALLED: OnceLock<()> = OnceLock::new();
 
-fn ensure_installed() -> Result<()> {
+pub(super) fn ensure_installed() -> Result<()> {
     if INSTALLED.get().is_some() {
         return Ok(());
     }
     install_custom_processing(CustomProcessing {
         block: Box::new(|custom, block| match custom.0.downcast_ref::<Processor>() {
             Some(processor) => processor.process(block),
-            // Other custom processors (Formations') act in their pre-pass.
-            None => Some((block.pos, block.state)),
+            // Formations' act in their pre-pass.
+            None => Some(super::code_structures::process(custom, block)),
         }),
         finalize: Box::new(|custom, finalize| {
             if let Some(processor) = custom.0.downcast_ref::<Processor>() {

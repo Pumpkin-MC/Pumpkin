@@ -171,6 +171,11 @@ pub(super) fn install(
             }
             let compiled = compile(definition, &has_pool)
                 .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
+            if StructureKeys::from_name(&id).is_none()
+                && let Some(generator) = super::code_structures::generator(&compiled.structure)
+            {
+                generators.insert(id.clone().leak(), generator);
+            }
             entries.push((id, compiled));
         }
     }

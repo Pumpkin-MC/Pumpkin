@@ -1549,7 +1549,7 @@ fn state_property(state: BlockStateId, key: &str) -> Option<&'static str> {
 
 /// `state` with its property `key` set to `value`, `None` when the block has no such property
 /// or value.
-fn with_property(state: BlockStateId, key: &str, value: &str) -> Option<BlockStateId> {
+pub(super) fn with_property(state: BlockStateId, key: &str, value: &str) -> Option<BlockStateId> {
     let block = Block::from_state_id(state);
     if let Some(info) = block.dynamic_info() {
         let index = info.with_value(info.state_index(state)?, key, value)?;

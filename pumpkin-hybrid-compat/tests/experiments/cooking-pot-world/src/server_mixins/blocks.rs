@@ -6,11 +6,12 @@
 //! never held across a call of the module.
 
 use super::{MODULE, Object, add, argument, constant, deferred, living, position, reclaimable, state, state_id, together, values::helper, warn, world};
+use crate::formations_processors::pairs;
 use pumpkin_core::{
     block::{
         BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
         OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs, PlayerPlacedArgs, RandomTickArgs, UseWithItemArgs,
-        blocks::{dynamic::DynamicBlock, redstone::block_receives_redstone_power}, entities::{BlockEntity, create_block_entity_for_state}, registry::BlockActionResult,
+        blocks::{dynamic::DynamicBlock, redstone::block_receives_redstone_power}, entities::{BlockEntity, create_block_entity_for_state}, registry::{BlockActionResult, BlockRegistry, default_registry},
     },
     entity::{EntityBase, player::Player},
     world::World,
@@ -38,15 +39,41 @@ pub(super) fn compiled() -> bool {
     MODULE.get().is_some_and(|module| module.compiles("net/minecraft/world/level/block/entity/BlockEntity"))
 }
 
+/// Vanilla's block classes whose engine behaviour serves any block of them: it reads the block it
+/// is given and the tags.
+const ENGINE: [&str; 14] = [
+    "RotatedPillarBlock", "SlabBlock", "StairBlock", "DoorBlock", "TrapDoorBlock", "WallBlock", "FenceBlock",
+    "FenceGateBlock", "ButtonBlock", "PressurePlateBlock", "LeavesBlock", "LadderBlock", "LanternBlock", "IronBarsBlock",
+];
+
+/// The engine's behaviour of a mod's block of a vanilla class, whose states are in the order the
+/// engine reads them by.
+fn engine_behaviour(registry: &BlockRegistry, class: &str, block: &Block) -> Option<Arc<dyn BlockBehaviour>> {
+    ENGINE.contains(&class.strip_prefix("net/minecraft/world/level/block/")?).then_some(())?;
+    let model = deferred::model_of(class)?;
+    let same = block.states.len() == model.states.len()
+        && block.states.iter().zip(model.states).all(|(own, model)| pairs(own) == pairs(model));
+    if !same {
+        warn(&format!("{}: sus estados no son los de {}, sin su comportamiento", block.name, model.name));
+        return None;
+    }
+    registry.get_pumpkin_block(model.id).cloned()
+}
+
 /// The behaviours of the mods' own block classes, for the engine's registry.
 pub(super) fn behaviours() -> Vec<(BlockId, Arc<dyn BlockBehaviour>)> {
     if !compiled() {
         return Vec::new();
     }
+    let registry = default_registry();
     deferred::registered_blocks()
         .into_iter()
-        .filter(|(_, class, _)| MODULE.get().is_some_and(|module| module.is_hosted(class)))
-        .map(|(index, class, block)| (block.id, Arc::new(CodeBlock { index, class }) as Arc<dyn BlockBehaviour>))
+        .filter_map(|(index, class, block)| {
+            if MODULE.get()?.is_hosted(&class) {
+                return Some((block.id, Arc::new(CodeBlock { index, class }) as Arc<dyn BlockBehaviour>));
+            }
+            Some((block.id, engine_behaviour(&registry, &class, block)?))
+        })
         .collect()
 }
 

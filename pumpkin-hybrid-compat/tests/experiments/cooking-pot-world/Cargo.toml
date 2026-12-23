@@ -23,6 +23,10 @@ debug = false
 [profile.dev.package.cooking-pot-world-test]
 opt-level = 1
 
+# Its state properties assert that the block is vanilla's, where a mod's door is one too.
+[profile.dev.package.pumpkin-data]
+debug-assertions = false
+
 [profile.dev.package.sha2]
 opt-level = 3
 

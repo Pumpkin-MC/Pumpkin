@@ -1,0 +1,55 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+@@ -14,8 +14,8 @@
+ use std::sync::Arc;
+ 
+ use super::jigsaw::{
+-    JigsawBlock, JigsawJointType, JigsawJunction, JigsawProjection, PoolElementStructurePiece,
+-    TemplatePool,
++    JigsawBlock, JigsawJointType, JigsawJunction, JigsawProjection, PoolElement,
++    PoolElementStructurePiece, TemplatePool,
+ };
+ 
+ pub struct JigsawPlacement;
+@@ -277,6 +277,17 @@
+     }
+ }
+ 
++/// Whether an element may be placed after the pieces a structure already has, as a mod that limits
++/// its buildings does to `tryPlacingChildren`.
++pub type ElementFilter = fn(&PoolElement, &[Box<PoolElementStructurePiece>]) -> bool;
++
++static ELEMENT_FILTER: std::sync::OnceLock<ElementFilter> = std::sync::OnceLock::new();
++
++/// Gives the host's filter of the elements a jigsaw tries; the first given stays.
++pub fn install_element_filter(filter: ElementFilter) {
++    let _ = ELEMENT_FILTER.set(filter);
++}
++
+ #[allow(clippy::vec_box)]
+ struct Placer {
+     max_depth: i32,
+@@ -369,6 +380,10 @@
+                 target_pieces.extend(fb.get_shuffled_elements(random));
+             }
+ 
++            if let Some(allowed) = ELEMENT_FILTER.get() {
++                target_pieces.retain(|element| allowed(element, &self.pieces));
++            }
++
+             let placement_priority = source_jigsaw.placement_priority;
+ 
+             for target_element in target_pieces {
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -131,7 +131,7 @@
+ }
+ 
+ impl ProcessorListRef {
+-    pub(crate) fn resolve(&self) -> Arc<[StructureProcessor]> {
++    pub fn resolve(&self) -> Arc<[StructureProcessor]> {
+         match self {
+             Self::Named(name) => load_processor_list(name),
+             Self::Inline(list) => Arc::clone(list),

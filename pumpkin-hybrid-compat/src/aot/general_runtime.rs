@@ -76,6 +76,35 @@ thread_local! {
     static RETAINED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The reclaimable runs of a module that go on: some gave way to another thread's
+/// (`yield_to_others`). One that never did holds the module from its start to its end, so it
+/// gives back its own objects then; those that did end together, as the last of them does.
+#[derive(Default)]
+struct Runs {
+    open: usize,
+    overlapped: bool,
+    /// What the others made before the current one, and what stayed of those between.
+    ranges: Vec<(usize, usize)>,
+    built: Vec<Box<[u64]>>,
+    retained: Vec<i64>,
+}
+
+thread_local! {
+    /// Whether this thread's reclaimable run gave way to another thread.
+    static YIELDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The outer calls so far, and the reclaimable runs among them: with others between, a run that
+/// gave way does not know what those keep.
+static OUTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The outer calls so far that were no reclaimable run; under `CALLS`.
+fn untracked_calls() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    OUTER.load(Relaxed) - RUNS.load(Relaxed)
+}
+
 /// Reclaimable runs looked through at their end, runs kept whole, the bytes of those, and the
 /// bytes the first kept.
 static RECLAIM_STATS: [std::sync::atomic::AtomicU64; 4] =
@@ -183,6 +212,7 @@ pub struct GeneralModule {
     /// Its objects' sizes (`sizes.tsv`), and the free holes of its permanent arena.
     shapes: heap::Shapes,
     holes: Mutex<Vec<(usize, usize)>>,
+    runs: Mutex<Runs>,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -352,6 +382,7 @@ impl GeneralModule {
         Ok(Self {
             shapes,
             holes: Mutex::default(),
+            runs: Mutex::default(),
             library,
             exports,
             layouts,
@@ -772,11 +803,12 @@ pub fn low_priority<R>(calls: impl FnOnce() -> R) -> R {
 /// At a call to the server from a low-priority thread's module code: when a high-priority
 /// thread waits, gives it the lock and takes it back after. Not inside a `<clinit>`, whose
 /// class another thread would see half made, nor inside `synchronized`; the server calls it only where the module's own
-/// collections are not halfway through a change (see the server's `serve`). The current
-/// reclaimable run's objects stay (`retain`), as another thread's may now follow them in the
-/// permanent arena.
+/// collections are not halfway through a change (see the server's `serve`). Only from a
+/// reclaimable run: another thread's joins it, and after any other call its objects stay
+/// (`retain`), as that may keep some.
 pub fn yield_to_others() {
     if !LOW.with(Cell::get)
+        || TRACKED.with(Cell::get).is_null()
         || HIGH_WAITING.load(std::sync::atomic::Ordering::Acquire) == 0
         || HELD.with(|held| held.borrow().is_none())
     {
@@ -791,7 +823,8 @@ pub fn yield_to_others() {
     if initializing || in_monitor {
         return;
     }
-    retain();
+    YIELDED.with(|yielded| yielded.set(true));
+    let before = untracked_calls();
     // The module's depths are this thread's while it holds the module: the others start from
     // 0, and it gets its own back.
     let depths = runtime().map_or([0; 2], |runtime| runtime.depths).map(|at| at as *mut i64);
@@ -808,6 +841,9 @@ pub fn yield_to_others() {
     });
     HELD.with(|held| drop(held.borrow_mut().take()));
     acquire();
+    if untracked_calls() != before {
+        retain();
+    }
     for (depth, kept) in depths.into_iter().zip(kept) {
         if !depth.is_null() {
             // SAFETY: as above; this thread holds `CALLS` again, and whoever ran meanwhile
@@ -856,6 +892,7 @@ fn one_thread<R>(call: impl FnOnce() -> R) -> R {
     }
     if outer {
         acquire();
+        OUTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let guard = Release(outer);
     let got = asked.map(|asked| {
@@ -1144,6 +1181,27 @@ unsafe fn word(header: *mut Header, index: usize) -> i64 {
     unsafe { header.cast::<i64>().add(index).read_unaligned() }
 }
 
+/// The blocks the runs since the last reset filled, the current one's part last.
+///
+/// # Safety
+/// `header` is the permanent arena's, and the caller holds the module's lock.
+unsafe fn made(header: *mut Header) -> Vec<(usize, usize)> {
+    // SAFETY: `general_runtime.c` filled the buffer with as many words as it counts.
+    let (count, mark, next) = unsafe {
+        (word(header, heap::RANGES + 1) as usize, word(header, heap::MARK) as usize, word(header, heap::NEXT) as usize)
+    };
+    let mut ranges = Vec::with_capacity(count / 2 + 1);
+    if count > 0 {
+        // SAFETY: as above.
+        let filled = unsafe { std::slice::from_raw_parts(word(header, heap::RANGES) as *const i64, count) };
+        ranges.extend(filled.chunks_exact(2).map(|range| (range[0] as usize, range[1] as usize)));
+    }
+    if next > mark {
+        ranges.push((mark, next));
+    }
+    ranges
+}
+
 impl GeneralModule {
     /// The bytes the permanent arena holds so far, once something reserved it.
     pub fn permanent_used(&self) -> Option<i64> {
@@ -1221,78 +1279,127 @@ impl GeneralModule {
     /// hook makes often, whose result the server reads as a primitive or its own object: a
     /// returned object of the module's may be gone. `reclaimed` runs before the module's lock
     /// goes, with the server handles the kept objects hold (not when all stayed), so the server
-    /// drops what it kept for the others with no other call between.
+    /// drops what it kept for the others with no other call between. Runs of several threads
+    /// that gave way to each other (`yield_to_others`) are given back together by the last.
     pub fn in_reclaimable_arena<R>(
         &self,
         calls: impl FnOnce() -> R,
         reclaimed: impl FnOnce(&HashSet<u64>),
     ) -> Result<R> {
         let _enter = Enter::new(self.runtime);
+        let outer = DEPTH.with(Cell::get) == 0;
         one_thread(|| {
             let header = self.permanent_header()?;
-            // Another thread's reclaimable run that gave way (`yield_to_others`) keeps its mark:
-            // this run then reclaims nothing either.
-            // SAFETY: the permanent arena's header.
-            let marked = unsafe { word(header, heap::MARK) } != 0;
             // `PUMPKIN_AOT_KEEP_ALL` keeps every run's objects, to tell a reclaim's effect apart.
             if !TRACKED.with(Cell::get).is_null()
                 || in_permanent()
-                || marked
                 || std::env::var_os("PUMPKIN_AOT_KEEP_ALL").is_some()
             {
                 return self.permanent_arena(calls);
             }
-            /// Ends the run, also when it unwinds: then all of it stays.
-            struct End<'a, F: FnOnce(&HashSet<u64>)>(&'a GeneralModule, *mut Header, Option<F>);
+            if outer {
+                RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            /// Ends the run, also when it unwinds: then all of it stays. With whether what the
+            /// others made stays, and the roots they had.
+            struct End<'a, F: FnOnce(&HashSet<u64>)>(&'a GeneralModule, *mut Header, (i64, usize), Option<F>);
             impl<F: FnOnce(&HashSet<u64>)> Drop for End<'_, F> {
                 fn drop(&mut self) {
+                    if std::thread::panicking() {
+                        retain();
+                    }
                     TRACKED.with(|tracked| tracked.set(std::ptr::null_mut()));
-                    let kept = self.0.end_run(self.1);
-                    if let (Some(kept), Some(reclaimed)) = (kept, self.2.take()) {
+                    let mut runs = self.0.runs.lock().unwrap_or_else(PoisonError::into_inner);
+                    runs.open -= 1;
+                    let overlapped = runs.overlapped;
+                    let kept = self.0.end_run(self.1, &mut runs, self.2);
+                    drop(runs);
+                    // shortcut: the server keeps what it made for runs that overlapped, as a
+                    // thread between two of its calls may still use it; give it back when the
+                    // server's table of a long generation shows it.
+                    if let (false, Some(kept), Some(reclaimed)) = (overlapped, kept, self.3.take()) {
                         reclaimed(&kept);
                     }
                 }
             }
-            // SAFETY: as above; `SEEN` is the C routine's table, reserved with the arena.
+            let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut others = (0, 0);
+            // SAFETY: the permanent arena's header; `SEEN` is the C routine's table, reserved
+            // with the arena.
             unsafe {
                 let words = header.cast::<i64>();
+                if runs.open > 0 {
+                    // What the others made is older for this one, which notes its stores there.
+                    others = (word(header, heap::ESCAPED), word(header, heap::ROOTS + 1) as usize);
+                    runs.ranges.extend(made(header));
+                    words.add(heap::RANGES + 1).write_unaligned(0);
+                }
                 words.add(heap::MARK).write_unaligned(words.read_unaligned());
                 words.add(heap::ESCAPED).write_unaligned(0);
                 std::ptr::write_bytes(word(header, heap::SEEN) as *mut i64, 0, heap::SEEN_WORDS);
             }
+            runs.open += 1;
+            runs.overlapped = runs.open > 1 || runs.overlapped;
+            drop(runs);
+            YIELDED.with(|yielded| yielded.set(false));
             TRACKED.with(|tracked| tracked.set(header));
-            let _end = End(self, header, Some(reclaimed));
+            let _end = End(self, header, others, Some(reclaimed));
             self.permanent_arena(calls)
         })
     }
 
-    /// Ends a reclaimable run: gives back what nothing keeps of what it made. The server's
-    /// handles the kept objects hold; `None` when all of it stayed.
-    fn end_run(&self, header: *mut Header) -> Option<HashSet<u64>> {
-        let built = TRACKED_BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()));
-        let mut roots = RETAINED.with(|retained| std::mem::take(&mut *retained.borrow_mut()));
+    /// Ends a reclaimable run of `runs`, `others` as they were at its start: gives back what
+    /// nothing keeps of what it made, or when it gave way to others, of what all of them made
+    /// once it is the last. The server's handles the kept objects hold; `None` when all stays.
+    fn end_run(&self, header: *mut Header, runs: &mut Runs, others: (i64, usize)) -> Option<HashSet<u64>> {
+        let last = runs.open == 0;
         let words = header.cast::<i64>();
+        let mut built = TRACKED_BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()));
+        let mut roots = RETAINED.with(|retained| std::mem::take(&mut *retained.borrow_mut()));
         // SAFETY: the permanent arena's header, whose buffers `general_runtime.c` filled with
         // `count` words each; this thread holds the module's lock.
-        let list = |buffer: usize| unsafe {
-            let count = word(header, buffer + 1) as usize;
-            if count == 0 { &[][..] } else { std::slice::from_raw_parts(word(header, buffer) as *const i64, count) }
+        let (mut ranges, escaped) = unsafe {
+            let own = word(header, heap::ESCAPED);
+            words.add(heap::ESCAPED).write_unaligned(own | others.0);
+            (Vec::from_iter(made(header)), own != 0)
         };
-        roots.extend_from_slice(list(heap::ROOTS));
-        let mut ranges: Vec<(usize, usize)> =
-            list(heap::RANGES).chunks_exact(2).map(|range| (range[0] as usize, range[1] as usize)).collect();
-        // SAFETY: as above.
-        let (mark, next, escaped, front, end) = unsafe {
-            let read = |at| word(header, at) as usize;
-            let read = (read(heap::MARK), read(heap::NEXT), read(heap::ESCAPED) != 0, read(heap::FRONT), read(heap::FRONT_END));
-            for at in [heap::MARK, heap::ROOTS + 1, heap::RANGES + 1] {
-                words.add(at).write_unaligned(0);
+        let mut first = others.1;
+        let mut escaped = escaped;
+        if YIELDED.with(Cell::get) {
+            if !last {
+                // Another thread's goes on: it may hold what this one made.
+                runs.built.append(&mut built);
+                runs.retained.append(&mut roots);
+                return None;
             }
-            read
-        };
-        if next > mark {
-            ranges.push((mark, next));
+            first = 0;
+            escaped |= others.0 != 0;
+            ranges.append(&mut runs.ranges);
+            built.append(&mut runs.built);
+            roots.append(&mut runs.retained);
         }
+        if !last {
+            // The others keep them too, from what they made.
+            runs.retained.extend_from_slice(&roots);
+        }
+        // SAFETY: as above.
+        let (next, front, end) = unsafe {
+            let count = word(header, heap::ROOTS + 1) as usize;
+            if count > first {
+                roots.extend_from_slice(&std::slice::from_raw_parts(word(header, heap::ROOTS) as *const i64, count)[first..]);
+            }
+            if last {
+                words.add(heap::ROOTS + 1).write_unaligned(0);
+            }
+            words.add(heap::RANGES + 1).write_unaligned(0);
+            let read = |at| word(header, at) as usize;
+            (read(heap::NEXT), read(heap::FRONT), read(heap::FRONT_END))
+        };
+        // Without a run, no store is noted; the others' objects are older than what comes.
+        let unmark = |next: i64| {
+            // SAFETY: as above.
+            unsafe { words.add(heap::MARK).write_unaligned(if last { 0 } else { next }) };
+        };
         ranges.sort_unstable();
         let filled: usize = ranges.iter().map(|(from, to)| to - from).sum();
         let count = |at: usize, by: usize| {
@@ -1307,7 +1414,7 @@ impl GeneralModule {
         let handle = |at: usize| {
             self.runtime?.wrappers.lock().unwrap_or_else(PoisonError::into_inner).1.get(&at).copied()
         };
-        let kept = if escaped || std::thread::panicking() {
+        let kept = if escaped {
             Err(0)
         } else {
             // SAFETY: the ranges and blocks are the run's and the roots objects of the module's,
@@ -1330,9 +1437,16 @@ impl GeneralModule {
         let Ok(kept) = kept else {
             count(1, 1);
             count(2, filled);
-            // What escaped may point into them: they stay for the module's life.
-            for built in built {
-                let _: &mut [u64] = Box::leak(built);
+            unmark(next as i64);
+            if last {
+                // What escaped may point into them: they stay for the module's life.
+                for built in built {
+                    let _: &mut [u64] = Box::leak(built);
+                }
+                *runs = Runs::default();
+            } else {
+                runs.ranges.extend(made.ranges);
+                runs.built.append(&mut built);
             }
             return None;
         };
@@ -1360,13 +1474,24 @@ impl GeneralModule {
         unsafe {
             words.add(heap::HOLES).write_unaligned(holes.as_ptr() as i64);
             words.add(heap::HOLES + 1).write_unaligned(holes.len() as i64 * 2);
+            unmark(words.read_unaligned());
         }
         count(0, 1);
         count(3, kept.objects.iter().map(|(from, to)| to - from).sum());
         for (index, built) in built.into_iter().enumerate() {
-            if kept.built.contains(&index) {
-                let _: &mut [u64] = Box::leak(built);
+            if !kept.built.contains(&index) {
+                continue;
             }
+            if last {
+                let _: &mut [u64] = Box::leak(built);
+            } else {
+                runs.built.push(built);
+            }
+        }
+        if last {
+            *runs = Runs::default();
+        } else {
+            runs.ranges.extend(kept.objects);
         }
         Some(kept.handles)
     }

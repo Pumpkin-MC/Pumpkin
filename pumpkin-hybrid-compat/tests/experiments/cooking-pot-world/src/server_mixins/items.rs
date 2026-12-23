@@ -704,7 +704,6 @@ pub(super) fn serve(
         ("ProcessorLists", field) if field.starts_with("static.") => Some(add(Object::ResourceKey(
             format!("minecraft:{}", field[7..].to_ascii_lowercase()),
         ))),
-        // Processor list holders: return a bound reference so `ServerStarting` setup succeeds.
         ("Registry" | "DefaultedRegistry", "getHolder" | "getHolderOrThrow")
             if matches!(
                 this,
@@ -713,10 +712,17 @@ pub(super) fn serve(
                 ))
             ) =>
         {
-            Some(add(Object::Holder("minecraft:worldgen/processor_list")))
+            let Some(Object::ResourceKey(list) | Object::Identifier(list)) = first() else { return Some(None) };
+            Some(super::features::processors(list))
         }
-        // Jigsaw template pools and processor lists: return empty so mod code adding buildings
-        // to vanilla pools via mutable `Holder` internals exits without refusing boot.
+        // A template pool, to whose list of buildings a mod adds its own as the server starts.
+        ("Registry" | "DefaultedRegistry", "get" | "getValue")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:template_pool" | "minecraft:worldgen/template_pool")))
+                && descriptor.ends_with(")Ljava/lang/Object;") =>
+        {
+            let Some(Object::ResourceKey(pool) | Object::Identifier(pool)) = first() else { return Some(None) };
+            Some(super::features::pool(pool))
+        }
         ("Registry" | "DefaultedRegistry", "get" | "getOptional" | "getValue" | "getHolder")
             if matches!(
                 this,
@@ -1033,7 +1039,7 @@ pub(super) fn serve(
         ("HolderSet" | "HolderSet$Named", "instanceof") if !matches!(this, Some(Object::ItemSet(_))) => {
             Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_) | Object::BiomeTag(_))).into())
         }
-        ("Holder", "instanceof") => Some(
+        ("Holder", "instanceof") if !matches!(this, Some(Object::FeaturePart(_))) => Some(
             is_holder(this.as_ref()).into(),
         ),
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
@@ -1058,14 +1064,14 @@ pub(super) fn serve(
         ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::BlockHolder(_))) => {
             Some(1)
         }
-        ("Holder$Reference", "value") if !matches!(this, Some(Object::SetHolder(_))) => match this? {
+        ("Holder$Reference", "value") if !matches!(this, Some(Object::SetHolder(_) | Object::FeaturePart(_))) => match this? {
             Object::Holder(registry) => Some(constant(
                 Object::BuiltInRegistry(registry),
                 |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
             )),
             _ => None,
         },
-        ("Holder$Reference", "instanceof") if !matches!(this, Some(Object::SetHolder(_))) => Some(
+        ("Holder$Reference", "instanceof") if !matches!(this, Some(Object::SetHolder(_) | Object::FeaturePart(_))) => Some(
             is_holder(this.as_ref()).into(),
         ),
         // Iterating a registry: vanilla's entries, then what mods registered into it.

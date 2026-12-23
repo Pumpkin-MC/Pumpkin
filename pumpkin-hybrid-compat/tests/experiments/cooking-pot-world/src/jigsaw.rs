@@ -209,7 +209,8 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
             limit,
             delegate: Box::new(compile_processor(*delegate)?),
         }),
-        FabricProcessor::Nop {} | FabricProcessor::Code { .. } => Ok(StructureProcessor::Nop),
+        FabricProcessor::Nop {} => Ok(StructureProcessor::Nop),
+        FabricProcessor::Code { processor, config } => super::code_structures::compile(&processor, config),
         FabricProcessor::Repurposed { rs } => super::repurposed_processors::compile(rs, &compile_processor),
         FabricProcessor::FormationsBiomeReplacements {} => {
             formations(Formations::BiomeReplacements)
@@ -265,7 +266,7 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
     }
 }
 
-fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
+pub(super) fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
     let block_id = |name: &str| {
         super::material::block_by_name(name)
             .map(|block| block.id)

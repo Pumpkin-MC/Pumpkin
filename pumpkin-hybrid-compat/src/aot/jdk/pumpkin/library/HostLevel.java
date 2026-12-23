@@ -19,6 +19,10 @@ public final class HostLevel {
     public static native net.minecraft.core.Holder<net.minecraft.world.level.levelgen.placement.PlacedFeature> placedFeature(
         Object feature, Object placed, Object[] modifiers);
 
+    /** `SinglePoolElement.single(template, processors).apply(projection)`. */
+    public static native net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement building(
+        String template, Object processors, Object projection);
+
     /** Every entity and player whose box meets this one, without `except`. */
     public static native List<Entity> entities(
         LevelReader level, Entity except, double x1, double y1, double z1, double x2, double y2, double z2);

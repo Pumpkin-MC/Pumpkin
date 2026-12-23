@@ -11,6 +11,7 @@ mod cable;
 mod clumps;
 mod clumps_award;
 mod code_placements;
+mod code_structures;
 #[path = "../../../../host/src/server/command_blocker.rs"]
 mod command_blocker;
 mod damage_types;

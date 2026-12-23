@@ -2,13 +2,13 @@
 //! placement, and what they ask of the generation region and of Minecraft's worldgen classes.
 
 use super::{MODULE, Object, add, argument, constant, items, position, reclaimable, state, state_id, together, values::helper, warn, with_property};
-use crate::repurposed_features::{place_template, tagged};
+use crate::{code_structures::{Building, add_building}, repurposed_features::{place_template, tagged}};
 use pumpkin_data::{Block, BlockStateId, Rotation};
-use pumpkin_hybrid_compat::aot::general_runtime::{array_list, in_permanent, list_push, low_priority, read_array, retain_word, string};
+use pumpkin_hybrid_compat::aot::general_runtime::{array_list, in_permanent, list_push, low_priority, read_array, read_list, read_string, retain_word, string};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{math::{position::BlockPos, vector3::Vector3}, random::{RandomGenerator, RandomImpl}};
 use pumpkin_world::generation::{feature::configured_features::FeatureWorld, structure::template::{StructureTemplate, get_template}};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::{Arc, Mutex, PoisonError}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::{Arc, Mutex, PoisonError}};
 
 const CONTEXT: &str = "Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;";
 
@@ -29,6 +29,33 @@ pub(super) enum Part {
     Settings(RefCell<(Rotation, Vec<String>)>),
     /// A `StructureProcessorList`, its holder and all its processors, by the list's key.
     Processors(String),
+    /// A `StructureTemplatePool` by its id, and the module's list of the buildings a mod adds.
+    Pool(String, Cell<i64>),
+    /// A `SinglePoolElement`.
+    Building(Building),
+}
+
+pub(super) fn processors(list: String) -> i64 {
+    part(Part::Processors(list))
+}
+
+/// `SinglePoolElement.single(template, processors).apply(projection)`.
+pub(super) fn building(arguments: &[i64]) -> Option<i64> {
+    let processors = read_part(arguments[1])?;
+    let (Part::Processors(list), Object::ServerConstant(_, projection)) = (&*processors, argument(arguments[2])?) else {
+        return None;
+    };
+    Some(part(Part::Building(Building {
+        template: read_string(arguments[0])?,
+        processors: list.clone(),
+        rigid: projection == "RIGID",
+    })))
+}
+
+/// A template pool the server has, or null.
+pub(super) fn pool(id: String) -> i64 {
+    use pumpkin_world::generation::structure::structures::jigsaw::TemplatePool;
+    TemplatePool::discover(&id).map_or(0, |_| part(Part::Pool(id, Cell::new(0))))
 }
 
 fn part(part: Part) -> i64 {
@@ -338,6 +365,23 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             place_template(region, random, template, at(1)?, *rotation, lists);
             Some(1)
         })(),
+        ("StructureTemplatePool", "get.templates", Some(Part::Pool(_, added))) => {
+            if added.get() == 0 {
+                added.set(array_list()?);
+            }
+            Some(added.get())
+        }
+        ("StructureTemplatePool", "get.rawTemplates", Some(Part::Pool(..))) => array_list(),
+        // The mod's last step: each time a building is in the list is one more of its weight.
+        ("StructureTemplatePool", "set.rawTemplates", Some(Part::Pool(id, added))) => (|| {
+            for word in read_list(added.get())? {
+                let building = read_part(word)?;
+                let Part::Building(building) = &*building else { return None };
+                add_building(id, building)?;
+            }
+            added.set(0);
+            Some(0)
+        })(),
         (_, "instanceof", Some(part)) => Some(
             match part {
                 Part::Normal(..) => matches!(class, "ClampedNormalInt" | "IntProvider"),
@@ -349,7 +393,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 Part::Placed(..) => matches!(class, "PlacedFeature" | "Holder"),
                 Part::Template(_) => class == "StructureTemplate",
                 Part::Settings(_) => class == "StructurePlaceSettings",
-                Part::Processors(_) => matches!(class, "StructureProcessorList" | "StructureProcessor" | "Holder"),
+                Part::Processors(_) => matches!(class, "StructureProcessorList" | "StructureProcessor" | "Holder" | "Holder$Reference"),
+                Part::Pool(..) => matches!(class, "StructureTemplatePool" | "StructurePoolAccessor"),
+                Part::Building(..) => matches!(class, "SinglePoolElement" | "LegacySinglePoolElement" | "StructurePoolElement"),
             }
             .into(),
         ),

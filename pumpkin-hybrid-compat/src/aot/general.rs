@@ -581,6 +581,8 @@ impl Plain {
             // The module's lists, which a server slot fills through the runtime, as the pieces
             // of an End city's layout.
             types.insert("java/util/List".to_owned());
+            // A host field of it keeps its name (`plain_collections` renames the calls on it).
+            types.insert("it/unimi/dsi/fastutil/objects/ObjectArrayList".to_owned());
             // A plugin's maps, which its fields on the server's object keep.
             types.insert("java/util/Map".to_owned());
             // The module's streams, optionals and collections, which a server slot makes or
@@ -7419,7 +7421,9 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 55] = [
+const CODEC_MODELS: [&[u8]; 57] = [
+    include_bytes!("jdk/codecs/SinglePoolElement.class"),
+    include_bytes!("jdk/codecs/LegacySinglePoolElement.class"),
     include_bytes!("jdk/codecs/PlacementUtils.class"),
     include_bytes!("jdk/codecs/ItemStackComponentizationFix.class"),
     include_bytes!("jdk/codecs/DataFix.class"),
