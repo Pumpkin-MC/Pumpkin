@@ -11,6 +11,8 @@ use pumpkin_util::math::{lerp, position::BlockPos};
 use super::World;
 
 pub mod brightness;
+mod light;
+mod queries;
 pub mod sleep_status;
 pub mod time;
 pub mod weather;
