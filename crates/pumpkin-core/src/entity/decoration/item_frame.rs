@@ -1,9 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::block::blocks::redstone::is_diode;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::server::Server;
+use crate::world::game_event::GameEventContext;
 use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
@@ -18,6 +21,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CMapItemData, CSetEntityMetadata, MapPatch, Metadata};
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -45,6 +49,7 @@ pub struct ItemFrameEntity {
     item_drop_chance: AtomicCell<f32>,
     invisible: AtomicBool,
     fixed: AtomicBool,
+    ticks_since_last_check: AtomicU8,
 }
 
 impl ItemFrameEntity {
@@ -68,7 +73,43 @@ impl ItemFrameEntity {
             item_drop_chance: AtomicCell::new(1.0),
             invisible: AtomicBool::new(false),
             fixed: AtomicBool::new(false),
+            ticks_since_last_check: AtomicU8::new(0),
         }
+    }
+
+    /// Vanilla `ItemFrame.createBoundingBox`: a framed map covers the whole block face.
+    fn frame_box(&self, has_framed_map: bool) -> BoundingBox {
+        let size = if has_framed_map { 1.0 } else { 0.75 };
+        super::hanging_bounding_box(self.entity.pos.load(), self.get_facing(), size, size)
+    }
+
+    pub(super) fn bounding_box(&self) -> BoundingBox {
+        let has_framed_map = self.get_item().get_data_component::<MapIdImpl>().is_some();
+        self.frame_box(has_framed_map)
+    }
+
+    /// Vanilla `ItemFrame.survives`. `None` while a block it needs is in an unloaded chunk.
+    fn survives(&self) -> Option<bool> {
+        if self.is_fixed() {
+            return Some(true);
+        }
+        let world = self.entity.world.load();
+        let facing = self.get_facing();
+        let pop_box = self.frame_box(false);
+        // Covers the supporting block and the block collision scan's one-block margin.
+        if !super::chunks_loaded_under(&world, &pop_box.expand_all(1.0)) {
+            return None;
+        }
+        if !world.no_block_collision(pop_box) {
+            return Some(false);
+        }
+        let support = super::hanging_block(self.entity.pos.load(), facing, 1, 1)
+            .offset(facing.opposite().to_offset());
+        let (block, state) = world.get_block_and_state(&support);
+        Some(
+            (state.is_solid() || (facing.is_horizontal() && is_diode(block)))
+                && super::hanging_can_coexist(&self.entity, facing, &pop_box, true),
+        )
     }
 
     pub const fn is_glow(&self) -> bool {
@@ -609,6 +650,24 @@ impl EntityBase for ItemFrameEntity {
             self.entity.play_sound(self.get_remove_item_sound());
         }
         true
+    }
+
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        self.entity.tick(caller, server);
+        if super::support_check_due(&self.ticks_since_last_check)
+            && !self.entity.is_removed()
+            && self.survives() == Some(false)
+            && self.entity.world.load().discard_entity(self)
+        {
+            // Vanilla `ItemFrame.dropItem(level, null)`.
+            self.entity.play_sound(self.get_break_sound());
+            self.drop_item(None, true);
+            self.entity.world.load().emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::BlockChange.name(),
+                self.entity.pos.load(),
+                &GameEventContext::new(None, None),
+            );
+        }
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {
