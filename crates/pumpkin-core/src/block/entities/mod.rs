@@ -141,6 +141,16 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// Vanilla `Container.stillValidBlockEntity`.
+    fn still_valid_for(&self, player: &crate::entity::player::Player) -> bool {
+        let position = self.get_position();
+        player
+            .world()
+            .get_live_block_entity(&position)
+            .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), self))
+            && player.can_interact_with_block_at(&position, 4.0)
+    }
+
     /// Vanilla `Container`: the inventory hoppers, droppers and crafters move items through.
     ///
     /// Hoppers on parallel threads write through `Inventory::update_stack`, so the returned
