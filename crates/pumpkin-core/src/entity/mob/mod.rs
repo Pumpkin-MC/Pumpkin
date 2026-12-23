@@ -643,7 +643,7 @@ impl MobEntity {
         // Latched for the next tick, which plans its islands with it first.
         let steering = self.steering.swap(self.requested_steering.load());
         if let Some(steering) = steering {
-            self.steer(steering);
+            self.steer(steering, mob.ticks_jump_control());
         } else {
             if self.was_steered.swap(false, Relaxed) {
                 // The move control only resets the forward input, so a released mob would drift.
@@ -688,20 +688,16 @@ impl MobEntity {
     }
 
     /// Applies plugin steering where the move control would have run.
-    fn steer(&self, steering: Steering) {
+    fn steer(&self, steering: Steering, ticks_jump_control: bool) {
         self.was_steered.store(true, Relaxed);
         let living = &self.living_entity;
         let entity = &living.entity;
         // Only a mob that stood on the ground or in water as the tick began jumps or lands.
         let on_ground = entity.on_ground.load(Relaxed);
         self.steered_on_ground.store(on_ground, Relaxed);
-        let in_water = entity.touching_water.load(Relaxed);
-        let can_jump = on_ground || in_water;
+        let can_jump = on_ground || entity.touching_water.load(Relaxed);
         // Ground friction stays available while steered, even mid-air.
         entity.on_ground.store(true, Relaxed);
-        if in_water {
-            living.jumping_cooldown.store(1, Relaxed);
-        }
         let movement_speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
         if let Some(flight) = steering.flight {
             entity.fall_distance.store(0.0);
@@ -723,7 +719,7 @@ impl MobEntity {
             f64::from(steering.upward),
             f64::from(steering.forward),
         ));
-        if steering.jump && can_jump {
+        if steering.jump && can_jump && ticks_jump_control {
             self.jump_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -611,6 +611,20 @@ impl HostMob for PluginHostState {
         this: Resource<WitMob>,
         steering: Option<WitMobSteering>,
     ) -> wasmtime::Result<()> {
+        if steering.is_some_and(|s| {
+            ![
+                s.sideways,
+                s.upward,
+                s.forward,
+                s.speed_modifier,
+                s.yaw,
+                s.pitch,
+            ]
+            .iter()
+            .all(|value| value.is_finite())
+        }) {
+            return Ok(());
+        }
         let entity = self.get(&this)?;
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity()
