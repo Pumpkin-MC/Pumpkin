@@ -104,7 +104,7 @@ pub struct Level {
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     /// Chunks that may hold scheduled ticks. A plain set: iterating a `DashSet` allocates
     /// per shard, every tick. Lock order: `loaded_chunks` shard, this set, then a scheduler.
-    scheduled_chunks: Mutex<FxHashSet<Vector2<i32>>>,
+    scheduled_chunks: Mutex<ScheduledChunks>,
     /// Entity chunks loaded or unloaded since the last level tick started.
     entity_tick_updates: Mutex<FxHashSet<Vector2<i32>>>,
     /// Chunks whose entities were live at the start of this level tick. Not stored in the
@@ -145,6 +145,42 @@ pub struct Level {
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+/// The chunks that may hold scheduled ticks, with a revision that changes with the set.
+#[derive(Default)]
+struct ScheduledChunks {
+    chunks: FxHashSet<Vector2<i32>>,
+    revision: u64,
+}
+
+impl ScheduledChunks {
+    fn insert(&mut self, pos: Vector2<i32>) {
+        if self.chunks.insert(pos) {
+            self.revision += 1;
+        }
+    }
+
+    fn remove(&mut self, pos: Vector2<i32>) {
+        if self.chunks.remove(&pos) {
+            self.revision += 1;
+        }
+    }
+
+    #[cfg(test)]
+    fn contains(&self, pos: Vector2<i32>) -> bool {
+        self.chunks.contains(&pos)
+    }
+}
+
+/// A chunk of the scheduled-tick snapshot, looked up once per level tick. Unloads are held
+/// while ticks are collected (`Level::hold_unloads`), so the chunk stays valid for both phases.
+struct ScheduledChunk {
+    pos: Vector2<i32>,
+    /// `None` if the chunk is not loaded.
+    chunk: Option<SyncChunk>,
+    /// Vanilla `inBlockTickingRange`; `active_chunks` does not change during the level tick.
+    in_range: bool,
+}
+
 /// Ticks due this level tick. Reused between ticks so the buffers keep their capacity.
 #[derive(Default)]
 pub struct TickData {
@@ -152,7 +188,12 @@ pub struct TickData {
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
-    scheduled_chunks: Vec<Vector2<i32>>,
+    /// Sorted by position, so ties between chunks are reproducible.
+    scheduled_chunks: Vec<ScheduledChunk>,
+    /// The `ScheduledChunks` revision `scheduled_chunks` was taken at.
+    scheduled_revision: Option<u64>,
+    scheduled_positions: Vec<Vector2<i32>>,
+    previous_scheduled: Vec<ScheduledChunk>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
 }
@@ -162,8 +203,14 @@ impl TickData {
         self.block_ticks.clear();
         self.fluid_ticks.clear();
         self.random_ticks.clear();
-        self.scheduled_chunks.clear();
+        self.clear_scheduled_chunks();
         self.chunks_waiting_for_entities.clear();
+    }
+
+    /// Drops the chunk handles, so no unloaded chunk stays alive until the next level tick.
+    fn clear_scheduled_chunks(&mut self) {
+        self.scheduled_chunks.clear();
+        self.scheduled_revision = None;
     }
 }
 
@@ -821,9 +868,8 @@ impl Level {
         }
 
         // 2. Scheduled block ticks. Fluid ticks follow in `collect_fluid_ticks`.
-        self.snapshot_scheduled_chunks(ticks);
+        self.snapshot_scheduled_chunks(ticks, active_chunks);
         self.collect_due(
-            active_chunks,
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             // Vanilla packs both queues with the level time. The chunk can save while the
@@ -849,9 +895,8 @@ impl Level {
     ) {
         ticks.fluid_ticks.clear();
         // Block ticks may have scheduled ticks in new chunks.
-        self.snapshot_scheduled_chunks(ticks);
+        self.snapshot_scheduled_chunks(ticks, active_chunks);
         self.collect_due(
-            active_chunks,
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
@@ -861,35 +906,71 @@ impl Level {
 
         // Forget chunks without ticks. Enqueue releases the queue lock before registering the
         // chunk, so recheck under the set's lock.
-        for &pos in &ticks.scheduled_chunks {
-            if let Some(chunk) = self.loaded_chunks.get(&pos) {
+        for scheduled_chunk in &ticks.scheduled_chunks {
+            let pos = scheduled_chunk.pos;
+            if let Some(chunk) = &scheduled_chunk.chunk {
                 let idle = |chunk: &ChunkData| {
                     !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
                 };
-                if idle(chunk.value()) {
+                if idle(chunk) {
                     let mut scheduled = self.lock_scheduled_chunks();
-                    if idle(chunk.value()) {
-                        scheduled.remove(&pos);
+                    if idle(chunk) {
+                        scheduled.remove(pos);
                     }
                 }
             } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
                 self.loaded_chunks.entry(pos)
             {
-                self.lock_scheduled_chunks().remove(&pos);
+                self.lock_scheduled_chunks().remove(pos);
             }
         }
+        ticks.clear_scheduled_chunks();
     }
 
-    /// Copies `scheduled_chunks`, sorted so ties between chunks are reproducible. The set lock
-    /// must not be held while locking `loaded_chunks`.
-    fn snapshot_scheduled_chunks(&self, ticks: &mut TickData) {
-        ticks.scheduled_chunks.clear();
+    /// Copies `scheduled_chunks`, sorted so ties between chunks are reproducible, and looks
+    /// each chunk up once. Keeps the previous snapshot if the set did not change, otherwise
+    /// reuses the lookups of chunks that were already in it. The set lock must not be held
+    /// while locking `loaded_chunks`.
+    fn snapshot_scheduled_chunks(
+        &self,
+        ticks: &mut TickData,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+    ) {
+        let scheduled = self.lock_scheduled_chunks();
+        if ticks.scheduled_revision == Some(scheduled.revision) {
+            drop(scheduled);
+            // A chunk can load while the block ticks run.
+            for entry in &mut ticks.scheduled_chunks {
+                if entry.chunk.is_none() {
+                    entry.chunk = self.loaded_chunks.get(&entry.pos).map(|c| c.clone());
+                }
+            }
+            return;
+        }
+        ticks.scheduled_revision = Some(scheduled.revision);
+        ticks.scheduled_positions.clear();
+        ticks.scheduled_positions.extend(scheduled.chunks.iter());
+        drop(scheduled);
         ticks
-            .scheduled_chunks
-            .extend(self.lock_scheduled_chunks().iter());
-        ticks
-            .scheduled_chunks
+            .scheduled_positions
             .sort_unstable_by_key(|pos| (pos.x, pos.y));
+        std::mem::swap(&mut ticks.scheduled_chunks, &mut ticks.previous_scheduled);
+        ticks.scheduled_chunks.clear();
+        let mut previous = ticks.previous_scheduled.drain(..).peekable();
+        for &pos in &ticks.scheduled_positions {
+            while previous
+                .next_if(|entry| (entry.pos.x, entry.pos.y) < (pos.x, pos.y))
+                .is_some()
+            {}
+            let entry = previous
+                .next_if(|entry| entry.pos == pos && entry.chunk.is_some())
+                .unwrap_or_else(|| ScheduledChunk {
+                    pos,
+                    chunk: self.loaded_chunks.get(&pos).map(|c| c.clone()),
+                    in_range: Self::in_block_ticking_range(pos, active_chunks),
+                });
+            ticks.scheduled_chunks.push(entry);
+        }
     }
 
     /// Vanilla `LevelTicks.tick` for one queue type. A chunk starts counting down its saved
@@ -899,21 +980,21 @@ impl Level {
     /// `drainContainers`.
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
-        active_chunks: &FxHashSet<Vector2<i32>>,
         waiting_for_entities: &mut Vec<Vector2<i32>>,
-        chunks: &[Vector2<i32>],
+        chunks: &[ScheduledChunk],
         queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
         out: &mut Vec<OrderedTick<&'static T>>,
         merge: &mut ChunkTickMerge,
     ) {
         let now = self.tick_clock.load(Ordering::Relaxed);
         let entity_ready = self.lock_entity_ready_chunks();
-        for (index, &pos) in chunks.iter().enumerate() {
-            let Some(chunk) = self.loaded_chunks.get(&pos) else {
+        for (index, entry) in chunks.iter().enumerate() {
+            let Some(chunk) = &entry.chunk else {
                 continue;
             };
-            let queue = queue(chunk.value(), Some(now));
-            if !Self::in_block_ticking_range(pos, active_chunks) {
+            let pos = entry.pos;
+            let queue = queue(chunk, Some(now));
+            if !entry.in_range {
                 queue.advance_clock(now);
             } else if entity_ready.contains(&pos) {
                 if let Some(head) = queue.due_head(now) {
@@ -925,8 +1006,8 @@ impl Level {
         }
         drop(entity_ready);
         merge.merge(out, |index, next, ticks| {
-            let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(now, next, ticks)
+            let chunk = chunks[index].chunk.as_ref()?;
+            queue(chunk, None).drain_due(now, next, ticks)
         });
     }
 
@@ -984,7 +1065,7 @@ impl Level {
         }
     }
 
-    fn lock_scheduled_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
+    fn lock_scheduled_chunks(&self) -> MutexGuard<'_, ScheduledChunks> {
         self.scheduled_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1002,7 +1083,7 @@ impl Level {
         if chunk
             .is_none_or(|chunk| !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks())
         {
-            scheduled.remove(&pos);
+            scheduled.remove(pos);
         }
     }
 
@@ -1974,7 +2055,7 @@ mod tests {
         }
         tick_level(&level, &mut ticks, &std::iter::once(pos).collect());
         assert_eq!(ticks.block_ticks.len(), 1);
-        assert!(!level.lock_scheduled_chunks().contains(&pos));
+        assert!(!level.lock_scheduled_chunks().contains(pos));
         level.shutdown().await;
     }
 
@@ -2077,6 +2158,36 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fluid_phase_sees_chunks_scheduled_during_the_block_ticks() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let (first, second) = (Vector2::new(0, 0), Vector2::new(1, 0));
+        let level = tick_test_level(&folder, &[first, second]);
+        let active: FxHashSet<_> = [first, second].into_iter().collect();
+        let (block, water) = (BlockPos::new(1, 64, 1), BlockPos::new(17, 64, 1));
+        level.schedule_block_tick(&Block::OBSERVER, block, 2, TickPriority::Normal);
+
+        let mut ticks = TickData::default();
+        tick_level(&level, &mut ticks, &active);
+        level.get_tick_data(&mut ticks, &active, 0);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        // A block tick schedules water in a chunk that had no ticks yet.
+        level.schedule_fluid_tick(&Fluid::WATER, water, 0, TickPriority::Normal);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        let ran: Vec<_> = ticks.fluid_ticks.iter().map(|t| t.position).collect();
+        assert_eq!(ran, [water]);
+
+        // Both chunks are idle now and leave the set.
+        tick_level(&level, &mut ticks, &active);
+        let both_left = {
+            let scheduled = level.lock_scheduled_chunks();
+            !scheduled.contains(first) && !scheduled.contains(second)
+        };
+        assert!(both_left);
         level.shutdown().await;
     }
 
