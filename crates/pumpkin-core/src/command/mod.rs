@@ -170,7 +170,7 @@ impl CommandSender {
                 block_entity.set_last_output(Some(
                     TextComponent::text(format!("[{timestamp}] ")).add_child(text),
                 ));
-                block_entity.dirty.store(true, Ordering::Relaxed);
+                block_entity.changes.mark_unsaved();
                 block_entity.on_updated(world);
             }
             Self::Dummy => {}

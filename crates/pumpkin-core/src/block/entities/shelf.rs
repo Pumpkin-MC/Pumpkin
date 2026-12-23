@@ -1,4 +1,5 @@
 use crate::block::entities::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -14,8 +15,7 @@ pub struct ShelfBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub align_items_to_bottom: AtomicBool,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
     world: OnceLock<Weak<World>>,
 }
 
@@ -40,8 +40,7 @@ impl BlockEntity for ShelfBlockEntity {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(align_items_to_bottom),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             world: OnceLock::new(),
         };
 
@@ -68,20 +67,8 @@ impl BlockEntity for ShelfBlockEntity {
         Some(self)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -148,8 +135,7 @@ impl ShelfBlockEntity {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             world: OnceLock::new(),
         }
     }
@@ -165,8 +151,7 @@ impl ShelfBlockEntity {
 
     /// Vanilla `ShelfBlockEntity.setChanged(@Nullable Holder<GameEvent>)`.
     pub fn mark_dirty_with_event(&self, event: Option<GameEvent>) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
         if let Some(world) = self.world.get().and_then(Weak::upgrade) {
             if let Some(event) = event {
                 world.emit_game_event(event.name(), self.position.to_centered_f64());

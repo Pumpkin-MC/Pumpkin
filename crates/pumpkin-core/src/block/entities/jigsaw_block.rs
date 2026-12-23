@@ -1,7 +1,8 @@
+use crate::block::entities::BlockEntityChanges;
 use rand::Rng;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
 
 use pumpkin_data::block_properties::{BlockProperties, JigsawLikeProperties, Orientation};
@@ -32,7 +33,7 @@ pub struct JigsawBlockEntity {
     pub joint: Mutex<JigsawJointType>,
     pub selection_priority: AtomicI32,
     pub placement_priority: AtomicI32,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl JigsawBlockEntity {
@@ -60,7 +61,7 @@ impl JigsawBlockEntity {
             joint: Mutex::new(JigsawJointType::Rollable),
             selection_priority: AtomicI32::new(Self::DEFAULT_SELECTION_PRIORITY),
             placement_priority: AtomicI32::new(Self::DEFAULT_PLACEMENT_PRIORITY),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -207,7 +208,7 @@ impl BlockEntity for JigsawBlockEntity {
             joint,
             selection_priority,
             placement_priority,
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -256,12 +257,8 @@ impl BlockEntity for JigsawBlockEntity {
         Some(nbt)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

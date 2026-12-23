@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
 use pumpkin_data::data_component_impl::{
@@ -10,7 +11,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct DecoratedPotBlockEntity {
@@ -19,8 +20,7 @@ pub struct DecoratedPotBlockEntity {
     pub item: Mutex<Option<ItemStack>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 // TODO vanilla `getTheItem`/`setTheItem`/`splitTheItem` unpack the loot table on every slot access.
@@ -57,8 +57,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             item: Mutex::new(item),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -188,20 +187,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
         Some(self)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -220,8 +207,7 @@ impl DecoratedPotBlockEntity {
             item: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -445,8 +431,7 @@ impl Inventory for DecoratedPotBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     fn as_any(&self) -> &dyn Any {

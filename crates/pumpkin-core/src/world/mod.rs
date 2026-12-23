@@ -3,7 +3,7 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
-use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::block::entities::{BlockEntity, BlockEntityChanges, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -461,6 +461,9 @@ pub struct World {
     /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Positions of live block entities whose change flags were set; drained after the
+    /// block entity tick.
+    changed_block_entities: Arc<crate::block::entities::changes::ChangeQueue>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
@@ -682,6 +685,7 @@ impl World {
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
+            changed_block_entities: Arc::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             wet_vein_retries: crossbeam::queue::SegQueue::new(),
@@ -3033,10 +3037,7 @@ impl World {
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_block_entities(Self::active_block_entities(
-            &self.block_entities,
-            &active_chunks,
-        ));
+        self.flush_block_entities();
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -9041,23 +9042,57 @@ impl World {
         snapshot
     }
 
-    /// Sends output-signal updates and persists dirty block entities changed this tick.
-    fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
-        // A comparator callback can dirty another entity during this pass.
-        for be in &entities {
-            // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
-            if !be.is_comparator_dirty() {
-                continue;
+    /// Sends output-signal updates and persists the block entities changed since the last
+    /// flush. Only queued entities are visited: vanilla `BlockEntity.setChanged` does this work
+    /// for the changed entity only, right when it changes.
+    pub(crate) fn flush_block_entities(self: &Arc<Self>) {
+        /// Rounds before the rest waits for the next tick, in case callbacks keep changing
+        /// each other.
+        const MAX_ROUNDS: usize = 64;
+        let mut unsaved = Vec::new();
+        // A comparator callback can change another entity, so drain until nothing is queued.
+        for _ in 0..MAX_ROUNDS {
+            let mut batch: Vec<BlockPos> =
+                std::iter::from_fn(|| self.changed_block_entities.pop()).collect();
+            if batch.is_empty() {
+                break;
             }
-            be.clear_comparator_dirty();
-            let pos = be.get_position();
-            // The chunk may have unloaded since the entity was collected.
-            if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+            // Pushed from parallel ticks, so sort for a stable update order.
+            batch.sort_unstable_by_key(|pos| (pos.0.x, pos.0.z, pos.0.y));
+            batch.dedup();
+            for pos in batch {
+                // Removed or unloaded since it was queued.
+                let Some(be) = self.get_live_block_entity(&pos) else {
+                    continue;
+                };
+                let Some(pending) = be.changes().map(BlockEntityChanges::take_pending) else {
+                    continue;
+                };
+                if pending.unsaved {
+                    unsaved.push(be);
+                }
+                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
+                if pending.comparator
+                    && let Some(state_id) = self.get_block_state_id_if_loaded(&pos)
+                {
+                    self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                }
             }
         }
-        entities.retain(|be| be.is_dirty());
-        for group in entities
+        unsaved.sort_unstable_by_key(|be| {
+            let pos = be.get_position();
+            (
+                pos.chunk_position().x,
+                pos.chunk_position().y,
+                pos.0.x,
+                pos.0.z,
+                pos.0.y,
+            )
+        });
+        unsaved.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        // A callback can save an entity it changed.
+        unsaved.retain(|be| be.is_dirty());
+        for group in unsaved
             .chunk_by(|a, b| a.get_position().chunk_position() == b.get_position().chunk_position())
         {
             let chunk_pos = group[0].get_position().chunk_position();
@@ -9353,6 +9388,10 @@ impl World {
             self.custom_block_entity_data
                 .insert(*block_pos, custom_data.clone());
         }
+        // Attached under the shard lock, so the flush finds the entity it queues.
+        if let Some(changes) = entity.changes() {
+            changes.attach(&self.changed_block_entities, *block_pos);
+        }
         live.insert(*block_pos, entity.clone());
         self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
         // MovingBlocks::tick holds the order lock while it reads block_entities.
@@ -9523,6 +9562,10 @@ impl World {
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
         self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        // Attached under the shard lock, so the flush finds the entity it queues.
+        if let Some(changes) = block_entity.changes() {
+            changes.attach(&self.changed_block_entities, block_pos);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
         if moving {

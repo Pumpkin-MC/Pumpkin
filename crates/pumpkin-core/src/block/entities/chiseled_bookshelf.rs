@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::ChiseledBookshelfLikeProperties;
 use pumpkin_data::item_stack::ItemStack;
@@ -9,7 +10,7 @@ use std::{
     array::from_fn,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI8, Ordering},
+        atomic::{AtomicI8, Ordering},
     },
 };
 use tracing::warn;
@@ -25,8 +26,7 @@ pub struct ChiseledBookshelfBlockEntity {
     world: std::sync::OnceLock<std::sync::Weak<World>>,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub last_interacted_slot: AtomicI8,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 const LAST_INTERACTED_SLOT: &str = "last_interacted_slot";
@@ -49,8 +49,7 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             world: std::sync::OnceLock::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI8::new(-1),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         };
         pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
@@ -84,20 +83,8 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
         Some(self as Arc<dyn Inventory>)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn bedrock_block_actor_data(
@@ -155,8 +142,7 @@ impl ChiseledBookshelfBlockEntity {
             world: std::sync::OnceLock::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI8::new(-1),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -360,8 +346,7 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     fn as_any(&self) -> &dyn Any {

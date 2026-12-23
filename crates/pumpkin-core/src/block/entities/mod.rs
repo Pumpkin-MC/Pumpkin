@@ -17,6 +17,7 @@ pub mod bedrock;
 pub mod bell;
 pub mod blasting_furnace;
 pub mod brewing_stand;
+pub mod changes;
 pub mod chest;
 pub mod chest_like_block_entity;
 pub mod chiseled_bookshelf;
@@ -66,6 +67,7 @@ pub mod test_instance_block;
 pub mod trial_spawner;
 pub mod vault;
 
+pub use changes::BlockEntityChanges;
 pub use furnace_like_block_entity::ExperienceContainer;
 pub use pumpkin_inventory::PropertyDelegate;
 
@@ -211,8 +213,13 @@ pub trait BlockEntity: Any + Send + Sync {
         _tool: &ItemStack,
     ) {
     }
+    /// The change flags that the world's flush after the block entity tick reads and clears.
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        None
+    }
+
     fn is_dirty(&self) -> bool {
-        false
+        self.changes().is_some_and(BlockEntityChanges::is_unsaved)
     }
 
     /// Returns whether this block entity differs from its saved NBT snapshot.
@@ -223,14 +230,23 @@ pub trait BlockEntity: Any + Send + Sync {
         self.is_dirty()
     }
 
-    fn clear_dirty(&self) {}
+    fn clear_dirty(&self) {
+        if let Some(changes) = self.changes() {
+            changes.clear_unsaved();
+        }
+    }
 
     /// Same idea as [`Self::is_dirty`]/[`Self::clear_dirty`], tracked separately.
     fn is_comparator_dirty(&self) -> bool {
-        false
+        self.changes()
+            .is_some_and(BlockEntityChanges::is_comparator)
     }
 
-    fn clear_comparator_dirty(&self) {}
+    fn clear_comparator_dirty(&self) {
+        if let Some(changes) = self.changes() {
+            changes.clear_comparator();
+        }
+    }
 
     fn as_any(&self) -> &dyn Any;
     fn to_property_delegate(self: Arc<Self>) -> Option<Arc<dyn PropertyDelegate>> {

@@ -1,6 +1,7 @@
+use crate::block::entities::BlockEntityChanges;
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
 
 use pumpkin_data::{
@@ -107,7 +108,7 @@ pub struct BeaconBlockEntity {
     pub primary_effect: AtomicI32,
     pub secondary_effect: AtomicI32,
     pub levels: AtomicI32,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
     metadata: ContainerMetadata,
     beam: Mutex<BeamScan>,
 }
@@ -130,7 +131,7 @@ impl BeaconBlockEntity {
             primary_effect: AtomicI32::new(-1),
             secondary_effect: AtomicI32::new(-1),
             levels: AtomicI32::new(0),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             metadata: ContainerMetadata::default(),
             beam: Mutex::new(BeamScan {
                 last_check_y: position.0.y - 1,
@@ -312,7 +313,7 @@ impl PropertyDelegate for BeaconBlockEntity {
             .checked_sub(1)
             .filter(|&id| Self::required_levels(Some(id)) <= Self::MAX_LEVELS);
         effect.store(id.unwrap_or(-1), Ordering::Relaxed);
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     fn get_properties_size(&self) -> i32 {
@@ -394,7 +395,7 @@ impl BlockEntity for BeaconBlockEntity {
             levels = self.update_base(world).unwrap_or(previous);
             if previous != levels {
                 self.levels.store(levels, Ordering::Relaxed);
-                self.dirty.store(true, Ordering::Relaxed);
+                self.changes.mark_unsaved();
             }
             if levels > 0 {
                 self.apply_effects(world, levels);
@@ -454,12 +455,8 @@ impl BlockEntity for BeaconBlockEntity {
         true
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn bedrock_block_actor_data(

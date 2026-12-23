@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::{
     block::blocks::redstone::sculk_sensor::SculkSensorBlock,
     entity::EntityBase,
@@ -15,7 +16,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
 
 pub type SculkSensorBlockEntity = Sensor<false>;
@@ -24,7 +25,7 @@ pub struct Sensor<const CALIBRATED: bool> {
     pub position: BlockPos,
     pub(crate) last_vibration_frequency: AtomicI32,
     vibration: Mutex<VibrationData>,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
@@ -41,7 +42,7 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
             position,
             last_vibration_frequency: AtomicI32::new(0),
             vibration: Mutex::default(),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -97,7 +98,7 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
             return false;
         }
         data.offer(info, time);
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
         true
     }
 }
@@ -146,11 +147,8 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
         let mut vibration = nbt
@@ -201,7 +199,7 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
             world,
             self.position,
             &self.vibration,
-            &self.dirty,
+            &self.changes,
             |event| {
                 // A saved listener can be moved far from its original source.
                 let distance = (self.position.to_f64() - BlockPos::floored_v(event.pos).to_f64())
@@ -232,6 +230,7 @@ mod tests {
     };
     use crate::world::vibration::last_damaging_entity;
     use pumpkin_data::{damage::DamageType, entity::EntityType};
+    use std::sync::atomic::AtomicBool;
 
     use crate::{
         block::{BlockBehaviour, GetComparatorOutputArgs},

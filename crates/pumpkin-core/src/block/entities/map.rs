@@ -1,6 +1,7 @@
+use crate::block::entities::BlockEntityChanges;
 use std::any::Any;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -16,7 +17,7 @@ pub struct MapBlockEntity {
     position: BlockPos,
     map_id: AtomicI32,
     colors: Mutex<Box<[u8; 128 * 128]>>,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl MapBlockEntity {
@@ -26,7 +27,7 @@ impl MapBlockEntity {
             position,
             map_id: AtomicI32::new(map_id),
             colors: Mutex::new(Box::new([0; 128 * 128])),
-            dirty: AtomicBool::new(true),
+            changes: BlockEntityChanges::new_unsaved(),
         }
     }
 
@@ -37,7 +38,7 @@ impl MapBlockEntity {
 
     pub fn set_map_id(&self, map_id: i32) {
         self.map_id.store(map_id, Ordering::Relaxed);
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     pub fn get_colors(&self) -> Vec<u8> {
@@ -73,7 +74,7 @@ impl MapBlockEntity {
             let len = new_colors.len().min(128 * 128);
             colors[..len].copy_from_slice(&new_colors[..len]);
         }
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     pub fn set_pixel(&self, x: usize, y: usize, color: u8) {
@@ -83,7 +84,7 @@ impl MapBlockEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             colors[y * 128 + x] = color;
-            self.dirty.store(true, Ordering::Relaxed);
+            self.changes.mark_unsaved();
         }
     }
 
@@ -128,7 +129,7 @@ impl MapBlockEntity {
             data: Some(data),
         };
         server.broadcast_packet_all(&packet);
-        self.dirty.store(false, Ordering::Relaxed);
+        self.changes.clear_unsaved();
     }
 }
 
@@ -170,12 +171,8 @@ impl BlockEntity for MapBlockEntity {
         nbt.put("Colors", NbtTag::ByteArray(colors_i8.into_boxed_slice()));
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -816,7 +816,7 @@ async fn comparator_callback_updates_and_saves_a_second_chest_in_the_same_flush(
         None,
     );
     first.mark_dirty();
-    world.flush_block_entities(vec![first, second.clone()]);
+    world.flush_block_entities();
 
     assert_eq!(second.get_stack(0).item_count, 5);
     let saved = chunk
