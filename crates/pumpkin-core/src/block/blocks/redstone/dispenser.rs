@@ -1498,24 +1498,45 @@ impl DispenserBlock {
 
     fn eject_item(ctx: &DispenseContext<'_>, stack: ItemStack) {
         let facing = to_normal(ctx.facing);
-        let mut position = ctx.position.to_centered_f64().add(&(facing * 0.7));
+        let position = ctx.position.to_centered_f64().add(&(facing * 0.7));
+        Self::spawn_item(ctx.world, stack, 6.0, ctx.facing, position, 40, |_, _| true);
+    }
 
-        position.y -= match ctx.facing {
+    pub(crate) fn spawn_item(
+        world: &Arc<World>,
+        stack: ItemStack,
+        accuracy: f64,
+        direction: Facing,
+        mut position: Vector3<f64>,
+        pickup_delay: u8,
+        can_spawn: impl FnOnce(&Entity, &ItemStack) -> bool,
+    ) -> bool {
+        let facing = to_normal(direction);
+        let deviation = 0.017_227_5 * accuracy;
+        position.y -= match direction {
             Facing::Up | Facing::Down => 0.125,
             _ => 0.15625,
         };
 
-        let entity = Entity::new(ctx.world.clone(), position, &EntityType::ITEM);
+        let entity = Entity::new(world.clone(), position, &EntityType::ITEM);
+        if !can_spawn(&entity, &stack) {
+            return false;
+        }
         let rd = rng().random::<f64>().mul_add(0.1, 0.2);
 
         let velocity = Vector3::new(
-            triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
-            triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
-            triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
+            triangle(&mut rng(), facing.x * rd, deviation),
+            triangle(&mut rng(), 0.2, deviation),
+            triangle(&mut rng(), facing.z * rd, deviation),
         );
 
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
-        ctx.world.spawn_entity(item_entity);
+        let item_entity = Arc::new(ItemEntity::new_with_velocity(
+            entity,
+            stack,
+            velocity,
+            pickup_delay,
+        ));
+        world.spawn_entity(item_entity)
     }
 }
 

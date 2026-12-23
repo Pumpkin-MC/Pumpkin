@@ -352,7 +352,7 @@ impl ItemBehaviour for SpawnEggItem {
                     .as_any()
                     .downcast_ref::<crate::block::entities::trial_spawner::TrialSpawnerBlockEntity>()
                 {
-                    trial_spawner.set_entity_type(entity_type, &world);
+                    trial_spawner.set_entity_type(entity_type, tag, &world);
                     world.update_block_entity(&block_entity);
                 } else {
                     return BlockActionResult::Fail;
