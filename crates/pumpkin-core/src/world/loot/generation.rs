@@ -216,12 +216,12 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
-    generate_with_random(table, Xoroshiro::from_seed(seed as u64), params)
+    generate_with_random(table, &mut Xoroshiro::from_seed(seed as u64), params)
 }
 
 pub(super) fn generate_with_random(
     table: Table<'_>,
-    rng: impl RandomImpl,
+    rng: &mut impl RandomImpl,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
     let has_silk_touch = params
@@ -264,7 +264,7 @@ pub(super) fn generate_with_random(
 
 struct Generator<'a, 'b, R> {
     params: &'a LootContextParameters<'b>,
-    rng: R,
+    rng: &'a mut R,
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
@@ -287,14 +287,14 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
             Condition::Dynamic(condition) => check_dynamic_condition(
                 condition,
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
         }
     }
@@ -576,7 +576,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                             formula,
                             enchantment
                                 .map_or(0, |name| super::tool_enchantment_level(self.params, name)),
-                            &mut self.rng,
+                            self.rng,
                         );
                     }
                     LootFunctionKind::EnchantedCountIncrease { count, limit } => {

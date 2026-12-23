@@ -1318,6 +1318,16 @@ impl Player {
         self.try_send_client_packet(&CTabList::new(header, footer));
     }
 
+    pub(crate) fn apply_use_cooldown(&self, stack: &ItemStack) {
+        if let Some(cooldown) = stack.get_use_cooldown() {
+            let group = cooldown
+                .cooldown_group
+                .clone()
+                .unwrap_or_else(|| stack.item.registry_key.to_string());
+            self.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+        }
+    }
+
     pub fn start_cooldown(&self, group: String, duration: i32) {
         let mut cooldowns = self
             .item_cooldowns
@@ -2405,11 +2415,12 @@ impl Player {
                 },
             );
             // Vanilla applies damage after the criterion and before the break callback.
-            if let Some((index, original)) = inventory_slot {
-                if !self.inventory.get_slot(index).are_equal(original) {
-                    return DamageResult::Untouched;
-                }
-                self.inventory.set_slot(index, stack.clone());
+            if let Some((index, original)) = inventory_slot
+                && !self
+                    .inventory
+                    .replace_slot_if_unchanged(index, original, stack.clone())
+            {
+                return DamageResult::Untouched;
             }
         }
         if result == DamageResult::Broken
@@ -7257,6 +7268,7 @@ impl Player {
         // Stop elytra flight and reset sneaking when switching to spectator mode
         if gamemode == GameMode::Spectator {
             self.release_shoulders();
+            self.living_entity.clear_active_hand();
             let entity = self.get_entity();
             if entity.is_fall_flying() {
                 entity.set_fall_flying(false);

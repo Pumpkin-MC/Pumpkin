@@ -10,6 +10,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::RandomImpl;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
@@ -134,7 +135,7 @@ impl BrushableBlockBlockEntity {
             luck: player.living_entity.get_attribute_value(&Attributes::LUCK) as f32,
             ..Default::default()
         };
-        let items = generate_archaeology_loot(&table, seed, &params);
+        let items = generate_archaeology_loot(world, key, &table, seed, &params);
         if items.len() > 1 {
             tracing::warn!("Expected at most one item from {key}, got {}", items.len());
         }
@@ -271,7 +272,13 @@ impl BrushableBlockBlockEntity {
             .to_centered_f64()
             .add_raw(0., f64::from(EntityType::ITEM.dimension[1]) / 2., 0.);
         let entity = Entity::new(world.clone(), pos, &EntityType::ITEM);
-        let stack = item.split(rand::random_range(10..=30));
+        let count = world
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_bounded_i32(21)
+            + 10;
+        let stack = item.split(count as u8);
         if world.fire_item_spawn_event(&entity, &stack) {
             world.spawn_entity(Arc::new(ItemEntity::new_with_velocity(
                 entity,
@@ -298,7 +305,10 @@ impl BlockEntity for BrushableBlockBlockEntity {
             .get_string("LootTable")
             .and_then(|key| Identifier::parse(key).ok())
         {
-            data.loot_table = Some((key.to_string(), nbt.get_long("LootTableSeed").unwrap_or(0)));
+            data.loot_table = Some((
+                key.to_string(),
+                nbt.get_numeric_long("LootTableSeed").unwrap_or(0),
+            ));
         } else {
             data.item = nbt
                 .get_compound("item")
@@ -306,8 +316,8 @@ impl BlockEntity for BrushableBlockBlockEntity {
                 .filter(|item| !item.is_empty());
         }
         data.hit_direction = nbt
-            .get_numeric_int("hit_direction")
-            .and_then(|id| BlockDirection::try_from(id).ok());
+            .get_numeric_byte("hit_direction")
+            .and_then(|id| BlockDirection::by_index(usize::from(id.unsigned_abs())));
         Self {
             position,
             data: Mutex::new(data),
@@ -338,7 +348,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
         let mut nbt = NbtCompound::new();
         let data = self.data();
         if let Some(face) = data.hit_direction {
-            nbt.put_int("hit_direction", i32::from(face.to_index()));
+            nbt.put_byte("hit_direction", face.to_index() as i8);
         }
         data.write_item(&mut nbt);
         Some(nbt)
@@ -366,11 +376,11 @@ mod tests {
             "item",
             ItemStack::new(1, &Item::EMERALD).to_nbt().ok_or("item")?,
         );
-        tag.put_int("hit_direction", 4);
+        tag.put_byte("hit_direction", -10);
         tag.put_int("hits", 3);
         let entity = BrushableBlockBlockEntity::from_nbt(&tag, BlockPos::new(0, 0, 0));
         let update = entity.chunk_data_nbt().ok_or("update")?;
-        assert_eq!(update.get_int("hit_direction"), Some(4));
+        assert_eq!(update.get_byte("hit_direction"), Some(4));
         assert!(update.get("item").is_none());
         assert!(update.get("LootTable").is_none());
         let mut save = NbtCompound::new();

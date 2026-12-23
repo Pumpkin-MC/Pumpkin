@@ -67,6 +67,7 @@ impl BrushItem {
         };
         let event = BlockBrushEvent::new(pos, world.clone(), user, stack.clone());
         if world.fire_block_event(&pos, block, event).is_none()
+            || player.is_spectator()
             || !Arc::ptr_eq(&player.world(), &world)
             || !world
                 .get_block_entity(&pos)
@@ -100,10 +101,17 @@ impl ItemBehaviour for BrushItem {
         _location: BlockPos,
         _face: BlockDirection,
         _cursor_pos: Vector3<f32>,
-        _block: &Block,
+        block: &Block,
         _server: &Server,
         hand: Hand,
     ) -> BlockActionResult {
+        if !player.may_build()
+            && !stack
+                .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
+                .is_some_and(|predicate| predicate.matches_block(block))
+        {
+            return BlockActionResult::Pass;
+        }
         if player.living_entity.item_use_time.load(Ordering::Relaxed) == 0
             && self.calculate_hit_result(player).is_some()
         {
@@ -111,6 +119,7 @@ impl ItemBehaviour for BrushItem {
                 .living_entity
                 .set_active_hand(hand, stack.clone(), Self::USE_DURATION);
         }
+        player.apply_use_cooldown(stack);
         BlockActionResult::Consume
     }
 
@@ -125,7 +134,11 @@ impl ItemBehaviour for BrushItem {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(hand) = hand else { return };
         let stack = player.inventory.get_stack_in_hand(hand);
-        if remaining <= 1 || stack.is_empty() || stack.item.id != Item::BRUSH.id {
+        if remaining <= 0
+            || player.is_spectator()
+            || stack.is_empty()
+            || stack.item.id != Item::BRUSH.id
+        {
             living.clear_active_hand();
             return;
         }
@@ -133,6 +146,11 @@ impl ItemBehaviour for BrushItem {
             living.clear_active_hand();
             return;
         };
+        if remaining == 1 {
+            player.apply_use_cooldown(&stack);
+            living.clear_active_hand();
+            return;
+        }
         if (Self::USE_DURATION - remaining + 1) % Self::ANIMATION_CYCLE_TICKS == 5 {
             Self::stroke(player, hand, &stack, pos, face);
         }

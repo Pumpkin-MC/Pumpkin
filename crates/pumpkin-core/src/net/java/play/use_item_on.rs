@@ -498,7 +498,7 @@ mod tests {
         );
         let mut tag = NbtCompound::new();
         tag.put_string("LootTable", "minecraft:archaeology/desert_pyramid".into());
-        tag.put_long("LootTableSeed", 1);
+        tag.put_int("LootTableSeed", 1);
         assert_eq!(world.load_block_entity_nbt(pos, &tag), Some(true));
         player.set_client_loaded(true);
         player.permission_lvl.store(PermissionLvl::Four);
@@ -532,6 +532,22 @@ mod tests {
             200
         );
         Ok(brush)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        start_offhand_brushing(&server, &player, pos)?;
+        assert!(player.set_gamemode(GameMode::Spectator));
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -588,7 +604,7 @@ mod tests {
         );
         let entity = world.get_block_entity(&pos).ok_or("missing brushable")?;
         let update = entity.chunk_data_nbt().ok_or("missing update")?;
-        assert_eq!(update.get_int("hit_direction"), Some(3));
+        assert_eq!(update.get_byte("hit_direction"), Some(3));
         assert_eq!(
             update
                 .get_compound("item")

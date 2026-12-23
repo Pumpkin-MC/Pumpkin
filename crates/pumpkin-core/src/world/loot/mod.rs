@@ -555,22 +555,49 @@ pub fn generate_loot_from_handle(
 
 /// Vanilla `LootContext.Builder.withOptionalRandomSeed` uses a legacy random source for explicit seeds.
 pub(crate) fn generate_archaeology_loot(
+    world: &World,
+    key: &str,
     handle: &LootTableHandle,
     seed: i64,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    if seed == 0 {
-        return generate_loot_from_handle(handle, rand::random(), params);
-    }
+    use pumpkin_util::identifier::Identifier;
+    use pumpkin_util::random::legacy_rand::LegacyRand;
     let table = match handle {
         LootTableHandle::Static(table) => generation::Table::Static(table),
         LootTableHandle::Dynamic(table) => generation::Table::Dynamic(table),
     };
-    generation::generate_with_random(
-        table,
-        pumpkin_util::random::legacy_rand::LegacyRand::from_seed(seed as u64),
-        params,
-    )
+    if seed != 0 {
+        return generation::generate_with_random(
+            table,
+            &mut LegacyRand::from_seed(seed as u64),
+            params,
+        );
+    }
+    // All bundled tables declare their own ID as random_sequence.
+    let sequence = match handle {
+        LootTableHandle::Static(_) => Identifier::parse(key).ok(),
+        LootTableHandle::Dynamic(table) => table.random_sequence.clone(),
+    };
+    if let Some(sequence) = sequence
+        && let Some(server) = world.server.upgrade()
+    {
+        let seed = server.level_info.load().world_gen_settings.seed;
+        let mut sequences = server
+            .random_sequences
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return generation::generate_with_random(
+            table,
+            &mut sequences.get_or_create(&sequence, seed).rng,
+            params,
+        );
+    }
+    let mut random = world
+        .random
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    generation::generate_with_random(table, &mut *random, params)
 }
 
 /// Places loot into empty slots of `slots`. Occupied slots stay.
