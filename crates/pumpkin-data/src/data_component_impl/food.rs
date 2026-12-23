@@ -1,8 +1,8 @@
 use super::Digest;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
+    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor_hash, get_idset_hash,
+    get_optional_idor, get_str_hash, put_idor,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
@@ -246,7 +246,8 @@ impl ConsumeEffect {
                 Some(Self::TeleportRandomly(dst))
             }
             "play_sound" => {
-                let sound = get_idor(compound, "sound", Sound::EntityGenericEat);
+                let sound = get_optional_idor(compound, "sound")
+                    .unwrap_or(IdOr::Id(Sound::EntityGenericEat));
                 Some(Self::PlaySound(sound))
             }
             "apply_effects" => {

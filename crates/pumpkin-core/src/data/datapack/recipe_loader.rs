@@ -2,19 +2,21 @@ use super::dynamic_registry_loader::json_to_nbt_tag;
 use super::tag_loader::DynamicTagEntry;
 use pumpkin_data::{
     data_component::DataComponent,
-    data_component_impl::{ConsumeEffect, TrimImpl},
+    data_component_impl::{ConsumeEffect, IdOr, StatusEffectInstance, TrimImpl, get_optional_idor},
+    effect::StatusEffect,
     item::Item,
     item_stack::{ItemStack, MAX_NBT_COUNT},
     recipes::RecipeCategoryTypes,
     tag::{RegistryKey, get_tag_ids},
     trim_pattern::TrimPattern,
 };
-use pumpkin_nbt::tag::NbtTag;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
     OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
 };
+use pumpkin_util::identifier::Identifier;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -560,6 +562,95 @@ pub(super) fn resolve_smithing_tags(
     });
 }
 
+fn normalize_status_effect_id(tag: &mut NbtTag) -> Option<()> {
+    let NbtTag::String(id) = tag else {
+        return None;
+    };
+    let normalized = Identifier::parse(id).ok()?.to_string();
+    StatusEffect::from_minecraft_name(&normalized)?;
+    *id = normalized.into();
+    Some(())
+}
+
+fn validate_smithing_sound(compound: &NbtCompound) -> Option<()> {
+    if let IdOr::Value(sound) = get_optional_idor(compound, "sound")? {
+        // A plain name refers to the registry, so only an inline definition may be custom.
+        compound.get_compound("sound")?;
+        Identifier::parse(&sound.sound_name).ok()?;
+    }
+    Some(())
+}
+
+fn prepare_smithing_consume_effect(effect: &mut NbtTag) -> Option<()> {
+    let NbtTag::Compound(fields) = effect else {
+        return None;
+    };
+    let kind = fields.get_string("type")?;
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "apply_effects" => {
+            let Some(NbtTag::List(statuses)) = fields.child_tags.get_mut("effects") else {
+                return None;
+            };
+            for status in statuses {
+                let NbtTag::Compound(fields) = status else {
+                    return None;
+                };
+                normalize_status_effect_id(fields.child_tags.get_mut("id")?)?;
+                StatusEffectInstance::read_data(status)?;
+            }
+        }
+        "remove_effects" => match fields.child_tags.get_mut("effects")? {
+            NbtTag::List(ids) => {
+                for id in ids {
+                    normalize_status_effect_id(id)?;
+                }
+            }
+            // Effect tags are not loaded, and a client disconnects on an unknown one.
+            id => normalize_status_effect_id(id)?,
+        },
+        "play_sound" => validate_smithing_sound(fields)?,
+        _ => {}
+    }
+    // Use the shared decoder after validating any entries it normally skips.
+    match ConsumeEffect::read_data(effect)? {
+        ConsumeEffect::ApplyEffects((_, probability)) if !(0.0..=1.0).contains(&probability) => {
+            None
+        }
+        ConsumeEffect::TeleportRandomly(diameter) if diameter <= 0.0 => None,
+        _ => Some(()),
+    }
+}
+
+fn prepare_smithing_consumable(compound: &mut NbtCompound) -> Option<()> {
+    const DEFAULT_CONSUME_SECONDS: f32 = 1.6;
+    if compound.get("consume_seconds").is_none() {
+        compound.put_float("consume_seconds", DEFAULT_CONSUME_SECONDS);
+    }
+    let consume_seconds = compound.get_numeric_float("consume_seconds")?;
+    if !consume_seconds.is_finite() || consume_seconds < 0.0 {
+        return None;
+    }
+    if compound.get("animation").is_none() {
+        compound.put_string("animation", "eat".into());
+    }
+    if compound.get("has_consume_particles").is_none() {
+        compound.put_bool("has_consume_particles", true);
+    }
+    compound.get_bool("has_consume_particles")?;
+    if compound.get("sound").is_some() {
+        validate_smithing_sound(compound)?;
+    }
+    if let Some(effects) = compound.child_tags.get_mut("on_consume_effects") {
+        let NbtTag::List(effects) = effects else {
+            return None;
+        };
+        for effect in effects {
+            prepare_smithing_consume_effect(effect)?;
+        }
+    }
+    Some(())
+}
+
 fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
     if let Some(count) = value.get("count") {
         let count = u8::try_from(count.as_u64()?).ok()?;
@@ -596,17 +687,20 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
                 DataComponent::MaxDamage if value.as_u64()? == 0 => return None,
                 DataComponent::Damage if value.as_i64()? < 0 => return None,
                 DataComponent::Consumable => {
-                    if let Some(effects) = value.get("on_consume_effects") {
-                        for effect in effects.as_array()? {
-                            // Reject a recipe if the lenient NBT readers would discard an effect.
-                            let decoded = ConsumeEffect::read_data(&json_to_nbt_tag(effect))?;
-                            if let ConsumeEffect::ApplyEffects((effects, _)) = decoded
-                                && effects.len() != effect.get("effects")?.as_array()?.len()
-                            {
-                                return None;
-                            }
-                        }
-                    }
+                    let NbtTag::Compound(result) = &mut result_nbt else {
+                        return None;
+                    };
+                    let Some(NbtTag::Compound(components)) =
+                        result.child_tags.get_mut("components")
+                    else {
+                        return None;
+                    };
+                    let Some(NbtTag::Compound(consumable)) =
+                        components.child_tags.get_mut(key.as_str())
+                    else {
+                        return None;
+                    };
+                    prepare_smithing_consumable(consumable)?;
                 }
                 DataComponent::CustomModelData => {
                     if let Some(floats) = value.get("floats") {
@@ -857,6 +951,15 @@ mod tests {
             serde_json::json!([{"type":"apply_effects","effects":{}}]),
             serde_json::json!([{"type":"apply_effects","probability":"invalid","effects":[]}]),
             serde_json::json!([{"type":"teleport_randomly","diameter":"invalid"}]),
+            serde_json::json!([{"type":"apply_effects","effects":[{"id":"test:missing"}]}]),
+            serde_json::json!([{"type":"apply_effects","probability":1.1,"effects":[]}]),
+            serde_json::json!([{"type":"teleport_randomly","diameter":0}]),
+            serde_json::json!([{"type":"remove_effects","effects":["minecraft:speed",42]}]),
+            serde_json::json!([{"type":"remove_effects","effects":["test:missing"]}]),
+            serde_json::json!([{"type":"play_sound"}]),
+            serde_json::json!([{"type":"play_sound","sound":{"range":2.5}}]),
+            serde_json::json!([{"type":"play_sound","sound":"test:chime"}]),
+            serde_json::json!([{"type":"remove_effects","effects":"#test:effects"}]),
             serde_json::json!({}),
         ] {
             let recipe = serde_json::json!({
@@ -872,6 +975,67 @@ mod tests {
                 parse_recipe("test", "bad_effect", &recipe.to_string()).is_none(),
                 "{recipe}"
             );
+        }
+    }
+
+    #[test]
+    fn smithing_consumable_defaults_and_sound_events() {
+        use pumpkin_data::data_component_impl::{ConsumableImpl, ConsumeAnimation, IDSet};
+        let recipe = serde_json::json!({
+            "id": "apple", "components": {"minecraft:consumable": {}}
+        });
+        let stack = parse_smithing_result(&recipe).unwrap();
+        let consumable = stack.get_data_component::<ConsumableImpl>().unwrap();
+        assert_eq!(consumable.consume_seconds, 1.6);
+        assert_eq!(consumable.animation, ConsumeAnimation::Eat);
+        assert!(consumable.consume_particles);
+        assert!(consumable.sound_event.is_none());
+        assert!(consumable.effects.is_empty());
+
+        let recipe = serde_json::json!({
+            "id": "apple", "components": {"minecraft:consumable": {
+                "has_consume_particles": false,
+                "on_consume_effects": [
+                    {"type":"play_sound","sound":"entity.player.burp"},
+                    {"type":"play_sound","sound":{"sound_id":"test:ring","range":2.5}},
+                    {"type":"remove_effects","effects":"speed"},
+                    {"type":"remove_effects","effects":["minecraft:speed","haste"]},
+                    {"type":"apply_effects","effects":[{"id":"speed"}]}
+                ]
+            }}
+        });
+        let stack = parse_smithing_result(&recipe).unwrap();
+        let consumable = stack.get_data_component::<ConsumableImpl>().unwrap();
+        assert!(!consumable.consume_particles);
+        let [
+            ConsumeEffect::PlaySound(IdOr::Id(burp)),
+            ConsumeEffect::PlaySound(IdOr::Value(ring)),
+            ConsumeEffect::RemoveEffects(IDSet::IDs(single)),
+            ConsumeEffect::RemoveEffects(IDSet::IDs(list)),
+            ConsumeEffect::ApplyEffects((applied, probability)),
+        ] = consumable.effects.as_ref()
+        else {
+            panic!("expected all declared consume effects");
+        };
+        assert_eq!(*burp, pumpkin_data::sound::Sound::EntityPlayerBurp);
+        assert_eq!(ring.sound_name, "test:ring");
+        assert_eq!(ring.range, Some(2.5));
+        assert_eq!(single.as_ref(), [&StatusEffect::SPEED]);
+        assert_eq!(list.as_ref(), [&StatusEffect::SPEED, &StatusEffect::HASTE]);
+        assert_eq!(applied[0].effect_id, "minecraft:speed");
+        assert_eq!(*probability, 1.0);
+
+        for invalid in [
+            serde_json::json!({"consume_seconds":"invalid"}),
+            serde_json::json!({"consume_seconds":-1}),
+            serde_json::json!({"animation":"invalid"}),
+            serde_json::json!({"has_consume_particles":"invalid"}),
+            serde_json::json!({"sound":"test:chime"}),
+        ] {
+            let result = serde_json::json!({
+                "id":"apple","components":{"minecraft:consumable":invalid}
+            });
+            assert!(parse_smithing_result(&result).is_none(), "{result}");
         }
     }
 

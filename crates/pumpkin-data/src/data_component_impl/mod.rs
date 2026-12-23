@@ -240,7 +240,7 @@ pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::Sou
     let sound_compound = nbt.get_compound(key)?;
     Some(IdOr::Value(basic::SoundEvent {
         sound_name: sound_compound.get_string("sound_id")?.to_string(),
-        range: sound_compound.get_float("range"),
+        range: sound_compound.get_numeric_float("range"),
     }))
 }
 
