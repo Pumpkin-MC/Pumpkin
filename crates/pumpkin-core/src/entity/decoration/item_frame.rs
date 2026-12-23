@@ -1,19 +1,31 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::data_component_impl::MapIdImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::java::client::play::{CMapItemData, CSetEntityMetadata, MapPatch, Metadata};
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+
+struct DisplayedItem {
+    stack: ItemStack,
+    // Map saves key frames by position. Entity IDs can be reused after a restart.
+    map_pos: Option<[i32; 3]>,
+}
 
 /// An item frame or glow item frame.
 ///
@@ -21,8 +33,9 @@ use pumpkin_util::math::vector3::Vector3;
 /// frame's analog output and so frames from vanilla worlds keep their data
 /// across save cycles.
 pub struct ItemFrameEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     entity: Entity,
-    item_stack: Mutex<ItemStack>,
+    item_stack: Mutex<DisplayedItem>,
     /// Rotation of the displayed item, always in `0..8`.
     rotation: AtomicU8,
     /// The direction the frame faces, i.e. the axis pointing away from the
@@ -44,8 +57,12 @@ impl ItemFrameEntity {
         // it has to agree with `facing` or the frame spawns facing elsewhere.
         entity.data.store(i32::from(facing), Ordering::Relaxed);
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
-            item_stack: Mutex::new(ItemStack::EMPTY.clone()),
+            item_stack: Mutex::new(DisplayedItem {
+                stack: ItemStack::EMPTY.clone(),
+                map_pos: None,
+            }),
             rotation: AtomicU8::new(0),
             facing: AtomicU8::new(facing),
             item_drop_chance: AtomicCell::new(1.0),
@@ -109,11 +126,45 @@ impl ItemFrameEntity {
         self.entity.data.store(i32::from(index), Ordering::Relaxed);
     }
 
-    pub fn get_item(&self) -> ItemStack {
+    fn displayed_item(&self) -> std::sync::MutexGuard<'_, DisplayedItem> {
         self.item_stack
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn get_item(&self) -> ItemStack {
+        self.displayed_item().stack.clone()
+    }
+
+    fn frame_pos(&self) -> [i32; 3] {
+        let pos = self.entity.block_pos.load().0;
+        [pos.x, pos.y, pos.z]
+    }
+
+    fn remove_framed_map(&self, item: &mut DisplayedItem) {
+        if let Some(pos) = item.map_pos.take()
+            && let Some(id) = item.stack.get_data_component::<MapIdImpl>()
+            && let Some(server) = self.entity.world.load().server.upgrade()
+            && let Some(map) = server.map_manager.get_map(id.id)
+        {
+            map.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove_frame(pos);
+        }
+    }
+
+    fn replace_item(&self, stack: ItemStack) -> ItemStack {
+        let mut item = self.displayed_item();
+        if !item.stack.are_equal(&stack) || item.map_pos.is_some_and(|pos| pos != self.frame_pos())
+        {
+            self.remove_framed_map(&mut item);
+            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
+                && stack.get_data_component::<MapIdImpl>().is_some()
+            {
+                item.map_pos = Some(self.frame_pos());
+            }
+        }
+        std::mem::replace(&mut item.stack, stack)
     }
 
     pub fn set_item(&self, mut item_stack: ItemStack, update_neighbours: bool) {
@@ -123,10 +174,7 @@ impl ItemFrameEntity {
 
         let play_sound = !item_stack.is_empty();
         let item_serializer = ItemStackSerializer::from(item_stack.clone());
-        *self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = item_stack;
+        self.replace_item(item_stack);
 
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item_frame::ITEM,
@@ -215,15 +263,84 @@ impl ItemFrameEntity {
     ///
     /// Vanilla: `getItem().isEmpty() ? 0 : getRotation() % 8 + 1`.
     pub fn get_analog_output(&self) -> u8 {
-        if self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+        if self.displayed_item().stack.is_empty() {
             0
         } else {
             self.rotation.load(Ordering::Relaxed) % 8 + 1
+        }
+    }
+
+    fn track_map(&self, world: &World) -> Option<(i32, Arc<Mutex<MapData>>)> {
+        let mut item = self.displayed_item();
+        if self.entity.is_removed() {
+            return None;
+        }
+        let previous = item.map_pos?;
+        let map_id = item.stack.get_data_component::<MapIdImpl>()?.id;
+        let map = world.server.upgrade()?.map_manager.get_map(map_id)?;
+
+        // Framed maps share the tracked decoration limit with banner markers.
+        {
+            let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+            if data.tracking_position {
+                let pos = self.frame_pos();
+                if previous != pos {
+                    data.remove_frame(previous);
+                    item.map_pos = Some(pos);
+                }
+                let frame = pumpkin_world::world_info::data_files::MapFrameSaveData {
+                    pos,
+                    rotation: match self.get_facing() {
+                        BlockDirection::South => 0,
+                        BlockDirection::West => 90,
+                        BlockDirection::North => 180,
+                        BlockDirection::East => 270,
+                        BlockDirection::Up | BlockDirection::Down => -90,
+                    },
+                    entity_id: self.entity.entity_id,
+                };
+                data.track_frame(frame);
+            }
+        }
+        Some((map_id, map))
+    }
+
+    /// Sends the framed map's colors to every player in the world that has not
+    /// received them yet.
+    pub fn send_map_data(&self, world: &World) {
+        let Some((map_id, map)) = self.track_map(world) else {
+            return;
+        };
+        for player in world.players.load().iter() {
+            let payload = {
+                let mut map_data = map.lock().unwrap_or_else(PoisonError::into_inner);
+                map_data.take_colors_for(player.entity_id()).map(|colors| {
+                    (
+                        map_data.scale,
+                        map_data.tracking_position,
+                        map_data.locked,
+                        map_data.decoration_icons().collect::<Vec<_>>(),
+                        colors,
+                    )
+                })
+            };
+            let Some((scale, tracking_position, locked, icons, colors)) = payload else {
+                continue;
+            };
+            player.try_send_client_packet(&CMapItemData {
+                map_id: VarInt(map_id),
+                scale,
+                tracking_position,
+                locked,
+                icons: Some(&icons),
+                data: Some(MapPatch {
+                    columns: 128,
+                    rows: 128,
+                    x: 0,
+                    z: 0,
+                    data: &*colors,
+                }),
+            });
         }
     }
 
@@ -232,11 +349,7 @@ impl ItemFrameEntity {
             return;
         }
 
-        let item_stack = self.get_item();
-        *self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        let item_stack = self.replace_item(ItemStack::EMPTY.clone());
         let item_serializer = ItemStackSerializer::from(ItemStack::EMPTY.clone());
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item_frame::ITEM,
@@ -284,16 +397,27 @@ impl ItemFrameEntity {
 }
 
 impl EntityBase for ItemFrameEntity {
+    fn on_remove(&self, reason: crate::entity::RemovalReason) {
+        if reason.should_destroy() {
+            self.remove_framed_map(&mut self.displayed_item());
+        }
+    }
+
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        super::attachment_ignores_explosion(explosion, world)
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        let item = self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(item_compound) = item.to_nbt() {
+        let item = self.displayed_item();
+        if let Some(item_compound) = item.stack.to_nbt() {
             nbt.put_compound("Item", item_compound);
         }
         nbt.put_float("ItemDropChance", self.item_drop_chance.load());
@@ -304,14 +428,11 @@ impl EntityBase for ItemFrameEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        if let Some(item_compound) = nbt.get_compound("Item")
-            && let Some(stack) = ItemStack::read_item_stack(item_compound)
-        {
-            *self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
-        }
+        let stack = nbt
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+            .unwrap_or_else(|| ItemStack::EMPTY.clone());
+        self.replace_item(stack);
         self.rotation.store(
             (nbt.get_byte("ItemRotation").unwrap_or(0) as u8) % 8,
             Ordering::Relaxed,
@@ -334,17 +455,51 @@ impl EntityBase for ItemFrameEntity {
         &self.entity
     }
 
+    /// Vanilla `HangingEntity.trackingPosition` (MC-311788): the block the frame
+    /// hangs in. The client places the frame from it.
+    fn tracking_position(&self) -> Vector3<f64> {
+        super::hanging_block(self.entity.pos.load(), self.get_facing(), 1, 1)
+            .0
+            .to_f64()
+    }
+
+    /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
+    /// target and takes its place there.
+    fn teleport_with_cause(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
+        let position =
+            super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
+        let moved = self
+            .entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?;
+        // A save can run before the next periodic map update.
+        match moved {
+            crate::entity::Teleported::WithinWorld => {
+                let _ = self.track_map(&world);
+            }
+            crate::entity::Teleported::ToWorld(replacement) => {
+                self.remove_framed_map(&mut self.displayed_item());
+                if let Some(frame) = replacement.cast_any().downcast_ref::<Self>() {
+                    let _ = frame.track_map(&world);
+                }
+            }
+        }
+        Some(position)
+    }
+
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
     }
 
     fn init_data_tracker(&self) {
-        let item_serializer = ItemStackSerializer::from(
-            self.item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
+        let item_serializer = ItemStackSerializer::from(self.get_item());
         let rotation = self.get_rotation() as i32;
 
         self.entity.set_synced_data(
@@ -355,19 +510,18 @@ impl EntityBase for ItemFrameEntity {
             .set_synced_data(pumpkin_data::tracked_data::item_frame::ROTATION, rotation);
     }
 
-    fn send_java_spawn_packet(&self, client: &crate::net::java::JavaClient) {
+    fn send_java_spawn_packets(
+        &self,
+        client: &crate::net::java::JavaClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let spawn_packet = self.entity.create_spawn_packet();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
 
         let ver = pumpkin_data::packet::CURRENT_MC_VERSION;
-        let item_serializer = ItemStackSerializer::from(
-            self.item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
+        let item_serializer = ItemStackSerializer::from(self.get_item());
         let rotation = self.get_rotation() as i32;
 
         let mut data = Vec::new();
@@ -381,7 +535,7 @@ impl EntityBase for ItemFrameEntity {
             data.push(255);
             let meta_packet = CSetEntityMetadata::new(self.entity.entity_id.into(), data.into());
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
     }
@@ -419,38 +573,40 @@ impl EntityBase for ItemFrameEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
         let fixed = self.is_fixed();
-        let is_creative_player = source.is_some_and(|s| {
-            s.cast_any()
-                .downcast_ref::<Player>()
-                .is_some_and(Player::is_creative)
-        });
-        let bypasses_invuln =
-            damage_type == DamageType::OUT_OF_WORLD || damage_type == DamageType::GENERIC_KILL;
-
-        if fixed {
-            if !bypasses_invuln && !is_creative_player {
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || (fixed
+                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
+                && !cause
+                    .and_then(EntityBase::get_player)
+                    .is_some_and(Player::is_creative))
+        {
+            return false;
+        }
+        let remove_item = !fixed
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
+            && !self.get_item().is_empty();
+        if remove_item {
+            self.drop_item(cause, false);
+        } else {
+            if super::mob_damage_blocked(&self.entity, cause)
+                || !super::kill_with_damage(self, &self.last_damage, cause)
+            {
                 return false;
             }
-            self.drop_item(source, true);
-            self.entity.remove();
-            return true;
-        }
-
-        let has_item = !self.get_item().is_empty();
-        let is_explosion =
-            damage_type == DamageType::EXPLOSION || damage_type == DamageType::PLAYER_EXPLOSION;
-
-        if !is_explosion && has_item {
-            self.drop_item(source, false);
-            self.entity.play_sound(self.get_remove_item_sound());
-        } else {
-            self.drop_item(source, true);
             self.entity.play_sound(self.get_break_sound());
-            self.entity.remove();
+            self.drop_item(cause, true);
+        }
+        self.entity.world.load().emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            self.entity.pos.load(),
+            &crate::world::game_event::GameEventContext::new(cause, None),
+        );
+        if remove_item {
+            self.entity.play_sound(self.get_remove_item_sound());
         }
         true
     }

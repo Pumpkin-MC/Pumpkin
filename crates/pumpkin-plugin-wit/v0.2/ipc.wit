@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface ipc {
     type plugin-id = string;
     type ipc-message = list<u8>;

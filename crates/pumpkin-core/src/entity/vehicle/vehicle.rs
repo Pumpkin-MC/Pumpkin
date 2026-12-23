@@ -144,9 +144,7 @@ impl VehicleEntity {
         self.entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDie.name(),
             self.entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(&self.entity),
-            },
+            &GameEventContext::new(Some(&self.entity), None),
         );
     }
 
@@ -232,7 +230,7 @@ impl VehicleEntity {
     /// `true` when the hit destroys the vehicle. A creative attacker that doesn't destroy it
     /// discards it instead.
     // TODO: vanilla `ignoreExplosion` spares vehicles from mob explosions without
-    // `mobGriefing`; `is_immune_to_explosion` doesn't get the explosion yet.
+    // `mobGriefing`; vehicles don't override `ignore_explosion` yet.
     pub fn hurt(
         &self,
         amount: f32,
@@ -250,9 +248,7 @@ impl VehicleEntity {
         self.entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDamage.name(),
             self.entity.pos.load(),
-            &GameEventContext {
-                source_entity: cause,
-            },
+            &GameEventContext::new(cause, None),
         );
         new_strength
     }

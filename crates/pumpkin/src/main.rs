@@ -34,9 +34,9 @@ use pumpkin_util::text::{
 };
 use tracing::warn;
 
+mod banner;
 mod dedicated_server;
 mod game_test_server;
-mod world_upgrade;
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 

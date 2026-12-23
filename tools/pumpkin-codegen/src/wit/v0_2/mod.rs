@@ -17,15 +17,31 @@ pub mod screen;
 pub mod sound;
 pub mod statistic;
 
+use semver::Version;
 use std::{
     fs,
     io::Write,
     path::Path,
     process::{Command, Stdio},
 };
+use wit_encoder::{Interface, Package, PackageName};
 
 pub const WIT_OUT_DIR: &str = "../../crates/pumpkin-plugin-wit/v0.2";
 pub const MAPPING_OUT_DIR: &str = "../../crates/pumpkin-wasm-host/src";
+pub const WORLDGEN_API_BIOMES: &str = "../../crates/pumpkin-worldgen-api/src/biome.rs";
+
+fn package_name() -> PackageName {
+    PackageName::new("pumpkin", "plugin", Some(Version::new(0, 2, 1)))
+}
+
+fn render_interface(interface: Interface) -> String {
+    let mut package = Package::new(package_name());
+    package.interface(interface);
+    // wit-encoder does not expose stability attributes on interfaces.
+    package
+        .to_string()
+        .replacen("\ninterface ", "\n@since(version = 0.1.0)\ninterface ", 1)
+}
 
 pub fn main() {
     fs::create_dir_all(WIT_OUT_DIR).expect("Failed to create WIT output directory");
@@ -65,6 +81,10 @@ pub fn main() {
 
     let mapping_path = Path::new(MAPPING_OUT_DIR).join("generated_packets.rs");
     fs::write(&mapping_path, mapping).expect("Failed to write packet mapping");
+
+    println!("Generating worldgen SDK biomes");
+    fs::write(WORLDGEN_API_BIOMES, biome::build_worldgen_api())
+        .expect("Failed to write worldgen SDK biomes");
 }
 
 fn write_generated_wit(new_code: &str, out_file: &str) {

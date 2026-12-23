@@ -361,6 +361,12 @@ pub fn build() -> TokenStream {
     let mut id_to_type = TokenStream::new();
     let mut all_variants = TokenStream::new();
 
+    let charged_entities: std::collections::BTreeSet<_> = biomes
+        .values()
+        .flat_map(|biome| biome.spawn_costs.keys())
+        .map(|name| name.strip_prefix("minecraft:").unwrap().to_owned())
+        .collect();
+
     for (name, biome) in biomes {
         let full_name = format!("minecraft:{name}");
         let be_network_id = bedrock_biomes
@@ -610,6 +616,12 @@ pub fn build() -> TokenStream {
                 }
 
                 deserializer.deserialize_str(BiomeVisitor)
+            }
+        }
+
+        impl SpawnCosts {
+            pub fn applies_to(entity_type: &EntityType) -> bool {
+                matches!(entity_type.resource_name, #(#charged_entities)|*)
             }
         }
 

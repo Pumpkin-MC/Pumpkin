@@ -18,7 +18,9 @@ use crate::{
 use pumpkin_core::{
     plugin::{
         Context, Plugin as CorePlugin, PluginFuture, PluginMetadata,
-        loader::{LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture},
+        loader::{
+            HashedPluginData, LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture,
+        },
     },
     server::Server,
 };
@@ -69,6 +71,7 @@ pub mod status_effect;
 pub mod text;
 pub mod uuid;
 pub mod world;
+pub mod worldgen_worker;
 
 /// The plugin handed to the plugin manager for a loaded wasm plugin.
 struct WasmPluginHandle(Arc<WasmPlugin>);
@@ -247,8 +250,13 @@ impl PluginLoader for WasmPluginLoader {
                 spawner,
             )
             .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
+            let bytes = tokio::fs::read(&path).await.map_err(|error| {
+                LoaderError::WasmInitializationError(Box::new(PluginInitError::FileReadFailed(
+                    error,
+                )))
+            })?;
             let (plugin, metadata) = runtime
-                .init_plugin(&path, self.verify_signatures)
+                .init_plugin(&path, &bytes, self.verify_signatures)
                 .await
                 .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
 
@@ -260,7 +268,8 @@ impl PluginLoader for WasmPluginLoader {
             Ok((
                 Arc::new(WasmPluginHandle(plugin)) as Arc<dyn CorePlugin>,
                 metadata,
-                Box::new(language) as Box<dyn Any + Send + Sync>,
+                Box::new(HashedPluginData::new(&bytes, Box::new(language)))
+                    as Box<dyn Any + Send + Sync>,
             ))
         })
     }
@@ -355,14 +364,18 @@ impl Plugin {
                     .await?
             }
         };
-        Ok(PluginMetadata {
+        let metadata = PluginMetadata {
             name: metadata.name,
             version: metadata.version,
             authors: metadata.authors,
             description: metadata.description,
             dependencies: metadata.dependencies,
             permissions: metadata.permissions,
-        })
+        };
+        if !metadata.has_valid_name() {
+            return Err(PluginInitError::InvalidPluginName(metadata.name).into());
+        }
+        Ok(metadata)
     }
 
     pub async fn call_on_load(
@@ -674,7 +687,13 @@ pub(crate) async fn in_active_context<R>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .in_active_context(future)
+        .in_active_context(async {
+            if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
+                pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
+            } else {
+                future.await
+            }
+        })
         .await
 }
 
@@ -1114,8 +1133,15 @@ pub async fn init_plugin(
     engine: &Engine,
     plugin_pre: PluginPre<PluginHostState>,
     legacy_sync_reentry: &LegacySyncReentry,
+    cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut store = Store::new(engine, PluginHostState::new());
+    let mut store = Store::new(
+        engine,
+        PluginHostState {
+            cache_dir: Some(cache_dir.to_owned()),
+            ..PluginHostState::new()
+        },
+    );
     store.limiter(|state| &mut state.limits);
     let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
@@ -1150,6 +1176,9 @@ pub async fn init_plugin(
         dependencies: metadata.dependencies,
         permissions: metadata.permissions,
     };
+    if !metadata.has_valid_name() {
+        return Err(PluginInitError::InvalidPluginName(metadata.name));
+    }
 
     store
         .data_mut()
@@ -1169,6 +1198,24 @@ mod tests {
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::version::JavaMinecraftVersion;
+
+    #[test]
+    fn rejects_missing_particle_options() {
+        use crate::pumpkin::plugin::java_packets::CParticle;
+        use pumpkin_data::particle::Particle;
+
+        let packet = ClientboundPacket::CParticle(CParticle {
+            force_spawn: false,
+            important: false,
+            position: (0.0, 0.0, 0.0),
+            offset: (0.0, 0.0, 0.0),
+            max_speed: 0.0,
+            particle_count: 1,
+            particle_id: i32::from(Particle::Trail.to_id()),
+            data: Vec::new(),
+        });
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+    }
 
     #[test]
     fn serializes_destroy_stage() {

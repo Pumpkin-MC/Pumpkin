@@ -1,3 +1,4 @@
+use pumpkin_data::block_properties::ScaffoldingLikeProperties;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockState};
@@ -12,7 +13,7 @@ pub enum ClipBlock {
     Collider,
     /// Tests outline selection shapes (`BlockState::outline_shapes`).
     Outline,
-    /// Tests visual occlusion shapes (`BlockState::visual_shapes`) for line-of-sight.
+    /// Tests vanilla's visual occlusion shapes, which can differ from physical collision.
     Visual,
     /// Tests full block shape for blocks in `#minecraft:fall_damage_resetting`.
     FallDamageResetting,
@@ -38,6 +39,19 @@ pub struct ClipContext {
     pub to: Vector3<f64>,
     pub block: ClipBlock,
     pub fluid: ClipFluid,
+    visual_viewer: Option<VisualViewer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VisualViewer {
+    bottom: f64,
+    descending: bool,
+}
+
+impl VisualViewer {
+    fn is_above(self, height: f64) -> bool {
+        self.bottom > height - f64::from(1.0e-5f32)
+    }
 }
 
 impl ClipContext {
@@ -53,7 +67,15 @@ impl ClipContext {
             to,
             block,
             fluid,
+            visual_viewer: None,
         }
+    }
+
+    /// Applies viewer-dependent visual shapes using the viewer's feet and descent input.
+    #[must_use]
+    pub const fn with_visual_viewer(mut self, bottom: f64, descending: bool) -> Self {
+        self.visual_viewer = Some(VisualViewer { bottom, descending });
+        self
     }
 }
 
@@ -218,24 +240,48 @@ pub fn intersects_aabb_with_hit(
 
 fn clip_block_shapes(
     shapes: impl Iterator<Item = BoundingBox>,
-    _state: &BlockState,
     block_pos: &BlockPos,
     from: Vector3<f64>,
     to: Vector3<f64>,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    let delta = to - from;
+    if delta.length_squared() < 1.0e-7 {
+        return None;
+    }
+
+    // VoxelShape.clip tests just inside the ray to distinguish entering a face from leaving it.
+    let probe_fraction = 0.001;
+    let probe = from + delta * probe_fraction;
+    let origin = block_pos.0.to_f64();
     let mut closest_hit: Option<(f64, BlockDirection, Vector3<f64>, bool)> = None;
-
     for shape in shapes {
-        let world_min = shape.min.add(&block_pos.0.to_f64());
-        let world_max = shape.max.add(&block_pos.0.to_f64());
+        let world_min = shape.min + origin;
+        let world_max = shape.max + origin;
+        if world_min.x <= probe.x
+            && probe.x < world_max.x
+            && world_min.y <= probe.y
+            && probe.y < world_max.y
+            && world_min.z <= probe.z
+            && probe.z < world_max.z
+        {
+            // Direction.getApproximateNearest narrows the delta before selecting its opposite face.
+            let face = BlockDirection::get_nearest(
+                f64::from(delta.x as f32),
+                f64::from(delta.y as f32),
+                f64::from(delta.z as f32),
+            )
+            .opposite();
+            return Some((probe_fraction, face, probe, true));
+        }
 
-        if let Some((t, dir, hit_pos, is_inside)) =
-            intersects_aabb_with_hit(from, to, world_min, world_max)
+        if let Some((t, dir, hit_pos, _)) = intersects_aabb_with_hit(from, to, world_min, world_max)
+            && t > 0.0
+            && t < 1.0
             && closest_hit
                 .as_ref()
                 .is_none_or(|(closest_t, _, _, _)| t < *closest_t)
         {
-            closest_hit = Some((t, dir, hit_pos, is_inside));
+            closest_hit = Some((t, dir, hit_pos, false));
         }
     }
 
@@ -249,21 +295,12 @@ fn clip_fluid(
     to: Vector3<f64>,
     fluid_mode: ClipFluid,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    // Vanilla `ClipContext.Fluid.canPick` tests the block state's fluid state.
     let should_clip = match fluid_mode {
         ClipFluid::None => false,
-        ClipFluid::SourceOnly => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id)
-                    .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::LAVA.id)
-        }
-        ClipFluid::Any => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f != &Fluid::EMPTY)
-        }
-        ClipFluid::Water => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f.matches_type(&Fluid::WATER))
-        }
+        ClipFluid::SourceOnly => Fluid::fluid_state_of(state.id).1.is_source,
+        ClipFluid::Any => !Fluid::fluid_state_of(state.id).1.is_empty,
+        ClipFluid::Water => Fluid::of_block_state(state.id).matches_type(&Fluid::WATER),
     };
 
     if !should_clip {
@@ -273,6 +310,41 @@ fn clip_fluid(
     let world_min = block_pos.0.to_f64();
     let world_max = world_min.add_raw(1.0, 1.0, 1.0);
     intersects_aabb_with_hit(from, to, world_min, world_max)
+}
+
+fn clip_visual_shape(
+    state: &BlockState,
+    block_pos: &BlockPos,
+    context: &ClipContext,
+) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    let block_y = f64::from(block_pos.0.y);
+    if let Some(viewer) = context.visual_viewer
+        && state.id.to_block() == &Block::SCAFFOLDING
+        && (viewer.descending || !viewer.is_above(block_y + 1.0))
+    {
+        // ScaffoldingBlock.getCollisionShape selects the bottom slab for this context.
+        const SHAPE_UNSTABLE_BOTTOM: BoundingBox = BoundingBox {
+            min: Vector3::new(0.0, 0.0, 0.0),
+            max: Vector3::new(1.0, 0.125, 1.0),
+        };
+        let props = ScaffoldingLikeProperties::from_state_id(state.id);
+        if props.distance != 0 && props.bottom && viewer.is_above(block_y) {
+            return clip_block_shapes(
+                std::iter::once(SHAPE_UNSTABLE_BOTTOM),
+                block_pos,
+                context.from,
+                context.to,
+            );
+        }
+        return None;
+    }
+
+    clip_block_shapes(
+        state.get_block_visual_shapes_at(block_pos),
+        block_pos,
+        context.from,
+        context.to,
+    )
 }
 
 fn check_block(
@@ -285,20 +357,19 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
-        ClipBlock::Collider | ClipBlock::Visual => clip_block_shapes(
+        ClipBlock::Collider => clip_block_shapes(
             state.get_block_collision_shapes_at(block_pos),
-            state,
             block_pos,
             from,
             to,
         ),
         ClipBlock::Outline => clip_block_shapes(
             state.get_block_outline_shapes_at(block_pos),
-            state,
             block_pos,
             from,
             to,
         ),
+        ClipBlock::Visual => clip_visual_shape(state, block_pos, context),
         ClipBlock::FallDamageResetting => {
             if Block::from_state_id(state.id)
                 .has_tag(&pumpkin_data::tag::Block::MINECRAFT_FALL_DAMAGE_RESETTING)
@@ -565,6 +636,61 @@ mod tests {
     }
 
     #[test]
+    fn ray_fluid_source_skips_flowing_water() {
+        use pumpkin_data::block_properties::WaterLikeProperties;
+
+        let mut world = TestWorld::new();
+        let flowing = WaterLikeProperties { level: 1 }.to_state_id(&Block::WATER);
+        world.blocks.insert(BlockPos::new(2, 0, 0), flowing);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        let to = Vector3::new(5.5, 0.5, 0.5);
+
+        // SOURCE_ONLY ignores flowing water, so a bucket pick reaches the source behind it
+        let source_only = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(source_only.is_hit());
+        assert_eq!(source_only.block_pos, BlockPos::new(3, 0, 0));
+
+        let any = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::Any,
+        ));
+        assert!(any.is_hit());
+        assert_eq!(any.block_pos, BlockPos::new(2, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_hits_bubble_column() {
+        use pumpkin_data::fluid::Fluid;
+
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(2, 0, 0), &Block::BUBBLE_COLUMN);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(hit.is_hit());
+        assert_eq!(hit.block_pos, BlockPos::new(2, 0, 0));
+        // The glass bottle consumer accepts this hit via its water fluid type (#5025).
+        assert!(
+            Fluid::of_block_state(Block::BUBBLE_COLUMN.default_state.id)
+                .matches_type(&Fluid::WATER)
+        );
+    }
+
+    #[test]
     fn ray_inside_block() {
         let mut world = TestWorld::new();
         world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);
@@ -578,6 +704,50 @@ mod tests {
         assert!(hit.is_hit());
         assert!(hit.is_inside);
         assert_eq!(hit.block_pos, BlockPos::new(0, 0, 0));
+    }
+
+    #[test]
+    fn ray_starting_on_a_block_face_only_hits_when_entering_the_block() {
+        let mut world = TestWorld::new();
+        let floor = BlockPos::new(0, 0, 0);
+        world.set_block(floor, &Block::STONE);
+        let from = Vector3::new(0.5, 1.0, 0.5);
+        let away = world.clip(&ClipContext::new(
+            from,
+            from.add_raw(2.0, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(away.is_miss());
+
+        let toward = world.clip(&ClipContext::new(
+            from,
+            from.add_raw(0.0, -2.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(toward.is_inside);
+        assert_eq!(toward.block_pos, floor);
+        assert_eq!(BlockPos::floored_v(toward.location), floor);
+
+        let inside = Vector3::new(0.5, 0.5, 0.5);
+        let diagonal = world.clip(&ClipContext::new(
+            inside,
+            inside.add_raw(1.000_000_01, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(diagonal.is_inside);
+        assert_eq!(diagonal.direction, BlockDirection::Down);
+
+        let x_dominant = world.clip(&ClipContext::new(
+            inside,
+            inside.add_raw(1.01, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(x_dominant.is_inside);
+        assert_eq!(x_dominant.direction, BlockDirection::West);
     }
 
     #[test]
@@ -595,6 +765,28 @@ mod tests {
         ));
         assert!(hit_air.is_miss());
 
+        world.set_block(BlockPos::new(2, 0, 0), &Block::GLASS);
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Visual,
+                    ClipFluid::None
+                ))
+                .is_miss()
+        );
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Collider,
+                    ClipFluid::None
+                ))
+                .is_hit()
+        );
+
         // Blocked line of sight with stone
         world.set_block(BlockPos::new(2, 0, 0), &Block::STONE);
         let hit_stone = world.clip(&ClipContext::new(
@@ -605,5 +797,73 @@ mod tests {
         ));
         assert!(hit_stone.is_hit());
         assert_eq!(hit_stone.block_pos, BlockPos::new(2, 0, 0));
+
+        world.set_block(BlockPos::new(2, 0, 0), &Block::GLASS);
+        let visual_glass = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Visual,
+            ClipFluid::None,
+        ));
+        let collider_glass = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(visual_glass.is_miss());
+        assert_eq!(collider_glass.block_pos, BlockPos::new(2, 0, 0));
+        assert!(collider_glass.is_hit());
+    }
+
+    #[test]
+    fn scaffolding_visual_shape_uses_viewer_context() {
+        let mut world = TestWorld::new();
+        let position = BlockPos::new(2, 10, 0);
+        world.set_block(position, &Block::SCAFFOLDING);
+        let across = |y| {
+            ClipContext::new(
+                Vector3::new(0.5, y, 0.5),
+                Vector3::new(5.5, y, 0.5),
+                ClipBlock::Visual,
+                ClipFluid::None,
+            )
+        };
+
+        let top = 10.9375;
+        assert!(world.clip(&across(top)).is_hit());
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(10.0, false))
+                .is_miss()
+        );
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(11.0, false))
+                .is_hit()
+        );
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(11.0, true))
+                .is_miss()
+        );
+
+        let mut props = ScaffoldingLikeProperties::default(&Block::SCAFFOLDING);
+        props.distance = 1;
+        props.bottom = true;
+        world
+            .blocks
+            .insert(position, props.to_state_id(&Block::SCAFFOLDING));
+        let bottom = 10.0625;
+        assert!(
+            world
+                .clip(&across(bottom).with_visual_viewer(10.0, false))
+                .is_hit()
+        );
+        assert!(
+            world
+                .clip(&across(bottom).with_visual_viewer(9.5, false))
+                .is_miss()
+        );
     }
 }

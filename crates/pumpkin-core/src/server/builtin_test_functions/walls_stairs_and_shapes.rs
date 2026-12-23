@@ -6,7 +6,7 @@ use pumpkin_data::{
         WhiteWoolStairsLikeProperties,
     },
 };
-use pumpkin_gametest::{GameTestContext, GameTestResult};
+use pumpkin_gametest::{GameTestContext, GameTestResult, GameTestRotation};
 use pumpkin_util::math::position::BlockPos;
 
 pub(super) async fn test_cobblestone_wall_connects_north_south_straight(
@@ -315,6 +315,40 @@ pub(super) async fn test_campfire_waterlogged_extinguishes_lit(
     test.assert_true(
         !after.lit,
         "Expected waterlogged campfire to extinguish lit=false on neighbor update",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+/// MC-312844: honey is in `#wall_side_shape_override`, so the wall checks its full outline
+/// instead of its smaller collision box and turns tall like under slime.
+pub(super) async fn test_wall_under_honey_block_turns_tall(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let c = BlockPos::new(2, 1, 2);
+    test.set_block_default(&BlockPos::new(1, 1, 2), &Block::COBBLESTONE_WALL)
+        .await?;
+    test.set_block_default(&c, &Block::COBBLESTONE_WALL).await?;
+    test.set_block_default(&BlockPos::new(3, 1, 2), &Block::COBBLESTONE_WALL)
+        .await?;
+    test.set_block_default(&BlockPos::new(2, 2, 2), &Block::HONEY_BLOCK)
+        .await?;
+
+    // Back into test axes: the wall runs along the test's x axis at every rotation.
+    let rotation = test.placement().rotation();
+    let state = test
+        .world()
+        .rotate_block_state(
+            test.block_state_id(&c).await,
+            GameTestRotation::from_steps(-rotation.steps()),
+        )
+        .await?;
+    let props = SnowBrickWallLikeProperties::from_state_id(state);
+    test.assert_true(
+        props.east == EastWall::Tall && props.west == WestWall::Tall,
+        "Expected wall sides under a honey block to become Tall",
     )?;
     test.succeed();
     Ok(())

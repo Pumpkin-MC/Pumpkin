@@ -119,15 +119,7 @@ fn on_place_chest_impl(args: &OnPlaceArgs<'_>) -> BlockStateId {
     chest_props.to_state_id(args.block)
 }
 
-fn placed_chest_impl<E: BlockEntity + 'static>(
-    args: &PlacedArgs<'_>,
-    create_entity: impl FnOnce(BlockPos) -> E,
-) {
-    if args.world.get_block_entity(args.position).is_none() {
-        let chest = create_entity(*args.position);
-        args.world.add_block_entity(Arc::new(chest));
-    }
-
+fn placed_chest_impl(args: &PlacedArgs<'_>) {
     let chest_props = ChestLikeProperties::from_state_id(args.state_id);
     let connected_towards = match chest_props.r#type {
         ChestType::Single => return,
@@ -401,9 +393,11 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
         block: args.block,
         position: args.position,
         player: args.player,
-    }) {
-        args.player
-            .open_handled_screen(factory.as_ref(), Some(*args.position));
+    }) && args
+        .player
+        .open_handled_screen(factory.as_ref(), Some(*args.position))
+        .is_some()
+    {
         let stat = if args.block.id == Block::TRAPPED_CHEST.id {
             pumpkin_data::statistic::CustomStatistic::TriggerTrappedChest
         } else {
@@ -414,7 +408,11 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
             stat as i32,
             1,
         );
-        // TODO vanilla `PiglinAi.angerNearbyPiglins(level, player, true)`.
+        crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+            args.world,
+            args.player,
+            true,
+        );
     }
 
     BlockActionResult::Success
@@ -460,7 +458,7 @@ impl BlockBehaviour for ChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -665,6 +663,10 @@ impl
 impl crate::block::blocks::weathering_copper::WeatheringCopper for CopperChestBlock {}
 
 impl BlockBehaviour for CopperChestBlock {
+    fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
+        old_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+    }
+
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         Self::least_oxidized_of_connected(args.world, args.position, on_place_chest_impl(&args))
     }
@@ -695,7 +697,7 @@ impl BlockBehaviour for CopperChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -760,8 +762,7 @@ impl BlockBehaviour for TrappedChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        use crate::block::entities::trapped_chest::TrappedChestBlockEntity;
-        placed_chest_impl(&args, TrappedChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

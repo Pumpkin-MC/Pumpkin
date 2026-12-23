@@ -1,3 +1,4 @@
+use crate::block::blocks::beehive::BeehiveBlock;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -25,7 +26,9 @@ use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, collect_loot},
+    block::{
+        ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
+    },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -184,6 +187,10 @@ impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
     fn get_knockback_multiplier(&self, _entity: &dyn EntityBase) -> f32 {
         self.knockback_multiplier.unwrap_or(1.0)
     }
+}
+
+fn is_wind_charge(entity_type: &EntityType) -> bool {
+    entity_type == &EntityType::WIND_CHARGE || entity_type == &EntityType::BREEZE_WIND_CHARGE
 }
 
 /// The loaded chunks around an explosion, looked up once. Its rays and exposure checks read
@@ -430,18 +437,23 @@ impl<'a> Explosion<'a> {
         self.indirect_source = if self.source_is_indirect {
             None
         } else {
-            let world = source.get_entity().world.load();
-            let owner = source.cast_any().downcast_ref::<TNTEntity>().map_or_else(
-                || {
-                    source
-                        .get_projectile_owner()
-                        .and_then(|owner| owner.get(&world))
-                },
-                |tnt| tnt.owner.get(&world),
-            );
-            owner.filter(|owner| owner.get_living_entity().is_some())
+            Self::source_owner(source)
         };
         self
+    }
+
+    /// The living owner of primed TNT or a projectile, independent of damage credit.
+    pub(crate) fn source_owner(source: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
+        let world = source.get_entity().world.load();
+        let owner = source.cast_any().downcast_ref::<TNTEntity>().map_or_else(
+            || {
+                source
+                    .get_projectile_owner()
+                    .and_then(|owner| owner.get(&world))
+            },
+            |tnt| tnt.owner.get(&world),
+        );
+        owner.filter(|owner| owner.get_living_entity().is_some())
     }
 
     /// Credits the explosion to `cause` instead of the source's owner, for sources that pass their own damage source.
@@ -517,6 +529,29 @@ impl<'a> Explosion<'a> {
     #[must_use]
     pub const fn is_small(&self) -> bool {
         self.power < 2.0 || matches!(self.block_interaction, BlockInteraction::Keep)
+    }
+
+    #[must_use]
+    pub fn can_trigger_blocks(&self, world: &World) -> bool {
+        self.block_interaction == BlockInteraction::TriggerBlock
+            && (self.source.is_none_or(|source| {
+                source.get_entity().entity_type != &EntityType::BREEZE_WIND_CHARGE
+            }) || world.level_info.load().game_rules.mob_griefing)
+    }
+
+    #[must_use]
+    pub const fn destroys_blocks(&self) -> bool {
+        matches!(
+            self.block_interaction,
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
+        )
+    }
+
+    pub(crate) fn should_affect_blocklike_entities(&self, world: &World) -> bool {
+        !self
+            .source
+            .is_some_and(|source| is_wind_charge(source.get_entity().entity_type))
+            && (world.level_info.load().game_rules.mob_griefing || self.destroys_blocks())
     }
 
     #[must_use]
@@ -713,10 +748,9 @@ impl<'a> Explosion<'a> {
             None => &default_calc,
         };
 
-        // TODO vanilla also skips the source entity, checks `doTeamsAllowDamage`, gives redirectable projectiles
-        // the damage source's owner and calls `onExplosionHit`. `Explosion` has no source yet.
         for entity_base in entities {
-            if entity_base.is_immune_to_explosion() {
+            let entity = entity_base.get_entity();
+            if entity_base.ignore_explosion(self, world) {
                 continue;
             }
 
@@ -725,7 +759,6 @@ impl<'a> Explosion<'a> {
                 continue;
             }
 
-            let entity = entity_base.get_entity();
             if self
                 .source
                 .is_some_and(|source| source.get_entity().entity_id == entity.entity_id)
@@ -785,7 +818,10 @@ impl<'a> Explosion<'a> {
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
             let knockback = direction * knockback_power;
             // Vanilla `isPushedByExplosions`: passengers and creative flyers get no knockback.
-            let pushed = !entity.has_vehicle()
+            // Wind charges ignore the impulse but still participate in owner redirection.
+            let pushed = entity_base.accepts_push_impulses()
+                && !is_wind_charge(entity.entity_type)
+                && !entity.has_vehicle()
                 && !entity_base
                     .get_player()
                     .is_some_and(|player| player.is_creative() && player.is_flying());
@@ -796,7 +832,9 @@ impl<'a> Explosion<'a> {
                 } else {
                     Some(knockback)
                 };
-                if let Some(knockback) = knockback {
+                if let Some(knockback) = knockback
+                    && entity_base.accepts_push_impulses()
+                {
                     Self::push(entity_base.as_ref(), knockback);
                 }
             }
@@ -820,7 +858,7 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    /// A pushed redirectable projectile now belongs to whoever caused the explosion, and a player remembers the
+    /// A redirectable projectile now belongs to whoever caused the explosion, and a player remembers the
     /// impulse for fall damage.
     fn on_explosion_hit(&self, entity_base: &dyn EntityBase) {
         if is_redirectable(entity_base.get_entity())
@@ -963,6 +1001,21 @@ impl<'a> Explosion<'a> {
         (!event.cancelled).then_some(event.affected_blocks)
     }
 
+    fn trigger_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) {
+        for pos in blocks {
+            // Vanilla `interactWithBlocks` reads the live state.
+            let block = world.get_block(pos);
+            if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
+                pumpkin_block.explode(ExplodeArgs {
+                    world,
+                    block,
+                    position: pos,
+                    explosion: self,
+                });
+            }
+        }
+    }
+
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
     pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
@@ -976,9 +1029,10 @@ impl<'a> Explosion<'a> {
             self.fire_block_explode_event(world, candidate_blocks)?
         };
 
-        world.emit_game_event(
+        world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::Explode.name(),
             self.pos,
+            &crate::world::game_event::GameEventContext::new(self.source, None),
         );
         self.damage_entities(world, &chunks);
         drop(chunks);
@@ -986,18 +1040,7 @@ impl<'a> Explosion<'a> {
         let count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
-                for pos in &blocks {
-                    // Vanilla `interactWithBlocks` reads the live state.
-                    let block = world.get_block(pos);
-                    if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
-                        pumpkin_block.explode(ExplodeArgs {
-                            world,
-                            block,
-                            position: pos,
-                            explosion: self,
-                        });
-                    }
-                }
+                self.trigger_blocks(world, &blocks);
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
@@ -1022,28 +1065,58 @@ impl<'a> Explosion<'a> {
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
 
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
-                    if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
+                    let drop_items =
+                        pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+                    if drop_items
+                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
+                    {
+                        continue;
+                    }
+                    let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),
                             // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
                             position: Some(pos.to_centered_f64()),
                             ..base_params.clone()
                         };
-                        for stack in collect_loot(world, block, pos, &params) {
+                        roll_loot(world, block, &params)
+                    });
+                    let infested = block.id.host_by_infested().is_some();
+                    let args = ExplodeArgs {
+                        world,
+                        block,
+                        position: pos,
+                        explosion: self,
+                    };
+                    let removal = pumpkin_block.map_or(ExplosionRemoval::Default, |behavior| {
+                        behavior.remove_on_explosion(&args, state.id)
+                    });
+                    if matches!(removal, ExplosionRemoval::Skip) {
+                        continue;
+                    }
+                    if infested
+                        && world
+                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    if let Some(items) = items {
+                        for stack in finish_loot(world, block, pos, None, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }
-
-                    world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    if infested {
+                        if drop_items {
+                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                        }
+                    } else if matches!(removal, ExplosionRemoval::Default) {
+                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    }
                     world.close_container_screens_at(pos);
 
                     if let Some(pumpkin_block) = pumpkin_block {
-                        pumpkin_block.explode(ExplodeArgs {
-                            world,
-                            block,
-                            position: pos,
-                            explosion: self,
-                        });
+                        pumpkin_block.explode(args);
                     }
                 }
                 for (pos, stack) in drops {
@@ -1081,14 +1154,147 @@ fn add_or_append_stack(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
         BlockInteraction, Explosion, ExplosionDamageCalculator, SimpleExplosionDamageCalculator,
         add_or_append_stack,
     };
+    use crate::block::entities::creaking_heart::CreakingHeartBlockEntity;
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
     use pumpkin_data::{Block, fluid::Fluid, particle::Particle, sound::Sound, tag};
+    use pumpkin_data::{
+        block_properties::CreakingHeartLikeProperties, dimension::Dimension, entity::EntityType,
+    };
     use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    use crate::{
+        entity::{Entity, EntityBase, mob::creaking::CreakingEntity},
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{
+                EventPriority, block::block_drop_item::BlockDropItemEvent,
+                world::generic_game::GenericGameEvent,
+            },
+        },
+        server::Server,
+    };
+
+    struct ReplantHeart(BlockPos);
+
+    impl EventRwHandler<GenericGameEvent> for ReplantHeart {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == "entity_die" {
+                    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                    let mut props = CreakingHeartLikeProperties::from_state_id(
+                        Block::CREAKING_HEART.default_state.id,
+                    );
+                    props.natural = !props.natural;
+                    world.set_block_state(
+                        &self.0,
+                        props.to_state_id(&Block::CREAKING_HEART),
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<BlockDropItemEvent> for ReplantHeart {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.block_pos == self.0 {
+                    event.world.set_block_state(
+                        &self.0,
+                        Block::CREAKING_HEART.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn destructive_explosion_preserves_creaking_hearts_replanted_by_listeners()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let position = BlockPos::new(8, 64, 8);
+        let chunk_pos = position.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+        let heart_state = Block::CREAKING_HEART.default_state.id;
+        world.set_block_state(&position, heart_state, BlockFlags::NOTIFY_ALL);
+        let block_entity = world.get_block_entity(&position).ok_or("missing heart")?;
+        let heart = block_entity
+            .as_any()
+            .downcast_ref::<CreakingHeartBlockEntity>()
+            .ok_or("wrong heart type")?;
+        let protector = CreakingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(11.5, 64.0, 8.5),
+            &EntityType::CREAKING,
+        ));
+        protector.set_transient(position);
+        assert!(world.spawn_entity(protector.clone()));
+        assert!(heart.try_adopt_legacy_protector(&world, &protector));
+        assert!(heart.is_protector(protector.get_entity().entity_uuid));
+        assert!(!protector.is_tearing_down());
+
+        let explode = |interaction| {
+            Explosion::new(6.0, position.to_centered_f64(), interaction)
+                .with_damage_calculator(Arc::new(SimpleExplosionDamageCalculator::new(
+                    true, false, None, None,
+                )))
+                .explode(&world)
+        };
+        assert!(explode(BlockInteraction::TriggerBlock) > 0);
+        assert_eq!(world.get_block_state_id(&position), heart_state);
+        assert!(!protector.is_tearing_down());
+
+        let listener = Arc::new(ReplantHeart(position));
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        assert!(explode(BlockInteraction::Destroy) > 0);
+        assert!(protector.is_tearing_down());
+        assert!(!protector.get_entity().is_removed());
+        let next = world
+            .get_block_entity(&position)
+            .ok_or("missing death replacement")?;
+        assert!(!Arc::ptr_eq(&block_entity, &next));
+        assert_ne!(world.get_block_state_id(&position), heart_state);
+
+        server
+            .plugin_manager
+            .register_blocking::<BlockDropItemEvent, _>(listener, EventPriority::Normal, None);
+        assert!(explode(BlockInteraction::Destroy) > 0);
+        assert_eq!(world.get_block_state_id(&position), heart_state);
+        let last = world
+            .get_block_entity(&position)
+            .ok_or("missing loot replacement")?;
+        assert!(!Arc::ptr_eq(&next, &last));
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn tnt_minecart_rail_protection_covers_every_rail_type() {
@@ -1323,6 +1529,47 @@ mod tests {
                 );
             }
         }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_destructive_explosion_releases_a_silverfish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::BlockFlags;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::INFESTED_STONE.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
+
+        let center = pos.to_centered_f64();
+        Explosion::new(2.0, center, BlockInteraction::TriggerBlock).explode(&world);
+        assert_eq!(world.get_block(&pos), &Block::INFESTED_STONE);
+        assert!(world.entities.load().is_empty());
+
+        Explosion::new(2.0, center, BlockInteraction::DestroyWithDecay).explode(&world);
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        let entities = world.entities.load_full();
+        assert_eq!(entities.len(), 1);
+        let silverfish = &entities[0];
+        assert_eq!(silverfish.get_entity().entity_type, &EntityType::SILVERFISH);
+        assert!(
+            silverfish
+                .get_mob()
+                .is_some_and(|mob| mob.get_mob_entity().living_entity.is_alive())
+        );
+
         world.level.shutdown().await;
         Ok(())
     }

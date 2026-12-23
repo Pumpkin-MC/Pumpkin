@@ -39,9 +39,23 @@ pub fn get_random_swimmable_pos(
     max_horizontal_distance: i32,
     max_vertical_distance: i32,
 ) -> Option<Vector3<f64>> {
+    get_random_swimmable_pos_with_brain(mob, max_horizontal_distance, max_vertical_distance, None)
+}
+
+#[must_use]
+pub fn get_random_swimmable_pos_with_brain(
+    mob: &dyn Mob,
+    max_horizontal_distance: i32,
+    max_vertical_distance: i32,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let world = mob.get_entity().world.load();
-    let mut target =
-        default_random_pos::get_pos(mob, max_horizontal_distance, max_vertical_distance);
+    let mut target = default_random_pos::get_pos_with_brain(
+        mob,
+        max_horizontal_distance,
+        max_vertical_distance,
+        brain,
+    );
     let mut count = 0;
     while let Some(pos) = target {
         let (block, state) = world.get_block_and_state(&pos.to_block_pos());
@@ -53,7 +67,12 @@ pub fn get_random_swimmable_pos(
             break;
         }
         count += 1;
-        target = default_random_pos::get_pos(mob, max_horizontal_distance, max_vertical_distance);
+        target = default_random_pos::get_pos_with_brain(
+            mob,
+            max_horizontal_distance,
+            max_vertical_distance,
+            brain,
+        );
     }
     target
 }
@@ -186,10 +205,44 @@ pub fn is_other_target_much_further_away_than_current_attack_target(
     dist_to_other > dist_to_current + how_much_further_away * how_much_further_away
 }
 
-// Melee reach only, the ranged weapon branch is not ported.
 #[must_use]
 pub fn is_within_attack_range(body: &dyn Mob, target: &dyn EntityBase) -> bool {
-    body.get_mob_entity().is_in_attack_range(target)
+    is_within_attack_range_with_margin(body, target, 0)
+}
+
+#[must_use]
+pub fn is_within_attack_range_with_margin(
+    body: &dyn Mob,
+    target: &dyn EntityBase,
+    projectile_attack_range_margin: i32,
+) -> bool {
+    let mob_entity = body.get_mob_entity();
+    let main_hand = mob_entity.living_entity.held_item(body);
+    let weapon_range = |stack: &pumpkin_data::item_stack::ItemStack| {
+        if stack.item.id == pumpkin_data::item::Item::CROSSBOW.id {
+            Some(8)
+        } else if stack.item.id == pumpkin_data::item::Item::BOW.id {
+            Some(15)
+        } else {
+            None
+        }
+    };
+    let active_range =
+        weapon_range(&main_hand).filter(|_| body.can_use_non_melee_weapon(&main_hand));
+    if let Some(range) = active_range {
+        let max_allowed = f64::from(range - projectile_attack_range_margin);
+        if max_allowed <= 0.0 {
+            return false;
+        }
+        return mob_entity
+            .living_entity
+            .entity
+            .pos
+            .load()
+            .squared_distance_to_vec(&target.get_entity().pos.load())
+            < max_allowed * max_allowed;
+    }
+    mob_entity.is_in_attack_range(target)
 }
 
 #[must_use]
