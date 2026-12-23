@@ -419,6 +419,14 @@ interface %world {
         /// Entities that aren't living have no body rotation and return their yaw.
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
+        /// Turns the head. Players nearby see it like any other head turn.
+        @since(version = 0.2.1)
+        set-head-yaw: func(yaw: f32);
+        /// Turns the body of a living entity. Other entities have no body rotation and are left alone.
+        /// A mob's own body control may turn it again in its next tick.
+        /// Java clients aren't told: they turn the body themselves, after the head and the movement.
+        @since(version = 0.2.1)
+        set-body-yaw: func(yaw: f32);
 
         teleport: async func(pos: position, world-ref: %world);
         teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
