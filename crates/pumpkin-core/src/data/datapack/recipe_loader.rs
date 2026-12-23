@@ -703,29 +703,11 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
                     prepare_smithing_consumable(consumable)?;
                 }
                 DataComponent::CustomModelData => {
+                    // The reader skips entries it cannot use.
                     if let Some(floats) = value.get("floats") {
-                        let floats = floats
-                            .as_array()?
-                            .iter()
-                            .map(|value| {
-                                let float = value.as_f64()? as f32;
-                                float.is_finite().then_some(NbtTag::Float(float))
-                            })
-                            .collect::<Option<Vec<_>>>()?;
-                        let NbtTag::Compound(result) = &mut result_nbt else {
-                            return None;
-                        };
-                        let Some(NbtTag::Compound(components)) =
-                            result.child_tags.get_mut("components")
-                        else {
-                            return None;
-                        };
-                        let Some(NbtTag::Compound(component)) =
-                            components.child_tags.get_mut(key.as_str())
-                        else {
-                            return None;
-                        };
-                        component.put("floats", NbtTag::List(floats));
+                        for float in floats.as_array()? {
+                            (float.as_f64()? as f32).is_finite().then_some(())?;
+                        }
                     }
                 }
                 _ => {}
@@ -875,7 +857,8 @@ mod tests {
     #[test]
     fn smithing_preserves_float_components() {
         use pumpkin_data::data_component_impl::{
-            ConsumableImpl, ConsumeEffect, FoodImpl, UseEffectsImpl,
+            ConsumableImpl, ConsumeEffect, FoodImpl, PotionDurationScaleImpl, ToolImpl,
+            UseCooldownImpl, UseEffectsImpl,
         };
 
         let recipe = serde_json::json!({
@@ -888,7 +871,10 @@ mod tests {
                     {"type":"teleport_randomly"},
                     {"type":"apply_effects","effects":[]}
                 ]},
-                "minecraft:use_effects": {"speed_multiplier": 0.75}
+                "minecraft:use_effects": {"speed_multiplier": 0.75},
+                "minecraft:use_cooldown": {"seconds": 0.5},
+                "minecraft:potion_duration_scale": 0.5,
+                "minecraft:tool": {"rules": [], "default_mining_speed": 2.5}
             }}
         });
         let Some(DynamicRecipe::SmithingTransform(recipe)) =
@@ -940,6 +926,14 @@ mod tests {
                 .speed_multiplier,
             0.75
         );
+        let cooldown = recipe.result.get_data_component::<UseCooldownImpl>();
+        assert_eq!(cooldown.expect("use cooldown").seconds, 0.5);
+        let scale = recipe
+            .result
+            .get_data_component::<PotionDurationScaleImpl>();
+        assert_eq!(scale.expect("potion duration scale").scale, 0.5);
+        let tool = recipe.result.get_data_component::<ToolImpl>();
+        assert_eq!(tool.expect("tool").default_mining_speed, 2.5);
     }
 
     #[test]

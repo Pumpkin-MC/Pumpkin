@@ -180,7 +180,7 @@ impl CookingFuelImpl {
                     FloatProvider::Id(Cow::Owned(id.to_string()))
                 } else if let Some(val) = compound
                     .get("speed_multiplier")
-                    .and_then(NbtTag::extract_float)
+                    .and_then(NbtTag::as_numeric_float)
                 {
                     FloatProvider::Inline(val)
                 } else {
@@ -394,7 +394,7 @@ impl BrewingFuelImpl {
             FloatProvider::Id(Cow::Owned(id.to_string()))
         } else if let Some(val) = compound
             .get("speed_multiplier")
-            .and_then(NbtTag::extract_float)
+            .and_then(NbtTag::as_numeric_float)
         {
             FloatProvider::Inline(val)
         } else {
