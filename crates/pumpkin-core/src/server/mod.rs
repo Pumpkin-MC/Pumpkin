@@ -445,8 +445,7 @@ impl Server {
         // Fetch / generate keys in background tasks to avoid blocking startup
         let server_clone = server.clone();
         server.spawn_task(async move {
-            let key_store = Arc::new(KeyStore::new());
-            let _ = server_clone.key_store.set(key_store);
+            server_clone.get_or_init_key_store().await;
         });
 
         if server.basic_config.allow_chat_reports {
@@ -2031,7 +2030,6 @@ impl Server {
 
         for world in worlds.iter() {
             world.flush_block_updates();
-            world.flush_synced_block_events();
 
             let players = world.players.load();
             players.par_iter().for_each(|player| {

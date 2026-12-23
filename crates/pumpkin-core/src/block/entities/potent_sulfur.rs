@@ -62,6 +62,10 @@ impl BlockEntity for PotentSulfurBlockEntity {
         }
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let (block, state_id) = world.get_block_and_state_id(&self.position);
         if block != &Block::POTENT_SULFUR {

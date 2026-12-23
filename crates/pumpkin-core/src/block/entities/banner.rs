@@ -1,13 +1,69 @@
 use super::BlockEntity;
+use crate::world::World;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{
+    BannerPatternsImpl, CustomNameImpl, DataComponentImpl, read_data,
+};
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{Block, BlockStateId, dye_color::DyeColor, tag};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use pumpkin_util::text::TextComponent;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct BannerData {
+    custom_name: Option<CustomNameImpl>,
+    patterns: BannerPatternsImpl,
+    components: Vec<Box<dyn DataComponentImpl>>,
+}
 
 pub struct BannerBlockEntity {
     pub position: BlockPos,
-    pub custom_name: Mutex<Option<String>>,
-    pub patterns: Mutex<Option<Vec<NbtTag>>>,
+    data: Mutex<BannerData>,
+}
+
+impl BannerBlockEntity {
+    pub const ID: &'static str = "minecraft:banner";
+
+    #[must_use]
+    pub fn new(position: BlockPos) -> Self {
+        Self {
+            position,
+            data: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn get_name(&self) -> TextComponent {
+        self.get_custom_name()
+            .unwrap_or_else(|| TextComponent::translate("block.minecraft.banner", []))
+    }
+
+    fn collect_components(&self, stack: &mut ItemStack, loot: bool) {
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for component in &data.components {
+            let id = component.get_self_enum();
+            if loot
+                && !matches!(
+                    id,
+                    DataComponent::ItemName | DataComponent::TooltipDisplay | DataComponent::Rarity
+                )
+            {
+                continue;
+            }
+            stack.patch.retain(|(existing, _)| *existing != id);
+            stack.patch.push((id, Some(component.clone_dyn())));
+        }
+        stack.set_data_component(data.patterns.clone());
+        if let Some(name) = &data.custom_name {
+            stack.set_data_component(name.clone());
+        }
+    }
 }
 
 impl BlockEntity for BannerBlockEntity {
@@ -19,124 +75,150 @@ impl BlockEntity for BannerBlockEntity {
         self.position
     }
 
-    fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
-    where
-        Self: Sized,
-    {
-        let custom_name = nbt.get_string("CustomName").map(ToString::to_string);
-        let patterns = nbt.get_list("patterns").map(<[_]>::to_vec);
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
+        let data = BannerData {
+            custom_name: nbt
+                .get("CustomName")
+                .and_then(TextComponent::try_from_nbt)
+                .map(|name| CustomNameImpl { name }),
+            patterns: nbt
+                .get("patterns")
+                .and_then(BannerPatternsImpl::read_data)
+                .unwrap_or_default(),
+            components: nbt
+                .get_compound("components")
+                .into_iter()
+                .flat_map(|tag| &tag.child_tags)
+                .filter_map(|(key, value)| {
+                    let id = DataComponent::try_from_name(key)?;
+                    if !id.is_persistent()
+                        || matches!(
+                            id,
+                            DataComponent::CustomName | DataComponent::BannerPatterns
+                        )
+                    {
+                        return None;
+                    }
+                    read_data(id, value)
+                })
+                .collect(),
+        };
         Self {
             position,
-            custom_name: Mutex::new(custom_name),
-            patterns: Mutex::new(patterns),
+            data: Mutex::new(data),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            nbt.put_string("CustomName", name.clone());
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(name) = &data.custom_name {
+            nbt.put("CustomName", name.write_data());
         }
-        if let Ok(pats) = self.patterns.lock()
-            && let Some(pats) = pats.as_ref()
-        {
-            nbt.put_list("patterns", pats.clone());
+        if !data.patterns.layers.is_empty() {
+            nbt.put("patterns", data.patterns.write_data());
         }
+        let mut components = NbtCompound::new();
+        for component in &data.components {
+            components.put(component.get_self_enum().to_name(), component.write_data());
+        }
+        nbt.put_compound("components", components);
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(name) = self.custom_name.try_lock()
-            && let Some(ref name) = *name
-        {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Ok(patterns) = self.patterns.try_lock()
-            && let Some(ref pats) = *patterns
-        {
-            nbt.put_list("patterns", pats.clone());
-        }
+        self.write_nbt(&mut nbt);
         Some(nbt)
     }
 
-    fn bedrock_block_actor_data(
-        &self,
-        state_id: pumpkin_data::BlockStateId,
-    ) -> Option<NbtCompound> {
-        let (block, _) = pumpkin_data::BlockState::from_id_with_block(state_id);
-        let base_color = banner_base_color_from_block_name(block.name)
-            .unwrap_or(pumpkin_data::dye_color::DyeColor::White);
-        let patterns_guard = self.patterns.lock().ok();
-        let patterns = patterns_guard.as_ref().and_then(|p| p.as_deref());
-        let name_guard = self.custom_name.lock().ok();
-        let name = name_guard.as_ref().and_then(|n| n.as_deref());
-
+    fn bedrock_block_actor_data(&self, state_id: BlockStateId) -> Option<NbtCompound> {
+        let color = banner_base_color(state_id.to_block())?;
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let patterns = data.patterns.write_data();
+        let name = data
+            .custom_name
+            .as_ref()
+            .map(|name| name.name.clone().get_text());
         Some(build_banner_actor(
             self.position,
-            base_color,
-            patterns,
-            name,
+            color,
+            patterns.extract_list().filter(|list| !list.is_empty()),
+            name.as_deref(),
         ))
     }
 
-    fn collect_item_components(&self, stack: &mut pumpkin_data::item_stack::ItemStack) {
-        if let Ok(pats) = self.patterns.lock()
-            && let Some(pats) = pats.as_ref()
-            && !pats.is_empty()
-            && let Some(patterns) = pumpkin_data::data_component_impl::BannerPatternsImpl::read_data(
-                &NbtTag::List(pats.clone()),
-            )
-        {
-            stack.set_data_component(patterns);
-        }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: pumpkin_util::text::TextComponent::text(name.clone()),
-            });
+    fn get_custom_name(&self) -> Option<TextComponent> {
+        self.data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
+            .as_ref()
+            .map(|name| name.name.clone())
+    }
+
+    fn collect_item_components(&self, stack: &mut ItemStack) {
+        self.collect_components(stack, false);
+    }
+
+    fn collect_clone_item_components(&self, stack: &mut ItemStack) {
+        self.collect_item_components(stack);
+    }
+
+    fn is_loot_item(&self, block: &Block, stack: &ItemStack) -> bool {
+        stack.item.id == block.item_id
+    }
+
+    fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.collect_components(stack, true);
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        for key in ["patterns", "CustomName", "components"] {
+            nbt.child_tags.remove(key);
         }
     }
 
-    fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
-        if let Some(patterns) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::BannerPatternsImpl>()
-            && !patterns.layers.is_empty()
-        {
-            use pumpkin_data::data_component_impl::DataComponentImpl;
-            if let NbtTag::List(pats) = patterns.write_data() {
-                *self
-                    .patterns
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pats);
+    fn apply_item_components(&self, stack: &ItemStack) {
+        let mut components = Vec::new();
+        for (id, value) in &stack.patch {
+            if !matches!(
+                id,
+                DataComponent::BlockEntityData
+                    | DataComponent::BlockState
+                    | DataComponent::CustomName
+                    | DataComponent::BannerPatterns
+            ) && id.is_persistent()
+                && let Some(value) = value
+            {
+                components.push(value.clone_dyn());
             }
         }
-        if let Some(custom_name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
-            *self
-                .custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(custom_name.name.clone().get_text());
+        *self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = BannerData {
+            custom_name: stack.get_data_component::<CustomNameImpl>().cloned(),
+            patterns: stack
+                .get_data_component::<BannerPatternsImpl>()
+                .cloned()
+                .unwrap_or_default(),
+            components,
+        };
+    }
+
+    fn set_changed(&self, world: &Arc<World>) {
+        if let Some(entity) = world.get_block_entity(&self.position) {
+            world.update_block_entity(&entity);
         }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
-    }
-}
-
-impl BannerBlockEntity {
-    pub const ID: &'static str = "minecraft:banner";
-    #[must_use]
-    pub const fn new(position: BlockPos) -> Self {
-        Self {
-            position,
-            custom_name: Mutex::new(None),
-            patterns: Mutex::new(None),
-        }
     }
 }
 
@@ -199,16 +281,20 @@ pub fn banner_pattern_to_bedrock_code(pattern_name: &str) -> &'static str {
     }
 }
 
-/// Extracts the base [`pumpkin_data::dye_color::DyeColor`] of a banner block from its registry name.
-#[must_use]
-pub fn banner_base_color_from_block_name(
-    block_name: &str,
-) -> Option<pumpkin_data::dye_color::DyeColor> {
-    let stripped = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
-    let color_name = stripped
-        .strip_suffix("_wall_banner")
-        .or_else(|| stripped.strip_suffix("_banner"))?;
-    pumpkin_data::dye_color::DyeColor::by_name(color_name)
+pub(crate) fn banner_base_color(block: &Block) -> Option<DyeColor> {
+    static COLORS: std::sync::LazyLock<Vec<(&[u16], DyeColor)>> = std::sync::LazyLock::new(|| {
+        DyeColor::ALL
+            .iter()
+            .filter_map(|&color| {
+                let ids =
+                    tag::get_tag_ids(tag::RegistryKey::Block, &format!("c:dyed/{}", color.name()))?;
+                Some((ids, color))
+            })
+            .collect()
+    });
+    COLORS
+        .iter()
+        .find_map(|(ids, color)| ids.contains(&block.id.as_u16()).then_some(*color))
 }
 
 /// Builds the Bedrock block-actor NBT for banners.
@@ -228,7 +314,10 @@ pub fn build_banner_actor(
         let mut bedrock_pats = Vec::new();
         for tag in pats {
             if let Some(compound) = tag.extract_compound() {
-                let pattern_name = compound.get_string("pattern").unwrap_or("b");
+                let pattern_name = compound
+                    .get_string("pattern")
+                    .or_else(|| compound.get_compound("pattern")?.get_string("asset_id"))
+                    .unwrap_or("b");
                 let color_idx = compound
                     .get_string("color")
                     .and_then(pumpkin_data::dye_color::DyeColor::by_name)
@@ -252,7 +341,33 @@ pub fn build_banner_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::dye_color::DyeColor;
+    use crate::entity::mob::raider::create_ominous_banner;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn banner_pick_and_loot_after_reload() -> Result<(), &'static str> {
+        let pos = BlockPos::new(2, 64, 2);
+        let banner = BannerBlockEntity::new(pos);
+        let mut expected = create_ominous_banner();
+        expected.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Captain").bold(),
+        });
+        let mut placed = expected.clone();
+        placed.set_lore(vec![TextComponent::text("Only on pick")]);
+        banner.apply_item_components(&placed);
+        let mut tag = banner.update_packet_nbt().ok_or("missing banner update")?;
+        let loaded = BannerBlockEntity::from_nbt(&tag, pos);
+        let mut picked = ItemStack::new(1, &Item::WHITE_BANNER);
+        loaded.collect_clone_item_components(&mut picked);
+        assert!(placed.are_equal(&picked));
+        loaded.remove_components_from_tag(&mut tag);
+        assert!(tag.is_empty());
+
+        let mut drop = ItemStack::new(1, &Item::WHITE_BANNER);
+        loaded.collect_loot_components(&mut drop, None);
+        assert!(expected.are_equal(&drop));
+        Ok(())
+    }
 
     #[test]
     fn banner_actor_builder() {
@@ -260,7 +375,11 @@ mod tests {
         let mut pat_comp = NbtCompound::new();
         pat_comp.put_string("pattern", "stripe_top".to_string());
         pat_comp.put_string("color", "black".to_string());
-        let patterns = vec![NbtTag::Compound(pat_comp)];
+        let mut inline = NbtCompound::new();
+        inline.put_string("asset_id", "minecraft:flower".to_string());
+        let mut layer = NbtCompound::new();
+        layer.put_compound("pattern", inline);
+        let patterns = vec![NbtTag::Compound(pat_comp), NbtTag::Compound(layer)];
 
         let nbt = build_banner_actor(pos, DyeColor::Red, Some(&patterns), None);
         assert_eq!(nbt.get_string("id"), Some("Banner"));
@@ -270,7 +389,13 @@ mod tests {
         );
 
         let pat_list = nbt.get_list("Patterns").expect("Patterns missing");
-        assert_eq!(pat_list.len(), 1);
+        assert_eq!(pat_list.len(), 2);
+        assert_eq!(
+            pat_list[1]
+                .extract_compound()
+                .and_then(|layer| layer.get_string("Pattern")),
+            Some("flo")
+        );
         let first = pat_list[0].extract_compound().expect("compound");
         assert_eq!(first.get_string("Pattern"), Some("ts"));
     }

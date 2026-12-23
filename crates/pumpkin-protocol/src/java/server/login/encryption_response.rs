@@ -41,8 +41,8 @@ impl<'a> ServerPacket<'a> for SEncryptionResponse {
             });
         }
         let shared_secret = read_encryption_buffer(&mut read, *version)?;
-        let verify_token = if version >= &JavaMinecraftVersion::V_1_19_3
-            && version < &JavaMinecraftVersion::V_1_20_2
+        let verify_token = if version >= &JavaMinecraftVersion::V_1_19
+            && version < &JavaMinecraftVersion::V_1_19_3
         {
             let has_verify_token = read.get_bool()?;
             if has_verify_token {
@@ -93,7 +93,7 @@ impl crate::ClientPacket for SEncryptionResponse {
         }
         write.write_var_int(&crate::VarInt(shared_secret.len() as i32))?;
         write.write_all(shared_secret)?;
-        if version >= &JavaMinecraftVersion::V_1_19_3 && version < &JavaMinecraftVersion::V_1_20_2 {
+        if version >= &JavaMinecraftVersion::V_1_19 && version < &JavaMinecraftVersion::V_1_19_3 {
             write.write_bool(true)?;
         }
         write.write_var_int(&crate::VarInt(verify_token.len() as i32))?;
@@ -153,5 +153,34 @@ mod tests {
             SEncryptionResponse::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn has_verify_token_flag_only_in_1_19_to_1_19_2() {
+        let expected = SEncryptionResponse::Rsa {
+            shared_secret: Box::new([1, 2]),
+            verify_token: Box::new([3, 4]),
+        };
+        let plain = [2, 1, 2, 2, 3, 4];
+        let flagged = [2, 1, 2, 1, 2, 3, 4];
+        for (version, bytes) in [
+            (JavaMinecraftVersion::V_1_18_2, &plain[..]),
+            (JavaMinecraftVersion::V_1_19, &flagged[..]),
+            (JavaMinecraftVersion::V_1_19_1, &flagged[..]),
+            (JavaMinecraftVersion::V_1_19_3, &plain[..]),
+            (JavaMinecraftVersion::V_1_20, &plain[..]),
+            (JavaMinecraftVersion::V_1_20_2, &plain[..]),
+        ] {
+            let mut read = bytes;
+            assert_eq!(
+                SEncryptionResponse::read(&mut read, &version).unwrap(),
+                expected,
+                "{version:?}"
+            );
+            assert!(read.is_empty(), "{version:?}");
+            let mut written = Vec::new();
+            crate::ClientPacket::write_packet_data(&expected, &mut written, &version).unwrap();
+            assert_eq!(written, bytes, "{version:?}");
+        }
     }
 }
