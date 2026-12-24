@@ -5396,15 +5396,7 @@ impl Player {
             return Some(team.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name).cloned()
+        self.get_shared_team()
     }
 
     pub fn get_team_name(&self) -> Option<String> {

@@ -3,9 +3,13 @@ pub mod parser;
 
 use crate::command::argument_types::entity;
 use crate::command::argument_types::entity::ENTITY_SELECTOR_PERMISSION;
-use crate::command::argument_types::entity_selector::parser::SELECTORS_NOT_ALLOWED_ERROR_TYPE;
+use crate::command::argument_types::entity_selector::parser::{
+    EntitySelectorParser, MISSING_SELECTOR_TYPE_ERROR_TYPE, SELECTORS_NOT_ALLOWED_ERROR_TYPE,
+    UNKNOWN_SELECTOR_TYPE_ERROR_TYPE,
+};
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
+use crate::command::string_reader::StringReader;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::World;
@@ -18,6 +22,7 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::bounds::{DoubleBounds, FloatDegreeBounds, IntBounds};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::text::{TextComponent, color::NamedColor};
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -297,6 +302,65 @@ impl EntitySelector {
             entities,
         )
     }
+}
+
+/// Replaces the selectors in a message with the names of the entities they find,
+/// if the source may use selectors.
+pub fn resolve_message(
+    message: &str,
+    source: &CommandSource,
+) -> Result<TextComponent, CommandSyntaxError> {
+    if !source.has_permission(ENTITY_SELECTOR_PERMISSION) {
+        return Ok(TextComponent::text(message.to_owned()));
+    }
+
+    let mut reader = StringReader::new(message);
+    let mut parts = Vec::new();
+    while let Some(next) = reader.peek() {
+        if next != '@' {
+            reader.skip();
+            continue;
+        }
+        let start = reader.cursor();
+        match EntitySelectorParser::new(&mut reader, true).parse_and_consume() {
+            Ok(selector) => parts.push((start, reader.cursor(), selector)),
+            Err(error)
+                if error.is(&MISSING_SELECTOR_TYPE_ERROR_TYPE)
+                    || error.is(&UNKNOWN_SELECTOR_TYPE_ERROR_TYPE) =>
+            {
+                reader.set_cursor(start + 1);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    let mut read_to = parts.first().map_or(message.len(), |(start, ..)| *start);
+    let mut result = TextComponent::text(message[..read_to].to_owned());
+    for (start, end, selector) in parts {
+        if read_to < start {
+            result = result.add_child(TextComponent::text(message[read_to..start].to_owned()));
+        }
+        result = result.add_child(join_names(&selector.find_entities(source)?));
+        read_to = end;
+    }
+    if read_to < message.len() {
+        result = result.add_child(TextComponent::text(message[read_to..].to_owned()));
+    }
+    Ok(result)
+}
+
+fn join_names(entities: &[Arc<dyn EntityBase>]) -> TextComponent {
+    if let [entity] = entities {
+        return entity.get_display_name();
+    }
+    let mut names = TextComponent::empty();
+    for (i, entity) in entities.iter().enumerate() {
+        if i > 0 {
+            names = names.add_child(TextComponent::text(", ").color_named(NamedColor::Gray));
+        }
+        names = names.add_child(entity.get_display_name());
+    }
+    names
 }
 
 /// A function that may or may not manipulate a provided position to be used by a parser.

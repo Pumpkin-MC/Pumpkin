@@ -653,6 +653,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard

@@ -1,6 +1,7 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
+use crate::command::argument_types::entity_selector::resolve_message;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::Redirection;
@@ -26,9 +27,8 @@ impl CommandExecutor for TeamMsgCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let entity = context.source.entity_or_err()?;
         let team = entity
-            .get_team()
+            .get_shared_team()
             .ok_or_else(|| NO_TEAM_ERROR.create_without_context())?;
-        let message_text = StringArgumentType::get(context, ARG_MESSAGE)?.to_string();
         let sender_display_name = &context.source.display_name;
         let team_display_name = team
             .formatted_display_name()
@@ -39,7 +39,10 @@ impl CommandExecutor for TeamMsgCommandExecutor {
             .click_event(ClickEvent::SuggestCommand {
                 command: "/teammsg ".into(),
             });
-        let message_component = TextComponent::text(message_text);
+        let message_component = resolve_message(
+            StringArgumentType::get(context, ARG_MESSAGE)?,
+            &context.source,
+        )?;
 
         let mut recipients = 0;
 

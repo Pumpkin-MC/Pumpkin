@@ -1082,17 +1082,27 @@ async fn team_messages_reach_members_in_every_world() -> TestResult {
     ] {
         run(input).map_err(|error| error.message.get_text())?;
     }
+    // Teams on a plugin scoreboard only style nametags, so they must not choose who gets the message.
+    match sender.player.lock_or_create_java_scoreboard().as_mut() {
+        Some(CustomScoreboard::Java(board)) => {
+            board.add_team(
+                sender.player.as_ref(),
+                team("nametags", &["player1", "player3"]),
+            );
+        }
+        _ => return Err("a plugin Java scoreboard".into()),
+    }
     for client in [&mut sender, &mut member, &mut outsider] {
         client.received().await?;
     }
 
-    let teammsg = |player: &Arc<Player>| {
-        server
-            .command_dispatcher
-            .load()
-            .execute_input("teammsg hi", &player.get_command_source(&server))
+    let teammsg = |player: &Arc<Player>, message: &str| {
+        server.command_dispatcher.load().execute_input(
+            &format!("teammsg {message}"),
+            &player.get_command_source(&server),
+        )
     };
-    let received = teammsg(&sender.player).map_err(|error| error.message.get_text())?;
+    let received = teammsg(&sender.player, "hi").map_err(|error| error.message.get_text())?;
     assert_eq!(received, 2);
     // A client looks up the decoration by its registry id plus one.
     let team_message = |chat_type: ChatType, packet: &RawPacket| -> TestResult {
@@ -1129,7 +1139,25 @@ async fn team_messages_reach_members_in_every_world() -> TestResult {
         team_message(chat_type, &packets[0])?;
     }
     assert!(outsider.received().await?.is_empty());
-    assert!(teammsg(&outsider.player).is_err());
+    assert!(teammsg(&outsider.player, "hi").is_err());
+
+    // Selectors are resolved for operators only, and an unknown one stays as typed.
+    for (level, resolved) in [
+        (pumpkin_util::PermissionLvl::Zero, false),
+        (pumpkin_util::PermissionLvl::Four, true),
+    ] {
+        sender.player.permission_lvl.store(level);
+        teammsg(&sender.player, "hi @s and @x").map_err(|error| error.message.get_text())?;
+        let packets = member.received().await?;
+        let message = text(&mut Cursor::new(&packets[0].payload[..]))?;
+        if resolved {
+            assert_eq!(message["text"], "hi ");
+            assert!(message["extra"][0].to_string().contains("player1"));
+            assert_eq!(message["extra"][1], " and @x");
+        } else {
+            assert_eq!(message, "hi @s and @x");
+        }
+    }
     shutdown(&server).await;
     Ok(())
 }
