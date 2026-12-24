@@ -420,6 +420,7 @@ interface %world {
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
         /// Turns the head. Players nearby see it like any other head turn.
+        /// A mob's own look control may turn it again in its next tick.
         /// Players turn with their client, so this does nothing for them.
         /// A yaw that is not finite is ignored.
         @since(version = 0.2.1)

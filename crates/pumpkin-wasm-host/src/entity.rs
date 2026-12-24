@@ -5,7 +5,7 @@ use crate::pumpkin::plugin::world::HostEntityWithStore;
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 
 use crate::state::PluginHostState;
 use crate::{
@@ -136,7 +136,7 @@ impl HostEntity for PluginHostState {
     fn set_head_yaw(&mut self, entity: Resource<Entity>, yaw: f32) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
         if entity.get_player().is_none() && yaw.is_finite() {
-            entity.get_entity().head_yaw.store(yaw);
+            entity.get_entity().head_yaw.store(wrap_degrees(yaw));
         }
         Ok(())
     }
@@ -145,7 +145,7 @@ impl HostEntity for PluginHostState {
         let entity = self.get(&entity)?;
         if entity.get_living_entity().is_some() && entity.get_player().is_none() && yaw.is_finite()
         {
-            entity.get_entity().body_yaw.store(yaw);
+            entity.get_entity().body_yaw.store(wrap_degrees(yaw));
         }
         Ok(())
     }
