@@ -33,7 +33,7 @@ impl Display for ObjectiveCriterion {
             Self::TeamKill(color) => write!(f, "teamkill.{color}"),
             Self::KilledByTeam(color) => write!(f, "killedByTeam.{color}"),
             Self::Statistic(category, id) => {
-                let key = StatisticCategory::REGISTRY_KEYS[category as usize];
+                let key = category.registry_key();
                 let path = statistic_path(category, id).ok_or(fmt::Error)?;
                 write!(f, "minecraft.{key}:minecraft.{path}")
             }
@@ -56,12 +56,9 @@ fn statistic_path(category: StatisticCategory, id: i32) -> Option<&'static str> 
         StatisticCategory::Killed | StatisticCategory::KilledBy => {
             EntityType::from_raw(raw).map(|entity| entity.resource_name)
         }
-        StatisticCategory::Custom => CustomStatistic::REGISTRY_KEYS
-            .iter()
-            .find(|key| {
-                CustomStatistic::from_registry_key(key).is_some_and(|stat| stat as i32 == id)
-            })
-            .copied(),
+        StatisticCategory::Custom => {
+            CustomStatistic::from_i32(id).map(CustomStatistic::registry_key)
+        }
         _ => Item::from_id(raw).map(|item| item.registry_key),
     }
 }

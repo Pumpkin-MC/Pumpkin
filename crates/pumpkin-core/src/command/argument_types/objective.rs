@@ -78,10 +78,7 @@ impl ArgumentType<CommandSource> for ObjectiveCriterionArgument {
         }
         for &key in StatisticCategory::REGISTRY_KEYS {
             let prefix = format!("minecraft.{key}:minecraft.");
-            let remaining = builder.remaining_lowercase();
-            if (prefix.starts_with(remaining) || remaining.starts_with(&prefix))
-                && let Some(category) = StatisticCategory::from_registry_key(key)
-            {
+            if let Some(category) = StatisticCategory::from_registry_key(key) {
                 for path in ObjectiveCriterion::statistic_paths(category) {
                     builder = builder.filter_and_suggest_one(format!("{prefix}{path}"));
                 }
