@@ -2,6 +2,7 @@ use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
+use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -5378,29 +5379,9 @@ impl World {
         }
 
         let mut flags = flags;
-        let heart = if broken_block == &Block::CREAKING_HEART {
-            match self.get_block_entity_if_chunk_loaded(position) {
-                BlockEntityLookup::Loaded(heart) => heart,
-                BlockEntityLookup::Unloaded => return None,
-            }
-        } else {
-            None
-        };
-        let guarded_pot = broken_block == &Block::DECORATED_POT && expected.is_some();
-        let original_pot = guarded_pot
-            .then(|| self.get_block_entity(position))
-            .flatten();
         let state_id = broken_block_state.id;
-        let experience =
+        let (experience, heart) =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        // A break listener can replace a pot without changing its state ID.
-        if let Some(original) = original_pot
-            && !self
-                .get_live_block_entity(position)
-                .is_some_and(|live| Arc::ptr_eq(&original, &live))
-        {
-            return None;
-        }
         let state = self.will_destroy(
             position,
             broken_block_state,
@@ -5426,10 +5407,10 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
+        let guarded_pot = broken_block == &Block::DECORATED_POT && expected.is_some();
         let rolled = ((infested || guarded_pot) && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
-        let block_entity = cause
-            .filter(|player| !player.is_creative())
+        let block_entity = player
             .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
             .and_then(|player| {
                 self.get_block_entity(position)
@@ -5463,9 +5444,12 @@ impl World {
             None
         };
         let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
+        let outgoing = committed
+            .as_ref()
+            .and_then(|(change, _)| change.outgoing_entity.as_deref());
         if drops
             && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
+            && !self.drop_break_loot(position, broken_block, &params, rolled, pending, outgoing)
         {
             return None;
         }
@@ -5529,9 +5513,24 @@ impl World {
         params: &loot::LootContextParameters,
         rolled: Option<Vec<ItemStack>>,
         pending: Option<BlockStateId>,
+        outgoing: Option<&dyn BlockEntity>,
     ) -> bool {
         let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        if broken_block == &Block::DECORATED_POT && outgoing.is_some() {
+            // The committed write already detached the pot that owns the decorations.
+            for stack in crate::block::finish_loot_with_entity(
+                self,
+                broken_block,
+                position,
+                params.tool.as_ref(),
+                items,
+                outgoing,
+            ) {
+                self.drop_stack(position, stack);
+            }
+        } else {
+            crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        }
         pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
 
@@ -5605,7 +5604,18 @@ impl World {
         state: BlockStateId,
         cause: Option<&Arc<Player>>,
         flags: &mut BlockFlags,
-    ) -> Option<u32> {
+    ) -> Option<(u32, Option<Arc<dyn BlockEntity>>)> {
+        let heart = if broken_block == &Block::CREAKING_HEART {
+            match self.get_block_entity_if_chunk_loaded(position) {
+                BlockEntityLookup::Loaded(heart) => heart,
+                BlockEntityLookup::Unloaded => return None,
+            }
+        } else {
+            None
+        };
+        let original_pot = (broken_block == &Block::DECORATED_POT && cause.is_none())
+            .then(|| self.get_block_entity(position))
+            .flatten();
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
             && (self
@@ -5636,6 +5646,11 @@ impl World {
         // handlers may also replace the block or move the player
         if event.cancelled
             || self.get_block_state_id(position) != state
+            || original_pot.is_some_and(|original| {
+                !self
+                    .get_live_block_entity(position)
+                    .is_some_and(|live| Arc::ptr_eq(&original, &live))
+            })
             || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
         {
             return None;
@@ -5645,7 +5660,7 @@ impl World {
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-        Some(event.exp)
+        Some((event.exp, heart))
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -6161,6 +6176,9 @@ impl World {
             );
             existing.clone()
         } else {
+            if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
+                pot.exclude_active_roll(&mut load_nbt);
+            }
             block_entity_from_nbt(&load_nbt)?
         };
 

@@ -592,6 +592,17 @@ pub(crate) fn finish_loot(
     }
     // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
+    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
+}
+
+pub(crate) fn finish_loot_with_entity(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    tool: Option<&ItemStack>,
+    items: Vec<ItemStack>,
+    block_entity: Option<&dyn entities::BlockEntity>,
+) -> Vec<ItemStack> {
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
