@@ -17,7 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -158,7 +158,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
-    pub(crate) scoreboard_has_statistic_objectives: Arc<AtomicBool>,
+    pub(crate) tracked_criteria: Arc<TrackedCriteria>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -381,7 +381,7 @@ impl Server {
 
         let mut scoreboard =
             Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
-        let scoreboard_has_statistic_objectives = scoreboard.track_statistic_objectives();
+        let tracked_criteria = scoreboard.track_criteria();
 
         let server = Self {
             basic_config,
@@ -410,7 +410,7 @@ impl Server {
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
-            scoreboard_has_statistic_objectives,
+            tracked_criteria,
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),

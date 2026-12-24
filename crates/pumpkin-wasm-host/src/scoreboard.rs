@@ -553,7 +553,6 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 let mut scoreboard = world.scoreboard.lock_ignore_poison();
                 if let Some(existing) = scoreboard.get_team(&team.name) {
                     team.death_message_visibility = existing.death_message_visibility;
-                    team.players.clone_from(&existing.players);
                 }
                 scoreboard.update_team(world.as_ref(), team);
             }
@@ -564,7 +563,6 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 {
                     if let Some(existing) = sb.get_team(&team.name) {
                         team.death_message_visibility = existing.death_message_visibility;
-                        team.players.clone_from(&existing.players);
                     }
                     sb.update_team(player.as_ref(), team);
                 }

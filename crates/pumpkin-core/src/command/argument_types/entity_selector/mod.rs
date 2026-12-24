@@ -603,7 +603,7 @@ impl EntitySelectorPredicate {
                 has_tag ^ invert
             }
             Self::Team(expected_team, invert) => {
-                let team = entity.get_team_name().unwrap_or_default();
+                let team = entity.get_shared_team_name().unwrap_or_default();
                 (team == *expected_team) ^ invert
             }
             Self::Scores(scores_map) => {

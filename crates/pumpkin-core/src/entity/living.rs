@@ -3545,9 +3545,7 @@ impl LivingEntity {
             if show_death_messages && let Some(server) = world.server.upgrade() {
                 use crate::world::scoreboard::NameTagVisibility;
 
-                let team = dyn_self
-                    .get_player()
-                    .and_then(super::player::Player::get_team);
+                let team = dyn_self.get_shared_team();
                 for recipient in server.get_all_players() {
                     let visible =
                         team.as_ref()

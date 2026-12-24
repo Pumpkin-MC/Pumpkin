@@ -6313,7 +6313,7 @@ impl World {
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
-        if entity.get_player().is_none() {
+        if reason.should_destroy() && entity.get_player().is_none() {
             let name = entity.get_scoreboard_name();
             self.scoreboard
                 .lock()

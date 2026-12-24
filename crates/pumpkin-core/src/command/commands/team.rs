@@ -239,9 +239,7 @@ impl CommandExecutor for TeamJoinExecutor {
         let holders = if self.has_members {
             ScoreHolderArgumentType::get_score_holders(context, ARG_MEMBERS)?
         } else {
-            vec![ResolvedScoreHolder::entity(
-                context.source.entity_or_err()?.as_ref(),
-            )]
+            vec![ResolvedScoreHolder::entity(context.source.entity_or_err()?)]
         };
 
         let world = context.world().clone();
@@ -807,7 +805,7 @@ const DEATH_MESSAGE_VISIBILITY_UNCHANGED_ERROR: CommandErrorType<0> = CommandErr
 );
 
 struct TeamModifyDeathMessageVisibilityExecutor {
-    value: &'static str,
+    value: NameTagVisibility,
 }
 
 impl CommandExecutor for TeamModifyDeathMessageVisibilityExecutor {
@@ -815,7 +813,7 @@ impl CommandExecutor for TeamModifyDeathMessageVisibilityExecutor {
         let team_name = TeamArgumentType::get(context, ARG_TEAM)?;
         let world = context.world().clone();
         let team_name_owned = team_name.to_string();
-        let value = NameTagVisibility::from_name(self.value);
+        let value = self.value;
 
         let mut scoreboard = world
             .scoreboard
@@ -1008,21 +1006,23 @@ fn modify_branch() -> LiteralArgumentBuilder {
             .then(
                 literal("deathMessageVisibility")
                     .then(
-                        literal("always")
-                            .executes(TeamModifyDeathMessageVisibilityExecutor { value: "always" }),
+                        literal("always").executes(TeamModifyDeathMessageVisibilityExecutor {
+                            value: NameTagVisibility::Always,
+                        }),
                     )
                     .then(
-                        literal("never")
-                            .executes(TeamModifyDeathMessageVisibilityExecutor { value: "never" }),
+                        literal("never").executes(TeamModifyDeathMessageVisibilityExecutor {
+                            value: NameTagVisibility::Never,
+                        }),
                     )
                     .then(literal("hideForOtherTeams").executes(
                         TeamModifyDeathMessageVisibilityExecutor {
-                            value: "hideForOtherTeams",
+                            value: NameTagVisibility::HideForOtherTeams,
                         },
                     ))
                     .then(literal("hideForOwnTeam").executes(
                         TeamModifyDeathMessageVisibilityExecutor {
-                            value: "hideForOwnTeam",
+                            value: NameTagVisibility::HideForOwnTeam,
                         },
                     )),
             )

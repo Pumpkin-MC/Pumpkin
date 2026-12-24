@@ -4084,7 +4084,7 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
-        self.tick_scoreboard_criteria();
+        self.tick_scoreboard_criteria(server);
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -4835,11 +4835,7 @@ impl Player {
         increments: impl Iterator<Item = (i32, i32)> + Clone,
     ) {
         let world = self.world();
-        let track_scores = world.server.upgrade().is_none_or(|server| {
-            server
-                .scoreboard_has_statistic_objectives
-                .load(Ordering::Acquire)
-        });
+        let track_scores = Self::tracks_statistics(&world);
         // Serialize stat awards and resets from different dimensions in the same order.
         let scoreboard = track_scores.then(|| {
             world
@@ -4869,8 +4865,19 @@ impl Player {
         }
     }
 
+    fn tracks_statistics(world: &World) -> bool {
+        world
+            .server
+            .upgrade()
+            .is_none_or(|server| server.tracked_criteria.statistics.load(Ordering::Acquire))
+    }
+
     pub(crate) fn reset_custom_stat(&self, stat: statistics::CustomStatistic) {
         let world = self.world();
+        if !Self::tracks_statistics(&world) {
+            self.set_custom_stat(stat, 0);
+            return;
+        }
         let mut scoreboard = world
             .scoreboard
             .lock()
@@ -5411,16 +5418,7 @@ impl Player {
             return Some(team.name.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name)
-            .map(|team| team.name.clone())
+        self.get_shared_team_name()
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
@@ -6891,7 +6889,7 @@ impl Player {
         }
     }
 
-    fn tick_scoreboard_criteria(&self) {
+    fn tick_scoreboard_criteria(&self, server: &Server) {
         let current = ScoreboardPlayerValues {
             health_and_absorption: self.living_entity.health.load()
                 + self.living_entity.get_absorption(),
@@ -6905,7 +6903,12 @@ impl Player {
             level: self.get_experience_level(),
         };
         let previous = self.scoreboard_values.swap(Some(current));
-        if previous == Some(current) {
+        if previous == Some(current)
+            || !server
+                .tracked_criteria
+                .player_values
+                .load(Ordering::Acquire)
+        {
             return;
         }
         let world = self.world();
@@ -9783,15 +9786,15 @@ impl EntityBase for Player {
         {
             return display_name.clone();
         }
-        let name = crate::world::scoreboard::Team::format_member_name(team, self.get_name());
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         let mut name = name.click_event(ClickEvent::SuggestCommand {
             command: format!("/tell {} ", self.gameprofile.name.clone()).into(),
         });
         name = name.hover_event(HoverEvent::show_entity(
             self.living_entity.entity.entity_uuid.to_string(),
             self.living_entity.entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name.insertion(self.gameprofile.name.clone())
     }

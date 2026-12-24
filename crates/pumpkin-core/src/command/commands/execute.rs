@@ -489,22 +489,40 @@ fn write_stored_score(
     objective: &ScoreboardObjective,
     value: i32,
 ) -> Result<(), CommandSyntaxError> {
-    let is_active = scoreboard
+    let active = scoreboard
         .get_objective(&objective.name)
-        .is_some_and(|active| objective.is_same(active));
+        .filter(|active| objective.is_same(active));
     if objective.criterion.is_read_only() {
-        if is_active && let Some(holder) = targets.first() {
+        if active.is_some()
+            && let Some(holder) = targets.first()
+        {
             scoreboard.create_score(&holder.name, &objective.name);
         }
         return Err(read_only_score_error());
     }
-    if !is_active {
+    let Some(active) = active else {
         // This scoreboard cannot retain vanilla's orphan scores, so ignore a same-name replacement.
         return Ok(());
-    }
+    };
 
+    // The command can change the holder's name or team before this callback runs.
+    let auto_update = active.display_auto_update;
     for holder in targets {
-        holder.set_score_value(scoreboard, target, &objective.name, value, false);
+        let display = holder
+            .entity
+            .as_ref()
+            .filter(|_| auto_update)
+            .map(|entity| {
+                entity.get_display_name_with_team(scoreboard.get_entity_team(&holder.name))
+            });
+        scoreboard.set_score_value_with_display(
+            target,
+            &holder.name,
+            &objective.name,
+            value,
+            display.as_ref(),
+            false,
+        );
     }
     Ok(())
 }
@@ -1844,8 +1862,8 @@ mod tests {
     fn resolved_holder(name: &str) -> ResolvedScoreHolder {
         ResolvedScoreHolder {
             name: name.to_string(),
-            display_name: TextComponent::text(name.to_string()),
-            is_entity: false,
+            display_name: None,
+            entity: None,
         }
     }
 

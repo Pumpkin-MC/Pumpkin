@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::command::CommandSender;
+use crate::command::argument_types::score_holder::ResolvedScoreHolder;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::data::VanillaData;
 use crate::entity::player::CustomScoreboard;
@@ -1040,26 +1041,40 @@ async fn feedback_shows_formatted_names() -> TestResult {
             "{input}"
         );
     }
+    check_stored_team_name(&server, world, &client)?;
     shutdown(&server).await;
     Ok(())
 }
 
-#[tokio::test]
-async fn an_entity_holder_shows_its_scoreboard_name_on_hover() -> TestResult {
-    use crate::command::argument_types::score_holder::ResolvedScoreHolder;
-
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [world, ..] = &worlds[..] else {
-        return Err("an overworld".into());
-    };
-    let client = Client::join(&server, world, 1)?;
-    let holder = ResolvedScoreHolder::entity(client.player.as_ref());
+fn check_stored_team_name(server: &Arc<Server>, world: &World, client: &Client) -> TestResult {
+    let source = client.player.get_command_source(server);
+    for input in [
+        "scoreboard objectives modify points displayautoupdate true",
+        "execute store result score @s points run team join red",
+    ] {
+        server
+            .command_dispatcher
+            .load()
+            .execute_input(input, &source)
+            .map_err(|error| error.message.get_text())?;
+    }
+    let display = client.player.get_display_name();
+    assert_eq!(
+        scoreboard(world)
+            .get_score("player1", "points")
+            .and_then(|score| score.display_name.clone()),
+        Some(display.clone())
+    );
+    let formatted = serde_json::to_value(display)?;
+    assert_eq!(formatted["color"], "red");
+    assert_eq!(
+        formatted["hover_event"]["name"],
+        serde_json::json!([{"text": "player1"}])
+    );
+    let holder = ResolvedScoreHolder::entity(client.player.clone());
     let name = serde_json::to_value(holder.feedback_display_name())?;
     assert_eq!(name["hover_event"]["action"], "show_text");
     assert_eq!(name["hover_event"]["value"][0]["text"], "player1");
-    shutdown(&server).await;
     Ok(())
 }
 
@@ -1092,6 +1107,10 @@ async fn team_messages_reach_members_in_every_world() -> TestResult {
         }
         _ => return Err("a plugin Java scoreboard".into()),
     }
+    assert_eq!(
+        run("execute if entity @a[team=red]").map_err(|error| error.message.get_text())?,
+        2
+    );
     for client in [&mut sender, &mut member, &mut outsider] {
         client.received().await?;
     }
@@ -1179,16 +1198,18 @@ async fn a_client_completes_score_holders_and_their_objectives() -> TestResult {
         .map_err(|error| error.message.get_text())?;
     client.received().await?;
 
-    for (typed, completion, completed) in [
-        ("@", "@s", "@s"),
-        ("@s", "[", "@s["),
-        ("@e[ty", "type=", "@e[type="),
-        ("pla", "player1", "player1"),
-        ("@s ", "bonus", "@s bonus"),
-        ("player1 bo", "bonus", "player1 bonus"),
-        ("Café😀 bo", "bonus", "Café😀 bonus"),
+    let chat = "/scoreboard players enable ";
+    let block = "scoreboard players enable ";
+    for (prefix, typed, completion, completed) in [
+        (chat, "@", "@s", "@s"),
+        (chat, "@s", "[", "@s["),
+        (chat, "@e[ty", "type=", "@e[type="),
+        (chat, "pla", "player1", "player1"),
+        (chat, "@s ", "bonus", "@s bonus"),
+        (chat, "player1 bo", "bonus", "player1 bonus"),
+        (chat, "Café😀 bo", "bonus", "Café😀 bonus"),
+        (block, "Café😀 bo", "bonus", "Café😀 bonus"),
     ] {
-        let prefix = "/scoreboard players enable ";
         let command = format!("{prefix}{typed}");
         let java = client.player.client.java().ok_or("a Java client")?;
         java.handle_command_suggestion(

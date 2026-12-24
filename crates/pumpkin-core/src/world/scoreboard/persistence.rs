@@ -10,7 +10,7 @@ use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{
     Nbt, NbtCompound,
     deserializer::{NbtReadHelperJava, NbtStreamReader},
-    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag},
+    nbt_compress::{MAX_COMPOUND_BYTES, read_gzip_compound_tag, write_gzip_compound_tag},
     tag::NbtTag,
 };
 use pumpkin_protocol::{NumberFormat, java::client::play::RenderType};
@@ -33,7 +33,13 @@ impl Scoreboard {
         let Some(root) = read_file(&path)? else {
             return Ok(Self::default());
         };
-        Ok(Self::unpack(saved_data(&root)?))
+        let data = saved_data(&root)?;
+        let board = Self::unpack(data);
+        // Unsupported components and criteria can be lost even when the NBT parses.
+        if board.pack() != *data {
+            board.preserve_original.store(true, Ordering::Relaxed);
+        }
+        Ok(board)
     }
 
     /// Loads the scoreboard. A file that can't be read is moved aside, so saving the new
@@ -57,10 +63,10 @@ impl Scoreboard {
             return Ok(());
         }
         let path = minecraft_data_dir(folder).join(SCOREBOARD_FILE);
-        let seconds = SystemTime::now()
+        let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        let aside = path.with_extension(format!("dat_unreadable_{seconds}"));
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let aside = path.with_extension(format!("dat_unreadable_{timestamp}"));
         match fs::rename(&path, &aside) {
             Ok(()) => warn!("Moved the unreadable scoreboard to {}", aside.display()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -99,6 +105,18 @@ impl Scoreboard {
         write_gzip_compound_tag(root, &mut file).map_err(io::Error::other)?;
         file.sync_all()?;
         drop(file);
+        if self.preserve_original.load(Ordering::Relaxed) && path.try_exists()? {
+            let backup = path.with_extension(format!("dat_original_{}", uuid::Uuid::new_v4()));
+            let mut original = File::open(&path)?;
+            let mut copy = File::create_new(&backup)?;
+            io::copy(&mut original, &mut copy)?;
+            copy.sync_all()?;
+            self.preserve_original.store(false, Ordering::Relaxed);
+            warn!(
+                "Saved the original scoreboard to {} before conversion",
+                backup.display()
+            );
+        }
         fs::rename(temporary, path)
     }
 
@@ -124,7 +142,7 @@ impl Scoreboard {
         for mut team in entries(data, "Teams").filter_map(Team::from_nbt) {
             let players = std::mem::take(&mut team.players);
             let name = team.name.clone();
-            board.teams.insert(name.clone(), team);
+            board.insert_team(team);
             for player in players {
                 board.add_player_to_team(&NoTarget, &name, player);
             }
@@ -182,6 +200,12 @@ fn read_file(path: &Path) -> io::Result<Option<NbtCompound>> {
     if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
         read_gzip_compound_tag(file)
     } else {
+        if file.get_ref().metadata()?.len() > MAX_COMPOUND_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Scoreboard exceeds the NBT size limit",
+            ));
+        }
         Nbt::read(&mut NbtReadHelperJava::new(NbtStreamReader(file))).map(|nbt| nbt.root_tag)
     }
     .map(Some)
@@ -214,7 +238,8 @@ fn put_component(data: &mut NbtCompound, key: &str, component: &TextComponent) {
 fn read_format(data: &NbtCompound) -> Option<NumberFormat> {
     let format = data.get("format")?;
     let tag = format.extract_compound()?;
-    match tag.get_string("type")?.trim_start_matches("minecraft:") {
+    let kind = tag.get_string("type")?;
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
         "blank" => Some(NumberFormat::Blank),
         "styled" => Style::from_nbt(format).ok().map(NumberFormat::Styled),
         "fixed" => Some(NumberFormat::Fixed(TextComponent::from_nbt(
@@ -489,6 +514,37 @@ mod tests {
             scoreboard
                 .get_display_objective(pumpkin_data::scoreboard::ScoreboardDisplaySlot::Sidebar),
             Some("points")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conversion_keeps_the_original_before_dropping_unknown_criteria()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let directory = minecraft_data_dir(folder.path());
+        fs::create_dir_all(&directory)?;
+        let path = directory.join(SCOREBOARD_FILE);
+        let mut objective = NbtCompound::new();
+        objective.put_string("Name", "unknown".into());
+        objective.put_string("DisplayName", "Unknown".into());
+        objective.put_string("CriteriaName", "mod:unknown".into());
+        let mut data = NbtCompound::new();
+        data.put_list("Objectives", vec![NbtTag::Compound(objective)]);
+        let mut root = NbtCompound::new();
+        root.put_compound("data", data);
+        let original = Nbt::from(root).try_write()?;
+        fs::write(&path, &original)?;
+
+        let board = Scoreboard::load(folder.path())?;
+        board.save(folder.path())?;
+        assert!(
+            fs::read_dir(directory)?
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    entry.path() != path
+                        && fs::read(entry.path()).is_ok_and(|bytes| bytes == original)
+                })
         );
         Ok(())
     }

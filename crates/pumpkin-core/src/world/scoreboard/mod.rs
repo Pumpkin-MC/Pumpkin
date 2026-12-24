@@ -184,9 +184,15 @@ impl ScoreboardTarget for crate::server::Server {
 }
 
 #[derive(Debug, Default)]
-struct StatisticObjectiveSignal(Option<Arc<AtomicBool>>);
+pub(crate) struct TrackedCriteria {
+    pub statistics: AtomicBool,
+    pub player_values: AtomicBool,
+}
 
-impl Clone for StatisticObjectiveSignal {
+#[derive(Debug, Default)]
+struct ObjectiveSignal(Option<Arc<TrackedCriteria>>);
+
+impl Clone for ObjectiveSignal {
     fn clone(&self) -> Self {
         // Snapshots and private scoreboards do not change the server's signal.
         Self::default()
@@ -198,7 +204,7 @@ pub struct Scoreboard {
     track_displayed_objectives: bool,
     objectives: FxHashMap<String, ScoreboardObjective>,
     objectives_by_criterion: FxHashMap<ObjectiveCriterion, FxHashSet<String>>,
-    statistic_objective_signal: StatisticObjectiveSignal,
+    objective_signal: ObjectiveSignal,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     /// Removing an objective keeps its holders, so this can hold names without any score.
@@ -208,6 +214,8 @@ pub struct Scoreboard {
     /// The saved file couldn't be read or moved aside yet, so it must not be overwritten.
     /// Snapshots share this.
     unread_file: Arc<AtomicBool>,
+    /// Keep the original before replacing a file that did not round-trip.
+    preserve_original: Arc<AtomicBool>,
 }
 
 impl Scoreboard {
@@ -221,16 +229,22 @@ impl Scoreboard {
         self
     }
 
-    pub(crate) fn track_statistic_objectives(&mut self) -> Arc<AtomicBool> {
-        let active = Arc::new(AtomicBool::new(false));
-        self.statistic_objective_signal.0 = Some(active.clone());
-        self.refresh_statistic_objective_signal();
+    pub(crate) fn track_criteria(&mut self) -> Arc<TrackedCriteria> {
+        let active = Arc::new(TrackedCriteria::default());
+        self.objective_signal.0 = Some(active.clone());
+        self.refresh_objective_signal();
         active
     }
 
-    fn refresh_statistic_objective_signal(&self) {
-        if let Some(active) = &self.statistic_objective_signal.0 {
-            active.store(
+    fn refresh_objective_signal(&self) {
+        if let Some(active) = &self.objective_signal.0 {
+            active.player_values.store(
+                self.objectives_by_criterion
+                    .keys()
+                    .any(|criterion| criterion.is_read_only()),
+                Ordering::Release,
+            );
+            active.statistics.store(
                 self.objectives_by_criterion
                     .keys()
                     .any(|criterion| matches!(criterion, ObjectiveCriterion::Statistic(..))),
@@ -445,7 +459,7 @@ impl Scoreboard {
             .entry(criterion)
             .or_default()
             .insert(name);
-        self.refresh_statistic_objective_signal();
+        self.refresh_objective_signal();
     }
 
     fn remove_criterion_index(&mut self, objective: &ScoreboardObjective) {
@@ -710,7 +724,7 @@ impl Scoreboard {
 
         if let Some(objective) = self.objectives.remove(name) {
             self.remove_criterion_index(&objective);
-            self.refresh_statistic_objective_signal();
+            self.refresh_objective_signal();
         }
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
@@ -944,11 +958,12 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    /// Updates team settings. Membership changes go through the player add/remove methods.
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(existing) = self.teams.get_mut(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
-        }
+        };
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
@@ -967,7 +982,8 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.insert_team(team);
+        team.players = std::mem::take(&mut existing.players);
+        *existing = team;
     }
 
     pub fn remove_team(&mut self, target: &impl ScoreboardTarget, name: &str) {
@@ -2032,7 +2048,14 @@ mod tests {
         board.add_team(&NoTarget, team("blue"));
         assert!(board.get_team("red").unwrap().players.is_empty());
         board.remove_team(&NoTarget, "red");
-        assert_eq!(board.get_entity_team("Alice").unwrap().name, "blue");
+        let mut settings = team("blue");
+        settings.players = vec!["Bob".into()];
+        settings.color = Some(NamedColor::Blue);
+        board.update_team(&NoTarget, settings);
+        let blue = board.get_entity_team("Alice").unwrap();
+        assert_eq!(blue.color, Some(NamedColor::Blue));
+        assert_eq!(blue.players, ["Alice"]);
+        assert!(board.get_entity_team("Bob").is_none());
     }
 
     #[test]

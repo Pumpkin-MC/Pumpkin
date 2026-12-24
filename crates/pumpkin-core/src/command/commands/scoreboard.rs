@@ -1394,8 +1394,8 @@ mod tests {
     fn holder(name: &str) -> ResolvedScoreHolder {
         ResolvedScoreHolder {
             name: name.to_string(),
-            display_name: TextComponent::text(name.to_string()),
-            is_entity: false,
+            display_name: None,
+            entity: None,
         }
     }
 
@@ -1420,8 +1420,8 @@ mod tests {
         scoreboard.set_score_value(&NoTarget, "entity-uuid", "test", 7);
         let entity = || ResolvedScoreHolder {
             name: "entity-uuid".to_string(),
-            display_name: TextComponent::text("Named Pig"),
-            is_entity: true,
+            display_name: Some(TextComponent::text("Named Pig")),
+            entity: None,
         };
 
         let holder = serde_json::json!({
@@ -1575,8 +1575,8 @@ mod tests {
     fn holder_component_uses_the_name_for_one_and_a_count_for_many() {
         let one = vec![ResolvedScoreHolder {
             name: "entity-uuid".to_string(),
-            display_name: TextComponent::text("Named Pig"),
-            is_entity: true,
+            display_name: Some(TextComponent::text("Named Pig")),
+            entity: None,
         }];
         let (holder_text, single) = holder_component(&one);
         assert!(single);
@@ -1585,8 +1585,8 @@ mod tests {
         let mut many = one;
         many.push(ResolvedScoreHolder {
             name: "Coal".to_string(),
-            display_name: TextComponent::text("Coal"),
-            is_entity: false,
+            display_name: None,
+            entity: None,
         });
         let (holder_text, single) = holder_component(&many);
         assert!(!single);
@@ -1671,7 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn holder_suggestions_include_selectors_and_selector_options() {
+    fn suggestions_match_selectors_and_criterion_segments() {
         use crate::command::CommandSource;
         use std::sync::Arc;
 
@@ -1682,6 +1682,14 @@ mod tests {
             ("scoreboard players set @", "@a"),
             ("scoreboard players set @", "@s"),
             ("scoreboard players set @e[", "type="),
+            (
+                "scoreboard objectives add test mined",
+                "minecraft.mined:minecraft.dirt",
+            ),
+            (
+                "scoreboard objectives add test dirt",
+                "minecraft.mined:minecraft.dirt",
+            ),
         ] {
             let parsed = dispatcher.parse_input(input, &source);
             let suggestions = dispatcher.get_completion_suggestions_at_end(parsed);
@@ -1921,13 +1929,13 @@ mod tests {
             .unwrap();
         let target = [ResolvedScoreHolder {
             name: "target".into(),
-            display_name: TextComponent::text("Target"),
-            is_entity: true,
+            display_name: Some(TextComponent::text("Target")),
+            entity: None,
         }];
         let source = [ResolvedScoreHolder {
             name: "source".into(),
-            display_name: TextComponent::text("Source"),
-            is_entity: true,
+            display_name: Some(TextComponent::text("Source")),
+            entity: None,
         }];
         scoreboard.set_score_value(&NoTarget, "source", "test", 7);
         PlayersOperationExecutor::apply(
@@ -1967,8 +1975,8 @@ mod tests {
         );
         let wildcard_holder = ResolvedScoreHolder {
             name: "source".into(),
-            display_name: TextComponent::text("Renamed Source"),
-            is_entity: false,
+            display_name: None,
+            entity: None,
         };
         wildcard_holder.set_score_value(&mut scoreboard, &NoTarget, "test", 8, false);
         assert_eq!(

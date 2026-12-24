@@ -16,6 +16,7 @@ use crate::entity::EntityBase;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::text::{TextComponent, hover::HoverEvent};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const NO_WILDCARD_RESULTS: CommandErrorType<0> = CommandErrorType::new(
@@ -34,24 +35,24 @@ pub enum ScoreHolder {
 /// A resolved holder's storage key and its user-facing name.
 pub struct ResolvedScoreHolder {
     pub name: String,
-    pub display_name: TextComponent,
-    pub is_entity: bool,
+    pub(crate) display_name: Option<TextComponent>,
+    pub(crate) entity: Option<Arc<dyn EntityBase>>,
 }
 
 impl ResolvedScoreHolder {
     fn named(name: String) -> Self {
         Self {
-            display_name: TextComponent::text(name.clone()),
+            display_name: None,
             name,
-            is_entity: false,
+            entity: None,
         }
     }
 
-    pub(crate) fn entity(entity: &dyn EntityBase) -> Self {
+    pub(crate) fn entity(entity: Arc<dyn EntityBase>) -> Self {
         Self {
             name: entity.get_scoreboard_name(),
-            display_name: entity.get_display_name(),
-            is_entity: true,
+            display_name: Some(entity.get_display_name()),
+            entity: Some(entity),
         }
     }
 
@@ -68,22 +69,18 @@ impl ResolvedScoreHolder {
             &self.name,
             objective,
             value,
-            self.is_entity.then_some(&self.display_name),
+            self.display_name.as_ref(),
             force_sync,
         );
     }
 
     /// Command feedback shows an entity's scoreboard name on hover.
     pub(crate) fn feedback_display_name(&self) -> TextComponent {
-        if self.is_entity {
-            self.display_name
-                .clone()
-                .hover_event(HoverEvent::show_text(TextComponent::text(
-                    self.name.clone(),
-                )))
-        } else {
-            self.display_name.clone()
-        }
+        let name = TextComponent::text(self.name.clone());
+        let Some(display) = &self.display_name else {
+            return name;
+        };
+        display.clone().hover_event(HoverEvent::show_text(name))
     }
 
     /// Named online players and UUIDs retain entity feedback; offline names stay literal.
@@ -99,11 +96,11 @@ impl ResolvedScoreHolder {
                     .filter_map(|world| {
                         world
                             .get_entity_by_uuid(uuid)
-                            .map(|entity| Self::entity(entity.as_ref()))
+                            .map(Self::entity)
                             .or_else(|| {
                                 world
                                     .get_player_by_uuid(uuid)
-                                    .map(|player| Self::entity(player.as_ref()))
+                                    .map(|player| Self::entity(player))
                             })
                     })
                     .collect();
@@ -111,7 +108,7 @@ impl ResolvedScoreHolder {
                     return entities;
                 }
             } else if let Some(player) = server.get_player_by_name(name) {
-                return vec![Self::entity(player.as_ref())];
+                return vec![Self::entity(player)];
             }
         }
         vec![Self::named(name.to_string())]
@@ -219,7 +216,7 @@ impl ScoreHolderArgumentType {
             ScoreHolder::Selector(selector) => selector
                 .find_entities(context.source.as_ref())?
                 .into_iter()
-                .map(|entity| ResolvedScoreHolder::entity(entity.as_ref()))
+                .map(ResolvedScoreHolder::entity)
                 .collect(),
             ScoreHolder::Wildcard => {
                 let scoreboard = context
