@@ -271,6 +271,8 @@ jobs:
       - run: cargo install cargo-ndk
       - name: Build Android test binaries before starting the emulator
         run: cargo ndk -t x86_64 test --workspace --no-run
+      - name: Test code generators on the host with access to the source tree and rustfmt
+        run: cargo test --locked -p pumpkin-api-compiler -p pumpkin-codegen
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -287,7 +289,7 @@ jobs:
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             adb push assets /data/local/tmp/
-            cargo ndk -t x86_64 test --workspace
+            cargo ndk -t x86_64 test --workspace --exclude pumpkin-api-compiler --exclude pumpkin-codegen
 
   build_pull_request:
     name: Build affected packages
