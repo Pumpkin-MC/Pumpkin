@@ -1079,3 +1079,32 @@ impl EnchantmentHelper {
         });
     }
 }
+
+#[cfg(test)]
+mod location_effect_tests {
+    use super::*;
+    use crate::test_support::TestServer;
+    use pumpkin_data::attributes::Attributes;
+    use pumpkin_data::dimension::Dimension;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn soul_speed_modifiers_last_as_long_as_the_effect() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
+        let effect = &Enchantment::SOUL_SPEED.effects.location_changed[0].effect;
+        let slot = EquipmentSlot::FEET;
+        let speed = || {
+            living.get_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                "minecraft:enchantment.soul_speed/feet",
+            )
+        };
+
+        EnchantmentHelper::apply_location_effect(effect, &living, &living, &slot, 3, true);
+        assert!(speed().is_some_and(|(amount, _)| amount > 0.0));
+
+        EnchantmentHelper::deactivate_location_effect(effect, &living, &slot);
+        assert_eq!(speed(), None);
+    }
+}

@@ -7251,6 +7251,56 @@ mod equipment_enchantment_tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn swapping_the_held_tool_by_slot_click_drops_its_mining_efficiency() -> TestResult {
+        use pumpkin_protocol::codec::item_stack_seralizer::OptionalItemStackHash;
+        use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "ToolSwapTest")?;
+        let mining = || {
+            player
+                .living_entity
+                .get_attribute_value(&Attributes::MINING_EFFICIENCY)
+        };
+
+        let mut enchanted = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        enchanted.enchant(&Enchantment::EFFICIENCY, 3);
+        let selected = player.inventory.get_selected_slot();
+        player.inventory.set_stack(usize::from(selected), enchanted);
+        player
+            .inventory
+            .set_stack(9, ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+        player.tick(&server);
+        assert!((mining() - 10.0).abs() < 1.0e-6);
+
+        // Swaps the plain pickaxe from the inventory with the held one.
+        player.on_slot_click(
+            SClickSlot {
+                sync_id: 0.into(),
+                revision: 0.into(),
+                slot: 9,
+                button: selected as i8,
+                mode: SlotActionType::Swap,
+                length_of_array: 0.into(),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            },
+            &server,
+        );
+        assert_eq!(
+            player
+                .inventory
+                .held_item()
+                .get_enchantment_level(&Enchantment::EFFICIENCY),
+            0
+        );
+        player.tick(&server);
+        assert!(mining().abs() < 1.0e-6);
+        Ok(())
+    }
+
     #[test]
     fn punch_does_not_add_melee_knockback() {
         let mut bow = ItemStack::new(1, &Item::BOW);
