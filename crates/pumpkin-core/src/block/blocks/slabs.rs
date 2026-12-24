@@ -4,9 +4,10 @@ use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_world::tick::TickPriority;
 
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, CanUpdateAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    PathComputationType,
+    PathComputationType, RandomTickArgs,
 };
 
 type SlabProperties = pumpkin_data::block_properties::WhiteWoolSlabLikeProperties;
@@ -28,7 +29,7 @@ impl BlockBehaviour for SlabBlock {
         slab_props.r#type = match args.direction {
             BlockDirection::Up => SlabType::Top,
             BlockDirection::Down => SlabType::Bottom,
-            _ => match args.use_item_on.cursor_pos.y {
+            _ => match args.place_context.cursor_pos.y {
                 0.0..=0.5 => SlabType::Bottom,
                 _ => SlabType::Top,
             },
@@ -60,11 +61,15 @@ impl BlockBehaviour for SlabBlock {
             == match args.direction {
                 BlockDirection::Up => SlabType::Bottom,
                 BlockDirection::Down => SlabType::Top,
-                _ => match args.use_item_on.cursor_pos.y {
+                _ => match args.place_context.cursor_pos.y {
                     0.0..=0.5 => SlabType::Top,
                     _ => SlabType::Bottom,
                 },
             }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        change_over_time(args.world, args.position, args.block);
     }
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {

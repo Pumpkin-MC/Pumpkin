@@ -14,48 +14,45 @@ use std::any::Any;
 use std::io::Cursor;
 
 #[must_use]
-pub fn serialize_java_packet(
-    packet: &ClientboundPacket,
-    version: JavaMinecraftVersion,
-) -> Option<Bytes> {
+pub fn serialize_java_packet(packet: &ClientboundPacket) -> Option<Bytes> {
     match packet {
         ClientboundPacket::ConfigCCodeOfConduct(data) => {
             let p = pumpkin_protocol::java::client::config::CCodeOfConduct {
                 code_of_conduct: &data.code_of_conduct,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigDisconnect(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigDisconnect {
                 reason: &data.reason,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCFeatureFlags(data) => {
             let vec_features: Vec<&str> = data.features.iter().map(|s| s.as_str()).collect();
             let p = pumpkin_protocol::java::client::config::CFeatureFlags {
                 features: &vec_features,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigPing(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigPing {
                 id: data.id.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCPluginMessage(data) => {
             let p = pumpkin_protocol::java::client::config::CPluginMessage {
                 channel: &data.channel,
                 data: &data.data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCConfigPostEffects(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigPostEffects {
                 effects: &data.effects,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::ConfigCTransfer(data) => {
             let var_int_port = VarInt(data.port);
@@ -63,19 +60,19 @@ pub fn serialize_java_packet(
                 host: &data.host,
                 port: &var_int_port,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCApplyOptions(data) => {
             let p = pumpkin_protocol::java::client::login::CApplyOptions {
                 options: data.options.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCLoginDisconnect(data) => {
             let p = pumpkin_protocol::java::client::login::CLoginDisconnect {
                 json_reason: data.json_reason.clone(),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCLoginPluginRequest(data) => {
             let p = pumpkin_protocol::java::client::login::CLoginPluginRequest {
@@ -83,19 +80,19 @@ pub fn serialize_java_packet(
                 channel: &data.channel,
                 data: &data.data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::LoginCSetCompression(data) => {
             let p = pumpkin_protocol::java::client::login::CSetCompression {
                 threshold: VarInt(data.threshold),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CAcknowledgeBlockChange(data) => {
             let p = pumpkin_protocol::java::client::play::CAcknowledgeBlockChange {
                 sequence_id: VarInt(data.sequence_id),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CActionBar(data) => {
             let component_action_bar =
@@ -103,7 +100,7 @@ pub fn serialize_java_packet(
             let p = pumpkin_protocol::java::client::play::CActionBar {
                 action_bar: &component_action_bar,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CAddEntityMotion(data) => {
             let parsed_impulse: [f64; 3] = serde_json::from_str(&data.impulse).ok()?;
@@ -117,7 +114,7 @@ pub fn serialize_java_packet(
                     ),
                 ),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBlockDestroyStage(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBlockDestroyStage {
@@ -129,7 +126,7 @@ pub fn serialize_java_packet(
                 ),
                 destroy_stage: data.destroy_stage,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockEntityData(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockEntityData {
@@ -141,7 +138,7 @@ pub fn serialize_java_packet(
                 r#type: VarInt(data.r_type),
                 nbt_data: data.nbt_data.clone().into_boxed_slice(),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockEvent {
@@ -154,7 +151,7 @@ pub fn serialize_java_packet(
                 action_parameter: data.action_parameter.try_into().ok()?,
                 block_type: VarInt(data.block_type),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CBlockUpdate(data) => {
             let p = pumpkin_protocol::java::client::play::CBlockUpdate {
@@ -165,39 +162,39 @@ pub fn serialize_java_packet(
                 ),
                 state_id: VarInt(data.state_id),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCenterChunk(data) => {
             let p = pumpkin_protocol::java::client::play::CCenterChunk {
                 chunk_x: VarInt(data.chunk_x),
                 chunk_z: VarInt(data.chunk_z),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CChangeDifficulty(data) => {
             let p = pumpkin_protocol::java::client::play::CChangeDifficulty {
                 difficulty: data.difficulty.try_into().ok()?,
                 locked: data.locked.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CChunkBatchEnd(data) => {
             let p = pumpkin_protocol::java::client::play::CChunkBatchEnd {
                 batch_size: VarInt(data.batch_size),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CClearTitle(data) => {
             let p = pumpkin_protocol::java::client::play::CClearTitle {
                 reset: data.reset.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCloseContainer(data) => {
             let p = pumpkin_protocol::java::client::play::CCloseContainer {
                 sync_id: VarInt(data.sync_id),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCombatDeath(data) => {
             let component_message = pumpkin_util::text::TextComponent::text(data.message.clone());
@@ -205,13 +202,13 @@ pub fn serialize_java_packet(
                 player_id: VarInt(data.player_id),
                 message: &component_message,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCombatEnd(data) => {
             let p = pumpkin_protocol::java::client::play::CCombatEnd {
                 duration_ticks: VarInt(data.duration_ticks),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCustomChatCompletions(data) => {
             let vec_entries: Vec<&str> = data.entries.iter().map(|s| s.as_str()).collect();
@@ -219,14 +216,14 @@ pub fn serialize_java_packet(
                 action: VarInt(data.action),
                 entries: &vec_entries,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CCustomPayload(data) => {
             let p = pumpkin_protocol::java::client::play::CCustomPayload {
                 channel: &data.channel,
                 data: &data.data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugBlockValue(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugBlockValue {
@@ -236,7 +233,7 @@ pub fn serialize_java_packet(
                 name: &data.name,
                 value: &data.value,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugEntityValue(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugEntityValue {
@@ -244,14 +241,14 @@ pub fn serialize_java_packet(
                 name: &data.name,
                 value: &data.value,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CDebugEvent {
                 name: &data.name,
                 data: &data.data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDebugSample(data) => {
             let vec_sample: Vec<_> = data.sample.iter().map(|v| *v as _).collect();
@@ -259,42 +256,42 @@ pub fn serialize_java_packet(
                 sample: &vec_sample,
                 sample_type: VarInt(data.sample_type),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayDisconnect(data) => {
             let component_reason = pumpkin_util::text::TextComponent::text(data.reason.clone());
             let p = pumpkin_protocol::java::client::play::CPlayDisconnect {
                 reason: &component_reason,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CDisplayObjective(data) => {
             let p = pumpkin_protocol::java::client::play::CDisplayObjective {
                 position: VarInt(data.position),
                 score_name: data.score_name.clone(),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CEntityAnimation {
                 entity_id: VarInt(data.entity_id),
                 animation: data.animation.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetEntityMetadata(data) => {
             let p = pumpkin_protocol::java::client::play::CSetEntityMetadata {
                 entity_id: VarInt(data.entity_id),
                 metadata: data.metadata.clone().into_boxed_slice(),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityStatus(data) => {
             let p = pumpkin_protocol::java::client::play::CEntityStatus {
                 entity_id: data.entity_id.try_into().ok()?,
                 entity_status: data.entity_status,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CEntityVelocity(data) => {
             let parsed_velocity: [f64; 3] = serde_json::from_str(&data.velocity).ok()?;
@@ -308,14 +305,14 @@ pub fn serialize_java_packet(
                     ),
                 ),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CGameEvent {
                 event: data.event.try_into().ok()?,
                 value: data.value.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameTestHighlightPos(data) => {
             let p = pumpkin_protocol::java::client::play::CGameTestHighlightPos {
@@ -326,7 +323,7 @@ pub fn serialize_java_packet(
                 label: &data.label,
                 duration_ms: data.duration_ms.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CGameTestRelativePos(data) => {
             let p = pumpkin_protocol::java::client::play::CGameTestRelativePos {
@@ -341,21 +338,21 @@ pub fn serialize_java_packet(
                     data.relative_pos.2,
                 ),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CHeadRot(data) => {
             let p = pumpkin_protocol::java::client::play::CHeadRot {
                 entity_id: VarInt(data.entity_id),
                 head_yaw: data.head_yaw.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CHurtAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CHurtAnimation {
                 entity_id: VarInt(data.entity_id),
                 yaw: data.yaw.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CInitializeWorldBorder(data) => {
             let p = pumpkin_protocol::java::client::play::CInitializeWorldBorder {
@@ -368,20 +365,20 @@ pub fn serialize_java_packet(
                 warning_blocks: VarInt(data.warning_blocks),
                 warning_time: VarInt(data.warning_time),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CItemCooldown(data) => {
             let p = pumpkin_protocol::java::client::play::CItemCooldown {
                 group: data.group.clone(),
                 cooldown: VarInt(data.cooldown),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CKeepAlive(data) => {
             let p = pumpkin_protocol::java::client::play::CKeepAlive {
                 keep_alive_id: data.keep_alive_id.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CLevelEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CLevelEvent {
@@ -394,7 +391,7 @@ pub fn serialize_java_packet(
                 data: data.data.try_into().ok()?,
                 disable_relative_volume: data.disable_relative_volume.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CMoveVehicle(data) => {
             let p = pumpkin_protocol::java::client::play::CMoveVehicle {
@@ -404,13 +401,13 @@ pub fn serialize_java_packet(
                 yaw: data.yaw.try_into().ok()?,
                 pitch: data.pitch.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenBook(data) => {
             let p = pumpkin_protocol::java::client::play::COpenBook {
                 hand: VarInt(data.hand),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenMountScreen(data) => {
             let p = pumpkin_protocol::java::client::play::COpenMountScreen {
@@ -418,7 +415,7 @@ pub fn serialize_java_packet(
                 slot_count: VarInt(data.slot_count),
                 entity_id: data.entity_id.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenScreen(data) => {
             let component_window_title =
@@ -428,7 +425,7 @@ pub fn serialize_java_packet(
                 window_type: VarInt(data.window_type),
                 window_title: &component_window_title,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::COpenSignEditor(data) => {
             let p = pumpkin_protocol::java::client::play::COpenSignEditor {
@@ -439,7 +436,7 @@ pub fn serialize_java_packet(
                 ),
                 is_front_text: data.is_front_text.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CParticle(data) => {
             let p = pumpkin_protocol::java::client::play::CParticle {
@@ -465,26 +462,26 @@ pub fn serialize_java_packet(
                 particle_id: VarInt(data.particle_id),
                 data: &data.data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayPing(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayPing {
                 id: data.id.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPingResponse(data) => {
             let p = pumpkin_protocol::java::client::play::CPingResponse {
                 payload: data.payload.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlaceGhostRecipe(data) => {
             let p = pumpkin_protocol::java::client::play::CPlaceGhostRecipe {
                 window_id: data.window_id.try_into().ok()?,
                 recipe_id: &data.recipe_id,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerAbilities(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerAbilities {
@@ -492,7 +489,7 @@ pub fn serialize_java_packet(
                 flying_speed: data.flying_speed.try_into().ok()?,
                 field_of_view: data.field_of_view.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemovePlayerInfo(data) => {
             let vec_players = data
@@ -503,14 +500,14 @@ pub fn serialize_java_packet(
             let p = pumpkin_protocol::java::client::play::CRemovePlayerInfo {
                 players: &vec_players,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerRotation(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerRotation {
                 yaw: data.yaw.try_into().ok()?,
                 pitch: data.pitch.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPlayerSpawnPosition(data) => {
             let p = pumpkin_protocol::java::client::play::CPlayerSpawnPosition {
@@ -523,13 +520,13 @@ pub fn serialize_java_packet(
                 yaw: data.yaw.try_into().ok()?,
                 pitch: data.pitch.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CPostEffects(data) => {
             let p = pumpkin_protocol::java::client::play::CPostEffects {
                 effects: &data.effects,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CProjectilePower(data) => {
             let p = pumpkin_protocol::java::client::play::CProjectilePower {
@@ -538,21 +535,21 @@ pub fn serialize_java_packet(
                 y_power: data.y_power.try_into().ok()?,
                 z_power: data.z_power.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookAdd(data) => {
             let p = pumpkin_protocol::java::client::play::CRecipeBookAdd {
                 replace: data.replace.try_into().ok()?,
                 dynamic_recipes: &[],
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookRemove(data) => {
             let vec_recipes: Vec<VarInt> = data.recipes.iter().map(|v| VarInt(*v)).collect();
             let p = pumpkin_protocol::java::client::play::CRecipeBookRemove {
                 recipes: &vec_recipes,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRecipeBookSettings(data) => {
             let p = pumpkin_protocol::java::client::play::CRecipeBookSettings {
@@ -565,28 +562,28 @@ pub fn serialize_java_packet(
                 smoker_open: data.smoker_open.try_into().ok()?,
                 smoker_filtering: data.smoker_filtering.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemoveEntities(data) => {
             let vec_entity_ids: Vec<VarInt> = data.entity_ids.iter().map(|v| VarInt(*v)).collect();
             let p = pumpkin_protocol::java::client::play::CRemoveEntities {
                 entity_ids: &vec_entity_ids,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CRemoveMobEffect(data) => {
             let p = pumpkin_protocol::java::client::play::CRemoveMobEffect {
                 entity_id: VarInt(data.entity_id),
                 effect_id: VarInt(data.effect_id),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderCenter(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderCenter {
                 x: data.x.try_into().ok()?,
                 z: data.z.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderLerpSize(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderLerpSize {
@@ -594,37 +591,37 @@ pub fn serialize_java_packet(
                 new_diameter: data.new_diameter.try_into().ok()?,
                 speed: pumpkin_protocol::codec::var_long::VarLong(data.speed.try_into().ok()?),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderSize(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderSize {
                 diameter: data.diameter.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderWarningDelay(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderWarningDelay {
                 warning_time: VarInt(data.warning_time),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetBorderWarningDistance(data) => {
             let p = pumpkin_protocol::java::client::play::CSetBorderWarningDistance {
                 warning_blocks: VarInt(data.warning_blocks),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetCamera(data) => {
             let p = pumpkin_protocol::java::client::play::CSetCamera {
                 camera_id: VarInt(data.camera_id),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetChunkCacheRadius(data) => {
             let p = pumpkin_protocol::java::client::play::CSetChunkCacheRadius {
                 radius: VarInt(data.radius),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetContainerProperty(data) => {
             let p = pumpkin_protocol::java::client::play::CSetContainerProperty {
@@ -632,7 +629,7 @@ pub fn serialize_java_packet(
                 property: data.property.try_into().ok()?,
                 value: data.value.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetEntityLink(data) => {
             let p = pumpkin_protocol::java::client::play::CSetEntityLink {
@@ -640,7 +637,7 @@ pub fn serialize_java_packet(
                 holding_entity_id: data.holding_entity_id.try_into().ok()?,
                 leash: data.leash.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetExperience(data) => {
             let p = pumpkin_protocol::java::client::play::CSetExperience {
@@ -648,7 +645,7 @@ pub fn serialize_java_packet(
                 level: VarInt(data.level),
                 total_experience: VarInt(data.total_experience),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetHealth(data) => {
             let p = pumpkin_protocol::java::client::play::CSetHealth {
@@ -656,7 +653,7 @@ pub fn serialize_java_packet(
                 food: VarInt(data.food),
                 food_saturation: data.food_saturation.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetPassengers(data) => {
             let vec_passengers: Vec<VarInt> = data.passengers.iter().map(|v| VarInt(*v)).collect();
@@ -664,20 +661,20 @@ pub fn serialize_java_packet(
                 entity_id: VarInt(data.entity_id),
                 passengers: &vec_passengers,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSetSimulationDistance(data) => {
             let p = pumpkin_protocol::java::client::play::CSetSimulationDistance {
                 simulation_distance: VarInt(data.simulation_distance),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTitleText(data) => {
             let component_title = pumpkin_util::text::TextComponent::text(data.title.clone());
             let p = pumpkin_protocol::java::client::play::CTitleText {
                 title: &component_title,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTitleAnimation(data) => {
             let p = pumpkin_protocol::java::client::play::CTitleAnimation {
@@ -685,7 +682,7 @@ pub fn serialize_java_packet(
                 stay_ticks: data.stay_ticks.try_into().ok()?,
                 fade_out_ticks: data.fade_out_ticks.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSpawnEntity(data) => {
             let uuid_entity_uuid =
@@ -712,14 +709,14 @@ pub fn serialize_java_packet(
                 head_yaw: data.head_yaw.try_into().ok()?,
                 data: VarInt(data.data),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CSubtitle(data) => {
             let component_subtitle = pumpkin_util::text::TextComponent::text(data.subtitle.clone());
             let p = pumpkin_protocol::java::client::play::CSubtitle {
                 subtitle: &component_subtitle,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTabList(data) => {
             let component_header = pumpkin_util::text::TextComponent::text(data.header.clone());
@@ -728,14 +725,14 @@ pub fn serialize_java_packet(
                 header: &component_header,
                 footer: &component_footer,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTagQueryResponse(data) => {
             let p = pumpkin_protocol::java::client::play::CTagQueryResponse {
                 transaction_id: VarInt(data.transaction_id),
                 nbt_bytes: &data.nbt_bytes,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTakeItemEntity(data) => {
             let p = pumpkin_protocol::java::client::play::CTakeItemEntity {
@@ -743,34 +740,34 @@ pub fn serialize_java_packet(
                 collector_entity_id: VarInt(data.collector_entity_id),
                 stack_amount: VarInt(data.stack_amount),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTickingState(data) => {
             let p = pumpkin_protocol::java::client::play::CTickingState {
                 tick_rate: data.tick_rate.try_into().ok()?,
                 is_frozen: data.is_frozen.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTickingStep(data) => {
             let p = pumpkin_protocol::java::client::play::CTickingStep {
                 tick_steps: VarInt(data.tick_steps),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CTransfer(data) => {
             let p = pumpkin_protocol::java::client::play::CTransfer {
                 host: &data.host,
                 port: VarInt(data.port),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUnloadChunk(data) => {
             let p = pumpkin_protocol::java::client::play::CUnloadChunk {
                 x: data.x.try_into().ok()?,
                 z: data.z.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityPos(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityPos {
@@ -782,7 +779,7 @@ pub fn serialize_java_packet(
                 ),
                 on_ground: data.on_ground.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityPosRot(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityPosRot {
@@ -796,7 +793,7 @@ pub fn serialize_java_packet(
                 pitch: data.pitch.try_into().ok()?,
                 on_ground: data.on_ground.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateEntityRot(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateEntityRot {
@@ -805,7 +802,7 @@ pub fn serialize_java_packet(
                 pitch: data.pitch.try_into().ok()?,
                 on_ground: data.on_ground.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateMobEffect(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateMobEffect {
@@ -815,13 +812,13 @@ pub fn serialize_java_packet(
                 duration: VarInt(data.duration),
                 flags: data.flags,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CUpdateRecipes(data) => {
             let p = pumpkin_protocol::java::client::play::CUpdateRecipes {
                 raw_data: &data.raw_data,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::CWorldEvent(data) => {
             let p = pumpkin_protocol::java::client::play::CWorldEvent {
@@ -834,19 +831,19 @@ pub fn serialize_java_packet(
                 data: data.data.try_into().ok()?,
                 disable_relative_volume: data.disable_relative_volume.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::StatusCPingResponse(data) => {
             let p = pumpkin_protocol::java::client::status::CPingResponse {
                 payload: data.payload.try_into().ok()?,
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         ClientboundPacket::StatusCStatusResponse(data) => {
             let p = pumpkin_protocol::java::client::status::CStatusResponse {
                 json_response: data.json_response.clone(),
             };
-            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         _ => None,
     }

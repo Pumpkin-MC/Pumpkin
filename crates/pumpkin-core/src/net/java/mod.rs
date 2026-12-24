@@ -488,16 +488,9 @@ impl JavaClient {
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut buf = Vec::with_capacity(32 * 1024);
-                if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                {
-                    error!("Failed to write chunk data id: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
+                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
+                if let Err(err) = Self::write_packet(&packet, &mut buf) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;
@@ -737,10 +730,7 @@ impl JavaClient {
                         .collect(),
                     };
                 }
-                if bundle
-                    && let Ok(delimiter) =
-                        Self::serialize_packet_for_version(&CBundleDelimiter, version)
-                {
+                if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
                 }
@@ -1074,6 +1064,7 @@ impl JavaClient {
         written.unwrap_or(false)
     }
 
+    /// For layouts other than the current one; everything else uses [`Self::write_packet`].
     pub fn write_packet_for_version<P: ClientPacket>(
         packet: &P,
         version: JavaMinecraftVersion,
@@ -1082,15 +1073,23 @@ impl JavaClient {
         pumpkin_protocol::java::packet_encoder::write_packet(packet, &version, write)
     }
 
-    pub fn serialize_packet_for_version<P: ClientPacket>(
+    /// Writes the packet id and payload as `CURRENT_MC_VERSION`.
+    pub fn write_packet<P: ClientPacket>(
         packet: &P,
-        version: JavaMinecraftVersion,
-    ) -> Result<Bytes, WritingError> {
-        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &version)
+        write: impl Write,
+    ) -> Result<(), WritingError> {
+        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
     }
 
+    /// The bytes every Java client is sent, whatever its version. Older clients get them
+    /// translated by a `PacketSentEvent` handler.
+    pub fn encode_packet<P: ClientPacket>(packet: &P) -> Result<Bytes, WritingError> {
+        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &CURRENT_MC_VERSION)
+    }
+
+    /// [`Self::encode_packet`] as a method.
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
-        Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
+        Self::encode_packet(packet)
     }
 
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
@@ -1111,14 +1110,6 @@ impl JavaClient {
         if let Ok(data) = self.serialize_packet(packet) {
             self.enqueue_packet(data).await;
         }
-    }
-
-    pub fn write_packet<P: ClientPacket>(
-        &self,
-        packet: &P,
-        write: impl Write,
-    ) -> Result<(), WritingError> {
-        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
     }
 
     /// Handles an incoming packet, routing it to the appropriate handler based on the current connection state.

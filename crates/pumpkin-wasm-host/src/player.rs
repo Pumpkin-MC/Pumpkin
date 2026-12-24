@@ -6,7 +6,6 @@ use crate::{
     },
     state::PluginHostState,
 };
-use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_plugin_host::player::{
     BedrockMinecraftVersion as HostBedrockMinecraftVersion, BedrockPacket, JavaPacket,
 };
@@ -25,10 +24,7 @@ impl WitJavaPacket {
         reason = "Mapped adapter signature required by generated api_host.rs"
     )]
     pub(crate) fn into_host(self, _state: &mut PluginHostState) -> wasmtime::Result<JavaPacket> {
-        Ok(crate::generated_packets::serialize_java_packet(
-            &self,
-            CURRENT_MC_VERSION,
-        ))
+        Ok(crate::generated_packets::serialize_java_packet(&self))
     }
 }
 

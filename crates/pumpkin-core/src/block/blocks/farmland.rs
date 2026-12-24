@@ -89,8 +89,7 @@ impl BlockBehaviour for FarmlandBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
-        let mut props = FarmlandProperties::from_state_id(state_id);
+        let mut props = FarmlandProperties::from_state_id(args.state_id);
         if args.world.is_raining_at(&args.position.up())
             || is_water_nearby(args.world, args.position)
         {

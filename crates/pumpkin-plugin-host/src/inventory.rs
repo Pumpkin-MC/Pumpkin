@@ -41,6 +41,13 @@ fn snapshot(stack: Stack) -> Option<ItemStack> {
     (!stack.is_empty()).then(|| Arc::new(Mutex::new(stack)))
 }
 
+pub(crate) fn remove_stack(inventory: &dyn Storage, slot: usize) -> Option<ItemStack> {
+    let stack = snapshot(inventory.remove_stack(slot))?;
+    // Shelves follow vanilla removeItemNoUpdate and leave this to the caller.
+    inventory.mark_dirty();
+    Some(stack)
+}
+
 async fn unpack(item: Option<ItemStack>) -> Stack {
     match item {
         Some(item) => item.lock().await.clone(),
@@ -187,7 +194,7 @@ impl Inventory {
     pub fn remove_item(&self, slot: u32) -> Option<ItemStack> {
         let slot = slot as usize;
         let old_stack = match &self.0 {
-            InventoryProvider::Generic(inv) => inv.remove_stack(slot),
+            InventoryProvider::Generic(inv) => return remove_stack(inv.as_ref(), slot),
             InventoryProvider::PlayerMain(player) => {
                 if slot < 36 {
                     let s = player.inventory().get_stack(slot);
@@ -219,6 +226,7 @@ impl Inventory {
         match &self.0 {
             InventoryProvider::Generic(inv) => {
                 inv.clear();
+                inv.mark_dirty();
             }
             InventoryProvider::PlayerMain(player) => {
                 for slot in 0..36 {

@@ -346,7 +346,7 @@ impl CommandSender {
         match self.0.clone() {
             Sender::Console => CommandSenderType::Console,
             Sender::Player(player) => CommandSenderType::Player(player),
-            Sender::CommandBlock(block_entity, world) => {
+            Sender::CommandBlock(block_entity, world, _) => {
                 CommandSenderType::CommandBlock((block_entity, world))
             }
             Sender::Dummy => CommandSenderType::Dummy,
@@ -435,7 +435,7 @@ impl CommandSender {
     }
 
     #[must_use]
-    pub const fn should_track_output(&self) -> bool {
+    pub fn should_track_output(&self) -> bool {
         self.0.should_track_output()
     }
 }

@@ -836,7 +836,6 @@ mod tests {
     use pumpkin_protocol::VarInt;
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
-    use pumpkin_util::version::JavaMinecraftVersion;
 
     #[test]
     fn rejects_missing_particle_options() {
@@ -853,7 +852,7 @@ mod tests {
             particle_id: i32::from(Particle::Trail.to_id()),
             data: Vec::new(),
         });
-        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+        assert!(serialize_java_packet(&packet).is_none());
     }
 
     #[test]
@@ -865,7 +864,7 @@ mod tests {
                 destroy_stage,
             });
 
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4);
+            let bytes = serialize_java_packet(&packet);
             assert_eq!(
                 bytes.as_ref().and_then(|bytes| bytes.last()),
                 Some(&(destroy_stage as u8))

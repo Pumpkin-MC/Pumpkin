@@ -727,6 +727,19 @@ impl Advancement {
             trigger: "minecraft:bee_nest_destroyed",
             conditions: AdvancementCondition::BeeNestDestroyed {
                 block: Some("minecraft:bee_nest"),
+                item: Some(ItemCondition {
+                    items: &[],
+                    tag: None,
+                    count_min: None,
+                    count_max: None,
+                    durability_min: None,
+                    durability_max: None,
+                    enchantments: &[EnchantmentCondition {
+                        enchantment: "minecraft:silk_touch",
+                        min_level: Some(1i32),
+                        max_level: None,
+                    }],
+                }),
                 num_bees_inside: Some(3i32),
             },
         }],

@@ -166,13 +166,7 @@ impl BlockBehaviour for NoteBlock {
                 .and_then(|be| {
                     be.as_any()
                         .downcast_ref::<crate::block::entities::skull::SkullBlockEntity>()
-                        .and_then(|skull| {
-                            skull
-                                .note_block_sound
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .clone()
-                        })
+                        .and_then(crate::block::entities::skull::SkullBlockEntity::note_block_sound)
                 });
             let Some(sound_name) = custom_sound else {
                 return false;

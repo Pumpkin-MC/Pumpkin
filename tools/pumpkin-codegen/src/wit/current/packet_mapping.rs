@@ -23,7 +23,8 @@ pub(super) fn build_java_mapping(packets: &Packets) -> String {
     output.push_str("use pumpkin_protocol::packet::Packet;\n\n");
 
     output.push_str("#[must_use]\n");
-    output.push_str("pub fn serialize_java_packet(packet: &ClientboundPacket, version: JavaMinecraftVersion) -> Option<Bytes> {\n");
+    output
+        .push_str("pub fn serialize_java_packet(packet: &ClientboundPacket) -> Option<Bytes> {\n");
     output.push_str("    match packet {\n");
 
     for state in CLIENT_STATES {
@@ -691,7 +692,8 @@ fn process_struct(
 
 fn emit_packet_write(output: &mut String, attr_name: &str) {
     if attr_name == "java_packet" {
-        output.push_str("            pumpkin_core::net::java::JavaClient::serialize_packet_for_version(&p, version).ok()\n");
+        output
+            .push_str("            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()\n");
     } else {
         output.push_str("            let mut buf = Vec::new();\n");
         output.push_str("            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).ok()?;\n");

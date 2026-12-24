@@ -511,12 +511,12 @@ impl ContainerBlockEntityView {
 
     #[must_use]
     pub fn remove_stack(&self, slot: u32) -> Option<ItemStack> {
-        let removed = self.0.inventory.remove_stack(slot as usize);
-        (!removed.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(removed)))
+        crate::inventory::remove_stack(self.0.inventory.as_ref(), slot as usize)
     }
 
     pub fn clear(&self) {
         self.0.inventory.clear();
+        self.0.inventory.mark_dirty();
     }
 }
 
@@ -558,10 +558,9 @@ impl CommandBlockEntityView {
     #[must_use]
     pub fn last_output(&self) -> String {
         self.0
-            .last_output
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .get_last_output()
+            .map(pumpkin_util::text::TextComponent::get_text)
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -684,11 +683,10 @@ impl BannerBlockEntityView {
 
     #[must_use]
     pub fn get_custom_name(&self) -> Option<String> {
+        use entities::BlockEntity as _;
         self.0
-            .custom_name
-            .try_lock()
-            .ok()
-            .and_then(|value| value.clone())
+            .get_custom_name()
+            .map(pumpkin_util::text::TextComponent::get_text)
     }
 }
 
@@ -761,12 +759,7 @@ impl BeehiveBlockEntityView {
 
     #[must_use]
     pub fn get_bee_count(&self) -> u32 {
-        self.0
-            .bees
-            .try_lock()
-            .ok()
-            .and_then(|bees| bees.as_ref().map(|v| v.len() as u32))
-            .unwrap_or_default()
+        self.0.bees.try_lock().map_or(0, |bees| bees.len() as u32)
     }
 }
 
@@ -924,7 +917,7 @@ impl ChiseledBookshelfBlockEntityView {
 
     #[must_use]
     pub fn get_last_interacted_slot(&self) -> i8 {
-        self.0.last_interacted_slot.load(Ordering::Relaxed)
+        self.0.last_interacted_slot.load(Ordering::Relaxed) as i8
     }
 }
 
@@ -1450,11 +1443,7 @@ impl SkullBlockEntityView {
 
     #[must_use]
     pub fn get_note_block_sound(&self) -> Option<String> {
-        self.0
-            .note_block_sound
-            .try_lock()
-            .ok()
-            .and_then(|value| value.clone())
+        self.0.note_block_sound()
     }
 }
 
