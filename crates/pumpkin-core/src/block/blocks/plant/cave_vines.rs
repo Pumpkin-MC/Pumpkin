@@ -40,10 +40,9 @@ impl CaveVinesBlock {
     pub fn has_glow_berries(block: &Block, state_id: BlockStateId) -> bool {
         if block == &Block::CAVE_VINES {
             CaveVinesLikeProperties::from_state_id(state_id).berries
-        } else if block == &Block::CAVE_VINES_PLANT {
-            CaveVinesPlantLikeProperties::from_state_id(state_id).berries
         } else {
-            false
+            block == &Block::CAVE_VINES_PLANT
+                && CaveVinesPlantLikeProperties::from_state_id(state_id).berries
         }
     }
 
@@ -237,10 +236,9 @@ impl BlockBehaviour for CaveVinesBlock {
     fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
         if args.block == &Block::CAVE_VINES {
             !CaveVinesLikeProperties::from_state_id(args.state_id).berries
-        } else if args.block == &Block::CAVE_VINES_PLANT {
-            !CaveVinesPlantLikeProperties::from_state_id(args.state_id).berries
         } else {
-            false
+            args.block == &Block::CAVE_VINES_PLANT
+                && !CaveVinesPlantLikeProperties::from_state_id(args.state_id).berries
         }
     }
 

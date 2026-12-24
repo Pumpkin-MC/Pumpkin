@@ -86,7 +86,10 @@ impl BedrockClient {
             drop(player_screen_handler);
         }
 
-        for action in &packet.actions {
+        // Item descriptors in legacy actions are client claims; survival inventory changes go
+        // through the validated `ItemStackRequest` path.
+        let trust_client_items = player.gamemode.load() == GameMode::Creative;
+        for action in packet.actions.iter().filter(|_| trust_client_items) {
             use pumpkin_protocol::bedrock::server::inventory_transaction::InventoryActionSource;
             let source_type = InventoryActionSource::from(action.source_type);
             if source_type == InventoryActionSource::World {
@@ -278,12 +281,12 @@ impl BedrockClient {
                     } else {
                         let mut stack = held_item;
                         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-                        if !stack.is_empty() {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                stack.item.id as i32,
-                                1,
-                            );
+                        if !stack.is_empty()
+                            && server
+                                .item_registry
+                                .should_record_use_on(stack.item, || block)
+                        {
+                            crate::item::record_item_use(player, stack.item);
                             stack = player.inventory().held_item();
                         }
                         // A statistic handler may have moved the player to another world.
@@ -311,24 +314,17 @@ impl BedrockClient {
                                 if let Some(placed_block) =
                                     pumpkin_data::Block::from_item_id(item_id)
                                 {
-                                    let dummy_use_item_on =
-                                        pumpkin_protocol::java::server::play::SUseItemOn {
-                                            hand: VarInt(0),
-                                            position: data.block_position,
-                                            face: VarInt(i32::from(data.block_face)),
-                                            cursor_pos: data.click_position,
-                                            inside_block: false,
-                                            is_against_world_border: false,
-                                            sequence: VarInt(0),
-                                        };
+                                    let place_context = crate::block::BlockPlaceContext {
+                                        clicked_pos: data.block_position,
+                                        clicked_face: face,
+                                        cursor_pos: data.click_position,
+                                    };
 
                                     if let Ok(Some(_)) = server.block_registry.place_block(
                                         player,
                                         placed_block,
                                         &server,
-                                        &dummy_use_item_on,
-                                        data.block_position,
-                                        face,
+                                        &place_context,
                                         &stack,
                                     ) && player.gamemode.load() != GameMode::Creative
                                     {
@@ -375,18 +371,15 @@ impl BedrockClient {
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if !client_stack.is_empty()
+                    if trust_client_items
+                        && !client_stack.is_empty()
                         && (held.is_empty() || held.item.id != client_stack.item.id)
                     {
                         held = client_stack;
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        player.increment_stat(
-                            pumpkin_data::statistic::StatisticCategory::Used,
-                            held.item.id as i32,
-                            1,
-                        );
+                        crate::item::record_item_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(

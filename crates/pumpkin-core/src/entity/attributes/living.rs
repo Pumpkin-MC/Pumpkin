@@ -4,6 +4,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 
+use crate::enchantment::EnchantmentHelper;
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
 use pumpkin_util::stack_list::StackList;
@@ -127,7 +128,7 @@ impl LivingEntity {
 
     /// Every slot, like vanilla `collectEquipmentChanges`: empty slots still holding modifiers
     /// included, and a player's main hand, which lives in its inventory.
-    fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+    pub(crate) fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
         let mut stacks: Vec<(EquipmentSlot, ItemStack)> = self
             .entity_equipment
             .lock()
@@ -348,14 +349,15 @@ impl LivingEntity {
                 continue;
             }
             for effect in enchantment.effects.attributes {
-                let id: ModifierId = format!("{}/{}", effect.id, slot.to_name()).into();
                 desired.push((
                     effect.attribute,
-                    Modifier {
-                        id,
-                        amount: f64::from(effect.amount.calculate(*level)),
-                        operation: effect.operation,
-                    },
+                    EnchantmentHelper::attribute_modifier(
+                        effect.id,
+                        &effect.amount,
+                        &effect.operation,
+                        *level,
+                        slot,
+                    ),
                     AttributeCause::Item(AttributeItemCause::Enchantment),
                 ));
             }
