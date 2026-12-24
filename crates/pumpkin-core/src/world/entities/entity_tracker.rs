@@ -2117,6 +2117,13 @@ impl EntityTracker {
         }
     }
 
+    /// Checks on the next tick who sees the entity, as if it had moved.
+    pub fn refresh_viewers(&self, entity_id: i32) {
+        if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked.pos_dirty.store(true, Ordering::Release);
+        }
+    }
+
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
@@ -2152,7 +2159,7 @@ impl EntityTracker {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                let sub_section_moved = tracked.pos_dirty.swap(false, Ordering::Acquire);
                 if !section_changed && !sub_section_moved {
                     None
                 } else {

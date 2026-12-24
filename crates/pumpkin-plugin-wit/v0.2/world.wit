@@ -421,11 +421,13 @@ interface %world {
         get-body-yaw: func() -> f32;
 
         /// How far in blocks players are shown this entity, before their view distance limits it.
-        /// A passenger that is shown from farther away stretches it.
+        /// This is the entity's own range. A passenger with a larger one is not counted here, but
+        /// makes this entity show from that far too.
         @since(version = 0.2.1)
         get-tracking-range: func() -> u32;
         /// Sets that range in blocks, or gives the entity type's own range back with `none`.
-        /// It lasts until the entity unloads. Types that are never shown to players stay hidden.
+        /// Players see the change on the next tick. It lasts until the entity unloads. Types
+        /// that are never shown to players stay hidden.
         @since(version = 0.2.1)
         set-tracking-range: func(blocks: option<u32>);
 

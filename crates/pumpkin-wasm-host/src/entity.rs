@@ -142,12 +142,7 @@ impl HostEntity for PluginHostState {
         entity: Resource<Entity>,
         blocks: Option<u32>,
     ) -> wasmtime::Result<()> {
-        let entity = self.get(&entity)?.get_entity();
-        entity.tracking_range_override.store(blocks);
-        let world = entity.world.load();
-        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
-            tracked.update_players(world.players.load().as_ref(), &world);
-        }
+        self.get(&entity)?.get_entity().set_tracking_range(blocks);
         Ok(())
     }
 
