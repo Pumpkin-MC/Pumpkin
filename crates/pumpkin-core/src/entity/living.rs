@@ -221,8 +221,8 @@ impl EffectParticle {
             (effect.effect_type == effect_type).then_some(particle)
         });
 
-        own_particle.map_or_else(
-            || Self {
+        own_particle.map_or(
+            Self {
                 particle_id: VarInt(Particle::EntityEffect as i32),
                 color: Some(
                     (((if effect.ambient { 38 } else { 255 }) as u32) << 24
