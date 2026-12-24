@@ -135,7 +135,7 @@ impl HostEntity for PluginHostState {
 
     fn set_head_yaw(&mut self, entity: Resource<Entity>, yaw: f32) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
-        if entity.get_player().is_none() {
+        if entity.get_player().is_none() && yaw.is_finite() {
             entity.get_entity().head_yaw.store(yaw);
         }
         Ok(())
@@ -143,7 +143,8 @@ impl HostEntity for PluginHostState {
 
     fn set_body_yaw(&mut self, entity: Resource<Entity>, yaw: f32) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
-        if entity.get_living_entity().is_some() && entity.get_player().is_none() {
+        if entity.get_living_entity().is_some() && entity.get_player().is_none() && yaw.is_finite()
+        {
             entity.get_entity().body_yaw.store(yaw);
         }
         Ok(())

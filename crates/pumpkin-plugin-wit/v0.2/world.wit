@@ -421,11 +421,13 @@ interface %world {
         get-body-yaw: func() -> f32;
         /// Turns the head. Players nearby see it like any other head turn.
         /// Players turn with their client, so this does nothing for them.
+        /// A yaw that is not finite is ignored.
         @since(version = 0.2.1)
         set-head-yaw: func(yaw: f32);
         /// Turns the body of a living entity. Players and entities without a body rotation are left alone.
         /// A mob's own body control may turn it again in its next tick.
         /// Java clients aren't told: they turn the body themselves, after the head and the movement.
+        /// A yaw that is not finite is ignored.
         @since(version = 0.2.1)
         set-body-yaw: func(yaw: f32);
 
