@@ -42,9 +42,9 @@ impl DecoratedPotBlock {
         state: &'static BlockState,
         cause: Option<&Arc<Player>>,
         breaker: Option<&dyn EntityBase>,
-    ) -> &'static BlockState {
+    ) -> Option<&'static BlockState> {
         if state.id.to_block() != &Block::DECORATED_POT {
-            return state;
+            return Some(state);
         }
         if let Some(player) = cause {
             let tool = player.inventory().held_item();
@@ -55,10 +55,18 @@ impl DecoratedPotBlock {
                     &tag::Enchantment::MINECRAFT_PREVENTS_DECORATED_POT_SHATTERING,
                 )
             {
-                return state;
+                return Some(state);
             }
-        } else if breaker.is_none_or(|entity| entity.get_projectile_owner().is_none()) {
-            return state;
+        } else if let Some(projectile) =
+            breaker.filter(|entity| entity.get_projectile_owner().is_some())
+        {
+            // BlockBreakEvent can change the NBT matched by can_break without changing the state.
+            if !may_interact(projectile, world, position) || !may_break(projectile, world, position)
+            {
+                return None;
+            }
+        } else {
+            return Some(state);
         }
 
         let mut props = DecoratedPotLikeProperties::from_state_id(state.id);
@@ -69,7 +77,7 @@ impl DecoratedPotBlock {
             cracked,
             BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
         );
-        BlockState::from_id(cracked)
+        Some(BlockState::from_id(cracked))
     }
 }
 

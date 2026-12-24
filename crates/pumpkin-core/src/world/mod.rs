@@ -5341,7 +5341,7 @@ impl World {
                 broken_block_state,
                 cause,
                 breaker,
-            );
+            )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(

@@ -22,6 +22,7 @@ pub struct DecoratedPotBlockEntity {
     pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: i64,
+    removed: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -163,6 +164,12 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .is_some()
     }
 
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
+        self.unpack_loot_table();
+        self.removed.store(true, Ordering::Release);
+        self.scatter_contents(world);
+    }
+
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         Some(self)
     }
@@ -201,8 +208,20 @@ impl DecoratedPotBlockEntity {
             last_wobble: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: 0,
+            removed: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+        }
+    }
+
+    fn scatter_contents(&self, world: &Arc<World>) {
+        let stack = std::mem::replace(
+            &mut self.items.write().unwrap_or_else(PoisonError::into_inner)[0],
+            ItemStack::EMPTY.clone(),
+        );
+        if !stack.is_empty() {
+            let pos = self.position.0.to_f64();
+            world.scatter_stack(pos.x, pos.y, pos.z, stack);
         }
     }
 
@@ -234,6 +253,10 @@ impl DecoratedPotBlockEntity {
         )
         .is_some()
         {
+            // A loot listener can remove the pot before the roll reaches its slot.
+            if self.removed.load(Ordering::Acquire) {
+                self.scatter_contents(&world);
+            }
             self.mark_dirty();
             return true;
         }
@@ -273,7 +296,6 @@ impl Inventory for DecoratedPotBlockEntity {
         if slot != 0 {
             return ItemStack::EMPTY.clone();
         }
-        // Removal also drains a detached pot when scattering its contents.
         self.unpack_loot_table();
         let mut removed = ItemStack::EMPTY.clone();
         if pumpkin_inventory::update_locked_stack(&self.items, slot, &mut |stack| {
@@ -356,9 +378,154 @@ pub fn build_decorated_pot_actor(position: BlockPos, sherds: Option<&[NbtTag]>) 
 
 #[cfg(test)]
 mod tests {
-    use pumpkin_data::item::Item;
-
     use super::*;
+    use crate::{
+        entity::{
+            Entity,
+            ai::test_support,
+            projectile::arrow::{ArrowEntity, ArrowPickup},
+        },
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::block::block_break::BlockBreakEvent,
+        },
+        server::Server,
+        world::BlockFlags,
+    };
+    use pumpkin_data::{
+        Block, data_component_impl::CanBreakImpl, dimension::Dimension, entity::EntityType,
+        item::Item,
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    const POS: BlockPos = BlockPos::new(8, 65, 8);
+
+    fn place_pot(server: &Server) -> Arc<World> {
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(POS.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &POS,
+            Block::DECORATED_POT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world
+    }
+
+    fn pot_inventory(world: &World) -> Option<Arc<dyn Inventory>> {
+        world.get_block_entity(&POS)?.get_inventory()
+    }
+
+    struct RemovePot;
+
+    impl EventRwHandler<LootGenerateEvent> for RemovePot {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                server
+                    .get_world_from_dimension(&Dimension::OVERWORLD)
+                    .set_block_state(&POS, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removal_during_loot_generation_scatters_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = place_pot(&server);
+        let mut data = NbtCompound::new();
+        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+        data.put_long("LootTableSeed", 123);
+        assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
+        let pot = pot_inventory(&world).ok_or("missing pot")?;
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(RemovePot), EventPriority::Normal, None);
+        assert!(pot.get_stack(0).is_empty());
+        let drops = world.get_nearby_entities(POS.to_centered_f64(), 1.0);
+        assert_eq!(drops.len(), 1);
+        let item = drops
+            .values()
+            .next()
+            .and_then(|e| e.get_item_entity())
+            .ok_or("missing drop")?;
+        let stack = item
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!((stack.item.id, stack.item_count), (Item::EMERALD.id, 3));
+        Ok(())
+    }
+
+    struct EmptyPot;
+
+    impl EventRwHandler<BlockBreakEvent> for EmptyPot {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if let Some(pot) = pot_inventory(&event.world) {
+                    pot.remove_stack(0);
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn projectile_loses_nbt_permission_during_break_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = place_pot(&server);
+        server
+            .defaultgamemode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .gamemode = pumpkin_util::GameMode::Adventure;
+        let pot = pot_inventory(&world).ok_or("missing pot")?;
+        pot.set_stack(0, ItemStack::new(1, &Item::EMERALD));
+        let mut predicate = NbtCompound::new();
+        predicate.put_compound(
+            "nbt",
+            world.get_block_entity_nbt(&POS).ok_or("missing data")?,
+        );
+        let mut stack = ItemStack::new(1, &Item::ARROW);
+        stack.set_data_component(CanBreakImpl {
+            predicate: NbtTag::Compound(predicate),
+        });
+        let hit = POS.to_centered_f64();
+        let arrow = ArrowEntity::new_with_item(
+            Entity::new(world.clone(), hit, &EntityType::ARROW),
+            None,
+            &stack,
+            ArrowPickup::Disallowed,
+        );
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(EmptyPot), EventPriority::Normal, None);
+        let block = &Block::DECORATED_POT;
+        world.block_registry.on_projectile_hit(
+            block,
+            &world,
+            &arrow,
+            &POS,
+            block.default_state,
+            &hit,
+            &server,
+        );
+        assert!(pot.is_empty());
+        assert_eq!(world.get_block_state_id(&POS), block.default_state.id);
+        Ok(())
+    }
 
     #[test]
     fn decorated_pot_actor_builder() {
