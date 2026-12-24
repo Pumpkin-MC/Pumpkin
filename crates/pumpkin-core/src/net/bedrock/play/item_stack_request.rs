@@ -489,6 +489,8 @@ impl BedrockClient {
                             recipe_id,
                             repetitions,
                         }
+                        // TODO: The recipe book takes its ingredients from the inventory, but this
+                        // reads the crafting grid.
                         | ItemStackRequestAction::CraftRecipeAuto {
                             recipe_id,
                             repetitions,
@@ -627,8 +629,9 @@ impl BedrockClient {
                                 if (0..3).contains(&button_id)
                                     && screen_handler.on_button_click(player.as_ref(), button_id)
                                 {
-                                    // TODO: Bedrock puts the enchanted item back through the created
-                                    // output and needs PlayerEnchantOptions to show any choice.
+                                    // TODO: Send PlayerEnchantOptions, without it the client shows no
+                                    // choice. It then puts the item back through the created output,
+                                    // so the input and lapis must not be consumed a second time.
                                     record_container_inputs(&*screen_handler, &mut updates);
                                 } else {
                                     result = 1;

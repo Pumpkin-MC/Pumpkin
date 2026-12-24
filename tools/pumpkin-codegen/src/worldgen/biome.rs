@@ -349,6 +349,7 @@ pub fn build() -> TokenStream {
 
     for (name, biome) in biomes {
         let full_name = format!("minecraft:{name}");
+        // TODO: Fail here for a biome without a mapping, a new one silently becomes plains.
         let be_network_id = bedrock_biomes
             .get(&full_name)
             .map(|mapping| mapping.bedrock_id)

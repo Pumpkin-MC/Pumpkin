@@ -129,7 +129,8 @@ impl NetworkItemDescriptor {
 }
 
 /// The components of a stack in the Bedrock NBT layout.
-// TODO: Also map the custom name, lore, enchantments and damage.
+// TODO: Also map the custom name, lore, enchantments, damage, repair cost and unbreakable. The
+// potion type belongs into the aux value, which is 0 for every potion and tipped arrow now.
 fn bedrock_item_nbt(stack: &ItemStack) -> Nbt {
     let mut root = NbtCompound::new();
     if let Some(trim) = stack.get_data_component::<TrimImpl>()
