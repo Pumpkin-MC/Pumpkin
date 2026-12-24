@@ -53,7 +53,7 @@ impl<'a> From<&'a Arc<Server>> for &'a DatapackManager {
     }
 }
 
-#[api(resource = "datapack-manager", mapped)]
+#[api(resource, mapped)]
 impl DatapackManager {
     /// Returns all known datapacks (both enabled and available/disabled).
     #[must_use]

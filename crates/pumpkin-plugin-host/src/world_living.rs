@@ -15,15 +15,12 @@ use std::sync::{Arc, atomic::Ordering};
 
 pub const API_INTERFACE: &str = "world";
 
-#[api(resource = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type LivingEntity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type Mob = Arc<dyn EntityBase>;
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api(import = "attributes", name = "attribute")]
@@ -73,7 +70,7 @@ impl<'a> From<&'a LivingEntity> for &'a LivingEntityHandle {
 }
 
 /// Represents a living entity with health, combat stats, attributes, and equipment (mobs, players, armor stands).
-#[api(resource = "living-entity", mapped)]
+#[api(resource, name = "living-entity", mapped)]
 impl LivingEntityHandle {
     /// Converts back to the base entity handle.
     #[must_use]
@@ -354,7 +351,7 @@ impl LivingEntityHandle {
         let status_effect = StatusEffect::from_name(effect_type.to_name())?;
         let living = self.0.get_living_entity()?;
         let eff = living.get_effect(status_effect)?;
-        StatusEffectInstance::from_effect(&eff)
+        StatusEffectInstance::try_from(&eff).ok()
     }
 
     /// Gets all active status effect instances on this living entity.
@@ -369,7 +366,7 @@ impl LivingEntityHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         effects
             .values()
-            .filter_map(StatusEffectInstance::from_effect)
+            .filter_map(|effect| StatusEffectInstance::try_from(effect).ok())
             .collect()
     }
 

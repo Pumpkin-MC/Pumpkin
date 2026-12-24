@@ -10,7 +10,6 @@ use std::borrow::Cow;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 #[api(import = "common", name = "named-color")]
 pub type NamedColor = color::NamedColor;
@@ -37,7 +36,7 @@ impl<'a> From<&'a mut TextComponent> for &'a mut Text {
     }
 }
 
-#[api(resource = "text-component", mapped)]
+#[api(resource, name = "text-component", mapped)]
 impl Text {
     /// Creates literal text without interpreting formatting codes.
     #[must_use]

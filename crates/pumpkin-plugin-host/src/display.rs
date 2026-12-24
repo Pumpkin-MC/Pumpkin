@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "world")]
+#[api(import = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
 /// Billboard rendering constraints for display entities.
@@ -76,65 +76,105 @@ pub struct DisplayTransformation {
     pub right_rotation: Quaternionf,
 }
 
-const fn map_billboard_mode(mode: u8) -> BillboardMode {
-    match mode {
-        1 => BillboardMode::Vertical,
-        2 => BillboardMode::Horizontal,
-        3 => BillboardMode::Center,
-        _ => BillboardMode::Fixed,
+impl From<Vector3<f32>> for Vector3f {
+    fn from(v: Vector3<f32>) -> Self {
+        Self {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        }
     }
 }
 
-const fn map_billboard_mode_rev(mode: BillboardMode) -> u8 {
-    match mode {
-        BillboardMode::Fixed => 0,
-        BillboardMode::Vertical => 1,
-        BillboardMode::Horizontal => 2,
-        BillboardMode::Center => 3,
+impl From<Vector3f> for Vector3<f32> {
+    fn from(v: Vector3f) -> Self {
+        Self::new(v.x, v.y, v.z)
     }
 }
 
-const fn map_item_display_mode(mode: u8) -> ItemDisplayMode {
-    match mode {
-        1 => ItemDisplayMode::ThirdpersonLefthand,
-        2 => ItemDisplayMode::ThirdpersonRighthand,
-        3 => ItemDisplayMode::FirstpersonLefthand,
-        4 => ItemDisplayMode::FirstpersonRighthand,
-        5 => ItemDisplayMode::Head,
-        6 => ItemDisplayMode::Gui,
-        7 => ItemDisplayMode::Ground,
-        8 => ItemDisplayMode::Fixed,
-        _ => ItemDisplayMode::None,
+impl From<[f32; 4]> for Quaternionf {
+    fn from([x, y, z, w]: [f32; 4]) -> Self {
+        Self { x, y, z, w }
     }
 }
 
-const fn map_item_display_mode_rev(mode: ItemDisplayMode) -> u8 {
-    match mode {
-        ItemDisplayMode::None => 0,
-        ItemDisplayMode::ThirdpersonLefthand => 1,
-        ItemDisplayMode::ThirdpersonRighthand => 2,
-        ItemDisplayMode::FirstpersonLefthand => 3,
-        ItemDisplayMode::FirstpersonRighthand => 4,
-        ItemDisplayMode::Head => 5,
-        ItemDisplayMode::Gui => 6,
-        ItemDisplayMode::Ground => 7,
-        ItemDisplayMode::Fixed => 8,
+impl From<Quaternionf> for [f32; 4] {
+    fn from(q: Quaternionf) -> Self {
+        [q.x, q.y, q.z, q.w]
     }
 }
 
-const fn map_text_alignment(align: u8) -> TextAlignment {
-    match align {
-        1 => TextAlignment::Left,
-        2 => TextAlignment::Right,
-        _ => TextAlignment::Center,
+impl From<u8> for BillboardMode {
+    fn from(mode: u8) -> Self {
+        match mode {
+            1 => Self::Vertical,
+            2 => Self::Horizontal,
+            3 => Self::Center,
+            _ => Self::Fixed,
+        }
     }
 }
 
-const fn map_text_alignment_rev(align: TextAlignment) -> u8 {
-    match align {
-        TextAlignment::Center => 0,
-        TextAlignment::Left => 1,
-        TextAlignment::Right => 2,
+impl From<BillboardMode> for u8 {
+    fn from(mode: BillboardMode) -> Self {
+        match mode {
+            BillboardMode::Fixed => 0,
+            BillboardMode::Vertical => 1,
+            BillboardMode::Horizontal => 2,
+            BillboardMode::Center => 3,
+        }
+    }
+}
+
+impl From<u8> for ItemDisplayMode {
+    fn from(mode: u8) -> Self {
+        match mode {
+            1 => Self::ThirdpersonLefthand,
+            2 => Self::ThirdpersonRighthand,
+            3 => Self::FirstpersonLefthand,
+            4 => Self::FirstpersonRighthand,
+            5 => Self::Head,
+            6 => Self::Gui,
+            7 => Self::Ground,
+            8 => Self::Fixed,
+            _ => Self::None,
+        }
+    }
+}
+
+impl From<ItemDisplayMode> for u8 {
+    fn from(mode: ItemDisplayMode) -> Self {
+        match mode {
+            ItemDisplayMode::None => 0,
+            ItemDisplayMode::ThirdpersonLefthand => 1,
+            ItemDisplayMode::ThirdpersonRighthand => 2,
+            ItemDisplayMode::FirstpersonLefthand => 3,
+            ItemDisplayMode::FirstpersonRighthand => 4,
+            ItemDisplayMode::Head => 5,
+            ItemDisplayMode::Gui => 6,
+            ItemDisplayMode::Ground => 7,
+            ItemDisplayMode::Fixed => 8,
+        }
+    }
+}
+
+impl From<u8> for TextAlignment {
+    fn from(align: u8) -> Self {
+        match align {
+            1 => Self::Left,
+            2 => Self::Right,
+            _ => Self::Center,
+        }
+    }
+}
+
+impl From<TextAlignment> for u8 {
+    fn from(align: TextAlignment) -> Self {
+        match align {
+            TextAlignment::Center => 0,
+            TextAlignment::Left => 1,
+            TextAlignment::Right => 2,
+        }
     }
 }
 
@@ -147,7 +187,7 @@ enum Kind {
 
 pub struct DisplayEntity(Kind);
 
-#[api(resource = "display-entity")]
+#[api(resource)]
 impl DisplayEntity {
     /// Borrows an entity and returns a new handle only for block, item or text displays.
     #[must_use]
@@ -184,34 +224,21 @@ impl DisplayEntity {
     #[must_use]
     pub fn get_transformation(&self) -> DisplayTransformation {
         let d = self.display();
-        let translation = d.get_translation();
-        let scale = d.get_scale();
-        let rotation = |[x, y, z, w]: [f32; 4]| Quaternionf { x, y, z, w };
         DisplayTransformation {
-            translation: Vector3f {
-                x: translation.x,
-                y: translation.y,
-                z: translation.z,
-            },
-            scale: Vector3f {
-                x: scale.x,
-                y: scale.y,
-                z: scale.z,
-            },
-            left_rotation: rotation(d.get_left_rotation()),
-            right_rotation: rotation(d.get_right_rotation()),
+            translation: d.get_translation().into(),
+            scale: d.get_scale().into(),
+            left_rotation: d.get_left_rotation().into(),
+            right_rotation: d.get_right_rotation().into(),
         }
     }
 
     /// Replaces the transformation without changing the entity position.
     pub fn set_transformation(&self, transformation: DisplayTransformation) {
         let d = self.display();
-        let vector = |v: Vector3f| Vector3::new(v.x, v.y, v.z);
-        let rotation = |q: Quaternionf| [q.x, q.y, q.z, q.w];
-        d.set_translation(vector(transformation.translation));
-        d.set_scale(vector(transformation.scale));
-        d.set_left_rotation(rotation(transformation.left_rotation));
-        d.set_right_rotation(rotation(transformation.right_rotation));
+        d.set_translation(transformation.translation.into());
+        d.set_scale(transformation.scale.into());
+        d.set_left_rotation(transformation.left_rotation.into());
+        d.set_right_rotation(transformation.right_rotation.into());
     }
 
     /// Returns the transformation interpolation duration in ticks.
@@ -251,12 +278,12 @@ impl DisplayEntity {
     /// Returns the rotation constraint relative to the viewer.
     #[must_use]
     pub fn get_billboard(&self) -> BillboardMode {
-        map_billboard_mode(self.display().get_billboard())
+        BillboardMode::from(self.display().get_billboard())
     }
 
     /// Sets the rotation constraint relative to the viewer.
     pub fn set_billboard(&self, mode: BillboardMode) {
-        self.display().set_billboard(map_billboard_mode_rev(mode));
+        self.display().set_billboard(u8::from(mode));
     }
 
     /// Returns the view distance multiplier.
@@ -339,7 +366,7 @@ impl DisplayEntity {
 
 pub struct BlockDisplayEntity(Arc<display::BlockDisplayEntity>);
 
-#[api(resource = "block-display-entity")]
+#[api(resource)]
 impl BlockDisplayEntity {
     /// Returns a typed handle if the borrowed entity is a block display entity.
     #[must_use]
@@ -381,7 +408,7 @@ impl<'a> From<&'a Arc<display::ItemDisplayEntity>> for &'a ItemDisplayEntity {
     }
 }
 
-#[api(resource = "item-display-entity", mapped)]
+#[api(resource, mapped)]
 impl ItemDisplayEntity {
     /// Returns a typed handle if the borrowed entity is an item display entity.
     #[must_use]
@@ -424,19 +451,18 @@ impl ItemDisplayEntity {
     /// Returns the rendering transform for the displayed item.
     #[must_use]
     pub fn get_item_display_mode(&self) -> ItemDisplayMode {
-        map_item_display_mode(self.0.get_item_display_mode())
+        ItemDisplayMode::from(self.0.get_item_display_mode())
     }
 
     /// Sets the rendering transform for the displayed item.
     pub fn set_item_display_mode(&self, mode: ItemDisplayMode) {
-        self.0
-            .set_item_display_mode(map_item_display_mode_rev(mode));
+        self.0.set_item_display_mode(u8::from(mode));
     }
 }
 
 pub struct TextDisplayEntity(Arc<display::TextDisplayEntity>);
 
-#[api(resource = "text-display-entity")]
+#[api(resource)]
 impl TextDisplayEntity {
     /// Returns a typed handle if the borrowed entity is a text display entity.
     #[must_use]
@@ -536,18 +562,18 @@ impl TextDisplayEntity {
     /// Returns the horizontal alignment of the text.
     #[must_use]
     pub fn get_alignment(&self) -> TextAlignment {
-        map_text_alignment(self.0.get_alignment())
+        TextAlignment::from(self.0.get_alignment())
     }
 
     /// Sets the horizontal alignment of the text.
     pub fn set_alignment(&self, alignment: TextAlignment) {
-        self.0.set_alignment(map_text_alignment_rev(alignment));
+        self.0.set_alignment(u8::from(alignment));
     }
 }
 
 pub struct InteractionEntity(Arc<interaction::InteractionEntity>);
 
-#[api(resource = "interaction-entity")]
+#[api(resource)]
 impl InteractionEntity {
     /// Returns a typed handle if the borrowed entity is an interaction entity.
     #[must_use]

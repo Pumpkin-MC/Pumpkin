@@ -9,18 +9,18 @@ pub const API_REEXPORTS: &[&str] = &["common.click-type"];
 
 #[api(import = "screens", name = "screen")]
 pub type Screen = crate::event_types::Screen;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(resource = "inventory")]
+#[api(import = "inventory")]
 pub type Inventory = crate::inventory::InventoryProvider;
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
 #[repr(transparent)]
 #[derive(ref_cast::RefCast)]
 pub struct Gui(pub Arc<Mutex<PluginGui>>);
 
-#[api(resource = "gui", mapped)]
+#[api(resource, mapped)]
 impl Gui {
     #[api(constructor)]
     #[must_use]

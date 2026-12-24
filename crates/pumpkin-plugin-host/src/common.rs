@@ -3,6 +3,7 @@
 use pumpkin_macros::api;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag as InternalNbtTag;
+use pumpkin_util::math::position::BlockPos as InternalBlockPos;
 
 pub const API_SINCE: &str = "0.1.0";
 
@@ -60,6 +61,22 @@ pub struct BlockPos {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+}
+
+impl From<InternalBlockPos> for BlockPos {
+    fn from(pos: InternalBlockPos) -> Self {
+        Self {
+            x: pos.0.x,
+            y: pos.0.y,
+            z: pos.0.z,
+        }
+    }
+}
+
+impl From<BlockPos> for InternalBlockPos {
+    fn from(pos: BlockPos) -> Self {
+        Self::new(pos.x, pos.y, pos.z)
+    }
 }
 
 /// A precise coordinate in the world (floats).
@@ -169,71 +186,76 @@ pub fn push_nbt_tag(tag: InternalNbtTag, tags: &mut Vec<NbtTag>) -> u32 {
     index
 }
 
-#[must_use]
-pub fn to_nbt_tree(tag: InternalNbtTag) -> NbtTree {
-    let mut tags = Vec::new();
-    let root = push_nbt_tag(tag, &mut tags);
-    NbtTree { root, tags }
+impl From<InternalNbtTag> for NbtTree {
+    fn from(tag: InternalNbtTag) -> Self {
+        let mut tags = Vec::new();
+        let root = push_nbt_tag(tag, &mut tags);
+        Self { root, tags }
+    }
 }
 
-pub fn from_nbt_tree(tree: &NbtTree) -> Result<InternalNbtTag, String> {
-    fn read_tag(
-        index: u32,
-        tags: &[NbtTag],
-        visiting: &mut Vec<u32>,
-        remaining_nodes: &mut usize,
-    ) -> Result<InternalNbtTag, String> {
-        let Some(tag) = tags.get(index as usize) else {
-            return Err(format!("NBT tag index {index} is out of bounds"));
-        };
-        if visiting.len() >= MAX_WIT_NBT_DEPTH {
-            return Err(format!(
-                "NBT tag tree exceeds maximum depth limit of {MAX_WIT_NBT_DEPTH}"
-            ));
-        }
-        if *remaining_nodes == 0 {
-            return Err(format!(
-                "NBT tag tree exceeds maximum node limit of {MAX_WIT_NBT_NODES}"
-            ));
-        }
-        *remaining_nodes -= 1;
-        if visiting.contains(&index) {
-            return Err(format!("NBT tag tree contains a cycle at index {index}"));
-        }
-        visiting.push(index);
-        let tag = match tag {
-            NbtTag::Byte(value) => InternalNbtTag::Byte(*value),
-            NbtTag::Short(value) => InternalNbtTag::Short(*value),
-            NbtTag::Int(value) => InternalNbtTag::Int(*value),
-            NbtTag::Long(value) => InternalNbtTag::Long(*value),
-            NbtTag::Float(value) => InternalNbtTag::Float(*value),
-            NbtTag::Double(value) => InternalNbtTag::Double(*value),
-            NbtTag::ByteArray(value) => InternalNbtTag::ByteArray(value.clone().into()),
-            NbtTag::StringTag(value) => InternalNbtTag::String(value.clone().into()),
-            NbtTag::ListTag(value) => InternalNbtTag::List(
-                value
-                    .iter()
-                    .map(|value| read_tag(*value, tags, visiting, remaining_nodes))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            NbtTag::Compound(value) => InternalNbtTag::Compound(NbtCompound {
-                child_tags: value
-                    .iter()
-                    .map(|entry| {
-                        read_tag(entry.value, tags, visiting, remaining_nodes)
-                            .map(|value| (entry.key.clone().into(), value))
-                    })
-                    .collect::<Result<_, _>>()?,
-            }),
-            NbtTag::IntArray(value) => InternalNbtTag::IntArray(value.clone()),
-            NbtTag::LongArray(value) => InternalNbtTag::LongArray(value.clone()),
-        };
-        visiting.pop();
-        Ok(tag)
-    }
+impl TryFrom<&NbtTree> for InternalNbtTag {
+    type Error = String;
 
-    let mut remaining_nodes = MAX_WIT_NBT_NODES;
-    read_tag(tree.root, &tree.tags, &mut Vec::new(), &mut remaining_nodes)
+    fn try_from(tree: &NbtTree) -> Result<Self, Self::Error> {
+        fn read_tag(
+            index: u32,
+            tags: &[NbtTag],
+            visiting: &mut Vec<u32>,
+            remaining_nodes: &mut usize,
+        ) -> Result<InternalNbtTag, String> {
+            let Some(tag) = tags.get(index as usize) else {
+                return Err(format!("NBT tag index {index} is out of bounds"));
+            };
+            if visiting.len() >= MAX_WIT_NBT_DEPTH {
+                return Err(format!(
+                    "NBT tag tree exceeds maximum depth limit of {MAX_WIT_NBT_DEPTH}"
+                ));
+            }
+            if *remaining_nodes == 0 {
+                return Err(format!(
+                    "NBT tag tree exceeds maximum node limit of {MAX_WIT_NBT_NODES}"
+                ));
+            }
+            *remaining_nodes -= 1;
+            if visiting.contains(&index) {
+                return Err(format!("NBT tag tree contains a cycle at index {index}"));
+            }
+            visiting.push(index);
+            let tag = match tag {
+                NbtTag::Byte(value) => InternalNbtTag::Byte(*value),
+                NbtTag::Short(value) => InternalNbtTag::Short(*value),
+                NbtTag::Int(value) => InternalNbtTag::Int(*value),
+                NbtTag::Long(value) => InternalNbtTag::Long(*value),
+                NbtTag::Float(value) => InternalNbtTag::Float(*value),
+                NbtTag::Double(value) => InternalNbtTag::Double(*value),
+                NbtTag::ByteArray(value) => InternalNbtTag::ByteArray(value.clone().into()),
+                NbtTag::StringTag(value) => InternalNbtTag::String(value.clone().into()),
+                NbtTag::ListTag(value) => InternalNbtTag::List(
+                    value
+                        .iter()
+                        .map(|value| read_tag(*value, tags, visiting, remaining_nodes))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+                NbtTag::Compound(value) => InternalNbtTag::Compound(NbtCompound {
+                    child_tags: value
+                        .iter()
+                        .map(|entry| {
+                            read_tag(entry.value, tags, visiting, remaining_nodes)
+                                .map(|value| (entry.key.clone().into(), value))
+                        })
+                        .collect::<Result<_, _>>()?,
+                }),
+                NbtTag::IntArray(value) => InternalNbtTag::IntArray(value.clone()),
+                NbtTag::LongArray(value) => InternalNbtTag::LongArray(value.clone()),
+            };
+            visiting.pop();
+            Ok(tag)
+        }
+
+        let mut remaining_nodes = MAX_WIT_NBT_NODES;
+        read_tag(tree.root, &tree.tags, &mut Vec::new(), &mut remaining_nodes)
+    }
 }
 
 #[cfg(test)]
@@ -246,7 +268,7 @@ mod tests {
             root: 0,
             tags: vec![NbtTag::ListTag(vec![0])],
         };
-        let result = from_nbt_tree(&tree);
+        let result = InternalNbtTag::try_from(&tree);
         assert!(
             matches!(&result, Err(err) if err.contains("cycle")),
             "unexpected result: {result:?}"
@@ -263,7 +285,7 @@ mod tests {
             root: (tags.len() - 1) as u32,
             tags,
         };
-        let result = from_nbt_tree(&tree);
+        let result = InternalNbtTag::try_from(&tree);
         assert!(
             matches!(&result, Err(err) if err.contains("node limit")),
             "unexpected result: {result:?}"
@@ -280,7 +302,7 @@ mod tests {
             root: (tags.len() - 1) as u32,
             tags,
         };
-        let result = from_nbt_tree(&tree);
+        let result = InternalNbtTag::try_from(&tree);
         assert!(
             matches!(&result, Err(err) if err.contains("depth limit")),
             "unexpected result: {result:?}"

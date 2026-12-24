@@ -397,10 +397,6 @@ pub(super) fn structural_types(
     Ok(output)
 }
 
-fn signature(wit: &mut String, op: &Operation) {
-    signature_in(wit, op, "", &BTreeMap::new());
-}
-
 fn signature_in(
     wit: &mut String,
     op: &Operation,
@@ -988,6 +984,11 @@ pub(crate) fn resource_methods(
 }
 
 pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) -> String {
+    let aliases = apis
+        .iter()
+        .flat_map(|api| &api.import_aliases)
+        .map(|(owner, name, alias)| ((owner.clone(), name.clone()), alias.clone()))
+        .collect();
     let has_aliases = apis.iter().any(|api| !api.aliases.is_empty());
     for api in apis {
         for alias in &api.aliases {
@@ -1007,7 +1008,7 @@ pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) ->
     }
     for api in apis {
         for def in &api.types {
-            declaration(&mut wit, def, None);
+            declaration_in(&mut wit, def, None, &api.name, &aliases);
             wit.push('\n');
         }
     }
@@ -1019,7 +1020,7 @@ pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) ->
                 .iter()
                 .filter(|o| o.resource.as_ref() == Some(name))
             {
-                signature(&mut wit, op);
+                signature_in(&mut wit, op, &api.name, &aliases);
             }
             wit.push_str("    }\n\n");
         }
@@ -1030,7 +1031,7 @@ pub(crate) fn append_declarations_group(apis: &[&Interface], mut wit: String) ->
             .iter()
             .filter(|o| o.kind == Kind::Function && o.resource_method.is_none())
         {
-            signature(&mut wit, op);
+            signature_in(&mut wit, op, &api.name, &aliases);
             wit.push('\n');
         }
     }
@@ -1857,25 +1858,22 @@ fn canonical_handle<'a>(
 ) -> Result<(String, &'a crate::events::Type), String> {
     let mut seen = BTreeSet::new();
     loop {
-        let path = format!("{}::{alias}", api.module);
-        if !seen.insert(path.clone()) {
-            return Err(format!("{path}: cyclic handle alias"));
+        if !seen.insert(alias) {
+            return Err(format!("{alias}: cyclic handle alias"));
         }
-        let ty = api
-            .handle_types
+        let ty = &api
+            .handles
             .get(alias)
-            .ok_or_else(|| format!("{path}: missing handle definition"))?;
+            .ok_or_else(|| format!("{alias}: missing handle definition"))?
+            .ty;
         if let crate::events::Type::Named { path: target, args } = ty
             && args.is_empty()
-            && let Some((module, name)) = target.rsplit_once("::")
-            && let Some(next) = apis
-                .iter()
-                .find(|a| a.module == module && a.handle_types.contains_key(name))
+            && let Some(next) = apis.iter().find(|a| a.handles.contains_key(target))
         {
             api = next;
-            alias = name;
+            alias = target;
         } else {
-            return Ok((path, ty));
+            return Ok((alias.to_owned(), ty));
         }
     }
 }
@@ -1946,12 +1944,11 @@ pub fn opaque_handles(
             let wire = quote!(crate::pumpkin::plugin::#module::#ty);
             let mut backing = None;
             for api in apis {
-                for (alias, source) in &api.handle_owners {
-                    if source != owner || alias.to_kebab_case() != *name {
+                for (path, handle) in &api.handles {
+                    if &handle.owner != owner || handle.name.to_kebab_case() != *name {
                         continue;
                     }
-                    let path = format!("{}::{alias}", api.module);
-                    let (canonical, ty) = canonical_handle(apis, api, alias)?;
+                    let (canonical, ty) = canonical_handle(apis, api, path)?;
                     if let Some((other, previous)) = &backing {
                         if *previous != ty {
                             return Err(format!(

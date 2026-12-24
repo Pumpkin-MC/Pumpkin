@@ -5,17 +5,16 @@ use pumpkin_macros::api;
 use ref_cast::RefCast;
 use std::sync::Arc;
 
-#[api(resource = "gametest")]
+#[api(import = "world", name = "world", alias = "dimension")]
 pub type Dimension = Arc<World>;
 
 pub struct SimulatedPlayerHandle;
 
-#[api(resource = "gametest")]
+#[api(resource)]
 pub type SimulatedPlayer = SimulatedPlayerHandle;
 
 pub struct RegistrationBuilderState;
 
-#[api(resource = "gametest")]
 pub type RegistrationBuilder = RegistrationBuilderState;
 
 /// One-to-one structural mapping of @minecraft/server.Vector2.
@@ -150,7 +149,7 @@ pub struct NavigationResult {
 /// @minecraft/server-gametest.SculkSpreader.
 pub struct SculkSpreader;
 
-#[api(resource = "sculk-spreader")]
+#[api(resource)]
 impl SculkSpreader {
     pub const fn get_max_charge(&self) -> HostResult<u32> {
         Err("gametest.sculk-spreader.get-max-charge not implemented")
@@ -186,7 +185,7 @@ impl<'a> From<&'a RegistrationBuilder> for &'a RegistrationBuilderView {
     }
 }
 
-#[api(resource = "registration-builder", mapped)]
+#[api(resource, name = "registration-builder", mapped)]
 impl RegistrationBuilderView {
     pub fn batch(&self, batch_name: &str) -> Result<(), String> {
         let _ = batch_name;
@@ -255,7 +254,7 @@ impl RegistrationBuilderView {
 /// @minecraft/server-gametest.GameTestSequence.
 pub struct GameTestSequence;
 
-#[api(resource = "game-test-sequence")]
+#[api(resource)]
 impl GameTestSequence {
     pub fn then_execute(&self, callback: VoidCallbackId) -> Result<(), String> {
         let _ = callback;

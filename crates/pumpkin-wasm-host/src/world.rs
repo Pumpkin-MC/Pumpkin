@@ -10,14 +10,10 @@ use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
-pub(crate) fn from_wit_game_rule(rule: WitGameRule) -> GameRule {
-    // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
-    unsafe { std::mem::transmute::<u8, GameRule>(rule as u8) }
-}
-
 impl From<WitGameRule> for GameRule {
     fn from(rule: WitGameRule) -> Self {
-        from_wit_game_rule(rule)
+        // SAFETY: WIT GameRule and the internal GameRule have identical variant order.
+        unsafe { std::mem::transmute::<u8, Self>(rule as u8) }
     }
 }
 
@@ -43,15 +39,31 @@ impl From<pumpkin::plugin::particles::Particle>
     for Result<pumpkin_data::particle::Particle, String>
 {
     fn from(particle: pumpkin::plugin::particles::Particle) -> Self {
-        pumpkin_data::particle::Particle::from_id(particle as u16)
+        particle.try_into()
+    }
+}
+
+impl TryFrom<pumpkin::plugin::particles::Particle> for pumpkin_data::particle::Particle {
+    type Error = String;
+
+    fn try_from(particle: pumpkin::plugin::particles::Particle) -> Result<Self, Self::Error> {
+        Self::from_id(particle as u16)
             .ok_or_else(|| format!("Unknown particle ID: {}", particle as u16))
     }
 }
 
 impl From<pumpkin::plugin::sounds::Sound> for Result<pumpkin_data::sound::Sound, String> {
     fn from(sound: pumpkin::plugin::sounds::Sound) -> Self {
+        sound.try_into()
+    }
+}
+
+impl TryFrom<pumpkin::plugin::sounds::Sound> for pumpkin_data::sound::Sound {
+    type Error = String;
+
+    fn try_from(sound: pumpkin::plugin::sounds::Sound) -> Result<Self, Self::Error> {
         let index = sound as usize;
-        pumpkin_data::sound::Sound::slice()
+        Self::slice()
             .get(index)
             .copied()
             .ok_or_else(|| format!("Invalid sound index: {index}"))
@@ -239,53 +251,6 @@ impl GeneratorBackend for WasmPlugin {
 }
 
 #[cfg(test)]
-fn from_wit_sound(
-    sound: pumpkin::plugin::sounds::Sound,
-) -> wasmtime::Result<pumpkin_data::sound::Sound> {
-    // The WIT enum is generated from the same sound list as `Sound`, in the same order.
-    let index = sound as usize;
-    pumpkin_data::sound::Sound::slice()
-        .get(index)
-        .copied()
-        .ok_or_else(|| wasmtime::Error::msg(format!("Invalid sound index: {index}")))
-}
-
-#[must_use]
-pub const fn from_wit_sound_category(
-    category: pumpkin::plugin::sounds::SoundCategory,
-) -> pumpkin_data::sound::SoundCategory {
-    match category {
-        pumpkin::plugin::sounds::SoundCategory::Master => {
-            pumpkin_data::sound::SoundCategory::Master
-        }
-        pumpkin::plugin::sounds::SoundCategory::Music => pumpkin_data::sound::SoundCategory::Music,
-        pumpkin::plugin::sounds::SoundCategory::Records => {
-            pumpkin_data::sound::SoundCategory::Records
-        }
-        pumpkin::plugin::sounds::SoundCategory::Weather => {
-            pumpkin_data::sound::SoundCategory::Weather
-        }
-        pumpkin::plugin::sounds::SoundCategory::Blocks => {
-            pumpkin_data::sound::SoundCategory::Blocks
-        }
-        pumpkin::plugin::sounds::SoundCategory::Hostile => {
-            pumpkin_data::sound::SoundCategory::Hostile
-        }
-        pumpkin::plugin::sounds::SoundCategory::Neutral => {
-            pumpkin_data::sound::SoundCategory::Neutral
-        }
-        pumpkin::plugin::sounds::SoundCategory::Players => {
-            pumpkin_data::sound::SoundCategory::Players
-        }
-        pumpkin::plugin::sounds::SoundCategory::Ambient => {
-            pumpkin_data::sound::SoundCategory::Ambient
-        }
-        pumpkin::plugin::sounds::SoundCategory::Voice => pumpkin_data::sound::SoundCategory::Voice,
-        pumpkin::plugin::sounds::SoundCategory::Ui => pumpkin_data::sound::SoundCategory::Ui,
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -308,7 +273,7 @@ mod tests {
 
         for (wit, internal) in cases {
             assert_eq!(
-                pumpkin_data::particle::Particle::from_id(wit as u16),
+                pumpkin_data::particle::Particle::try_from(wit).ok(),
                 Some(internal)
             );
         }
@@ -336,7 +301,10 @@ mod tests {
         ];
 
         for (wit, internal) in cases {
-            assert_eq!(from_wit_sound(wit).ok(), Some(internal));
+            assert_eq!(
+                pumpkin_data::sound::Sound::try_from(wit).ok(),
+                Some(internal)
+            );
         }
     }
 }

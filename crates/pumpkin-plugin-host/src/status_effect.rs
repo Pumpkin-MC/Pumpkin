@@ -58,16 +58,19 @@ pub struct StatusEffectInstance {
     pub show_icon: bool,
 }
 
-impl StatusEffectInstance {
-    #[must_use]
-    pub fn from_effect(effect: &pumpkin_data::potion::Effect) -> Option<Self> {
+impl TryFrom<&pumpkin_data::potion::Effect> for StatusEffectInstance {
+    type Error = &'static str;
+
+    fn try_from(effect: &pumpkin_data::potion::Effect) -> Result<Self, Self::Error> {
         let name = effect
             .effect_type
             .minecraft_name
             .strip_prefix("minecraft:")
             .unwrap_or(effect.effect_type.minecraft_name);
-        let effect_type = EffectType::from_name(name)?.into();
-        Some(Self {
+        let effect_type = EffectType::from_name(name)
+            .ok_or("unknown effect type")?
+            .into();
+        Ok(Self {
             effect_type,
             duration: u32::try_from(effect.duration).unwrap_or(0),
             amplifier: effect.amplifier,

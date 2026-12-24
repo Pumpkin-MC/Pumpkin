@@ -48,11 +48,11 @@ use std::{
 pub const API_SINCE: &str = "0.1.0";
 pub const API_REEXPORTS: &[&str] = &["world.entity", "item-stack.item-stack", "server.server"];
 
-#[api(resource = "world")]
+#[api(import = "world")]
 pub type World = Arc<pumpkin_core::world::World>;
-#[api(resource = "player")]
+#[api(import = "player")]
 pub type Player = Arc<pumpkin_core::entity::player::Player>;
-#[api(resource = "block-entity")]
+#[api(import = "block-entity")]
 pub type CommandBlockEntity = Arc<pumpkin_core::block::entities::command_block::CommandBlockEntity>;
 #[api(import = "common", name = "position")]
 pub type Position = (f64, f64, f64);
@@ -64,7 +64,7 @@ pub type Locale = pumpkin_util::translation::Locale;
 pub type GameMode = pumpkin_util::GameMode;
 #[api(import = "server", name = "difficulty")]
 pub type Difficulty = pumpkin_util::Difficulty;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api]
@@ -77,7 +77,7 @@ pub enum CommandError {
 
 pub struct CommandNode(Node);
 
-#[api(resource = "command-node")]
+#[api(resource)]
 impl CommandNode {
     #[must_use]
     pub fn literal(name: String) -> Self {
@@ -339,7 +339,7 @@ impl<'a> From<&'a Sender> for &'a CommandSender {
     }
 }
 
-#[api(resource = "command-sender", mapped)]
+#[api(resource, mapped)]
 impl CommandSender {
     #[must_use]
     pub fn get_command_sender_type(&self) -> CommandSenderType {
@@ -411,7 +411,7 @@ impl CommandSender {
 
     #[must_use]
     pub fn position(&self) -> Option<Position> {
-        self.0.position().map(|p| (p.x, p.y, p.z))
+        self.0.position().map(Into::into)
     }
 
     #[must_use]
@@ -552,7 +552,7 @@ pub enum NotInBounds {
 
 pub struct ConsumedArgs(pub HashMap<String, Arg>);
 
-#[api(resource = "consumed-args")]
+#[api(resource)]
 impl ConsumedArgs {
     #[must_use]
     pub fn get_value(&self, key: &str) -> Arg {
@@ -626,7 +626,7 @@ pub struct Command {
     pub(crate) builder: CommandArgumentBuilder,
 }
 
-#[api(resource = "command")]
+#[api(resource)]
 impl Command {
     /// First name is primary, rest are aliases
     #[api(constructor)]

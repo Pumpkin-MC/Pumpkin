@@ -1,17 +1,14 @@
 use crate::pumpkin::plugin::uuid::Uuid;
 use pumpkin_plugin_host::uuid::Uuid as HostUuid;
 
-pub trait UuidExt {
-    fn from_wit(uuid: &Uuid) -> uuid::Uuid;
-    fn to_wit(uuid: &uuid::Uuid) -> Uuid;
+impl From<Uuid> for uuid::Uuid {
+    fn from(value: Uuid) -> Self {
+        HostUuid::from(value).into()
+    }
 }
 
-impl UuidExt for Uuid {
-    fn from_wit(uuid: &Uuid) -> uuid::Uuid {
-        HostUuid::from(*uuid).into()
-    }
-
-    fn to_wit(uuid: &uuid::Uuid) -> Uuid {
-        HostUuid::from(*uuid).into()
+impl From<uuid::Uuid> for Uuid {
+    fn from(value: uuid::Uuid) -> Self {
+        HostUuid::from(value).into()
     }
 }

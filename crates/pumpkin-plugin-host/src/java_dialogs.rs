@@ -2,10 +2,10 @@ use pumpkin_macros::api;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
 /// Represents the layout and button configuration of a dialog.
@@ -134,7 +134,7 @@ pub enum LinkLabel {
 }
 
 /// Built-in link types recognized by the Java Edition client.
-#[api]
+#[api(mirror = "pumpkin_protocol::LinkType")]
 pub enum LinkType {
     BugReport,
     CommunityGuidelines,

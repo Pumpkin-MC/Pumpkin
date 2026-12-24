@@ -250,35 +250,37 @@ pub struct BlockStateInfo {
     pub properties: Vec<(String, String)>,
 }
 
-#[must_use]
-pub const fn to_bounding_box(bb: InternalBoundingBox) -> BoundingBox {
-    BoundingBox {
-        min: (bb.min.x, bb.min.y, bb.min.z),
-        max: (bb.max.x, bb.max.y, bb.max.z),
+impl From<InternalBoundingBox> for BoundingBox {
+    fn from(bb: InternalBoundingBox) -> Self {
+        Self {
+            min: bb.min.into(),
+            max: bb.max.into(),
+        }
     }
 }
 
-#[must_use]
-pub fn to_block(block: &InternalBlock) -> Block {
-    Block {
-        id: block.id.as_u16(),
-        name: block.name.to_string(),
-        hardness: block.hardness,
-        blast_resistance: block.blast_resistance,
-        map_color: block.map_color,
-        slipperiness: block.slipperiness,
-        velocity_multiplier: block.velocity_multiplier,
-        jump_velocity_multiplier: block.jump_velocity_multiplier,
-        item_id: block.item_id,
-        default_state_id: block.default_state.id.as_u16(),
-        state_ids: block.states.iter().map(|s| s.id.as_u16()).collect(),
-        is_solid: block.is_solid(),
-        is_air: block.is_air(),
-        is_flammable: block.flammable.is_some(),
-        flammable: block.flammable.as_ref().map(|f| Flammable {
-            spread_chance: f.spread_chance,
-            burn_chance: f.burn_chance,
-        }),
+impl From<&InternalBlock> for Block {
+    fn from(block: &InternalBlock) -> Self {
+        Self {
+            id: block.id.as_u16(),
+            name: block.name.to_string(),
+            hardness: block.hardness,
+            blast_resistance: block.blast_resistance,
+            map_color: block.map_color,
+            slipperiness: block.slipperiness,
+            velocity_multiplier: block.velocity_multiplier,
+            jump_velocity_multiplier: block.jump_velocity_multiplier,
+            item_id: block.item_id,
+            default_state_id: block.default_state.id.as_u16(),
+            state_ids: block.states.iter().map(|s| s.id.as_u16()).collect(),
+            is_solid: block.is_solid(),
+            is_air: block.is_air(),
+            is_flammable: block.flammable.is_some(),
+            flammable: block.flammable.as_ref().map(|f| Flammable {
+                spread_chance: f.spread_chance,
+                burn_chance: f.burn_chance,
+            }),
+        }
     }
 }
 
@@ -319,11 +321,11 @@ pub fn to_block_state(state: &InternalBlockState, pos: Option<&InternalBlockPos>
         instrument: block.instrument.into(),
         collision_shapes: state
             .get_block_collision_shapes_at(internal_pos)
-            .map(to_bounding_box)
+            .map(BoundingBox::from)
             .collect(),
         outline_shapes: state
             .get_block_outline_shapes_at(internal_pos)
-            .map(to_bounding_box)
+            .map(BoundingBox::from)
             .collect(),
         down_side_solid: state.is_side_solid(InternalBlockDirection::Down),
         up_side_solid: state.is_side_solid(InternalBlockDirection::Up),
@@ -393,14 +395,14 @@ pub fn block_state_to_info(state_id: u16) -> Option<BlockStateInfo> {
 #[api]
 #[must_use]
 pub fn get_block_by_id(id: u16) -> Option<Block> {
-    BlockId::new(id).map(|id| to_block(InternalBlock::from_id(id)))
+    BlockId::new(id).map(|id| Block::from(InternalBlock::from_id(id)))
 }
 
 /// Gets a block type by its namespaced name (e.g., "minecraft:stone" or "stone").
 #[api]
 #[must_use]
 pub fn get_block_by_name(name: &str) -> Option<Block> {
-    InternalBlock::from_name(name).map(to_block)
+    InternalBlock::from_name(name).map(Block::from)
 }
 
 /// Gets all registered blocks.
@@ -410,7 +412,7 @@ pub fn get_all_blocks() -> Vec<Block> {
     let mut blocks = Vec::with_capacity(BlockId::COUNT as usize);
     for raw_id in 0..BlockId::COUNT {
         if let Some(id) = BlockId::new(raw_id) {
-            blocks.push(to_block(InternalBlock::from_id(id)));
+            blocks.push(Block::from(InternalBlock::from_id(id)));
         }
     }
     blocks
@@ -507,7 +509,7 @@ pub fn get_block_properties(state_id: u16) -> Vec<(String, String)> {
 #[api]
 #[must_use]
 pub fn get_block_from_state_id(state_id: u16) -> Option<Block> {
-    InternalBlockStateId::new(state_id).map(|id| to_block(InternalBlock::from_state_id(id)))
+    InternalBlockStateId::new(state_id).map(|id| Block::from(InternalBlock::from_state_id(id)))
 }
 
 /// Gets the block type associated with a block state.
@@ -519,7 +521,7 @@ pub fn get_block_from_state_id(state_id: u16) -> Option<Block> {
 )]
 pub fn get_block_from_state(state: BlockState) -> Block {
     let bsid = InternalBlockStateId::new_or_air(state.id);
-    to_block(InternalBlock::from_state_id(bsid))
+    Block::from(InternalBlock::from_state_id(bsid))
 }
 
 /// Gets the default block state for a block type.

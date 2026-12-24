@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 #[api(import = "common", name = "hand")]
 pub type Hand = crate::event_types::Hand;
@@ -153,7 +153,7 @@ impl Inventory {
     }
 }
 
-#[api(resource = "inventory", mapped)]
+#[api(resource, mapped)]
 impl Inventory {
     /// Returns the number of slots in this inventory.
     #[must_use]
@@ -596,7 +596,7 @@ impl PlayerInventory {
     }
 }
 
-#[api(resource = "player-inventory", mapped)]
+#[api(resource, mapped)]
 impl PlayerInventory {
     /// Returns the generic 36-slot inventory handle (hotbar + main storage).
     #[must_use]

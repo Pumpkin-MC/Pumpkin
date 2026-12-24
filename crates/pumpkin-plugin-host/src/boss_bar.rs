@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "player")]
+#[api(import = "player")]
 pub type Player = Arc<pumpkin_core::entity::player::Player>;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 /// Represents the color of a boss bar.
@@ -91,7 +91,7 @@ impl Drop for PluginBossBarHandle {
 #[derive(ref_cast::RefCast)]
 pub struct BossBar(pub Arc<PluginBossBarHandle>);
 
-#[api(resource = "boss-bar", mapped)]
+#[api(resource, mapped)]
 impl BossBar {
     /// Creates a new boss bar.
     #[api(constructor)]
@@ -103,7 +103,7 @@ impl BossBar {
     ) -> HostResult<Self> {
         let mut bossbar = Bossbar::new(title);
         bossbar.color = color.into();
-        bossbar.division = from_division(division);
+        bossbar.division = BossbarDivisions::from(division);
 
         let server = ctx.require_server()?;
         Ok(Self(Arc::new(PluginBossBarHandle {
@@ -188,13 +188,13 @@ impl BossBar {
 
     /// Returns the division of this boss bar.
     pub async fn get_division(&self) -> BossBarDivision {
-        to_division(self.0.state.lock().await.bossbar.division)
+        BossBarDivision::from(self.0.state.lock().await.bossbar.division)
     }
 
     /// Sets the division of this boss bar.
     #[api(blocking)]
     pub fn set_division(&self, division: BossBarDivision) {
-        let division = from_division(division);
+        let division = BossbarDivisions::from(division);
         self.update(
             |bossbar| {
                 bossbar.division = division;
@@ -206,13 +206,13 @@ impl BossBar {
 
     /// Returns the currently active metadata on this boss bar.
     pub async fn get_metadata(&self) -> BossBarMetadata {
-        to_metadata(self.0.state.lock().await.bossbar.flags)
+        BossBarMetadata::from(self.0.state.lock().await.bossbar.flags)
     }
 
     /// Updates the metadata on this boss bar.
     #[api(blocking)]
     pub fn set_metadata(&self, metadata: BossBarMetadata) {
-        let flags = from_metadata(metadata);
+        let flags = BossbarFlags::from(metadata);
         self.update(
             |bossbar| bossbar.flags = flags,
             |player, uuid, ()| player.update_bossbar_flags(uuid, flags),
@@ -299,44 +299,69 @@ fn remove_from_players(uuid: Uuid, players: Vec<Uuid>, server: Option<Arc<Server
     }
 }
 
-const fn to_division(division: BossbarDivisions) -> BossBarDivision {
-    match division {
-        BossbarDivisions::NoDivision => BossBarDivision::NoDivision,
-        BossbarDivisions::Notches6 => BossBarDivision::Notches_6,
-        BossbarDivisions::Notches10 => BossBarDivision::Notches_10,
-        BossbarDivisions::Notches12 => BossBarDivision::Notches_12,
-        BossbarDivisions::Notches20 => BossBarDivision::Notches_20,
+impl From<BossbarDivisions> for BossBarDivision {
+    fn from(division: BossbarDivisions) -> Self {
+        match division {
+            BossbarDivisions::NoDivision => Self::NoDivision,
+            BossbarDivisions::Notches6 => Self::Notches_6,
+            BossbarDivisions::Notches10 => Self::Notches_10,
+            BossbarDivisions::Notches12 => Self::Notches_12,
+            BossbarDivisions::Notches20 => Self::Notches_20,
+        }
     }
 }
 
-const fn from_division(division: BossBarDivision) -> BossbarDivisions {
-    match division {
-        BossBarDivision::NoDivision => BossbarDivisions::NoDivision,
-        BossBarDivision::Notches_6 => BossbarDivisions::Notches6,
-        BossBarDivision::Notches_10 => BossbarDivisions::Notches10,
-        BossBarDivision::Notches_12 => BossbarDivisions::Notches12,
-        BossBarDivision::Notches_20 => BossbarDivisions::Notches20,
+impl From<BossBarDivision> for BossbarDivisions {
+    fn from(division: BossBarDivision) -> Self {
+        match division {
+            BossBarDivision::NoDivision => Self::NoDivision,
+            BossBarDivision::Notches_6 => Self::Notches6,
+            BossBarDivision::Notches_10 => Self::Notches10,
+            BossBarDivision::Notches_12 => Self::Notches12,
+            BossBarDivision::Notches_20 => Self::Notches20,
+        }
     }
 }
 
-const fn to_metadata(flags: BossbarFlags) -> BossBarMetadata {
-    BossBarMetadata {
-        darken_sky: flags.contains(BossbarFlags::DARKEN_SKY),
-        dragon_bar: flags.contains(BossbarFlags::DRAGON_BAR),
-        create_fog: flags.contains(BossbarFlags::CREATE_FOG),
+impl From<BossbarFlags> for BossBarMetadata {
+    fn from(flags: BossbarFlags) -> Self {
+        Self {
+            darken_sky: flags.contains(BossbarFlags::DARKEN_SKY),
+            dragon_bar: flags.contains(BossbarFlags::DRAGON_BAR),
+            create_fog: flags.contains(BossbarFlags::CREATE_FOG),
+        }
     }
 }
 
-fn from_metadata(metadata: BossBarMetadata) -> BossbarFlags {
-    let mut f = BossbarFlags::empty();
-    if metadata.darken_sky {
-        f |= BossbarFlags::DARKEN_SKY;
+impl From<BossBarMetadata> for BossbarFlags {
+    fn from(metadata: BossBarMetadata) -> Self {
+        let mut f = Self::empty();
+        if metadata.darken_sky {
+            f |= Self::DARKEN_SKY;
+        }
+        if metadata.dragon_bar {
+            f |= Self::DRAGON_BAR;
+        }
+        if metadata.create_fog {
+            f |= Self::CREATE_FOG;
+        }
+        f
     }
-    if metadata.dragon_bar {
-        f |= BossbarFlags::DRAGON_BAR;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boss_bar_conversions_preserve_notches_and_independent_flags() {
+        let division = BossBarDivision::from(BossbarDivisions::Notches12);
+        assert!(matches!(division, BossBarDivision::Notches_12));
+        assert!(BossbarDivisions::from(division) == BossbarDivisions::Notches12);
+
+        let flags = BossbarFlags::DARKEN_SKY | BossbarFlags::CREATE_FOG;
+        let metadata = BossBarMetadata::from(flags);
+        assert!(metadata.darken_sky && !metadata.dragon_bar && metadata.create_fog);
+        assert_eq!(BossbarFlags::from(metadata), flags);
     }
-    if metadata.create_fog {
-        f |= BossbarFlags::CREATE_FOG;
-    }
-    f
 }

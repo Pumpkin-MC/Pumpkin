@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
 /// Recipe category for the recipe book.
@@ -96,7 +96,7 @@ pub enum CookingType {
 #[derive(ref_cast::RefCast)]
 pub struct RecipeManager(pub Arc<pumpkin_core::server::RecipeManager>);
 
-#[api(resource = "recipe-manager", mapped)]
+#[api(resource, mapped)]
 impl RecipeManager {
     /// Registers a shaped crafting recipe.
     pub async fn register_shaped(&self, id: String, recipe: ShapedRecipe) {
@@ -104,7 +104,7 @@ impl RecipeManager {
 
         let category = recipe
             .category
-            .map_or(RecipeCategoryTypes::Misc, to_data_category);
+            .map_or(RecipeCategoryTypes::Misc, RecipeCategoryTypes::from);
 
         let owned_recipe = OwnedCraftingRecipe::Shaped {
             recipe_id: Some(id),
@@ -114,7 +114,12 @@ impl RecipeManager {
             key: recipe
                 .key
                 .into_iter()
-                .map(|(k, ing)| (k.chars().next().unwrap_or(' '), to_owned_ingredient(ing)))
+                .map(|(k, ing)| {
+                    (
+                        k.chars().next().unwrap_or(' '),
+                        OwnedRecipeIngredient::from(ing),
+                    )
+                })
                 .collect(),
             pattern: recipe.pattern,
             result,
@@ -129,7 +134,7 @@ impl RecipeManager {
 
         let category = recipe
             .category
-            .map_or(RecipeCategoryTypes::Misc, to_data_category);
+            .map_or(RecipeCategoryTypes::Misc, RecipeCategoryTypes::from);
 
         let owned_recipe = OwnedCraftingRecipe::Shapeless {
             recipe_id: Some(id),
@@ -138,7 +143,7 @@ impl RecipeManager {
             ingredients: recipe
                 .ingredients
                 .into_iter()
-                .map(to_owned_ingredient)
+                .map(OwnedRecipeIngredient::from)
                 .collect(),
             result,
         };
@@ -157,13 +162,13 @@ impl RecipeManager {
 
         let category = recipe
             .category
-            .map_or(RecipeCategoryTypes::Misc, to_data_category);
+            .map_or(RecipeCategoryTypes::Misc, RecipeCategoryTypes::from);
 
         let owned_cooking = OwnedCookingRecipe {
             recipe_id: id,
             category,
             group: recipe.group,
-            ingredient: to_owned_ingredient(recipe.ingredient),
+            ingredient: OwnedRecipeIngredient::from(recipe.ingredient),
             cooking_time: recipe.cooking_time as i32,
             experience: recipe.experience,
             result,
@@ -196,21 +201,25 @@ async fn recipe_output(stack: &ItemStack) -> OwnedRecipeResult {
     }
 }
 
-const fn to_data_category(cat: RecipeCategory) -> RecipeCategoryTypes {
-    match cat {
-        RecipeCategory::Building => RecipeCategoryTypes::Building,
-        RecipeCategory::Redstone => RecipeCategoryTypes::Restone,
-        RecipeCategory::Equipment => RecipeCategoryTypes::Equipment,
-        RecipeCategory::Misc => RecipeCategoryTypes::Misc,
-        RecipeCategory::Food => RecipeCategoryTypes::Food,
-        RecipeCategory::Blocks => RecipeCategoryTypes::Blocks,
+impl From<RecipeCategory> for RecipeCategoryTypes {
+    fn from(cat: RecipeCategory) -> Self {
+        match cat {
+            RecipeCategory::Building => Self::Building,
+            RecipeCategory::Redstone => Self::Restone,
+            RecipeCategory::Equipment => Self::Equipment,
+            RecipeCategory::Misc => Self::Misc,
+            RecipeCategory::Food => Self::Food,
+            RecipeCategory::Blocks => Self::Blocks,
+        }
     }
 }
 
-fn to_owned_ingredient(ing: Ingredient) -> OwnedRecipeIngredient {
-    match ing {
-        Ingredient::Item(id) => OwnedRecipeIngredient::Simple(id),
-        Ingredient::Tag(tag) => OwnedRecipeIngredient::Tagged(tag),
-        Ingredient::OneOf(items) => OwnedRecipeIngredient::OneOf(items),
+impl From<Ingredient> for OwnedRecipeIngredient {
+    fn from(ing: Ingredient) -> Self {
+        match ing {
+            Ingredient::Item(id) => Self::Simple(id),
+            Ingredient::Tag(tag) => Self::Tagged(tag),
+            Ingredient::OneOf(items) => Self::OneOf(items),
+        }
     }
 }

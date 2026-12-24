@@ -368,6 +368,21 @@ fn host_glue(
     modules: &[api::Interface],
     package: &wit_parser::Resolve,
 ) -> Result<proc_macro2::TokenStream> {
+    // Retained resources can have no generated methods, so WIT resolution alone
+    // cannot catch a missing or incorrectly named backing handle.
+    for handle in modules.iter().flat_map(|module| module.handles.values()) {
+        let name = handle.name.to_kebab_case();
+        let ty = package
+            .interfaces
+            .iter()
+            .find(|(_, interface)| interface.name.as_ref() == Some(&handle.owner))
+            .and_then(|(_, interface)| interface.types.get(&name));
+        if !ty
+            .is_some_and(|id| matches!(package.types[*id].kind, wit_parser::TypeDefKind::Resource))
+        {
+            return Err(format!("unresolved resource {}.{name}", handle.owner).into());
+        }
+    }
     let mut glue = operations::opaque_handles(modules, package)?;
     for module in modules {
         glue.extend(operations::imported_enums(module, package)?);
@@ -573,6 +588,23 @@ fn templates_resolve_before_and_after_generation() -> Result<()> {
 }
 
 #[test]
+fn retained_handle_requires_a_wit_resource() -> Result<()> {
+    let api = api::discover("storage", "#[api(resource)] pub type File = Data;")?;
+    let mut package = wit_parser::Resolve::default();
+    package.push_str(
+        "storage.wit",
+        "package test:files; interface storage { type file = u32; }",
+    )?;
+    let error = host_glue(&[api], &package).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unresolved resource storage.file")
+    );
+    Ok(())
+}
+
+#[test]
 fn record_cannot_use_automatic_enum_mapping() -> Result<()> {
     let module = api::discover(
         "locations",
@@ -626,11 +658,12 @@ fn sdk_snapshot_preserves_patch_versions() -> Result<()> {
 
 #[test]
 fn resource_method_cycle_reports_both_owners() {
-    let api = api::discover(
+    let api = api::discover_with_resources(
+        &[("actors", "actor"), ("levels", "level")],
         "actions",
         r#"
-        #[api(resource="actors")] pub type Actor = crate::Actor;
-        #[api(resource="levels")] pub type Level = crate::Level;
+        #[api(import = "actors")] pub type Actor = crate::Actor;
+        #[api(import = "levels")] pub type Level = crate::Level;
         #[api(resource_method)] pub fn level(actor: &Actor) -> Level {}
         #[api(resource_method)] pub fn actors(level: &Level) -> Vec<Actor> {}
     "#,
@@ -652,10 +685,11 @@ fn resource_method_cycle_reports_both_owners() {
 
 #[test]
 fn resource_methods_inject_imports_support_empty_braces_and_are_idempotent() -> Result<()> {
-    let api = api::discover(
+    let api = api::discover_with_resources(
+        &[("world", "entity")],
         "entity_state",
         r#"
-        #[api(resource = "world")] pub type Entity = crate::Entity;
+        #[api(import = "world")] pub type Entity = crate::Entity;
         #[api(import = "common")] pub type Position = crate::Position;
         #[api(resource_method)] pub fn position(entity: &Entity) -> Position {}
     "#,
@@ -706,10 +740,11 @@ fn resource_methods_inject_imports_support_empty_braces_and_are_idempotent() -> 
 fn resource_methods_detect_local_type_and_single_line_cycles_and_owner_resolves_them() -> Result<()>
 {
     // Module-local type returned by a projected method creates a cycle when the module imports the owner.
-    let cyclic = api::discover(
+    let cyclic = api::discover_with_resources(
+        &[("player", "player")],
         "players",
         r#"
-        #[api(resource = "player")] pub type Player = crate::Player;
+        #[api(import = "player")] pub type Player = crate::Player;
         #[api] pub struct SpawnPoint { pub x: i32 }
         #[api] pub fn online() -> Vec<Player> {}
         #[api(resource_method)] pub fn respawn_point(player: &Player) -> Option<SpawnPoint> {}
@@ -724,11 +759,12 @@ fn resource_methods_detect_local_type_and_single_line_cycles_and_owner_resolves_
     assert!(err.contains("player -> players -> player"), "{err}");
 
     // Single-line interface dependency cycle is detected structurally via wit-parser.
-    let single_line = api::discover(
+    let single_line = api::discover_with_resources(
+        &[("world", "entity"), ("display", "display-entity")],
         "display_ext",
         r#"
-        #[api(resource = "world")] pub type Entity = crate::Entity;
-        #[api(resource = "display")] pub type DisplayEntity = crate::DisplayEntity;
+        #[api(import = "world")] pub type Entity = crate::Entity;
+        #[api(import = "display")] pub type DisplayEntity = crate::DisplayEntity;
         #[api(resource_method)] pub fn as_display(entity: &Entity) -> Option<DisplayEntity> {}
     "#,
     )?;
@@ -747,10 +783,11 @@ fn resource_methods_detect_local_type_and_single_line_cycles_and_owner_resolves_
     assert!(err.contains("display -> world -> display"), "{err}");
 
     // Moving SpawnPoint to #[api(owner = "player")] resolves the cycle cleanly.
-    let acyclic = api::discover(
+    let acyclic = api::discover_with_resources(
+        &[("player", "player")],
         "players",
         r#"
-        #[api(resource = "player")] pub type Player = crate::Player;
+        #[api(import = "player")] pub type Player = crate::Player;
         #[api(owner = "player")] pub struct SpawnPoint { pub x: i32 }
         #[api] pub fn online() -> Vec<Player> {}
         #[api(resource_method)] pub fn respawn_point(player: &Player) -> Option<SpawnPoint> {}
@@ -775,17 +812,19 @@ fn resource_methods_detect_local_type_and_single_line_cycles_and_owner_resolves_
 #[test]
 fn resource_methods_validate_collisions_aliases_and_handwritten_methods() -> Result<()> {
     // Duplicate method names across two modules report both Rust paths.
-    let mod_a = api::discover(
+    let mod_a = api::discover_with_resources(
+        &[("player", "player")],
         "alpha",
         r#"
-        #[api(resource = "player")] pub type Player = crate::Player;
+        #[api(import = "player")] pub type Player = crate::Player;
         #[api(resource_method)] pub fn ping(player: &Player) -> u32 {}
     "#,
     )?;
-    let mod_b = api::discover(
+    let mod_b = api::discover_with_resources(
+        &[("player", "player")],
         "beta",
         r#"
-        #[api(resource = "player")] pub type Player = crate::Player;
+        #[api(import = "player")] pub type Player = crate::Player;
         #[api(resource_method)] pub fn ping(player: &Player) -> u32 {}
     "#,
     )?;
@@ -803,11 +842,12 @@ fn resource_methods_validate_collisions_aliases_and_handwritten_methods() -> Res
     );
 
     // Same-module methods with the same WIT name on distinct resources and a free function do not collide.
-    let multi = api::discover(
+    let multi = api::discover_with_resources(
+        &[("world", "world"), ("world", "entity")],
         "multi",
         r#"
-        #[api(resource = "world")] pub type World = crate::World;
-        #[api(resource = "world")] pub type Entity = crate::Entity;
+        #[api(import = "world")] pub type World = crate::World;
+        #[api(import = "world")] pub type Entity = crate::Entity;
         #[api] pub fn name() -> String {}
         #[api(resource_method, name = "name")] pub fn world_name(world: &World) -> String {}
         #[api(resource_method, name = "name")] pub fn entity_name(entity: &Entity) -> String {}
@@ -826,11 +866,12 @@ fn resource_methods_validate_collisions_aliases_and_handwritten_methods() -> Res
     assert_eq!(rendered.matches("name: func() -> string;").count(), 2);
 
     // Existing import alias is honored in projected method signatures; unaliased conflict fails.
-    let clients = api::discover(
+    let clients = api::discover_with_resources(
+        &[("player", "java-player"), ("player", "bedrock-player")],
         "clients",
         r#"
-        #[api(resource = "player")] pub type JavaPlayer = crate::JavaPlayer;
-        #[api(resource = "player")] pub type BedrockPlayer = crate::BedrockPlayer;
+        #[api(import = "player")] pub type JavaPlayer = crate::JavaPlayer;
+        #[api(import = "player")] pub type BedrockPlayer = crate::BedrockPlayer;
         #[api(import = "java-packets", name = "clientbound-packet")] pub type JavaPacket = crate::JavaPacket;
         #[api(import = "bedrock-packets", name = "clientbound-packet")] pub type BedrockPacket = crate::BedrockPacket;
         #[api(resource_method)] pub fn send_packet(player: &JavaPlayer, packet: JavaPacket) {}
@@ -884,10 +925,11 @@ fn resource_methods_validate_collisions_aliases_and_handwritten_methods() -> Res
     resolve_package(&aliased_inputs)?;
 
     // Handwritten resource methods cannot be silently overwritten.
-    let hand = api::discover(
+    let hand = api::discover_with_resources(
+        &[("player", "player")],
         "hand",
         r#"
-        #[api(resource = "player")] pub type Player = crate::Player;
+        #[api(import = "player")] pub type Player = crate::Player;
         #[api(resource_method)] pub fn ping(player: &Player) -> u32 {}
     "#,
     )?;

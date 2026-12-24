@@ -15,7 +15,7 @@ pub type CustomEnchantment = CustomEnchantmentEntry;
 #[derive(ref_cast::RefCast)]
 pub struct EnchantmentManager(pub Arc<CoreEnchantmentManager>);
 
-#[api(resource = "enchantment-manager", mapped)]
+#[api(resource, mapped)]
 impl EnchantmentManager {
     /// Registers a new custom enchantment with the server.
     pub async fn register_enchantment(&self, enchantment: CustomEnchantment) -> Result<(), String> {

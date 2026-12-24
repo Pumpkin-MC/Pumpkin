@@ -2,7 +2,7 @@ use pumpkin_macros::api;
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 /// Frame type for an advancement.

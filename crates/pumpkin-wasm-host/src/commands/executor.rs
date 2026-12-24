@@ -5,7 +5,6 @@ use pumpkin_util::text::{
     color::{Color, NamedColor},
 };
 
-use super::owned_arg_to_host;
 use crate::pumpkin::plugin::command::{CommandError as CommandErrorWit, SuggestionRequest};
 use crate::{args::build_consumed_args_from_context, plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
@@ -53,7 +52,7 @@ impl CommandCallbacks for WasmPlugin {
         let consumed_args = ConsumedArgs(
             build_consumed_args_from_context(context)
                 .into_iter()
-                .map(|(k, v)| (k, owned_arg_to_host(v)))
+                .map(|(k, v)| (k, v.into()))
                 .collect(),
         );
         let plugin = Arc::clone(&self);

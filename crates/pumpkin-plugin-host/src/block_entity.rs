@@ -15,119 +15,67 @@ pub type NbtInput = crate::item_stack::NbtInput;
 #[api(import = "common", name = "nbt-tree")]
 pub type NbtOutput = crate::item_stack::NbtOutput;
 
-#[api(resource = "inventory")]
+#[api(import = "inventory")]
 pub type Inventory = InventoryProvider;
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
-#[api(resource = "block-entity")]
 pub type ContainerBlockEntity = Container;
-#[api(resource = "block-entity")]
 pub type CommandBlockEntity = Arc<entities::command_block::CommandBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SignBlockEntity = Arc<entities::sign::SignBlockEntity>;
-#[api(resource = "block-entity")]
 pub type HangingSignBlockEntity = Arc<entities::hanging_sign::HangingSignBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BannerBlockEntity = Arc<entities::banner::BannerBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BarrelBlockEntity = Arc<entities::barrel::BarrelBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BeaconBlockEntity = Arc<entities::beacon::BeaconBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BedBlockEntity = Arc<entities::bed::BedBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BeehiveBlockEntity = Arc<entities::beehive::BeehiveBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BellBlockEntity = Arc<entities::bell::BellBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BlastingFurnaceBlockEntity = Arc<entities::blasting_furnace::BlastingFurnaceBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BrewingStandBlockEntity = Arc<entities::brewing_stand::BrewingStandBlockEntity>;
-#[api(resource = "block-entity")]
 pub type BrushableBlockBlockEntity = Arc<entities::brushable_block::BrushableBlockBlockEntity>;
-#[api(resource = "block-entity")]
 pub type CalibratedSculkSensorBlockEntity =
     Arc<entities::calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity>;
-#[api(resource = "block-entity")]
 pub type CampfireBlockEntity = Arc<entities::campfire::CampfireBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ChestBlockEntity = Arc<entities::chest::ChestBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ChiseledBookshelfBlockEntity =
     Arc<entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ComparatorBlockEntity = Arc<entities::comparator::ComparatorBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ConduitBlockEntity = Arc<entities::conduit::ConduitBlockEntity>;
-#[api(resource = "block-entity")]
 pub type CopperGolemStatueBlockEntity =
     Arc<entities::copper_golem_statue::CopperGolemStatueBlockEntity>;
-#[api(resource = "block-entity")]
 pub type CrafterBlockEntity = Arc<entities::crafter::CrafterBlockEntity>;
-#[api(resource = "block-entity")]
 pub type CreakingHeartBlockEntity = Arc<entities::creaking_heart::CreakingHeartBlockEntity>;
-#[api(resource = "block-entity")]
 pub type DaylightDetectorBlockEntity =
     Arc<entities::daylight_detector::DaylightDetectorBlockEntity>;
-#[api(resource = "block-entity")]
 pub type DecoratedPotBlockEntity = Arc<entities::decorated_pot::DecoratedPotBlockEntity>;
-#[api(resource = "block-entity")]
 pub type DispenserBlockEntity = Arc<entities::dispenser::DispenserBlockEntity>;
-#[api(resource = "block-entity")]
 pub type DropperBlockEntity = Arc<entities::dropper::DropperBlockEntity>;
-#[api(resource = "block-entity")]
 pub type EnchantingTableBlockEntity = Arc<entities::enchanting_table::EnchantingTableBlockEntity>;
-#[api(resource = "block-entity")]
 pub type EndGatewayBlockEntity = Arc<entities::end_gateway::EndGatewayBlockEntity>;
-#[api(resource = "block-entity")]
 pub type EndPortalBlockEntity = Arc<entities::end_portal::EndPortalBlockEntity>;
-#[api(resource = "block-entity")]
 pub type EnderChestBlockEntity = Arc<entities::ender_chest::EnderChestBlockEntity>;
-#[api(resource = "block-entity")]
 pub type FurnaceBlockEntity = Arc<entities::furnace::FurnaceBlockEntity>;
-#[api(resource = "block-entity")]
 pub type HopperBlockEntity = Arc<entities::hopper::HopperBlockEntity>;
-#[api(resource = "block-entity")]
 pub type JigsawBlockEntity = Arc<entities::jigsaw_block::JigsawBlockEntity>;
-#[api(resource = "block-entity")]
 pub type JukeboxBlockEntity = Arc<entities::jukebox::JukeboxBlockEntity>;
-#[api(resource = "block-entity")]
 pub type LecternBlockEntity = Arc<entities::lectern::LecternBlockEntity>;
-#[api(resource = "block-entity")]
 pub type MapBlockEntity = Arc<entities::map::MapBlockEntity>;
-#[api(resource = "block-entity")]
 pub type MobSpawnerBlockEntity = Arc<entities::mob_spawner::MobSpawnerBlockEntity>;
-#[api(resource = "block-entity")]
 pub type PistonBlockEntity = Arc<entities::piston::PistonBlockEntity>;
-#[api(resource = "block-entity")]
 pub type PotentSulfurBlockEntity = Arc<entities::potent_sulfur::PotentSulfurBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SculkCatalystBlockEntity = Arc<entities::sculk_catalyst::SculkCatalystBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SculkSensorBlockEntity = Arc<entities::sculk_sensor::SculkSensorBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SculkShriekerBlockEntity = Arc<entities::sculk_shrieker::SculkShriekerBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ShelfBlockEntity = Arc<entities::shelf::ShelfBlockEntity>;
-#[api(resource = "block-entity")]
 pub type ShulkerBoxBlockEntity = Arc<entities::shulker_box::ShulkerBoxBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SkullBlockEntity = Arc<entities::skull::SkullBlockEntity>;
-#[api(resource = "block-entity")]
 pub type SmokerBlockEntity = Arc<entities::smoker::SmokerBlockEntity>;
-#[api(resource = "block-entity")]
 pub type StructureBlockBlockEntity = Arc<entities::structure_block::StructureBlockBlockEntity>;
-#[api(resource = "block-entity")]
 pub type TestBlockBlockEntity = Arc<entities::test_block::TestBlockBlockEntity>;
-#[api(resource = "block-entity")]
 pub type TestInstanceBlockBlockEntity =
     Arc<entities::test_instance_block::TestInstanceBlockBlockEntity>;
-#[api(resource = "block-entity")]
 pub type TrappedChestBlockEntity = Arc<entities::trapped_chest::TrappedChestBlockEntity>;
-#[api(resource = "block-entity")]
 pub type TrialSpawnerBlockEntity = Arc<entities::trial_spawner::TrialSpawnerBlockEntity>;
-#[api(resource = "block-entity")]
 pub type VaultBlockEntity = Arc<entities::vault::VaultBlockEntity>;
 
 #[api]
@@ -291,17 +239,19 @@ pub struct SignText {
     pub has_glowing_text: bool,
 }
 
-fn to_sign_text(text: &InternalText) -> SignText {
-    SignText {
-        messages: text
-            .messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .map(str::into_string)
-            .to_vec(),
-        color: text.get_color().into(),
-        has_glowing_text: text.has_glowing_text.load(Ordering::Relaxed),
+impl From<&InternalText> for SignText {
+    fn from(text: &InternalText) -> Self {
+        Self {
+            messages: text
+                .messages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            color: text.get_color().into(),
+            has_glowing_text: text.has_glowing_text.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -353,7 +303,7 @@ impl<'a> From<&'a Arc<dyn entities::BlockEntity>> for &'a BlockEntity {
     }
 }
 
-#[api(resource = "block-entity", mapped)]
+#[api(resource, mapped)]
 impl BlockEntity {
     #[must_use]
     pub fn resource_location(&self) -> String {
@@ -362,12 +312,7 @@ impl BlockEntity {
 
     #[must_use]
     pub fn get_position(&self) -> BlockPos {
-        let pos = self.0.get_position();
-        BlockPos {
-            x: pos.0.x,
-            y: pos.0.y,
-            z: pos.0.z,
-        }
+        self.0.get_position().into()
     }
 
     #[must_use]
@@ -464,15 +409,15 @@ pub struct Container {
 
 #[repr(transparent)]
 #[derive(RefCast)]
-pub struct ContainerBlockEntityView(pub Container);
+pub struct ContainerBlockEntityView(pub ContainerBlockEntity);
 
-impl<'a> From<&'a Container> for &'a ContainerBlockEntityView {
-    fn from(entity: &'a Container) -> Self {
+impl<'a> From<&'a ContainerBlockEntity> for &'a ContainerBlockEntityView {
+    fn from(entity: &'a ContainerBlockEntity) -> Self {
         ContainerBlockEntityView::ref_cast(entity)
     }
 }
 
-#[api(resource = "container-block-entity", mapped)]
+#[api(resource, name = "container-block-entity", mapped)]
 impl ContainerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -548,7 +493,7 @@ impl<T: entities::BlockEntity> View<T> {
 
 pub type CommandBlockEntityView = View<entities::command_block::CommandBlockEntity>;
 
-#[api(resource = "command-block-entity", mapped)]
+#[api(resource, name = "command-block-entity", mapped)]
 impl CommandBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -600,7 +545,7 @@ impl CommandBlockEntityView {
 
 pub type SignBlockEntityView = View<entities::sign::SignBlockEntity>;
 
-#[api(resource = "sign-block-entity", mapped)]
+#[api(resource, name = "sign-block-entity", mapped)]
 impl SignBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -609,7 +554,7 @@ impl SignBlockEntityView {
 
     #[must_use]
     pub fn get_front_text(&self) -> SignText {
-        to_sign_text(&self.0.front_text)
+        SignText::from(&self.0.front_text)
     }
 
     pub fn set_front_text(&self, text: SignText) {
@@ -618,7 +563,7 @@ impl SignBlockEntityView {
 
     #[must_use]
     pub fn get_back_text(&self) -> SignText {
-        to_sign_text(&self.0.back_text)
+        SignText::from(&self.0.back_text)
     }
 
     pub fn set_back_text(&self, text: SignText) {
@@ -637,7 +582,7 @@ impl SignBlockEntityView {
 
 pub type HangingSignBlockEntityView = View<entities::hanging_sign::HangingSignBlockEntity>;
 
-#[api(resource = "hanging-sign-block-entity", mapped)]
+#[api(resource, name = "hanging-sign-block-entity", mapped)]
 impl HangingSignBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -646,7 +591,7 @@ impl HangingSignBlockEntityView {
 
     #[must_use]
     pub fn get_front_text(&self) -> SignText {
-        to_sign_text(&self.0.front_text)
+        SignText::from(&self.0.front_text)
     }
 
     pub fn set_front_text(&self, text: SignText) {
@@ -655,7 +600,7 @@ impl HangingSignBlockEntityView {
 
     #[must_use]
     pub fn get_back_text(&self) -> SignText {
-        to_sign_text(&self.0.back_text)
+        SignText::from(&self.0.back_text)
     }
 
     pub fn set_back_text(&self, text: SignText) {
@@ -674,7 +619,7 @@ impl HangingSignBlockEntityView {
 
 pub type BannerBlockEntityView = View<entities::banner::BannerBlockEntity>;
 
-#[api(resource = "banner-block-entity", mapped)]
+#[api(resource, name = "banner-block-entity", mapped)]
 impl BannerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -692,7 +637,7 @@ impl BannerBlockEntityView {
 
 pub type BarrelBlockEntityView = View<entities::barrel::BarrelBlockEntity>;
 
-#[api(resource = "barrel-block-entity", mapped)]
+#[api(resource, name = "barrel-block-entity", mapped)]
 impl BarrelBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -711,7 +656,7 @@ impl BarrelBlockEntityView {
 
 pub type BeaconBlockEntityView = View<entities::beacon::BeaconBlockEntity>;
 
-#[api(resource = "beacon-block-entity", mapped)]
+#[api(resource, name = "beacon-block-entity", mapped)]
 impl BeaconBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -740,7 +685,7 @@ impl BeaconBlockEntityView {
 
 pub type BedBlockEntityView = View<entities::bed::BedBlockEntity>;
 
-#[api(resource = "bed-block-entity", mapped)]
+#[api(resource, name = "bed-block-entity", mapped)]
 impl BedBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -750,7 +695,7 @@ impl BedBlockEntityView {
 
 pub type BeehiveBlockEntityView = View<entities::beehive::BeehiveBlockEntity>;
 
-#[api(resource = "beehive-block-entity", mapped)]
+#[api(resource, name = "beehive-block-entity", mapped)]
 impl BeehiveBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -765,7 +710,7 @@ impl BeehiveBlockEntityView {
 
 pub type BellBlockEntityView = View<entities::bell::BellBlockEntity>;
 
-#[api(resource = "bell-block-entity", mapped)]
+#[api(resource, name = "bell-block-entity", mapped)]
 impl BellBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -786,7 +731,7 @@ impl BellBlockEntityView {
 pub type BlastingFurnaceBlockEntityView =
     View<entities::blasting_furnace::BlastingFurnaceBlockEntity>;
 
-#[api(resource = "blasting-furnace-block-entity", mapped)]
+#[api(resource, name = "blasting-furnace-block-entity", mapped)]
 impl BlastingFurnaceBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -825,7 +770,7 @@ impl BlastingFurnaceBlockEntityView {
 
 pub type BrewingStandBlockEntityView = View<entities::brewing_stand::BrewingStandBlockEntity>;
 
-#[api(resource = "brewing-stand-block-entity", mapped)]
+#[api(resource, name = "brewing-stand-block-entity", mapped)]
 impl BrewingStandBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -849,7 +794,7 @@ impl BrewingStandBlockEntityView {
 
 pub type BrushableBlockBlockEntityView = View<entities::brushable_block::BrushableBlockBlockEntity>;
 
-#[api(resource = "brushable-block-block-entity", mapped)]
+#[api(resource, name = "brushable-block-block-entity", mapped)]
 impl BrushableBlockBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -860,7 +805,7 @@ impl BrushableBlockBlockEntityView {
 pub type CalibratedSculkSensorBlockEntityView =
     View<entities::calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity>;
 
-#[api(resource = "calibrated-sculk-sensor-block-entity", mapped)]
+#[api(resource, name = "calibrated-sculk-sensor-block-entity", mapped)]
 impl CalibratedSculkSensorBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -870,7 +815,7 @@ impl CalibratedSculkSensorBlockEntityView {
 
 pub type CampfireBlockEntityView = View<entities::campfire::CampfireBlockEntity>;
 
-#[api(resource = "campfire-block-entity", mapped)]
+#[api(resource, name = "campfire-block-entity", mapped)]
 impl CampfireBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -884,7 +829,7 @@ impl CampfireBlockEntityView {
 
 pub type ChestBlockEntityView = View<entities::chest::ChestBlockEntity>;
 
-#[api(resource = "chest-block-entity", mapped)]
+#[api(resource, name = "chest-block-entity", mapped)]
 impl ChestBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -904,7 +849,7 @@ impl ChestBlockEntityView {
 pub type ChiseledBookshelfBlockEntityView =
     View<entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity>;
 
-#[api(resource = "chiseled-bookshelf-block-entity", mapped)]
+#[api(resource, name = "chiseled-bookshelf-block-entity", mapped)]
 impl ChiseledBookshelfBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -923,7 +868,7 @@ impl ChiseledBookshelfBlockEntityView {
 
 pub type ComparatorBlockEntityView = View<entities::comparator::ComparatorBlockEntity>;
 
-#[api(resource = "comparator-block-entity", mapped)]
+#[api(resource, name = "comparator-block-entity", mapped)]
 impl ComparatorBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -938,7 +883,7 @@ impl ComparatorBlockEntityView {
 
 pub type ConduitBlockEntityView = View<entities::conduit::ConduitBlockEntity>;
 
-#[api(resource = "conduit-block-entity", mapped)]
+#[api(resource, name = "conduit-block-entity", mapped)]
 impl ConduitBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -949,7 +894,7 @@ impl ConduitBlockEntityView {
 pub type CopperGolemStatueBlockEntityView =
     View<entities::copper_golem_statue::CopperGolemStatueBlockEntity>;
 
-#[api(resource = "copper-golem-statue-block-entity", mapped)]
+#[api(resource, name = "copper-golem-statue-block-entity", mapped)]
 impl CopperGolemStatueBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -959,7 +904,7 @@ impl CopperGolemStatueBlockEntityView {
 
 pub type CrafterBlockEntityView = View<entities::crafter::CrafterBlockEntity>;
 
-#[api(resource = "crafter-block-entity", mapped)]
+#[api(resource, name = "crafter-block-entity", mapped)]
 impl CrafterBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -983,7 +928,7 @@ impl CrafterBlockEntityView {
 
 pub type CreakingHeartBlockEntityView = View<entities::creaking_heart::CreakingHeartBlockEntity>;
 
-#[api(resource = "creaking-heart-block-entity", mapped)]
+#[api(resource, name = "creaking-heart-block-entity", mapped)]
 impl CreakingHeartBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -999,7 +944,7 @@ impl CreakingHeartBlockEntityView {
 pub type DaylightDetectorBlockEntityView =
     View<entities::daylight_detector::DaylightDetectorBlockEntity>;
 
-#[api(resource = "daylight-detector-block-entity", mapped)]
+#[api(resource, name = "daylight-detector-block-entity", mapped)]
 impl DaylightDetectorBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1009,7 +954,7 @@ impl DaylightDetectorBlockEntityView {
 
 pub type DecoratedPotBlockEntityView = View<entities::decorated_pot::DecoratedPotBlockEntity>;
 
-#[api(resource = "decorated-pot-block-entity", mapped)]
+#[api(resource, name = "decorated-pot-block-entity", mapped)]
 impl DecoratedPotBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1019,7 +964,7 @@ impl DecoratedPotBlockEntityView {
 
 pub type DispenserBlockEntityView = View<entities::dispenser::DispenserBlockEntity>;
 
-#[api(resource = "dispenser-block-entity", mapped)]
+#[api(resource, name = "dispenser-block-entity", mapped)]
 impl DispenserBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1033,7 +978,7 @@ impl DispenserBlockEntityView {
 
 pub type DropperBlockEntityView = View<entities::dropper::DropperBlockEntity>;
 
-#[api(resource = "dropper-block-entity", mapped)]
+#[api(resource, name = "dropper-block-entity", mapped)]
 impl DropperBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1048,7 +993,7 @@ impl DropperBlockEntityView {
 pub type EnchantingTableBlockEntityView =
     View<entities::enchanting_table::EnchantingTableBlockEntity>;
 
-#[api(resource = "enchanting-table-block-entity", mapped)]
+#[api(resource, name = "enchanting-table-block-entity", mapped)]
 impl EnchantingTableBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1058,7 +1003,7 @@ impl EnchantingTableBlockEntityView {
 
 pub type EndGatewayBlockEntityView = View<entities::end_gateway::EndGatewayBlockEntity>;
 
-#[api(resource = "end-gateway-block-entity", mapped)]
+#[api(resource, name = "end-gateway-block-entity", mapped)]
 impl EndGatewayBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1078,7 +1023,7 @@ impl EndGatewayBlockEntityView {
 
 pub type EndPortalBlockEntityView = View<entities::end_portal::EndPortalBlockEntity>;
 
-#[api(resource = "end-portal-block-entity", mapped)]
+#[api(resource, name = "end-portal-block-entity", mapped)]
 impl EndPortalBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1088,7 +1033,7 @@ impl EndPortalBlockEntityView {
 
 pub type EnderChestBlockEntityView = View<entities::ender_chest::EnderChestBlockEntity>;
 
-#[api(resource = "ender-chest-block-entity", mapped)]
+#[api(resource, name = "ender-chest-block-entity", mapped)]
 impl EnderChestBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1103,7 +1048,7 @@ impl EnderChestBlockEntityView {
 
 pub type FurnaceBlockEntityView = View<entities::furnace::FurnaceBlockEntity>;
 
-#[api(resource = "furnace-block-entity", mapped)]
+#[api(resource, name = "furnace-block-entity", mapped)]
 impl FurnaceBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1142,7 +1087,7 @@ impl FurnaceBlockEntityView {
 
 pub type HopperBlockEntityView = View<entities::hopper::HopperBlockEntity>;
 
-#[api(resource = "hopper-block-entity", mapped)]
+#[api(resource, name = "hopper-block-entity", mapped)]
 impl HopperBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1161,7 +1106,7 @@ impl HopperBlockEntityView {
 
 pub type JigsawBlockEntityView = View<entities::jigsaw_block::JigsawBlockEntity>;
 
-#[api(resource = "jigsaw-block-entity", mapped)]
+#[api(resource, name = "jigsaw-block-entity", mapped)]
 impl JigsawBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1213,7 +1158,7 @@ impl JigsawBlockEntityView {
 
 pub type JukeboxBlockEntityView = View<entities::jukebox::JukeboxBlockEntity>;
 
-#[api(resource = "jukebox-block-entity", mapped)]
+#[api(resource, name = "jukebox-block-entity", mapped)]
 impl JukeboxBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1240,7 +1185,7 @@ impl JukeboxBlockEntityView {
 
 pub type LecternBlockEntityView = View<entities::lectern::LecternBlockEntity>;
 
-#[api(resource = "lectern-block-entity", mapped)]
+#[api(resource, name = "lectern-block-entity", mapped)]
 impl LecternBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1259,7 +1204,7 @@ impl LecternBlockEntityView {
 
 pub type MapBlockEntityView = View<entities::map::MapBlockEntity>;
 
-#[api(resource = "map-block-entity", mapped)]
+#[api(resource, name = "map-block-entity", mapped)]
 impl MapBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1306,7 +1251,7 @@ impl MapBlockEntityView {
 
 pub type MobSpawnerBlockEntityView = View<entities::mob_spawner::MobSpawnerBlockEntity>;
 
-#[api(resource = "mob-spawner-block-entity", mapped)]
+#[api(resource, name = "mob-spawner-block-entity", mapped)]
 impl MobSpawnerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1331,7 +1276,7 @@ impl MobSpawnerBlockEntityView {
 
 pub type PistonBlockEntityView = View<entities::piston::PistonBlockEntity>;
 
-#[api(resource = "piston-block-entity", mapped)]
+#[api(resource, name = "piston-block-entity", mapped)]
 impl PistonBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1356,7 +1301,7 @@ impl PistonBlockEntityView {
 
 pub type PotentSulfurBlockEntityView = View<entities::potent_sulfur::PotentSulfurBlockEntity>;
 
-#[api(resource = "potent-sulfur-block-entity", mapped)]
+#[api(resource, name = "potent-sulfur-block-entity", mapped)]
 impl PotentSulfurBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1366,7 +1311,7 @@ impl PotentSulfurBlockEntityView {
 
 pub type SculkCatalystBlockEntityView = View<entities::sculk_catalyst::SculkCatalystBlockEntity>;
 
-#[api(resource = "sculk-catalyst-block-entity", mapped)]
+#[api(resource, name = "sculk-catalyst-block-entity", mapped)]
 impl SculkCatalystBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1376,7 +1321,7 @@ impl SculkCatalystBlockEntityView {
 
 pub type SculkSensorBlockEntityView = View<entities::sculk_sensor::SculkSensorBlockEntity>;
 
-#[api(resource = "sculk-sensor-block-entity", mapped)]
+#[api(resource, name = "sculk-sensor-block-entity", mapped)]
 impl SculkSensorBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1386,7 +1331,7 @@ impl SculkSensorBlockEntityView {
 
 pub type SculkShriekerBlockEntityView = View<entities::sculk_shrieker::SculkShriekerBlockEntity>;
 
-#[api(resource = "sculk-shrieker-block-entity", mapped)]
+#[api(resource, name = "sculk-shrieker-block-entity", mapped)]
 impl SculkShriekerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1401,7 +1346,7 @@ impl SculkShriekerBlockEntityView {
 
 pub type ShelfBlockEntityView = View<entities::shelf::ShelfBlockEntity>;
 
-#[api(resource = "shelf-block-entity", mapped)]
+#[api(resource, name = "shelf-block-entity", mapped)]
 impl ShelfBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1415,7 +1360,7 @@ impl ShelfBlockEntityView {
 
 pub type ShulkerBoxBlockEntityView = View<entities::shulker_box::ShulkerBoxBlockEntity>;
 
-#[api(resource = "shulker-box-block-entity", mapped)]
+#[api(resource, name = "shulker-box-block-entity", mapped)]
 impl ShulkerBoxBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1434,7 +1379,7 @@ impl ShulkerBoxBlockEntityView {
 
 pub type SkullBlockEntityView = View<entities::skull::SkullBlockEntity>;
 
-#[api(resource = "skull-block-entity", mapped)]
+#[api(resource, name = "skull-block-entity", mapped)]
 impl SkullBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1449,7 +1394,7 @@ impl SkullBlockEntityView {
 
 pub type SmokerBlockEntityView = View<entities::smoker::SmokerBlockEntity>;
 
-#[api(resource = "smoker-block-entity", mapped)]
+#[api(resource, name = "smoker-block-entity", mapped)]
 impl SmokerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1488,7 +1433,7 @@ impl SmokerBlockEntityView {
 
 pub type StructureBlockBlockEntityView = View<entities::structure_block::StructureBlockBlockEntity>;
 
-#[api(resource = "structure-block-block-entity", mapped)]
+#[api(resource, name = "structure-block-block-entity", mapped)]
 impl StructureBlockBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1532,7 +1477,7 @@ impl StructureBlockBlockEntityView {
 
 pub type TestBlockBlockEntityView = View<entities::test_block::TestBlockBlockEntity>;
 
-#[api(resource = "test-block-block-entity", mapped)]
+#[api(resource, name = "test-block-block-entity", mapped)]
 impl TestBlockBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1543,7 +1488,7 @@ impl TestBlockBlockEntityView {
 pub type TestInstanceBlockBlockEntityView =
     View<entities::test_instance_block::TestInstanceBlockBlockEntity>;
 
-#[api(resource = "test-instance-block-block-entity", mapped)]
+#[api(resource, name = "test-instance-block-block-entity", mapped)]
 impl TestInstanceBlockBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1553,7 +1498,7 @@ impl TestInstanceBlockBlockEntityView {
 
 pub type TrappedChestBlockEntityView = View<entities::trapped_chest::TrappedChestBlockEntity>;
 
-#[api(resource = "trapped-chest-block-entity", mapped)]
+#[api(resource, name = "trapped-chest-block-entity", mapped)]
 impl TrappedChestBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1572,7 +1517,7 @@ impl TrappedChestBlockEntityView {
 
 pub type TrialSpawnerBlockEntityView = View<entities::trial_spawner::TrialSpawnerBlockEntity>;
 
-#[api(resource = "trial-spawner-block-entity", mapped)]
+#[api(resource, name = "trial-spawner-block-entity", mapped)]
 impl TrialSpawnerBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {
@@ -1582,7 +1527,7 @@ impl TrialSpawnerBlockEntityView {
 
 pub type VaultBlockEntityView = View<entities::vault::VaultBlockEntity>;
 
-#[api(resource = "vault-block-entity", mapped)]
+#[api(resource, name = "vault-block-entity", mapped)]
 impl VaultBlockEntityView {
     #[must_use]
     pub fn get_block_entity(&self) -> BlockEntity {

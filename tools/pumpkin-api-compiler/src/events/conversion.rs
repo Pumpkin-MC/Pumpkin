@@ -147,38 +147,26 @@ fn value_conversion(
         Conversion::List(inner) if **inner == Conversion::EnchantmentValue => (
             quote! {
                 #value.iter().map(|(enc, level)| pumpkin::plugin::event::EnchantmentValue {
-                    enchantment: crate::item_stack::to_wit_enchantment(enc),
+                    enchantment: (*enc).into(),
                     level: *level as u32,
                 }).collect()
             },
             quote! {
                 #input.into_iter().map(|ev| (
-                    crate::item_stack::from_wit_enchantment(ev.enchantment),
+                    ev.enchantment.into(),
                     ev.level as i32,
                 )).collect()
             },
         ),
         Conversion::List(inner) if matches!(inner.as_ref(), Conversion::Tuple(v) if v.as_slice() == [Conversion::BlockPosition, Conversion::BlockStateId]) => {
             (
-                quote!(#value.iter().map(|(pos, id)| (to_wasm_block_position(*pos), id.as_u16())).collect()),
+                quote!(#value.iter().map(|(pos, id)| ((*pos).into(), id.as_u16())).collect()),
                 quote! {
                     #input.into_iter().map(|(pos, id)| (
-                        from_wasm_block_position(pos),
+                        pos.into(),
                         pumpkin_data::BlockStateId::new_or_air(id),
                     )).collect()
                 },
-            )
-        }
-        Conversion::Record if field.ty == Wit::named("uuid") => (
-            quote!(WitUuid::to_wit(&#value)),
-            quote!(WitUuid::from_wit(&#input)),
-        ),
-        Conversion::Option(inner)
-            if **inner == Conversion::Record && field.ty == Wit::option(Wit::named("uuid")) =>
-        {
-            (
-                quote!(#value.as_ref().map(WitUuid::to_wit)),
-                quote!(#input.as_ref().map(WitUuid::from_wit)),
             )
         }
         Conversion::Record if field.ty == Wit::named("server-list-ping-address") => (
@@ -194,31 +182,30 @@ fn value_conversion(
                 )
             },
         ),
-        Conversion::Option(inner) if **inner == Conversion::Registered => (
-            quote!(#value.map(Into::into)),
-            quote!(#input.map(Into::into)),
-        ),
-        Conversion::Registered => (quote!(#value.into()), quote!(#input.into())),
+        Conversion::Option(inner)
+            if matches!(**inner, Conversion::Registered | Conversion::BlockPosition)
+                || (**inner == Conversion::Record
+                    && field.ty == Wit::option(Wit::named("uuid"))) =>
+        {
+            (
+                quote!(#value.map(Into::into)),
+                quote!(#input.map(Into::into)),
+            )
+        }
+        Conversion::Record if field.ty == Wit::named("uuid") => {
+            (quote!(#value.into()), quote!(#input.into()))
+        }
+        Conversion::Registered | Conversion::Position | Conversion::BlockPosition => {
+            (quote!(#value.into()), quote!(#input.into()))
+        }
         Conversion::Bytes => (quote!(#value.to_vec()), quote!(#input.into())),
         Conversion::Option(inner) if **inner == Conversion::Bytes => (
             quote!(#value.as_ref().map(|bytes| bytes.to_vec())),
             quote!(#input.map(Into::into)),
         ),
-        Conversion::Option(inner) if **inner == Conversion::BlockPosition => (
-            quote!(#value.map(to_wasm_block_position)),
-            quote!(#input.map(from_wasm_block_position)),
-        ),
         Conversion::List(inner) if **inner == Conversion::BlockPosition => (
-            quote!(#value.iter().copied().map(to_wasm_block_position).collect()),
-            quote!(#input.into_iter().map(from_wasm_block_position).collect()),
-        ),
-        Conversion::BlockPosition => (
-            quote!(to_wasm_block_position(#value)),
-            quote!(from_wasm_block_position(#input)),
-        ),
-        Conversion::Position => (
-            quote!(to_wasm_position(#value)),
-            quote!(from_wasm_position(#input)),
+            quote!(#value.iter().copied().map(Into::into).collect()),
+            quote!(#input.into_iter().map(Into::into).collect()),
         ),
         Conversion::BlockStateId => (
             quote!(#value.as_u16()),

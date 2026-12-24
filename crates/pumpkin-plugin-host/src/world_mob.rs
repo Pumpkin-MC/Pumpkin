@@ -30,11 +30,8 @@ use std::sync::{Arc, Weak, atomic::Ordering};
 
 pub const API_INTERFACE: &str = "world";
 
-#[api(resource = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type LivingEntity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type Mob = Arc<dyn EntityBase>;
 
 /// Runtime hook for attaching a plugin-defined custom AI goal to a mob.
@@ -146,8 +143,8 @@ pub enum DyeColor {
     Black,
 }
 
-impl DyeColor {
-    const fn from_id(color: u8) -> Self {
+impl From<u8> for DyeColor {
+    fn from(color: u8) -> Self {
         match color {
             0 => Self::White,
             1 => Self::Orange,
@@ -167,25 +164,27 @@ impl DyeColor {
             _ => Self::Black,
         }
     }
+}
 
-    const fn to_id(self) -> u8 {
-        match self {
-            Self::White => 0,
-            Self::Orange => 1,
-            Self::Magenta => 2,
-            Self::LightBlue => 3,
-            Self::Yellow => 4,
-            Self::Lime => 5,
-            Self::Pink => 6,
-            Self::Gray => 7,
-            Self::LightGray => 8,
-            Self::Cyan => 9,
-            Self::Purple => 10,
-            Self::Blue => 11,
-            Self::Brown => 12,
-            Self::Green => 13,
-            Self::Red => 14,
-            Self::Black => 15,
+impl From<DyeColor> for u8 {
+    fn from(color: DyeColor) -> Self {
+        match color {
+            DyeColor::White => 0,
+            DyeColor::Orange => 1,
+            DyeColor::Magenta => 2,
+            DyeColor::LightBlue => 3,
+            DyeColor::Yellow => 4,
+            DyeColor::Lime => 5,
+            DyeColor::Pink => 6,
+            DyeColor::Gray => 7,
+            DyeColor::LightGray => 8,
+            DyeColor::Cyan => 9,
+            DyeColor::Purple => 10,
+            DyeColor::Blue => 11,
+            DyeColor::Brown => 12,
+            DyeColor::Green => 13,
+            DyeColor::Red => 14,
+            DyeColor::Black => 15,
         }
     }
 }
@@ -348,7 +347,7 @@ impl<'a> From<&'a Mob> for &'a MobHandle {
 }
 
 /// Represents an AI-driven mob entity with goals, targeting, and pathfinding navigation (e.g. zombies, villagers).
-#[api(resource = "mob", mapped)]
+#[api(resource, name = "mob", mapped)]
 impl MobHandle {
     /// Converts back to the base entity handle.
     #[must_use]
@@ -452,7 +451,7 @@ impl MobHandle {
     pub fn navigate_to_pos(&self, pos: Position, speed: f64) -> bool {
         self.0.get_mob().is_some_and(|mob| {
             let mob_pos = self.0.get_entity().pos.load();
-            let dest = Vector3::new(pos.0, pos.1, pos.2);
+            let dest = Vector3::from(pos);
             mob.get_mob_entity()
                 .navigator
                 .lock()
@@ -531,7 +530,7 @@ impl MobHandle {
     pub fn can_reach(&self, pos: Position, max_distance: f32) -> bool {
         self.0.get_mob().is_some_and(|mob| {
             let living = &mob.get_mob_entity().living_entity;
-            let dest = Vector3::new(pos.0, pos.1, pos.2);
+            let dest = Vector3::from(pos);
             mob.get_mob_entity()
                 .navigator
                 .lock()
@@ -593,7 +592,7 @@ impl MobHandle {
 
         if let Some(sheep) = any.downcast_ref::<SheepEntity>() {
             return MobData::Sheep(SheepData {
-                color: DyeColor::from_id(sheep.get_color()),
+                color: DyeColor::from(sheep.get_color()),
                 is_sheared: sheep.is_sheared(),
             });
         }
@@ -603,7 +602,7 @@ impl MobHandle {
                 is_tamed: wolf.is_tame(),
                 owner: wolf.get_owner().map(Uuid::from),
                 is_sitting: wolf.is_in_sitting_pose(),
-                collar_color: DyeColor::from_id(wolf.get_collar_color()),
+                collar_color: DyeColor::from(wolf.get_collar_color()),
                 is_angry: false,
                 is_begging: false,
             });
@@ -614,7 +613,7 @@ impl MobHandle {
                 is_tamed: cat.is_tame(),
                 owner: cat.get_owner().map(Uuid::from),
                 is_sitting: cat.is_in_sitting_pose(),
-                collar_color: DyeColor::from_id(cat.get_collar_color()),
+                collar_color: DyeColor::from(cat.get_collar_color()),
             });
         }
 
@@ -673,7 +672,7 @@ impl MobHandle {
             return MobData::Shulker(ShulkerData {
                 attached_face: shulker.get_attach_face().into(),
                 peek_amount: shulker.get_raw_peek(),
-                color: shulker.get_color().map(DyeColor::from_id),
+                color: shulker.get_color().map(DyeColor::from),
             });
         }
 
@@ -706,7 +705,7 @@ impl MobHandle {
         match data {
             MobData::Sheep(sheep_data) => {
                 if let Some(sheep) = any.downcast_ref::<SheepEntity>() {
-                    sheep.set_color(sheep_data.color.to_id());
+                    sheep.set_color(sheep_data.color.into());
                     sheep.set_sheared(sheep_data.is_sheared);
                     return true;
                 }
@@ -717,7 +716,7 @@ impl MobHandle {
                     wolf.set_owner(wolf_data.owner.map(Into::into));
                     wolf.set_ordered_to_sit(wolf_data.is_sitting);
                     wolf.set_in_sitting_pose(wolf_data.is_sitting);
-                    wolf.set_collar_color(wolf_data.collar_color.to_id());
+                    wolf.set_collar_color(wolf_data.collar_color.into());
                     return true;
                 }
             }
@@ -727,7 +726,7 @@ impl MobHandle {
                     cat.set_owner(cat_data.owner.map(Into::into));
                     cat.set_ordered_to_sit(cat_data.is_sitting);
                     cat.set_in_sitting_pose(cat_data.is_sitting);
-                    cat.set_collar_color(cat_data.collar_color.to_id());
+                    cat.set_collar_color(cat_data.collar_color.into());
                     return true;
                 }
             }
@@ -791,7 +790,7 @@ impl MobHandle {
                 if let Some(shulker) = any.downcast_ref::<ShulkerEntity>() {
                     shulker.set_attach_face(shulker_data.attached_face.into());
                     shulker.set_raw_peek(shulker_data.peek_amount);
-                    shulker.set_color(shulker_data.color.map(DyeColor::to_id));
+                    shulker.set_color(shulker_data.color.map(u8::from));
                     return true;
                 }
             }

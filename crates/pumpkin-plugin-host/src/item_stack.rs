@@ -23,7 +23,7 @@ pub type DataComponent = pumpkin_data::data_component::DataComponent;
 pub type Enchantment = &'static pumpkin_data::Enchantment;
 #[api(import = "enchantments")]
 pub type AttributeModifierSlot = pumpkin_data::enchantment::AttributeModifierSlot;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 // Decoding can fail before the call. Each operation chooses how to report it.
@@ -116,7 +116,7 @@ fn find_vanilla_enchantment(id: &str) -> Option<&'static pumpkin_data::Enchantme
     })
 }
 
-#[api(resource = "item-stack", mapped)]
+#[api(resource, mapped)]
 impl ItemStack {
     #[api(constructor)]
     #[must_use]

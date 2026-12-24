@@ -45,17 +45,17 @@ pub const API_REEXPORTS: &[&str] = &[
     "datapack.datapack-info",
 ];
 
-#[api(resource = "player")]
+#[api(import = "player")]
 pub type Player = Arc<pumpkin_core::entity::player::Player>;
-#[api(resource = "world")]
+#[api(import = "world")]
 pub type World = Arc<pumpkin_core::world::World>;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(resource = "recipe")]
+#[api(import = "recipe")]
 pub type RecipeManager = Arc<pumpkin_core::server::RecipeManager>;
-#[api(resource = "enchantments")]
+#[api(import = "enchantments")]
 pub type EnchantmentManager = Arc<pumpkin_core::server::enchantment::EnchantmentManager>;
-#[api(resource = "datapack")]
+#[api(import = "datapack")]
 pub type DatapackManager = Arc<CoreServer>;
 
 #[api(import = "player", mapped)]
@@ -191,7 +191,7 @@ impl<'a> From<&'a Arc<CoreServer>> for &'a OpManager {
     }
 }
 
-#[api(resource = "op-manager", mapped)]
+#[api(resource, mapped)]
 impl OpManager {
     /// Checks if a player UUID is currently an operator.
     #[must_use]
@@ -206,7 +206,7 @@ impl OpManager {
     pub fn get_op(&self, id: Uuid) -> Option<OpEntry> {
         let uuid = uuid::Uuid::from(id);
         let ops = read_ignore_poison(&self.0.data.operator_config);
-        ops.get_entry(&uuid).map(to_op_entry)
+        ops.get_entry(&uuid).map(OpEntry::from)
     }
 
     /// Gets the effective permission level for a player UUID (returns zero if not op).
@@ -276,7 +276,7 @@ impl OpManager {
     #[must_use]
     pub fn list_ops(&self) -> Vec<OpEntry> {
         let config = read_ignore_poison(&self.0.data.operator_config);
-        config.ops.iter().map(to_op_entry).collect()
+        config.ops.iter().map(OpEntry::from).collect()
     }
 }
 
@@ -291,7 +291,7 @@ impl<'a> From<&'a Arc<CoreServer>> for &'a BanManager {
     }
 }
 
-#[api(resource = "ban-manager", mapped)]
+#[api(resource, mapped)]
 impl BanManager {
     /// Checks if a player UUID is currently banned.
     #[must_use]
@@ -317,7 +317,7 @@ impl BanManager {
         list.banned_players
             .iter()
             .find(|e| e.uuid == uuid)
-            .map(to_banned_player_entry)
+            .map(BannedPlayerEntry::from)
     }
 
     /// Bans a player by name and UUID with the specified options (works for online and offline players).
@@ -388,7 +388,7 @@ impl BanManager {
         list.save();
         list.banned_players
             .iter()
-            .map(to_banned_player_entry)
+            .map(BannedPlayerEntry::from)
             .collect()
     }
 
@@ -415,7 +415,7 @@ impl BanManager {
             .banned_ips
             .iter()
             .find(|e| e.ip == ip_addr)
-            .map(to_banned_ip_entry))
+            .map(BannedIpEntry::from))
     }
 
     /// Bans an IP address with the specified options.
@@ -484,7 +484,7 @@ impl BanManager {
         list.banned_ips
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
-        list.banned_ips.iter().map(to_banned_ip_entry).collect()
+        list.banned_ips.iter().map(BannedIpEntry::from).collect()
     }
 }
 
@@ -499,7 +499,7 @@ impl<'a> From<&'a Arc<CoreServer>> for &'a WhitelistManager {
     }
 }
 
-#[api(resource = "whitelist-manager", mapped)]
+#[api(resource, mapped)]
 impl WhitelistManager {
     /// Returns whether the whitelist is currently enabled.
     #[must_use]
@@ -593,7 +593,7 @@ impl<'a> From<&'a Arc<CoreServer>> for &'a Server {
     }
 }
 
-#[api(resource = "server", mapped)]
+#[api(resource, mapped)]
 impl Server {
     /// Returns system information (CPU, Memory, OS).
     /// Fields are returned only if the plugin has the corresponding permissions.
@@ -745,7 +745,7 @@ impl Server {
         seed: Option<i64>,
     ) -> HostResult<World, String> {
         self.0
-            .try_create_world_with_seed(name, to_internal_dimension(dimension), seed)
+            .try_create_world_with_seed(name, CoreDimension::from(dimension), seed)
     }
 
     /// Opens or creates a world and attaches a hybrid worldgen worker before it generates chunks.
@@ -771,7 +771,7 @@ impl Server {
         let phases: pumpkin_world::generation::generator::GeneratorPhases = phases.into();
         Ok(self.0.create_world_with_generator(
             name,
-            to_internal_dimension(dimension),
+            CoreDimension::from(dimension),
             seed,
             |existing| {
                 let worker = backend.compile(
@@ -1098,15 +1098,13 @@ impl Server {
     }
 
     /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Server links can contain owned text handles in the v0.2 WIT list"
+    )]
     pub fn set_server_links(&self, links: Vec<ServerLink>) {
-        let converted: Vec<_> = links
-            .into_iter()
-            .map(ServerLink::into_protocol_parts)
-            .collect();
-        let protocol_links: Vec<pumpkin_protocol::Link<'_>> = converted
-            .iter()
-            .map(|(label, url)| pumpkin_protocol::Link::new(label.clone(), url))
-            .collect();
+        let protocol_links: Vec<pumpkin_protocol::Link<'_>> =
+            links.iter().map(Into::into).collect();
         self.0.broadcast_server_links(&protocol_links);
     }
 
@@ -1252,40 +1250,48 @@ fn lock_ignore_poison<T: ?Sized>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn to_op_entry(entry: &Op) -> OpEntry {
-    OpEntry {
-        uuid: entry.uuid.into(),
-        name: entry.name.clone(),
-        level: entry.level.into(),
-        bypasses_player_limit: entry.bypasses_player_limit,
+impl From<&Op> for OpEntry {
+    fn from(entry: &Op) -> Self {
+        Self {
+            uuid: entry.uuid.into(),
+            name: entry.name.clone(),
+            level: entry.level.into(),
+            bypasses_player_limit: entry.bypasses_player_limit,
+        }
     }
 }
 
-fn to_banned_player_entry(entry: &CoreBannedPlayerEntry) -> BannedPlayerEntry {
-    BannedPlayerEntry {
-        uuid: entry.uuid.into(),
-        name: entry.name.clone(),
-        created: entry.created.format(&Rfc3339).unwrap_or_default(),
-        source: entry.source.clone(),
-        expires: entry.expires.and_then(|exp| exp.format(&Rfc3339).ok()),
-        reason: entry.reason.clone(),
+impl From<&CoreBannedPlayerEntry> for BannedPlayerEntry {
+    fn from(entry: &CoreBannedPlayerEntry) -> Self {
+        Self {
+            uuid: entry.uuid.into(),
+            name: entry.name.clone(),
+            created: entry.created.format(&Rfc3339).unwrap_or_default(),
+            source: entry.source.clone(),
+            expires: entry.expires.and_then(|exp| exp.format(&Rfc3339).ok()),
+            reason: entry.reason.clone(),
+        }
     }
 }
 
-fn to_banned_ip_entry(entry: &CoreBannedIpEntry) -> BannedIpEntry {
-    BannedIpEntry {
-        ip: entry.ip.to_string(),
-        created: entry.created.format(&Rfc3339).unwrap_or_default(),
-        source: entry.source.clone(),
-        expires: entry.expires.and_then(|exp| exp.format(&Rfc3339).ok()),
-        reason: entry.reason.clone(),
+impl From<&CoreBannedIpEntry> for BannedIpEntry {
+    fn from(entry: &CoreBannedIpEntry) -> Self {
+        Self {
+            ip: entry.ip.to_string(),
+            created: entry.created.format(&Rfc3339).unwrap_or_default(),
+            source: entry.source.clone(),
+            expires: entry.expires.and_then(|exp| exp.format(&Rfc3339).ok()),
+            reason: entry.reason.clone(),
+        }
     }
 }
 
-const fn to_internal_dimension(dimension: Dimension) -> CoreDimension {
-    match dimension {
-        Dimension::Overworld => CoreDimension::OVERWORLD,
-        Dimension::Nether => CoreDimension::THE_NETHER,
-        Dimension::End => CoreDimension::THE_END,
+impl From<Dimension> for CoreDimension {
+    fn from(dimension: Dimension) -> Self {
+        match dimension {
+            Dimension::Overworld => Self::OVERWORLD,
+            Dimension::Nether => Self::THE_NETHER,
+            Dimension::End => Self::THE_END,
+        }
     }
 }

@@ -16,7 +16,7 @@ pub const API_SINCE: &str = "0.1.0";
 const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
 const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
 
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 #[api(import = "common", name = "named-color")]
 pub type NamedColor = crate::text::NamedColor;
@@ -234,7 +234,7 @@ impl Scoreboard {
     }
 }
 
-#[api(resource = "scoreboard", mapped)]
+#[api(resource, mapped)]
 impl Scoreboard {
     /// Creates a manually scored (dummy) objective. A player handle activates a private board.
     pub fn add_objective(
@@ -465,7 +465,7 @@ impl BedrockScoreboard {
     }
 }
 
-#[api(resource = "bedrock-scoreboard", mapped)]
+#[api(resource, mapped)]
 impl BedrockScoreboard {
     /// Creates a private objective with the specified score ordering.
     pub fn add_objective(

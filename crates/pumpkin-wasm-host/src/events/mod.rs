@@ -2,17 +2,13 @@ use std::sync::Arc;
 
 use pumpkin_data::{Block, entity::EntityType};
 use pumpkin_inventory::screen_handler::ClickType;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use wasmtime::component::Resource;
 
 use crate::pumpkin::{
     self,
     plugin::event::{Event as WasmEvent, EventType},
 };
-use crate::{
-    plugin::WasmPlugin, pumpkin::plugin::uuid::Uuid as WitUuid, state::PluginHostState,
-    uuid::UuidExt,
-};
+use crate::{plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
@@ -283,32 +279,6 @@ pub trait ToFromWasmEvent {
         *self = Self::from_wasm_event(event, state)?;
         Ok(())
     }
-}
-
-pub(super) const fn to_wasm_position(position: Vector3<f64>) -> pumpkin::plugin::common::Position {
-    (position.x, position.y, position.z)
-}
-
-pub(super) const fn from_wasm_position(
-    position: pumpkin::plugin::common::Position,
-) -> Vector3<f64> {
-    Vector3::new(position.0, position.1, position.2)
-}
-
-pub(super) const fn to_wasm_block_position(
-    position: BlockPos,
-) -> pumpkin::plugin::common::BlockPos {
-    pumpkin::plugin::common::BlockPos {
-        x: position.0.x,
-        y: position.0.y,
-        z: position.0.z,
-    }
-}
-
-pub(super) const fn from_wasm_block_position(
-    position: pumpkin::plugin::common::BlockPos,
-) -> BlockPos {
-    BlockPos::new(position.x, position.y, position.z)
 }
 
 pub(super) fn to_wasm_block_name(block: &'static Block) -> String {

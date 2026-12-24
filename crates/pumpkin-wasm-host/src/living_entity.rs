@@ -1,75 +1,40 @@
 use crate::pumpkin::plugin::{
     attributes::ModifierOperation as WitModifierOperation,
-    damage_types::DamageType as WitDamageType, world::EquipmentSlot as WitEquipmentSlot,
+    damage_types::DamageType as WitDamageType,
 };
 
-#[must_use]
-pub const fn from_wit_modifier_op(
-    op: WitModifierOperation,
-) -> pumpkin_core::entity::attributes::ModifierOperation {
-    match op {
-        WitModifierOperation::Add => pumpkin_core::entity::attributes::ModifierOperation::Add,
-        WitModifierOperation::MultiplyBase => {
-            pumpkin_core::entity::attributes::ModifierOperation::MultiplyBase
-        }
-        WitModifierOperation::MultiplyTotal => {
-            pumpkin_core::entity::attributes::ModifierOperation::MultiplyTotal
+use pumpkin_core::entity::attributes::ModifierOperation;
+use pumpkin_data::damage::DamageType;
+
+impl From<WitModifierOperation> for ModifierOperation {
+    fn from(op: WitModifierOperation) -> Self {
+        match op {
+            WitModifierOperation::Add => Self::Add,
+            WitModifierOperation::MultiplyBase => Self::MultiplyBase,
+            WitModifierOperation::MultiplyTotal => Self::MultiplyTotal,
         }
     }
 }
 
-#[must_use]
-pub const fn to_wit_modifier_op(
-    op: pumpkin_core::entity::attributes::ModifierOperation,
-) -> WitModifierOperation {
-    match op {
-        pumpkin_core::entity::attributes::ModifierOperation::Add => WitModifierOperation::Add,
-        pumpkin_core::entity::attributes::ModifierOperation::MultiplyBase => {
-            WitModifierOperation::MultiplyBase
-        }
-        pumpkin_core::entity::attributes::ModifierOperation::MultiplyTotal => {
-            WitModifierOperation::MultiplyTotal
+impl From<ModifierOperation> for WitModifierOperation {
+    fn from(op: ModifierOperation) -> Self {
+        match op {
+            ModifierOperation::Add => Self::Add,
+            ModifierOperation::MultiplyBase => Self::MultiplyBase,
+            ModifierOperation::MultiplyTotal => Self::MultiplyTotal,
         }
     }
 }
 
-#[must_use]
-pub const fn from_wit_equipment_slot(
-    slot: WitEquipmentSlot,
-) -> pumpkin_data::data_component_impl::EquipmentSlot {
-    use pumpkin_data::data_component_impl::EquipmentSlot;
-    match slot {
-        WitEquipmentSlot::MainHand => EquipmentSlot::MAIN_HAND,
-        WitEquipmentSlot::OffHand => EquipmentSlot::OFF_HAND,
-        WitEquipmentSlot::Feet => EquipmentSlot::FEET,
-        WitEquipmentSlot::Legs => EquipmentSlot::LEGS,
-        WitEquipmentSlot::Chest => EquipmentSlot::CHEST,
-        WitEquipmentSlot::Head => EquipmentSlot::HEAD,
-        WitEquipmentSlot::Body => EquipmentSlot::BODY,
-        WitEquipmentSlot::Saddle => EquipmentSlot::SADDLE,
+impl From<DamageType> for WitDamageType {
+    fn from(value: DamageType) -> Self {
+        // SAFETY: WIT enum is generated in the same order as the internal enum / id
+        unsafe { std::mem::transmute(value.id) }
     }
 }
 
-#[must_use]
-pub const fn to_wit_damage_type(damage_type: &pumpkin_data::damage::DamageType) -> WitDamageType {
-    // SAFETY: WIT enum is generated in the same order as the internal enum / id
-    unsafe { std::mem::transmute(damage_type.id) }
-}
-
-#[must_use]
-pub fn from_wit_damage_type(wit: WitDamageType) -> pumpkin_data::damage::DamageType {
-    pumpkin_data::damage::DamageType::from_id(wit as u8)
-        .unwrap_or(pumpkin_data::damage::DamageType::GENERIC)
-}
-
-impl From<pumpkin_data::damage::DamageType> for WitDamageType {
-    fn from(value: pumpkin_data::damage::DamageType) -> Self {
-        to_wit_damage_type(&value)
-    }
-}
-
-impl From<WitDamageType> for pumpkin_data::damage::DamageType {
+impl From<WitDamageType> for DamageType {
     fn from(value: WitDamageType) -> Self {
-        from_wit_damage_type(value)
+        Self::from_id(value as u8).unwrap_or(Self::GENERIC)
     }
 }

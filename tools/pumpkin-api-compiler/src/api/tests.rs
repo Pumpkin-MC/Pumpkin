@@ -1,4 +1,4 @@
-use super::{Execution, Interface, Kind, collect, discover};
+use super::{Execution, Interface, Kind, collect, discover, discover_with_resources};
 use crate::operations;
 use std::{collections::BTreeMap, fs};
 use wit_parser::{FunctionKind, Handle, InterfaceId, Resolve, Type, TypeDefKind};
@@ -71,7 +71,7 @@ fn separates_resource_construction_static_methods_and_borrowed_receivers() {
         r#"
         use pumpkin_macros::api;
         pub struct Meter(u32);
-        #[api(resource = "meter")]
+        #[api(resource)]
         impl Meter {
             #[api(constructor)]
             pub fn open(value: u32) -> Self { Self(value) }
@@ -187,7 +187,7 @@ fn rejects_inaccessible_exports_and_conflicting_annotations() {
         ("#[api] pub struct Data { secret: u32 }", "secret"),
         ("#[api] pub struct Data { pub type_: u32 }", "field name"),
         (
-            r#"struct Secret; #[api(resource = "secret")] impl Secret { pub fn read(&self) {} }"#,
+            r#"struct Secret; #[api(resource)] impl Secret { pub fn read(&self) {} }"#,
             "public",
         ),
         ("#[api(blocking)] pub async fn both() {}", "blocking"),
@@ -223,7 +223,7 @@ fn rejects_unsupported_resource_ownership_before_generation() {
         let source = format!(
             r#"use pumpkin_macros::api;
                pub struct Meter;
-               #[api(resource = "meter")] impl Meter {{ {method} }}"#
+               #[api(resource)] impl Meter {{ {method} }}"#
         );
         assert!(discover("meters", &source).is_err(), "{method}");
     }
@@ -286,7 +286,11 @@ fn shared_types_resolve_across_modules_in_any_order() {
     "#,
     )
     .unwrap();
-    assert!(collect(root).unwrap()[1].external_wit);
+    assert!(
+        collect(root)
+            .unwrap_err()
+            .contains("import must name another interface")
+    );
     fs::write(&samples, "pub struct Reading { pub amount: u32 }").unwrap();
     assert!(
         collect(root)
@@ -298,10 +302,11 @@ fn shared_types_resolve_across_modules_in_any_order() {
 #[test]
 fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
     let declaration = r#"
-        #[api(resource = "cache")] pub type Entry = Internal;
+        #[api(import = "cache")] pub type Entry = Internal;
         #[api] pub struct Request { pub entry: self::Entry, pub keys: Vec<(String,u32)> }
     "#;
-    let api = discover(
+    let api = discover_with_resources(
+        &[("cache", "entry")],
         "lookup",
         &format!("{declaration} #[api] pub async fn run(request: Request) {{}}"),
     )
@@ -320,7 +325,8 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
     assert_eq!(host.matches("state . take").count(), 1);
     assert!(host.find("into_host (state)").unwrap() < host.find("in_active_context").unwrap());
     // Every argument is taken before any conversion error propagates.
-    let pair = discover(
+    let pair = discover_with_resources(
+        &[("cache", "entry")],
         "lookup",
         &format!(
             "{declaration}#[api] pub async fn pair(a: Request, b: Request) {{}}
@@ -331,7 +337,8 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
     let host = operations::host(&pair).unwrap().to_string();
     let pair = &host[host.find("fn pair").unwrap()..];
     assert!(pair.find("let arg_1 = accessor").unwrap() < pair.find("let arg_0 = arg_0 ?").unwrap());
-    let nested = discover(
+    let nested = discover_with_resources(
+        &[("cache", "entry")],
         "lookup",
         &format!(
             "{declaration}
@@ -359,10 +366,11 @@ fn owned_fields_transfer_before_await_and_nested_handles_roll_back() {
 
 #[test]
 fn owned_aggregates_generate_transfer_conversions() {
-    let api = discover(
+    let api = discover_with_resources(
+        &[("cache", "entry")],
         "lookup",
         r#"
-        #[api(resource = "cache")] pub type Entry = Internal;
+        #[api(import = "cache")] pub type Entry = Internal;
         #[api] pub enum Filter { All, Only(Entry) }
         #[api] pub struct Hit { pub key: Entry, pub value: Entry }
         #[api] pub async fn lookup(filter:Filter) -> Option<Hit> { None }
@@ -410,7 +418,7 @@ fn shared_resources_cannot_mutably_borrow_or_return_a_store_reference() {
         let source = format!(
             r#"
             pub struct Counter(pub Arc<Mutex<u32>>);
-            #[api(resource="counter",mapped)]
+            #[api(resource,mapped)]
             impl Counter {{ {operation} }}
         "#
         );
@@ -420,10 +428,11 @@ fn shared_resources_cannot_mutably_borrow_or_return_a_store_reference() {
 
 #[test]
 fn imported_handle_borrows_cannot_escape_the_store_call() {
-    let api = discover(
+    let api = discover_with_resources(
+        &[("items", "item")],
         "inventory",
         r#"
-        #[api(resource = "items")] pub type Item = std::sync::Arc<ItemData>;
+        #[api(import = "items")] pub type Item = std::sync::Arc<ItemData>;
         #[api] pub async fn inspect(item: &Item) {}
     "#,
     )
@@ -437,18 +446,22 @@ fn imported_handle_borrows_cannot_escape_the_store_call() {
         "pub fn nested_optional(items: Vec<Option<&Item>>) {}",
     ] {
         let source = format!(
-            r#"#[api(resource = "items")] pub type Item = std::sync::Arc<ItemData>; #[api] {signature}"#
+            r#"#[api(import = "items")] pub type Item = std::sync::Arc<ItemData>; #[api] {signature}"#
         );
-        assert!(discover("inventory", &source).is_err(), "{signature}");
+        assert!(
+            discover_with_resources(&[("items", "item")], "inventory", &source).is_err(),
+            "{signature}"
+        );
     }
 }
 
 #[test]
 fn optional_borrow_is_resolved_before_blocking_work() {
-    let api = discover(
+    let api = discover_with_resources(
+        &[("items", "item")],
         "storage",
         r#"
-        #[api(resource = "items")] pub type Item = std::sync::Arc<ItemData>;
+        #[api(import = "items")] pub type Item = std::sync::Arc<ItemData>;
         #[api(blocking)] pub fn inspect(item: Option<&Item>) -> bool { item.is_some() }
         "#,
     )
@@ -473,8 +486,9 @@ fn synchronous_transfers_reject_ambiguous_cleanup_and_error_policies() {
             "Result<owned handle, String>",
         ),
     ] {
-        let source = format!(r#"#[api(resource = "entries")] pub type Entry = Data; {operation}"#);
-        let error = discover("reader", &source).unwrap_err();
+        let source = format!(r#"#[api(import = "entries")] pub type Entry = Data; {operation}"#);
+        let error =
+            discover_with_resources(&[("entries", "entry")], "reader", &source).unwrap_err();
         assert!(error.contains(diagnostic), "{error}");
     }
 }
@@ -487,15 +501,17 @@ fn mapped_resource_aliases_keep_distinct_receivers() {
         pub struct View<T>(pub T);
         pub type Left = View<u32>;
         pub type Right = View<String>;
-        #[api(resource="left", mapped)]
+        #[api(resource, mapped)]
         impl Left { pub async fn value(&self) -> u32 { self.0 } }
-        #[api(resource="right", mapped)]
+        #[api(resource, mapped)]
         impl Right { pub fn value(&self) -> String { self.0.clone() } }
+        #[api] pub fn consume(left: Left) {}
     "#;
     let api = discover("views", source).unwrap();
     let (resolve, id, host) = render(&api);
     assert!(host.contains("views :: View (receiver)"));
     assert!(host.contains("views :: Left :: value"));
+    assert!(host.contains("let arg_0 = pumpkin_plugin_host :: views :: View ("));
     for alias in ["Left", "Right"] {
         assert!(host.contains(&format!(
             "views :: {alias} as ref_cast :: RefCast > :: From"
@@ -525,12 +541,12 @@ fn opaque_resource_uses_one_backing_alias_regardless_of_import_order() {
         )
         .unwrap();
     let source = r#"
-        #[api(resource = "storage")] pub type File = std::sync::Arc<FileData>;
+        #[api(import = "storage")] pub type File = std::sync::Arc<FileData>;
         #[api] pub fn size(file: &File) -> u64 { 1 }
     "#;
     let mut services = [
-        discover("writes", source).unwrap(),
-        discover("reads", source).unwrap(),
+        discover_with_resources(&[("storage", "file")], "writes", source).unwrap(),
+        discover_with_resources(&[("storage", "file")], "reads", source).unwrap(),
     ];
     let render = |apis: &[Interface]| {
         operations::opaque_handles(apis, &resolve)
@@ -542,7 +558,12 @@ fn opaque_resource_uses_one_backing_alias_regardless_of_import_order() {
     assert_eq!(output, render(&services));
     assert_eq!(output.matches("impl FromResource").count(), 1);
     assert!(output.contains("pumpkin_plugin_host :: reads :: File"));
-    services[0] = discover("other", &source.replace("FileData", "OtherData")).unwrap();
+    services[0] = discover_with_resources(
+        &[("storage", "file")],
+        "other",
+        &source.replace("FileData", "OtherData"),
+    )
+    .unwrap();
     let error = operations::opaque_handles(&services, &resolve).unwrap_err();
     assert!(
         error.contains("other::File") && error.contains("writes::File"),
@@ -756,7 +777,7 @@ fn conditional_skip_cannot_export_a_method() {
     let source = r#"
         #[cfg(feature="hidden")] use pumpkin_macros::api as ignore;
         pub struct Meter;
-        #[api(resource="meter")] impl Meter {
+        #[api(resource)] impl Meter {
             #[ignore(skip)] pub fn hidden(&self) {}
         }
     "#;
@@ -802,7 +823,7 @@ fn explicit_reexports_preserve_skips() {
     let source = r#"
         use super::export as hide;
         pub struct Meter;
-        #[api(resource="meter")] impl Meter {
+        #[api(resource)] impl Meter {
             #[hide(skip)] pub fn hidden(&self) {}
             #[inline] pub fn read(&self) {}
         }
@@ -858,7 +879,7 @@ fn chained_macro_aliases_and_reexported_unsupported_items_resolve() {
             format!(
                 r#"{imports}
                 pub struct Meter;
-                #[pumpkin_macros::api(resource="meter")] impl Meter {{
+                #[pumpkin_macros::api(resource)] impl Meter {{
                     #[hide(skip)] pub fn hidden(&self) {{}}
                     pub fn visible(&self) {{}}
                 }}"#
@@ -878,7 +899,7 @@ fn chained_macro_aliases_and_reexported_unsupported_items_resolve() {
             #[cfg(feature="hidden")] use pumpkin_macros as pm;
             use pm::api as hide;
             pub struct Meter;
-            #[pumpkin_macros::api(resource="meter")] impl Meter {
+            #[pumpkin_macros::api(resource)] impl Meter {
                 #[hide(skip)] pub fn hidden(&self) {}
             }
         "#,
@@ -904,7 +925,7 @@ fn chained_macro_aliases_and_reexported_unsupported_items_resolve() {
         root.join("meters.rs"),
         r#"
             pub struct Meter;
-            #[pumpkin_macros::api(resource="meter")] impl Meter {
+            #[pumpkin_macros::api(resource)] impl Meter {
                 pub fn visible(&self) {}
                 #[crate::pm::api(skip)] pub fn hidden(&self) {}
             }
@@ -925,7 +946,7 @@ fn chained_macro_aliases_and_reexported_unsupported_items_resolve() {
             use pumpkin_macros::api as a;
             use self::a as b;
             pub struct Meter;
-            #[pumpkin_macros::api(resource="meter")] impl Meter {
+            #[pumpkin_macros::api(resource)] impl Meter {
                 pub fn visible(&self) {}
                 #[b(skip)] pub fn hidden(&self) {}
             }
@@ -955,11 +976,12 @@ fn chained_macro_aliases_and_reexported_unsupported_items_resolve() {
 #[test]
 fn resource_methods_require_a_direct_borrow() {
     let api = |receiver: &str| {
-        discover(
+        discover_with_resources(
+            &[("actors", "actor")],
             "actions",
             &format!(
                 r#"
-        #[api(resource="actors")] pub type Actor = crate::Actor;
+        #[api(import = "actors")] pub type Actor = crate::Actor;
         #[api(resource_method)] pub async fn ping(actor: {receiver}, visible: bool) -> Result<(), String> {{ Ok(()) }}
     "#
             ),
@@ -1031,7 +1053,7 @@ fn aliased_imports_keyword_methods_and_resource_lists() {
         #[api(import = "other-packets", name = "clientbound-packet", alias = "bedrock-packet", mapped)]
         pub type BedrockPacket = Packet;
         pub struct Realm;
-        #[api(resource = "realm")]
+        #[api(resource)]
         impl Realm {
             pub fn r#move(&self, x: u32) {}
             pub fn all() -> Vec<Realm> { vec![] }
@@ -1060,8 +1082,9 @@ fn aliased_imports_keyword_methods_and_resource_lists() {
 
 #[test]
 fn handle_outputs_import_nested_handles_and_validate_other_members() {
-    let declaration = r#"#[api(resource = "cache")] pub type Entry = Internal;"#;
-    let api = discover(
+    let declaration = r#"#[api(import = "cache")] pub type Entry = Internal;"#;
+    let api = discover_with_resources(
+        &[("cache", "entry")],
         "lookup",
         &format!(
             "{declaration}
@@ -1081,7 +1104,8 @@ fn handle_outputs_import_nested_handles_and_validate_other_members() {
         "{either}"
     );
     assert!(
-        discover(
+        discover_with_resources(
+            &[("cache", "entry")],
             "lookup",
             &format!("{declaration} #[api] pub fn bad() -> (Entry, &'static str) {{ todo!() }}")
         )
@@ -1095,10 +1119,10 @@ fn mapped_resource_parameters_use_their_own_wrapper() {
         "counters",
         r#"
         pub struct Counter(pub Arc<u32>);
-        #[api(resource = "counter", mapped)]
+        #[api(resource, mapped)]
         impl Counter { pub fn get(&self) -> u32 { 0 } }
         pub struct Gauge(pub Arc<u32>);
-        #[api(resource = "gauge", mapped)]
+        #[api(resource, mapped)]
         impl Gauge { pub fn track(&self, counter: Counter) {} }
         #[api] pub fn consume(counter: Counter) {}
         #[api] pub fn inspect(counter: &Counter) {}
@@ -1118,14 +1142,132 @@ fn mapped_resource_parameters_use_their_own_wrapper() {
 
 #[test]
 fn keyword_operations_escape_the_default_sdk_method_name() {
-    let api = discover(
+    let api = discover_with_resources(
+        &[("objects", "actor")],
         "actions",
         r#"
-        #[api(resource = "objects")] pub type Actor = Internal;
+        #[api(import = "objects")] pub type Actor = Internal;
         #[api(method)] pub fn r#move(actor: &Actor) {}
         "#,
     )
     .unwrap();
     assert_eq!(api.operations[0].name, "move");
     assert_eq!(api.operations[0].sdk_method.as_deref(), Some("move_"));
+}
+
+#[test]
+fn resource_imports_resolve_before_signatures_and_across_sibling_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("lib.rs"),
+        r#"
+        pub mod reader {
+            #[api(import = "storage", name = "entry")] pub type File = crate::storage::Entry;
+            #[api(import = "storage")] pub type Info = crate::storage::Info;
+            #[api] pub enum Change { Added(File), Removed(Info) }
+            #[api] pub struct Batch { pub changes: Vec<Option<Change>> }
+            #[api] pub fn read(file: &File) -> Info {}
+        }
+        pub mod extra {
+            pub const API_INTERFACE: &str = "storage";
+            pub type Entry = crate::storage::Entry;
+            #[api] pub fn all() -> Vec<Entry> {}
+        }
+        pub mod storage {
+            pub type Entry = std::sync::Arc<Data>;
+            #[api] pub struct Info { pub size: u32 }
+            #[repr(transparent)]
+            #[derive(ref_cast::RefCast)]
+            pub struct EntryView(pub Entry);
+            #[api(resource, name = "entry", mapped)]
+            impl EntryView { pub fn size(&self) -> u32 {} }
+            #[api] pub fn find() -> Option<Entry> {}
+        }
+    "#,
+    )
+    .unwrap();
+    let apis = collect(root).unwrap();
+    let reader = operations::wit(&apis[0]);
+    let storage = operations::wit_group(&[&apis[1], &apis[2]]);
+    assert_eq!(reader.matches("use storage.{entry};").count(), 1);
+    assert!(reader.contains("use storage.{info};"));
+    assert!(reader.contains("file: borrow<entry>"));
+    assert!(!storage.contains("use storage."));
+    assert_eq!(storage.matches("resource entry {").count(), 1);
+    assert!(storage.contains("list<entry>"));
+    let mut resolve = Resolve::default();
+    resolve
+        .push_str(
+            "test.wit",
+            &format!("package test:storage;\n{storage}\n{reader}"),
+        )
+        .unwrap();
+    let host = operations::host(&apis[0]).unwrap().to_string();
+    assert!(host.contains("state . take"));
+    assert!(host.contains("state . add"));
+}
+
+#[test]
+fn rejects_conflicting_and_invalid_resource_declarations() {
+    for (source, expected) in [
+        (
+            r#"#[api(resource = "cache")] pub type Entry = Data;"#,
+            "use import",
+        ),
+        (
+            r#"#[api(resource, import = "cache")] pub type Entry = Data;"#,
+            "local resource",
+        ),
+        (
+            r#"#[api(resource)] pub type Entry = Data; #[api(resource, name = "entry")] impl View {}"#,
+            "duplicate resource",
+        ),
+        (
+            r#"#[api(resource, name = "entry")] impl View {} #[api] pub type Entry = u32;"#,
+            "conflicting value",
+        ),
+        (
+            r#"#[api(resource)] impl Missing {}"#,
+            "missing local resource type",
+        ),
+        (
+            r#"#[api(import = "cache", mapped)] pub type Entry = Data;"#,
+            "value mappings",
+        ),
+        (
+            r#"#[api(import = "missing")] pub type Unknown = Data; #[api] pub fn read(x: &Unknown) {}"#,
+            "borrowed handle",
+        ),
+    ] {
+        let error = discover_with_resources(&[("cache", "entry")], "reader", source).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn renamed_handles_keep_their_owner_when_projecting_methods() {
+    let api = discover_with_resources(
+        &[("storage", "file")],
+        "reader",
+        r#"
+        #[api(import = "storage", name = "file", alias = "document")]
+        pub type Document = crate::File;
+        #[api] pub struct Folder { pub files: Vec<Document> }
+        #[api] pub fn open(file: &Document) {}
+        #[api(resource_method)] pub fn size(file: &Document) -> u32 {}
+        "#,
+    )
+    .unwrap();
+    let wit = operations::wit(&api);
+    assert_eq!(wit.matches("use storage.").count(), 1);
+    assert!(wit.contains("use storage.{file as document};"));
+    assert!(wit.contains("files: list<document>"));
+    assert!(wit.contains("file: borrow<document>"));
+    assert_eq!(
+        api.operations
+            .iter()
+            .find_map(|op| op.resource_method.clone()),
+        Some(("storage".into(), "file".into()))
+    );
 }

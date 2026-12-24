@@ -53,7 +53,7 @@ use pumpkin_inventory::{
 };
 use pumpkin_macros::api;
 use pumpkin_protocol::{
-    ConnectionState, IdOr, Label, Link as ProtocolLink, LinkType as ProtocolLinkType, Property,
+    ConnectionState, IdOr, Label, Link as ProtocolLink, Property,
     bedrock::client::{
         PackIdVersion, TitleType,
         modal_form_request::CModalFormRequest,
@@ -97,23 +97,23 @@ use std::{
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
-#[api(resource = "world")]
+#[api(import = "world")]
 pub type World = Arc<CoreWorld>;
-#[api(resource = "world")]
+#[api(import = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(resource = "gui")]
+#[api(import = "gui")]
 pub type Gui = Arc<tokio::sync::Mutex<PluginGui>>;
-#[api(resource = "scoreboard")]
+#[api(import = "scoreboard")]
 pub type Scoreboard = crate::scoreboard::ScoreboardProvider;
-#[api(resource = "scoreboard")]
+#[api(import = "scoreboard")]
 pub type BedrockScoreboard = Arc<CorePlayer>;
-#[api(resource = "inventory")]
+#[api(import = "inventory")]
 pub type Inventory = crate::inventory::InventoryProvider;
-#[api(resource = "inventory")]
+#[api(import = "inventory")]
 pub type PlayerInventory = Arc<CorePlayer>;
 
 #[api(import = "world", mapped)]
@@ -228,14 +228,13 @@ pub struct ServerLink {
     pub url: String,
 }
 
-impl ServerLink {
-    #[must_use]
-    pub fn into_protocol_parts(self) -> (Label, String) {
-        let label = match self.label {
-            ServerLinkLabel::Known(known) => Label::BuiltIn(known.into()),
-            ServerLinkLabel::Custom(text) => Label::TextComponent(Box::new(text)),
+impl<'a> From<&'a ServerLink> for ProtocolLink<'a> {
+    fn from(link: &'a ServerLink) -> Self {
+        let label = match &link.label {
+            ServerLinkLabel::Known(known) => Label::BuiltIn((*known).into()),
+            ServerLinkLabel::Custom(text) => Label::TextComponent(Box::new(text.clone())),
         };
-        (label, self.url)
+        Self::new(label, &link.url)
     }
 }
 
@@ -281,8 +280,8 @@ pub struct SkinParts {
     pub hat: bool,
 }
 
-impl SkinParts {
-    const fn from_mask(mask: u8) -> Self {
+impl From<u8> for SkinParts {
+    fn from(mask: u8) -> Self {
         Self {
             cape: mask & 0x01 != 0,
             jacket: mask & 0x02 != 0,
@@ -293,15 +292,17 @@ impl SkinParts {
             hat: mask & 0x40 != 0,
         }
     }
+}
 
-    const fn to_mask(self) -> u8 {
-        (self.cape as u8)
-            | ((self.jacket as u8) << 1)
-            | ((self.left_sleeve as u8) << 2)
-            | ((self.right_sleeve as u8) << 3)
-            | ((self.left_pants_leg as u8) << 4)
-            | ((self.right_pants_leg as u8) << 5)
-            | ((self.hat as u8) << 6)
+impl From<SkinParts> for u8 {
+    fn from(parts: SkinParts) -> Self {
+        Self::from(parts.cape)
+            | (Self::from(parts.jacket) << 1)
+            | (Self::from(parts.left_sleeve) << 2)
+            | (Self::from(parts.right_sleeve) << 3)
+            | (Self::from(parts.left_pants_leg) << 4)
+            | (Self::from(parts.right_pants_leg) << 5)
+            | (Self::from(parts.hat) << 6)
     }
 }
 
@@ -351,29 +352,29 @@ pub enum BedrockAbility {
     VerticalFlySpeed,
 }
 
-impl BedrockAbility {
-    const fn into_protocol(self) -> Ability {
-        match self {
-            Self::Build => Ability::Build,
-            Self::Mine => Ability::Mine,
-            Self::DoorsAndSwitches => Ability::DoorsAndSwitches,
-            Self::OpenContainers => Ability::OpenContainers,
-            Self::AttackPlayers => Ability::AttackPlayers,
-            Self::AttackMobs => Ability::AttackMobs,
-            Self::OperatorCommands => Ability::OperatorCommands,
-            Self::Teleport => Ability::Teleport,
-            Self::Invulnerable => Ability::Invulnerable,
-            Self::Flying => Ability::Flying,
-            Self::MayFly => Ability::MayFly,
-            Self::Instabuild => Ability::Instabuild,
-            Self::Lightning => Ability::Lightning,
-            Self::FlySpeed => Ability::FlySpeed,
-            Self::WalkSpeed => Ability::WalkSpeed,
-            Self::Muted => Ability::Muted,
-            Self::WorldBuilder => Ability::WorldBuilder,
-            Self::NoClip => Ability::NoClip,
-            Self::PrivilegedBuilder => Ability::PrivilegedBuilder,
-            Self::VerticalFlySpeed => Ability::VerticalFlySpeed,
+impl From<BedrockAbility> for Ability {
+    fn from(ability: BedrockAbility) -> Self {
+        match ability {
+            BedrockAbility::Build => Self::Build,
+            BedrockAbility::Mine => Self::Mine,
+            BedrockAbility::DoorsAndSwitches => Self::DoorsAndSwitches,
+            BedrockAbility::OpenContainers => Self::OpenContainers,
+            BedrockAbility::AttackPlayers => Self::AttackPlayers,
+            BedrockAbility::AttackMobs => Self::AttackMobs,
+            BedrockAbility::OperatorCommands => Self::OperatorCommands,
+            BedrockAbility::Teleport => Self::Teleport,
+            BedrockAbility::Invulnerable => Self::Invulnerable,
+            BedrockAbility::Flying => Self::Flying,
+            BedrockAbility::MayFly => Self::MayFly,
+            BedrockAbility::Instabuild => Self::Instabuild,
+            BedrockAbility::Lightning => Self::Lightning,
+            BedrockAbility::FlySpeed => Self::FlySpeed,
+            BedrockAbility::WalkSpeed => Self::WalkSpeed,
+            BedrockAbility::Muted => Self::Muted,
+            BedrockAbility::WorldBuilder => Self::WorldBuilder,
+            BedrockAbility::NoClip => Self::NoClip,
+            BedrockAbility::PrivilegedBuilder => Self::PrivilegedBuilder,
+            BedrockAbility::VerticalFlySpeed => Self::VerticalFlySpeed,
         }
     }
 }
@@ -865,8 +866,8 @@ pub enum BedrockDeviceOs {
     Unknown,
 }
 
-impl BedrockDeviceOs {
-    const fn from_raw(os: i32) -> Self {
+impl From<i32> for BedrockDeviceOs {
+    fn from(os: i32) -> Self {
         match os {
             1 => Self::Android,
             2 => Self::Ios,
@@ -904,8 +905,8 @@ pub enum BedrockInputMode {
     MotionController,
 }
 
-impl BedrockInputMode {
-    const fn from_raw(mode: i32) -> Self {
+impl From<i32> for BedrockInputMode {
+    fn from(mode: i32) -> Self {
         match mode {
             1 => Self::Mouse,
             2 => Self::Touch,
@@ -928,8 +929,8 @@ pub enum BedrockUiProfile {
     Unknown,
 }
 
-impl BedrockUiProfile {
-    const fn from_raw(profile: i32) -> Self {
+impl From<i32> for BedrockUiProfile {
+    fn from(profile: i32) -> Self {
         match profile {
             0 => Self::Classic,
             1 => Self::Pocket,
@@ -948,8 +949,8 @@ pub enum BedrockGraphicsMode {
     Unknown,
 }
 
-impl BedrockGraphicsMode {
-    const fn from_raw(mode: i32) -> Self {
+impl From<i32> for BedrockGraphicsMode {
+    fn from(mode: i32) -> Self {
         match mode {
             0 => Self::Simple,
             1 => Self::Fancy,
@@ -1175,18 +1176,6 @@ pub fn parse_ban_expiry(
     None
 }
 
-const fn to_internal_pos(pos: BlockPos) -> InternalBlockPos {
-    InternalBlockPos::new(pos.x, pos.y, pos.z)
-}
-
-const fn to_vec3(pos: Position) -> Vector3<f64> {
-    Vector3::new(pos.0, pos.1, pos.2)
-}
-
-const fn from_vec3(pos: Vector3<f64>) -> Position {
-    (pos.x, pos.y, pos.z)
-}
-
 fn snapshot_stack(stack: CoreItemStack) -> Option<ItemStack> {
     (!stack.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(stack)))
 }
@@ -1208,120 +1197,108 @@ fn open_ender_chest_sync_id(player: &CorePlayer) -> Option<u8> {
         .map(|_| handler.sync_id())
 }
 
-const fn protocol_link_type(kind: &crate::java_dialogs::LinkType) -> ProtocolLinkType {
-    use crate::java_dialogs::LinkType;
-    match kind {
-        LinkType::BugReport => ProtocolLinkType::BugReport,
-        LinkType::CommunityGuidelines => ProtocolLinkType::CommunityGuidelines,
-        LinkType::Support => ProtocolLinkType::Support,
-        LinkType::Status => ProtocolLinkType::Status,
-        LinkType::Feedback => ProtocolLinkType::Feedback,
-        LinkType::Community => ProtocolLinkType::Community,
-        LinkType::Website => ProtocolLinkType::Website,
-        LinkType::Forums => ProtocolLinkType::Forums,
-        LinkType::News => ProtocolLinkType::News,
-        LinkType::Announcements => ProtocolLinkType::Announcements,
-    }
-}
-
-fn protocol_dialog_input(input: crate::java_dialogs::DialogInput) -> ProtocolDialogInput {
-    use crate::java_dialogs::DialogInput;
-    match input {
-        DialogInput::Bool(b) => ProtocolDialogInput::Boolean {
-            label: b.label,
-            default_value: b.default_value,
-        },
-        DialogInput::Text(t) => ProtocolDialogInput::Text {
-            label: t.label,
-            placeholder: t.placeholder,
-            default_value: t.default_value,
-        },
-        DialogInput::NumberRange(n) => ProtocolDialogInput::NumberRange {
-            label: n.label,
-            min: n.min_value,
-            max: n.max_value,
-            initial: n.initial_value,
-            step: n.step,
-            label_format: n.label_format,
-        },
-        DialogInput::SingleOption(s) => ProtocolDialogInput::SingleOption {
-            label: s.label,
-            options: s.options,
-            initial_index: s.initial_index,
-        },
-    }
-}
-
-fn protocol_dialog_from_host(dialog: Dialog) -> ProtocolDialog {
-    use crate::java_dialogs::{Action, AfterAction, DialogBody, DialogType, LinkLabel};
-
-    let body = dialog
-        .body
-        .into_iter()
-        .map(|entry| match entry {
-            DialogBody::PlainMessage(contents) => ProtocolDialogBody::PlainMessage { contents },
-            DialogBody::Item(_) => ProtocolDialogBody::Item { item: 0 },
-        })
-        .collect();
-
-    let inputs = dialog
-        .inputs
-        .into_iter()
-        .map(protocol_dialog_input)
-        .collect();
-
-    let buttons = dialog
-        .buttons
-        .into_iter()
-        .map(|button| ProtocolActionButton {
-            text: button.text,
-            tooltip: button.tooltip,
-            width: button.width,
-            action: match button.action {
-                Action::OpenUrl(url) => DialogAction::OpenUrl { url },
-                Action::CustomClick(custom) => DialogAction::Custom {
-                    id: custom.id,
-                    payload: custom.payload,
-                },
+impl From<crate::java_dialogs::DialogInput> for ProtocolDialogInput {
+    fn from(input: crate::java_dialogs::DialogInput) -> Self {
+        use crate::java_dialogs::DialogInput;
+        match input {
+            DialogInput::Bool(b) => Self::Boolean {
+                label: b.label,
+                default_value: b.default_value,
             },
-        })
-        .collect();
+            DialogInput::Text(t) => Self::Text {
+                label: t.label,
+                placeholder: t.placeholder,
+                default_value: t.default_value,
+            },
+            DialogInput::NumberRange(n) => Self::NumberRange {
+                label: n.label,
+                min: n.min_value,
+                max: n.max_value,
+                initial: n.initial_value,
+                step: n.step,
+                label_format: n.label_format,
+            },
+            DialogInput::SingleOption(s) => Self::SingleOption {
+                label: s.label,
+                options: s.options,
+                initial_index: s.initial_index,
+            },
+        }
+    }
+}
 
-    let links = dialog
-        .links
-        .into_iter()
-        .map(|link| {
-            let label = match link.label {
-                LinkLabel::BuiltIn(kind) => Label::BuiltIn(protocol_link_type(&kind)),
-                LinkLabel::Custom(text) => Label::TextComponent(Box::new(text)),
-            };
-            DialogLink {
-                label,
-                url: link.url,
-            }
-        })
-        .collect();
+impl From<Dialog> for ProtocolDialog {
+    fn from(dialog: Dialog) -> Self {
+        use crate::java_dialogs::{Action, AfterAction, DialogBody, DialogType, LinkLabel};
 
-    ProtocolDialog {
-        r#type: match dialog.r#type {
-            DialogType::Notice => "minecraft:notice".to_string(),
-            DialogType::Confirmation => "minecraft:confirmation".to_string(),
-            DialogType::MultiAction => "minecraft:multi_action".to_string(),
-            DialogType::DialogList => "minecraft:dialog_list".to_string(),
-            DialogType::ServerLinks => "minecraft:server_links".to_string(),
-        },
-        title: dialog.title,
-        body,
-        inputs,
-        buttons,
-        links,
-        exit_action: None,
-        after_action: dialog.after_action.map(|action| match action {
-            AfterAction::Peek => "peek".to_string(),
-            AfterAction::Pop => "pop".to_string(),
-        }),
-        can_close_with_escape: dialog.can_close_with_escape,
-        external_title: dialog.external_title,
+        let body = dialog
+            .body
+            .into_iter()
+            .map(|entry| match entry {
+                DialogBody::PlainMessage(contents) => ProtocolDialogBody::PlainMessage { contents },
+                DialogBody::Item(_) => ProtocolDialogBody::Item { item: 0 },
+            })
+            .collect();
+
+        let inputs = dialog
+            .inputs
+            .into_iter()
+            .map(ProtocolDialogInput::from)
+            .collect();
+
+        let buttons = dialog
+            .buttons
+            .into_iter()
+            .map(|button| ProtocolActionButton {
+                text: button.text,
+                tooltip: button.tooltip,
+                width: button.width,
+                action: match button.action {
+                    Action::OpenUrl(url) => DialogAction::OpenUrl { url },
+                    Action::CustomClick(custom) => DialogAction::Custom {
+                        id: custom.id,
+                        payload: custom.payload,
+                    },
+                },
+            })
+            .collect();
+
+        let links = dialog
+            .links
+            .into_iter()
+            .map(|link| {
+                let label = match link.label {
+                    LinkLabel::BuiltIn(kind) => Label::BuiltIn(kind.into()),
+                    LinkLabel::Custom(text) => Label::TextComponent(Box::new(text)),
+                };
+                DialogLink {
+                    label,
+                    url: link.url,
+                }
+            })
+            .collect();
+
+        Self {
+            r#type: match dialog.r#type {
+                DialogType::Notice => "minecraft:notice".to_string(),
+                DialogType::Confirmation => "minecraft:confirmation".to_string(),
+                DialogType::MultiAction => "minecraft:multi_action".to_string(),
+                DialogType::DialogList => "minecraft:dialog_list".to_string(),
+                DialogType::ServerLinks => "minecraft:server_links".to_string(),
+            },
+            title: dialog.title,
+            body,
+            inputs,
+            buttons,
+            links,
+            exit_action: None,
+            after_action: dialog.after_action.map(|action| match action {
+                AfterAction::Peek => "peek".to_string(),
+                AfterAction::Pop => "pop".to_string(),
+            }),
+            can_close_with_escape: dialog.can_close_with_escape,
+            external_title: dialog.external_title,
+        }
     }
 }
 
@@ -1336,7 +1313,7 @@ impl<'a> From<&'a Arc<CorePlayer>> for &'a Player {
     }
 }
 
-#[api(resource = "player", mapped)]
+#[api(resource, mapped)]
 impl Player {
     /// Returns the player as an entity.
     #[must_use]
@@ -1359,7 +1336,7 @@ impl Player {
     /// Returns the player's current position in the world.
     #[must_use]
     pub fn get_position(&self) -> Position {
-        from_vec3(self.0.position())
+        self.0.position().into()
     }
 
     /// Returns the player's current yaw (horizontal rotation).
@@ -1686,7 +1663,7 @@ impl Player {
         self.0.play_sound(
             sound_data as u16,
             category,
-            &to_vec3(pos),
+            &pos.into(),
             volume,
             pitch,
             rand::random::<i64>(),
@@ -1728,7 +1705,7 @@ impl Player {
         pitch: f32,
     ) {
         self.0
-            .play_custom_sound(sound_name, category, &to_vec3(pos), volume, pitch);
+            .play_custom_sound(sound_name, category, &pos.into(), volume, pitch);
     }
 
     /// Stops a custom sound identifier from playing for this player.
@@ -1753,9 +1730,9 @@ impl Player {
         let particle_data = particle?;
         self.0.spawn_particles(
             particle_data,
-            to_vec3(pos),
+            pos.into(),
             count,
-            Vector3::new(offset.0 as f32, offset.1 as f32, offset.2 as f32),
+            Vector3::from(offset).to_f32_lossy(),
             max_speed,
         );
         Ok(())
@@ -1763,12 +1740,12 @@ impl Player {
 
     /// Sends a temporary fake block change to the player's client without modifying the server world.
     pub fn send_block_change(&self, pos: BlockPos, block_id: u16) {
-        self.0.send_block_change(to_internal_pos(pos), block_id);
+        self.0.send_block_change(pos.into(), block_id);
     }
 
     /// Resets a temporary fake block change by resending the actual world block at that position.
     pub fn reset_block_change(&self, pos: BlockPos) {
-        self.0.reset_block_change(to_internal_pos(pos));
+        self.0.reset_block_change(pos.into());
     }
 
     /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
@@ -1784,8 +1761,7 @@ impl Player {
         } else {
             -1
         };
-        let packet =
-            CSetBlockDestroyStage::new(self.0.entity_id().into(), to_internal_pos(pos), stage);
+        let packet = CSetBlockDestroyStage::new(self.0.entity_id().into(), pos.into(), stage);
         self.0.try_send_client_packet(&packet);
     }
 
@@ -1816,7 +1792,7 @@ impl Player {
 
     /// Forces the sign text editor to open for the player at the specified sign block position.
     pub fn open_sign_editor(&self, pos: BlockPos, is_front_text: bool) {
-        self.0.open_sign_editor(to_internal_pos(pos), is_front_text);
+        self.0.open_sign_editor(pos.into(), is_front_text);
     }
 
     /// Broadcasts an arm-swing animation for this player's specified hand.
@@ -1827,7 +1803,7 @@ impl Player {
 
     /// Sets the player's velocity / motion vector.
     pub fn set_velocity(&self, velocity: Position) {
-        self.0.set_velocity(to_vec3(velocity));
+        self.0.set_velocity(velocity.into());
     }
 
     /// Applies directional knockback impulse to the player.
@@ -1908,15 +1884,12 @@ impl Player {
     }
 
     /// Sends custom server links to the player (displayed in the client Esc pause menu in 1.21+).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Server links can contain owned text handles in the v0.2 WIT list"
+    )]
     pub fn set_server_links(&self, links: Vec<ServerLink>) {
-        let converted: Vec<(Label, String)> = links
-            .into_iter()
-            .map(ServerLink::into_protocol_parts)
-            .collect();
-        let protocol_links: Vec<ProtocolLink<'_>> = converted
-            .iter()
-            .map(|(label, url)| ProtocolLink::new(label.clone(), url))
-            .collect();
+        let protocol_links: Vec<ProtocolLink<'_>> = links.iter().map(Into::into).collect();
         self.0.set_server_links(&protocol_links);
     }
 
@@ -1924,7 +1897,7 @@ impl Player {
     #[api(blocking)]
     pub fn teleport(&self, position: Position, yaw: Option<f32>, pitch: Option<f32>, world: World) {
         self.0
-            .teleport_with_cause(to_vec3(position), yaw, pitch, world, TeleportCause::Plugin);
+            .teleport_with_cause(position.into(), yaw, pitch, world, TeleportCause::Plugin);
     }
 
     /// Teleports the player to another world at a specific position.
@@ -1942,7 +1915,7 @@ impl Player {
 
         Box::pin(self.0.teleport_world_with_cause(
             world_ref,
-            to_vec3(position),
+            position.into(),
             Some(yaw),
             Some(pitch),
             TeleportCause::Plugin,
@@ -2107,7 +2080,7 @@ impl Player {
         let effect_type: EffectType = effect.into();
         let status_effect = StatusEffect::from_name(effect_type.to_name())?;
         let active = self.0.get_effect(status_effect)?;
-        StatusEffectInstance::from_effect(&active)
+        StatusEffectInstance::try_from(&active).ok()
     }
 
     /// Returns all status effects currently applied to the player.
@@ -2116,7 +2089,7 @@ impl Player {
         self.0
             .get_active_effects()
             .iter()
-            .filter_map(StatusEffectInstance::from_effect)
+            .filter_map(|effect| StatusEffectInstance::try_from(effect).ok())
             .collect()
     }
 
@@ -2357,20 +2330,20 @@ impl Player {
     #[api(blocking)]
     #[must_use]
     pub fn break_block(&self, pos: BlockPos) -> bool {
-        self.0.break_block(&self.0.world(), &to_internal_pos(pos))
+        self.0.break_block(&self.0.world(), &pos.into())
     }
 
     /// Returns whether the player can harvest drops from the block at `pos` with their currently held item.
     #[must_use]
     pub fn can_harvest_block(&self, pos: BlockPos) -> bool {
-        let (block, state) = self.0.world().get_block_and_state(&to_internal_pos(pos));
+        let (block, state) = self.0.world().get_block_and_state(&pos.into());
         self.0.can_harvest(state, block)
     }
 
     /// Returns the player's current mining speed against the block at `pos` (accounting for held tool, Efficiency, effects, and water/air state).
     #[must_use]
     pub fn get_mining_speed(&self, pos: BlockPos) -> f32 {
-        let block = self.0.world().get_block(&to_internal_pos(pos));
+        let block = self.0.world().get_block(&pos.into());
         self.0.get_mining_speed(block)
     }
 
@@ -2623,13 +2596,13 @@ impl Player {
     /// Returns which skin parts are visible.
     #[must_use]
     pub fn get_skin_parts(&self) -> SkinParts {
-        SkinParts::from_mask(self.0.config.load().skin_parts)
+        SkinParts::from(self.0.config.load().skin_parts)
     }
 
     /// Sets which skin parts are visible.
     pub fn set_skin_parts(&self, parts: SkinParts) {
         let mut config = (**self.0.config.load()).clone();
-        config.skin_parts = parts.to_mask();
+        config.skin_parts = parts.into();
         self.0.config.store(Arc::new(config));
         self.0.send_client_information();
     }
@@ -2716,16 +2689,9 @@ impl Player {
     #[must_use]
     pub fn get_last_death_location(&self) -> Option<(String, BlockPos)> {
         let guard = lock_ignore_poison(&self.0.last_death_location);
-        guard.as_ref().map(|(dim, pos)| {
-            (
-                dim.clone(),
-                BlockPos {
-                    x: pos.0.x,
-                    y: pos.0.y,
-                    z: pos.0.z,
-                },
-            )
-        })
+        guard
+            .as_ref()
+            .map(|(dim, pos)| (dim.clone(), (*pos).into()))
     }
 
     /// Returns the view distance reported by the player's client settings.
@@ -2808,15 +2774,7 @@ impl Player {
 
         world
             .ray_trace_block(start, end, include_fluids)
-            .map(|(pos, face, hit_pos)| RayTraceBlockResult {
-                pos: BlockPos {
-                    x: pos.0.x,
-                    y: pos.0.y,
-                    z: pos.0.z,
-                },
-                face: face.into(),
-                hit_pos: from_vec3(hit_pos),
-            })
+            .map(Into::into)
     }
 
     /// Performs a ray-trace from the player's eye position in looking direction to find the targeted entity.
@@ -2832,11 +2790,7 @@ impl Player {
             .ray_trace_entities(start, end)
             .into_iter()
             .find(|(hit_entity, _, _)| hit_entity.get_entity().entity_id != self_id)
-            .map(|(entity, hit_pos, distance)| RayTraceEntityResult {
-                entity,
-                hit_pos: from_vec3(hit_pos),
-                distance,
-            })
+            .map(Into::into)
     }
 
     /// Returns the entity currently targeted in the looking direction within the specified distance.
@@ -3085,7 +3039,7 @@ impl Player {
 
     /// Puts the player to sleep at the specified bed block position.
     pub fn sleep(&self, pos: BlockPos) {
-        self.0.sleep(to_internal_pos(pos));
+        self.0.sleep(pos.into());
     }
 
     /// Wakes the player up from sleeping.
@@ -3114,13 +3068,8 @@ impl Player {
         pitch: f32,
         force: bool,
     ) {
-        self.0.set_respawn_point(
-            world.dimension.clone(),
-            to_internal_pos(pos),
-            yaw,
-            pitch,
-            force,
-        );
+        self.0
+            .set_respawn_point(world.dimension.clone(), pos.into(), yaw, pitch, force);
     }
 
     /// Returns the player's respawn point as `(dimension-name, block-pos, yaw, pitch)`, if set.
@@ -3130,11 +3079,7 @@ impl Player {
         guard.as_ref().map(|pt| {
             (
                 pt.dimension.minecraft_name.to_string(),
-                BlockPos {
-                    x: pt.position.0.x,
-                    y: pt.position.0.y,
-                    z: pt.position.0.z,
-                },
+                pt.position.into(),
                 pt.yaw,
                 pt.pitch,
             )
@@ -3155,7 +3100,7 @@ impl Player {
         self.0.play_sound(
             sound_data as u16,
             category,
-            &to_vec3(pos),
+            &pos.into(),
             volume,
             pitch,
             seed,
@@ -3208,8 +3153,8 @@ impl Player {
             let packet = CParticle::new(
                 force,
                 false,
-                to_vec3(pos),
-                Vector3::new(offset.0 as f32, offset.1 as f32, offset.2 as f32),
+                pos.into(),
+                Vector3::from(offset).to_f32_lossy(),
                 max_speed,
                 count,
                 VarInt(particle_data as i32),
@@ -3292,7 +3237,7 @@ impl<'a> From<&'a Arc<CorePlayer>> for &'a JavaPlayer {
     }
 }
 
-#[api(resource = "java-player", mapped)]
+#[api(resource, mapped)]
 impl JavaPlayer {
     /// Returns the Minecraft Java Edition version of the player.
     pub fn get_version(&self) -> HostResult<JavaMinecraftVersion> {
@@ -3327,7 +3272,7 @@ impl JavaPlayer {
             view_distance: config.view_distance.get(),
             chat_mode: config.chat_mode.clone().into(),
             chat_colors: config.chat_colors,
-            skin_parts: SkinParts::from_mask(config.skin_parts),
+            skin_parts: SkinParts::from(config.skin_parts),
             main_hand: config.main_hand,
             text_filtering: config.text_filtering,
             server_listing: config.server_listing,
@@ -3369,7 +3314,7 @@ impl JavaPlayer {
 
     /// Shows a dialog to the player.
     pub async fn show_dialog(&self, dialog: Dialog) {
-        let protocol_dialog = protocol_dialog_from_host(dialog);
+        let protocol_dialog = ProtocolDialog::from(dialog);
         if let Some(server) = self.0.world().server.upgrade() {
             let mut event = DialogShowEvent::new(self.0.clone(), protocol_dialog.clone());
             event = server.plugin_manager.fire(&server, event).await;
@@ -3512,7 +3457,7 @@ impl<'a> From<&'a Arc<CorePlayer>> for &'a BedrockPlayer {
     }
 }
 
-#[api(resource = "bedrock-player", mapped)]
+#[api(resource, mapped)]
 impl BedrockPlayer {
     /// Returns the Minecraft Bedrock Edition version of the player.
     #[must_use]
@@ -3555,18 +3500,18 @@ impl BedrockPlayer {
             .ok_or("client data not available")
             .map(|data| BedrockPlayerSettings {
                 game_version: data.game_version.clone(),
-                device_os: BedrockDeviceOs::from_raw(data.device_os),
+                device_os: BedrockDeviceOs::from(data.device_os),
                 device_id: data.device_id.clone(),
                 device_model: data.device_model.clone(),
                 language_code: data.language_code.clone(),
-                current_input_mode: BedrockInputMode::from_raw(data.current_input_mode),
-                default_input_mode: BedrockInputMode::from_raw(data.default_input_mode),
-                ui_profile: BedrockUiProfile::from_raw(data.ui_profile),
+                current_input_mode: BedrockInputMode::from(data.current_input_mode),
+                default_input_mode: BedrockInputMode::from(data.default_input_mode),
+                ui_profile: BedrockUiProfile::from(data.ui_profile),
                 gui_scale: data.gui_scale,
                 is_editor_mode: data.client_is_editor_capable,
                 max_view_distance: data.max_view_distance,
                 memory_tier: data.memory_tier,
-                graphics_mode: BedrockGraphicsMode::from_raw(data.graphics_mode),
+                graphics_mode: BedrockGraphicsMode::from(data.graphics_mode),
                 playfab_id: data.play_fab_id.clone(),
                 client_random_id: data.client_random_id,
                 platform_offline_id: data.platform_offline_id.clone(),
@@ -3583,7 +3528,7 @@ impl BedrockPlayer {
     #[must_use]
     pub fn get_ability(&self, ability: BedrockAbility) -> bool {
         let abilities = lock_ignore_poison(&self.0.abilities);
-        match ability.into_protocol() {
+        match Ability::from(ability) {
             Ability::Build | Ability::Mine => abilities.allow_modify_world,
             Ability::Invulnerable => abilities.invulnerable,
             Ability::Flying => abilities.flying,
@@ -3597,7 +3542,7 @@ impl BedrockPlayer {
     pub fn set_ability(&self, ability: BedrockAbility, value: bool) {
         {
             let mut abilities = lock_ignore_poison(&self.0.abilities);
-            match ability.into_protocol() {
+            match Ability::from(ability) {
                 Ability::Build | Ability::Mine => abilities.allow_modify_world = value,
                 Ability::Invulnerable => abilities.invulnerable = value,
                 Ability::Flying => abilities.flying = value,

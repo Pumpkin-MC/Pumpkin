@@ -2,9 +2,7 @@ use crate::{
     HostContext, HostResult,
     common::{BlockPos, EntityPose, Position},
     uuid::Uuid,
-    world_blocks::{
-        Block, BlockFlags, BlockState, BoundingBox, to_block, to_block_state, to_bounding_box,
-    },
+    world_blocks::{Block, BlockFlags, BlockState, BoundingBox, to_block_state},
     world_chunks::{GeneratorPhases, OverlayPhases},
 };
 use pumpkin_core::{
@@ -47,23 +45,17 @@ pub const API_REEXPORTS: &[&str] = &[
     "attributes.modifier-operation",
 ];
 
-#[api(resource = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type LivingEntity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type Mob = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type World = Arc<CoreWorld>;
-#[api(resource = "world")]
 pub type Chunk = crate::world_chunks::Chunk;
-#[api(resource = "world")]
 pub type WorldBorder = Arc<CoreWorld>;
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
-#[api(resource = "scoreboard")]
+#[api(import = "scoreboard")]
 pub type Scoreboard = crate::scoreboard::ScoreboardProvider;
-#[api(resource = "item-stack")]
+#[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
 
 #[api(import = "common", name = "nbt-tree")]
@@ -102,8 +94,12 @@ impl BiomeIndex {
     pub const fn raw_index(self) -> u8 {
         self.0
     }
+}
 
-    pub fn from_biome(biome: &pumpkin_data::biome::Biome) -> HostResult<Self, String> {
+impl TryFrom<&pumpkin_data::biome::Biome> for BiomeIndex {
+    type Error = String;
+
+    fn try_from(biome: &pumpkin_data::biome::Biome) -> Result<Self, Self::Error> {
         let name = biome
             .registry_id
             .strip_prefix("minecraft:")
@@ -113,9 +109,13 @@ impl BiomeIndex {
             .map_err(|_| format!("Unknown biome: {}", biome.registry_id))?;
         Ok(Self(index as u8))
     }
+}
 
-    pub fn to_biome(self) -> HostResult<&'static pumpkin_data::biome::Biome, String> {
-        let index = usize::from(self.0);
+impl TryFrom<BiomeIndex> for &'static pumpkin_data::biome::Biome {
+    type Error = String;
+
+    fn try_from(value: BiomeIndex) -> Result<Self, Self::Error> {
+        let index = usize::from(value.0);
         pumpkin_data::biome::Biome::ALL
             .get(index)
             .copied()
@@ -137,17 +137,25 @@ impl EntityTypeIndex {
     pub const fn raw_index(self) -> u8 {
         self.0
     }
+}
 
-    pub fn from_name(name: &str) -> HostResult<Self, String> {
+impl TryFrom<&str> for EntityTypeIndex {
+    type Error = String;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
         let index = InternalEntityType::ALL
             .binary_search_by_key(&name, |e| e.resource_name)
             .map_err(|_| format!("Unknown entity type: {name}"))?;
         Ok(Self(index as u8))
     }
+}
 
-    pub fn to_entity_type(self) -> HostResult<&'static InternalEntityType, String> {
-        let index = usize::from(self.0);
+impl TryFrom<EntityTypeIndex> for &'static InternalEntityType {
+    type Error = String;
+
+    fn try_from(value: EntityTypeIndex) -> Result<Self, Self::Error> {
+        let index = usize::from(value.0);
         InternalEntityType::ALL
             .get(index)
             .copied()
@@ -223,6 +231,28 @@ pub struct RayTraceEntityResult {
     pub distance: f64,
 }
 
+impl From<(InternalBlockPos, InternalBlockDirection, Vector3<f64>)> for RayTraceBlockResult {
+    fn from(
+        (pos, face, hit_pos): (InternalBlockPos, InternalBlockDirection, Vector3<f64>),
+    ) -> Self {
+        Self {
+            pos: pos.into(),
+            face: face.into(),
+            hit_pos: hit_pos.into(),
+        }
+    }
+}
+
+impl From<(Entity, Vector3<f64>, f64)> for RayTraceEntityResult {
+    fn from((entity, hit_pos, distance): (Entity, Vector3<f64>, f64)) -> Self {
+        Self {
+            entity,
+            hit_pos: hit_pos.into(),
+            distance,
+        }
+    }
+}
+
 /// World difficulty level.
 #[api(mirror = "pumpkin_util::Difficulty")]
 #[derive(Clone, Copy)]
@@ -266,18 +296,6 @@ pub enum BlockDirection {
     East,
 }
 
-const fn to_internal_pos(pos: BlockPos) -> InternalBlockPos {
-    InternalBlockPos::new(pos.x, pos.y, pos.z)
-}
-
-const fn to_pos_tuple(v: Vector3<f64>) -> Position {
-    (v.x, v.y, v.z)
-}
-
-const fn from_pos_tuple(p: Position) -> Vector3<f64> {
-    Vector3::new(p.0, p.1, p.2)
-}
-
 /// Cubes only get their size and matching stats when their spawn is finalized.
 fn size_cube_mob(entity: &Entity, world: &World) {
     if entity
@@ -311,7 +329,7 @@ impl<'a> From<&'a Entity> for &'a EntityHandle {
     }
 }
 
-#[api(resource = "entity", mapped)]
+#[api(resource, name = "entity", mapped)]
 impl EntityHandle {
     #[must_use]
     pub fn get_id(&self) -> u32 {
@@ -324,12 +342,12 @@ impl EntityHandle {
     }
 
     pub fn get_type(&self) -> HostResult<EntityType, String> {
-        EntityTypeIndex::from_name(self.0.get_entity().entity_type.resource_name)
+        EntityTypeIndex::try_from(self.0.get_entity().entity_type.resource_name)
     }
 
     #[must_use]
     pub fn get_position(&self) -> Position {
-        to_pos_tuple(self.0.get_entity().pos.load())
+        self.0.get_entity().pos.load().into()
     }
 
     #[must_use]
@@ -382,12 +400,12 @@ impl EntityHandle {
     }
 
     pub fn set_velocity(&self, velocity: Position) {
-        self.0.get_entity().velocity.store(from_pos_tuple(velocity));
+        self.0.get_entity().velocity.store(velocity.into());
     }
 
     #[must_use]
     pub fn get_velocity(&self) -> Position {
-        to_pos_tuple(self.0.get_entity().velocity.load())
+        self.0.get_entity().velocity.load().into()
     }
 
     #[must_use]
@@ -626,7 +644,7 @@ impl EntityHandle {
 
     #[must_use]
     pub fn get_eye_position(&self) -> Position {
-        to_pos_tuple(self.0.get_eye_pos())
+        self.0.get_eye_pos().into()
     }
 
     #[must_use]
@@ -719,7 +737,7 @@ impl EntityHandle {
 
     #[must_use]
     pub fn get_bounding_box(&self) -> BoundingBox {
-        to_bounding_box(self.0.get_entity().bounding_box.load())
+        BoundingBox::from(self.0.get_entity().bounding_box.load())
     }
 
     #[must_use]
@@ -831,11 +849,7 @@ impl EntityHandle {
         world
             .ray_trace_block(start, end, fluid_handling)
             .map(|(pos, face, _)| RaycastResult {
-                pos: BlockPos {
-                    x: pos.0.x,
-                    y: pos.0.y,
-                    z: pos.0.z,
-                },
+                pos: pos.into(),
                 face: face.into(),
             })
     }
@@ -854,15 +868,7 @@ impl EntityHandle {
 
         world
             .ray_trace_block(start, end, include_fluids)
-            .map(|(pos, face, hit_pos)| RayTraceBlockResult {
-                pos: BlockPos {
-                    x: pos.0.x,
-                    y: pos.0.y,
-                    z: pos.0.z,
-                },
-                face: face.into(),
-                hit_pos: to_pos_tuple(hit_pos),
-            })
+            .map(Into::into)
     }
 
     /// Performs a ray-trace from the entity's eye position in its looking direction to find the targeted entity.
@@ -874,16 +880,11 @@ impl EntityHandle {
         let world = self.0.get_entity().world.load_full();
         let self_id = self.0.get_entity().entity_id;
 
-        for (hit_entity, hit_pos, distance) in world.ray_trace_entities(start, end) {
-            if hit_entity.get_entity().entity_id != self_id {
-                return Some(RayTraceEntityResult {
-                    entity: hit_entity,
-                    hit_pos: to_pos_tuple(hit_pos),
-                    distance,
-                });
-            }
-        }
-        None
+        world
+            .ray_trace_entities(start, end)
+            .into_iter()
+            .find(|(entity, _, _)| entity.get_entity().entity_id != self_id)
+            .map(Into::into)
     }
 
     /// Returns the entity currently targeted in the looking direction within the specified distance.
@@ -1001,13 +1002,8 @@ impl EntityHandle {
         {
             return Err("Cross-world teleport is not supported for non-player entities");
         }
-        self.0.teleport_with_cause(
-            from_pos_tuple(pos),
-            yaw,
-            pitch,
-            world,
-            TeleportCause::Plugin,
-        );
+        self.0
+            .teleport_with_cause(pos.into(), yaw, pitch, world, TeleportCause::Plugin);
         Ok(())
     }
 }
@@ -1023,7 +1019,7 @@ impl<'a> From<&'a World> for &'a WorldHandle {
 }
 
 /// Represents a Minecraft world (dimension).
-#[api(resource = "world", mapped)]
+#[api(resource, name = "world", mapped)]
 impl WorldHandle {
     /// Returns the unique identifier of this world.
     #[must_use]
@@ -1181,13 +1177,13 @@ impl WorldHandle {
     /// Gets the block state ID at the specified position.
     #[must_use]
     pub fn get_block_state_id(&self, pos: BlockPos) -> u16 {
-        self.0.get_block_state_id(&to_internal_pos(pos)).as_u16()
+        self.0.get_block_state_id(&pos.into()).as_u16()
     }
 
     /// Gets detailed block state information at the specified position.
     #[must_use]
     pub fn get_block_state(&self, pos: BlockPos) -> BlockState {
-        let internal_pos = to_internal_pos(pos);
+        let internal_pos = InternalBlockPos::from(pos);
         let state = self.0.get_block_state(&internal_pos);
         to_block_state(state, Some(&internal_pos))
     }
@@ -1202,7 +1198,7 @@ impl WorldHandle {
     ) -> HostResult<()> {
         let state_id = BlockStateId::new(state).ok_or("Invalid BlockStateId")?;
         self.0
-            .set_block_state(&to_internal_pos(pos), state_id, update_flags.into());
+            .set_block_state(&pos.into(), state_id, update_flags.into());
         Ok(())
     }
 
@@ -1214,9 +1210,7 @@ impl WorldHandle {
         if !drop_items {
             flags.insert(pumpkin_world::world::BlockFlags::SKIP_DROPS);
         }
-        self.0
-            .break_block(&to_internal_pos(pos), None, flags)
-            .is_some()
+        self.0.break_block(&pos.into(), None, flags).is_some()
     }
 
     /// Breaks the block at the specified position with an optional player/entity cause (`World::break_block`),
@@ -1232,7 +1226,7 @@ impl WorldHandle {
     ) -> bool {
         let player = cause.and_then(|e| self.0.get_player_by_uuid(e.get_entity().entity_uuid));
         self.0
-            .break_block(&to_internal_pos(pos), player.as_ref(), update_flags.into())
+            .break_block(&pos.into(), player.as_ref(), update_flags.into())
             .is_some()
     }
 
@@ -1248,12 +1242,8 @@ impl WorldHandle {
         update_flags: BlockFlags,
     ) -> bool {
         let tool_stack = tool.map(|stack| stack.blocking_lock().clone());
-        self.0.break_block_naturally(
-            &to_internal_pos(pos),
-            tool_stack,
-            trigger_effect,
-            update_flags.into(),
-        )
+        self.0
+            .break_block_naturally(&pos.into(), tool_stack, trigger_effect, update_flags.into())
     }
 
     /// Calculates and returns the vanilla loot table drops for the block at the specified position as if mined with `tool`,
@@ -1272,7 +1262,7 @@ impl WorldHandle {
     ) -> Vec<ItemStack> {
         let tool_stack = tool.map(|stack| stack.blocking_lock().clone());
         self.0
-            .get_block_drops(&to_internal_pos(pos), tool_stack, entity.as_deref())
+            .get_block_drops(&pos.into(), tool_stack, entity.as_deref())
             .into_iter()
             .map(|stack| Arc::new(tokio::sync::Mutex::new(stack)))
             .collect()
@@ -1284,21 +1274,21 @@ impl WorldHandle {
             Some(stack) => Some(stack.lock().await.clone()),
             None => None,
         };
-        let (block, state) = self.0.get_block_and_state(&to_internal_pos(pos));
+        let (block, state) = self.0.get_block_and_state(&pos.into());
         !state.tool_required() || tool_stack.is_some_and(|stack| stack.is_correct_for_drops(block))
     }
 
     /// Gets the block type at the specified position.
     #[must_use]
     pub fn get_block(&self, pos: BlockPos) -> Block {
-        let state = self.0.get_block_state(&to_internal_pos(pos));
-        to_block(pumpkin_data::Block::from_state_id(state.id))
+        let state = self.0.get_block_state(&pos.into());
+        Block::from(pumpkin_data::Block::from_state_id(state.id))
     }
 
     /// Gets the numerical block ID at the specified position.
     #[must_use]
     pub fn get_block_id(&self, pos: BlockPos) -> u16 {
-        let state = self.0.get_block_state(&to_internal_pos(pos));
+        let state = self.0.get_block_state(&pos.into());
         BlockId::from_state_id(state.id).as_u16()
     }
 
@@ -1312,7 +1302,7 @@ impl WorldHandle {
         let block_id = BlockId::new_or_air(block.id);
         let state_id = pumpkin_data::Block::from_id(block_id).default_state.id;
         self.0
-            .set_block_state(&to_internal_pos(pos), state_id, update_flags.into());
+            .set_block_state(&pos.into(), state_id, update_flags.into());
     }
 
     /// Sets the block at the specified position by numerical block ID using its default state.
@@ -1326,7 +1316,7 @@ impl WorldHandle {
         let id = BlockId::new(block_id).ok_or("Invalid BlockId")?;
         let state_id = pumpkin_data::Block::from_id(id).default_state.id;
         self.0
-            .set_block_state(&to_internal_pos(pos), state_id, update_flags.into());
+            .set_block_state(&pos.into(), state_id, update_flags.into());
         Ok(())
     }
 
@@ -1338,11 +1328,8 @@ impl WorldHandle {
         let Some(block) = pumpkin_data::Block::from_name(name) else {
             return false;
         };
-        self.0.set_block_state(
-            &to_internal_pos(pos),
-            block.default_state.id,
-            update_flags.into(),
-        );
+        self.0
+            .set_block_state(&pos.into(), block.default_state.id, update_flags.into());
         true
     }
 
@@ -1374,11 +1361,7 @@ impl WorldHandle {
     pub fn get_spawn_location(&self) -> WorldSpawnLocation {
         let (pos, yaw, pitch) = self.0.get_spawn_location();
         WorldSpawnLocation {
-            pos: BlockPos {
-                x: pos.0.x,
-                y: pos.0.y,
-                z: pos.0.z,
-            },
+            pos: pos.into(),
             yaw,
             pitch,
         }
@@ -1516,13 +1499,8 @@ impl WorldHandle {
         pitch: f32,
     ) -> HostResult<(), String> {
         let sound_data = sound?;
-        self.0.play_sound_raw(
-            sound_data as u16,
-            category,
-            &from_pos_tuple(pos),
-            volume,
-            pitch,
-        );
+        self.0
+            .play_sound_raw(sound_data as u16, category, &pos.into(), volume, pitch);
         Ok(())
     }
 
@@ -1536,7 +1514,7 @@ impl WorldHandle {
         pitch: f32,
     ) {
         self.0
-            .play_custom_sound(sound_name, category, &from_pos_tuple(pos), volume, pitch);
+            .play_custom_sound(sound_name, category, &pos.into(), volume, pitch);
     }
 
     /// Spawns particles at the specified position.
@@ -1550,9 +1528,9 @@ impl WorldHandle {
     ) -> HostResult<(), String> {
         let particle_data = particle?;
         self.0.spawn_particle(
-            from_pos_tuple(pos),
+            pos.into(),
             // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
-            Vector3::new(offset.0 as f32, offset.1 as f32, offset.2 as f32),
+            Vector3::from(offset).to_f32_lossy(),
             max_speed,
             count,
             particle_data,
@@ -1570,8 +1548,7 @@ impl WorldHandle {
         interaction: ExplosionInteraction,
     ) {
         let _ = create_fire;
-        self.0
-            .explode(from_pos_tuple(pos), power, interaction.into());
+        self.0.explode(pos.into(), power, interaction.into());
     }
 
     /// Returns the sea level of this world.
@@ -1607,43 +1584,41 @@ impl WorldHandle {
     /// Returns the sky light level at the specified position.
     #[must_use]
     pub fn get_sky_light(&self, pos: BlockPos) -> u8 {
-        self.0.get_sky_light_level(&to_internal_pos(pos))
+        self.0.get_sky_light_level(&pos.into())
     }
 
     /// Sets the sky light level at the specified position.
     pub fn set_sky_light(&self, pos: BlockPos, level: u8) {
-        self.0.set_sky_light_level(&to_internal_pos(pos), level);
+        self.0.set_sky_light_level(&pos.into(), level);
     }
 
     /// Returns the block light level at the specified position.
     #[must_use]
     pub fn get_block_light(&self, pos: BlockPos) -> u8 {
-        self.0
-            .get_block_light_level(&to_internal_pos(pos))
-            .unwrap_or(0)
+        self.0.get_block_light_level(&pos.into()).unwrap_or(0)
     }
 
     /// Sets the block light level at the specified position.
     pub fn set_block_light(&self, pos: BlockPos, level: u8) {
-        self.0.set_block_light_level(&to_internal_pos(pos), level);
+        self.0.set_block_light_level(&pos.into(), level);
     }
 
     /// Returns the biome at the specified position.
     /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
     pub fn get_biome(&self, pos: BlockPos) -> HostResult<Biome, String> {
-        BiomeIndex::from_biome(self.0.get_biome(&to_internal_pos(pos)))
+        BiomeIndex::try_from(self.0.get_biome(&pos.into()))
     }
 
     /// Returns the actual network ID, including custom biomes, when loaded.
     #[api(since = "0.2.1")]
     #[must_use]
     pub fn get_biome_raw_id(&self, pos: BlockPos) -> Option<u8> {
-        self.0.level.get_rough_biome_id(&to_internal_pos(pos))
+        self.0.level.get_rough_biome_id(&pos.into())
     }
 
     /// Sets the 4x4x4 biome cell containing the specified position (if the chunk is loaded).
     pub fn set_biome(&self, pos: BlockPos, biome: Biome) -> HostResult<(), String> {
-        let internal_biome = biome.to_biome()?;
+        let internal_biome: &pumpkin_data::biome::Biome = biome.try_into()?;
         let chunk_pos = Vector2::new(pos.x.div_euclid(16), pos.z.div_euclid(16));
         if let Some(chunk) = self.0.level.loaded_chunks.get(&chunk_pos) {
             let y_rel = pos.y - chunk.section.min_y;
@@ -1667,10 +1642,10 @@ impl WorldHandle {
         entity_type: EntityType,
         pos: Position,
     ) -> HostResult<Entity, String> {
-        let internal_type = entity_type.to_entity_type()?;
+        let internal_type = entity_type.try_into()?;
         let entity = pumpkin_core::entity::r#type::from_type(
             internal_type,
-            from_pos_tuple(pos),
+            pos.into(),
             &self.0,
             uuid::Uuid::new_v4(),
         );
@@ -1688,11 +1663,7 @@ impl WorldHandle {
     )]
     pub fn drop_item(&self, pos: Position, item: ItemStack) -> Entity {
         let stack = item.blocking_lock().clone();
-        let entity = CoreEntity::new(
-            Arc::clone(&self.0),
-            from_pos_tuple(pos),
-            &InternalEntityType::ITEM,
-        );
+        let entity = CoreEntity::new(Arc::clone(&self.0), pos.into(), &InternalEntityType::ITEM);
         let item_entity: Entity = Arc::new(ItemEntity::new_with_velocity(
             entity,
             stack,
@@ -1712,7 +1683,7 @@ impl WorldHandle {
     )]
     pub fn drop_item_naturally(&self, pos: Position, item: ItemStack) -> Entity {
         let stack = item.blocking_lock().clone();
-        let pos_vec = from_pos_tuple(pos);
+        let pos_vec = Vector3::from(pos);
         let height = f64::from(InternalEntityType::ITEM.dimension[1]) / 2.0;
         let natural_pos = Vector3::new(
             pos_vec.x + 0.5 + rand::random_range(-0.25..0.25),
@@ -1733,7 +1704,7 @@ impl WorldHandle {
     )]
     pub fn drop_stack(&self, pos: BlockPos, item: ItemStack) {
         let stack = item.blocking_lock().clone();
-        self.0.drop_stack(&to_internal_pos(pos), stack);
+        self.0.drop_stack(&pos.into(), stack);
     }
 
     /// Spawns one or more experience orbs totaling `amount` XP at the given position.
@@ -1742,7 +1713,7 @@ impl WorldHandle {
         if amount == 0 {
             return;
         }
-        ExperienceOrbEntity::spawn(&self.0, from_pos_tuple(pos), amount);
+        ExperienceOrbEntity::spawn(&self.0, pos.into(), amount);
     }
 
     /// Returns a list of all entities in this world.
@@ -1777,8 +1748,8 @@ impl WorldHandle {
     /// Returns all entities (including players) within the axis-aligned bounding box defined by `min` and `max`.
     #[must_use]
     pub fn get_entities_in_box(&self, min: Position, max: Position) -> Vec<Entity> {
-        let min_vec = from_pos_tuple(min);
-        let max_vec = from_pos_tuple(max);
+        let min_vec = Vector3::from(min);
+        let max_vec = Vector3::from(max);
         let aabb = InternalBoundingBox::new(
             Vector3::new(
                 min_vec.x.min(max_vec.x),
@@ -1797,14 +1768,14 @@ impl WorldHandle {
     /// Spawns a lightning bolt at the specified position.
     #[api(blocking)]
     pub fn strike_lightning(&self, pos: Position, effect_only: bool) {
-        self.0.strike_lightning(from_pos_tuple(pos), effect_only);
+        self.0.strike_lightning(pos.into(), effect_only);
     }
 
     /// Performs a raycast from start position to end position to hit blocks.
     #[must_use]
     pub fn ray_trace_blocks(&self, start: Position, end: Position) -> Option<Position> {
         self.0
-            .raycast(from_pos_tuple(start), from_pos_tuple(end), |pos, w| {
+            .raycast(start.into(), end.into(), |pos, w| {
                 !w.get_block_state(pos).is_air()
             })
             .map(|(p, _)| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z)))
@@ -1819,41 +1790,25 @@ impl WorldHandle {
         include_fluids: bool,
     ) -> Option<RayTraceBlockResult> {
         self.0
-            .ray_trace_block(from_pos_tuple(start), from_pos_tuple(end), include_fluids)
-            .map(|(pos, face, hit_pos)| RayTraceBlockResult {
-                pos: BlockPos {
-                    x: pos.0.x,
-                    y: pos.0.y,
-                    z: pos.0.z,
-                },
-                face: face.into(),
-                hit_pos: to_pos_tuple(hit_pos),
-            })
+            .ray_trace_block(start.into(), end.into(), include_fluids)
+            .map(Into::into)
     }
 
     /// Performs a raycast from start position to end position to find the closest entity hit.
     #[must_use]
     pub fn ray_trace_entity(&self, start: Position, end: Position) -> Option<RayTraceEntityResult> {
         self.0
-            .ray_trace_entity(from_pos_tuple(start), from_pos_tuple(end))
-            .map(|(entity, hit_pos, distance)| RayTraceEntityResult {
-                entity,
-                hit_pos: to_pos_tuple(hit_pos),
-                distance,
-            })
+            .ray_trace_entity(start.into(), end.into())
+            .map(Into::into)
     }
 
     /// Performs a raycast from start position to end position to find all entities hit along the ray.
     #[must_use]
     pub fn ray_trace_entities(&self, start: Position, end: Position) -> Vec<RayTraceEntityResult> {
         self.0
-            .ray_trace_entities(from_pos_tuple(start), from_pos_tuple(end))
+            .ray_trace_entities(start.into(), end.into())
             .into_iter()
-            .map(|(entity, hit_pos, distance)| RayTraceEntityResult {
-                entity,
-                hit_pos: to_pos_tuple(hit_pos),
-                distance,
-            })
+            .map(Into::into)
             .collect()
     }
 
@@ -1861,14 +1816,14 @@ impl WorldHandle {
     #[must_use]
     pub fn get_block_entity(&self, pos: BlockPos) -> Option<BlockEntityType> {
         self.0
-            .get_block_entity(&to_internal_pos(pos))
+            .get_block_entity(&pos.into())
             .and_then(BlockEntityType::from_entity)
     }
 
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
     #[must_use]
     pub fn get_block_entity_nbt(&self, pos: BlockPos) -> Option<Vec<u8>> {
-        let internal_pos = to_internal_pos(pos);
+        let internal_pos = InternalBlockPos::from(pos);
 
         let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
@@ -1908,7 +1863,7 @@ impl WorldHandle {
         pos: BlockPos,
         nbt_data: &[u8],
     ) -> HostResult<Result<(), String>, String> {
-        let internal_pos = to_internal_pos(pos);
+        let internal_pos = InternalBlockPos::from(pos);
 
         let mut cursor = std::io::Cursor::new(nbt_data);
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
@@ -2250,7 +2205,7 @@ impl WorldHandle {
 
     /// Removes the block entity at the specified position, if any.
     pub fn remove_block_entity(&self, pos: BlockPos) {
-        let internal_pos = to_internal_pos(pos);
+        let internal_pos = InternalBlockPos::from(pos);
         self.0.remove_block_entity(&internal_pos);
         self.0.close_container_screens_at(&internal_pos);
     }
@@ -2266,7 +2221,7 @@ impl WorldHandle {
         seed: i64,
     ) -> HostResult<(), String> {
         let sound_data = sound?;
-        let vec = from_pos_tuple(pos);
+        let vec = Vector3::from(pos);
         self.0
             .play_sound_raw_with_seed(sound_data as u16, category, &vec, volume, pitch, seed);
         Ok(())
@@ -2288,9 +2243,9 @@ impl WorldHandle {
         let packet = pumpkin_protocol::java::client::play::CParticle::new(
             force,
             false,
-            from_pos_tuple(pos),
+            pos.into(),
             // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
-            Vector3::new(offset.0 as f32, offset.1 as f32, offset.2 as f32),
+            Vector3::from(offset).to_f32_lossy(),
             max_speed,
             count,
             pumpkin_protocol::codec::var_int::VarInt(particle_data as i32),
@@ -2310,13 +2265,9 @@ impl WorldHandle {
         yaw: f32,
         pitch: f32,
     ) -> HostResult<Option<Entity>, String> {
-        let internal_type = entity_type.to_entity_type()?;
-        let entity = pumpkin_core::entity::r#type::from_type(
-            internal_type,
-            from_pos_tuple(pos),
-            &self.0,
-            id.into(),
-        );
+        let internal_type = entity_type.try_into()?;
+        let entity =
+            pumpkin_core::entity::r#type::from_type(internal_type, pos.into(), &self.0, id.into());
         size_cube_mob(&entity, &self.0);
         Ok(spawn_entity_with_rotation(&self.0, entity, yaw, pitch))
     }
@@ -2340,7 +2291,7 @@ impl WorldHandle {
         let base = CoreEntity::from_uuid(
             id.into(),
             Arc::clone(&self.0),
-            from_pos_tuple(pos),
+            pos.into(),
             &InternalEntityType::ITEM,
         );
         let entity: Entity = Arc::new(ItemEntity::new(base, stack));
@@ -2361,7 +2312,7 @@ impl WorldHandle {
         let base = CoreEntity::from_uuid(
             id.into(),
             Arc::clone(&self.0),
-            from_pos_tuple(pos),
+            pos.into(),
             &InternalEntityType::EXPERIENCE_ORB,
         );
         let entity: Entity = Arc::new(ExperienceOrbEntity::new(base, amount.min(i32::MAX as u32)));

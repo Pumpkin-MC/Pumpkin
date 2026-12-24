@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "text")]
+#[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api]

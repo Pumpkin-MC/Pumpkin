@@ -6,13 +6,13 @@ use std::sync::{Arc, Weak};
 
 pub const API_SINCE: &str = "0.1.0";
 
-#[api(resource = "server")]
+#[api(import = "server")]
 pub type Server = Arc<pumpkin_core::server::Server>;
 #[api(import = "event", name = "event-type")]
 pub type EventType = &'static str;
 #[api(import = "event", name = "event-priority")]
 pub type EventPriority = pumpkin_core::plugin::api::events::EventPriority;
-#[api(resource = "command")]
+#[api(import = "command")]
 pub type Command = crate::command::Command;
 #[api(import = "player", name = "java-minecraft-version")]
 pub type JavaMinecraftVersion = pumpkin_util::version::JavaMinecraftVersion;
@@ -72,7 +72,7 @@ impl<'a> From<&'a Arc<PluginContext>> for &'a Context {
     }
 }
 
-#[api(resource = "context", mapped)]
+#[api(resource, mapped)]
 impl Context {
     /// Registers a handler for a specific event.
     ///

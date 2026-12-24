@@ -2,7 +2,7 @@ use crate::{
     HostResult,
     common::{BlockPos, Position},
     world::BiomeIndex,
-    world_blocks::{Block, BlockState, to_block, to_block_state},
+    world_blocks::{Block, BlockState, to_block_state},
 };
 use pumpkin_core::{entity::EntityBase, world::World as CoreWorld};
 use pumpkin_data::{BlockId, BlockStateId};
@@ -24,13 +24,9 @@ use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
 
 pub const API_INTERFACE: &str = "world";
 
-#[api(resource = "world")]
 pub type World = Arc<CoreWorld>;
-#[api(resource = "world")]
 pub type Entity = Arc<dyn EntityBase>;
-#[api(resource = "world")]
 pub type Chunk = (Arc<CoreWorld>, Weak<ChunkData>);
-#[api(resource = "world")]
 pub type WorldBorder = Arc<CoreWorld>;
 #[api(import = "biomes", name = "biome")]
 pub type Biome = BiomeIndex;
@@ -147,7 +143,7 @@ impl ChunkHandle {
     }
 }
 
-#[api(resource = "chunk", mapped)]
+#[api(resource, name = "chunk", mapped)]
 impl ChunkHandle {
     /// Gets the chunk's X coordinate.
     pub fn get_x(&self) -> HostResult<i32> {
@@ -308,7 +304,7 @@ impl ChunkHandle {
             .section
             .get_block_absolute_y(pos.x as usize, pos.y, pos.z as usize)
             .unwrap_or(BlockStateId::AIR);
-        Ok(to_block(pumpkin_data::Block::from_state_id(id)))
+        Ok(Block::from(pumpkin_data::Block::from_state_id(id)))
     }
 
     /// Sets the block at the specified position relative to the chunk using its default state.
@@ -345,7 +341,7 @@ impl ChunkHandle {
             .unwrap_or(0);
         let biome =
             pumpkin_data::biome::Biome::from_id(id).unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
-        BiomeIndex::from_biome(biome)
+        BiomeIndex::try_from(biome)
     }
 
     /// Returns the actual network ID, including custom biomes, when loaded.
@@ -363,7 +359,7 @@ impl ChunkHandle {
     /// X and Z must be in the range [0, 15].
     pub fn set_biome(&self, pos: BlockPos, biome: Biome) -> HostResult<(), String> {
         let chunk_data = self.loaded_data().map_err(str::to_owned)?;
-        let internal_biome = biome.to_biome()?;
+        let internal_biome: &pumpkin_data::biome::Biome = biome.try_into()?;
         let y_rel = pos.y - chunk_data.section.min_y;
         if y_rel >= 0 && (0..16).contains(&pos.x) && (0..16).contains(&pos.z) {
             let rel_x = (pos.x as usize >> 2) & 3;
@@ -482,7 +478,7 @@ impl<'a> From<&'a WorldBorder> for &'a WorldBorderHandle {
 }
 
 /// Represents the boundaries of a world.
-#[api(resource = "world-border", mapped)]
+#[api(resource, name = "world-border", mapped)]
 impl WorldBorderHandle {
     /// Gets the center X coordinate of the border.
     #[must_use]
@@ -731,7 +727,7 @@ impl<'a> From<&'a ChunkBuffer> for &'a ChunkBufferHandle {
 }
 
 /// Mutable chunk buffer representing a 16x16 column during custom world generation.
-#[api(resource = "chunk-buffer", mapped)]
+#[api(resource, name = "chunk-buffer", mapped)]
 impl ChunkBufferHandle {
     /// Returns the chunk X coordinate.
     #[must_use]

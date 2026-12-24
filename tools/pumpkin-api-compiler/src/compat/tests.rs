@@ -1366,9 +1366,10 @@ fn blocking_service_rejects_nested_handle_transfers() -> Result<(), String> {
         },
     );
     let routes = plan(&[&old, &current], &[rules])?;
-    let module = crate::api::discover(
+    let module = crate::api::discover_with_resources(
+        &[("hub", "item")],
         "metrics",
-        r#"#[api(resource="hub")] pub type Item = crate::Item; #[api(blocking)] pub fn read()->Vec<Item> {vec![]}"#,
+        r#"#[api(import = "hub")] pub type Item = crate::Item; #[api(blocking)] pub fn read()->Vec<Item> {vec![]}"#,
     )?;
     let error = legacy::emit(
         &old,
@@ -1453,7 +1454,7 @@ fn moving_a_free_function_to_a_method_preserves_owned_world() -> Result<(), Stri
         "worlds",
         r#"
         pub struct Realm;
-        #[api(resource="realm")] impl Realm { pub fn players(&self) -> Vec<u32> { vec![] } }
+        #[api(resource, name = "realm")] impl Realm { pub fn players(&self) -> Vec<u32> { vec![] } }
     "#,
     )?;
     crate::operations::resource_adapter(&[module], &routes[0], &syn::parse_quote!(old_players))?;
@@ -1601,10 +1602,11 @@ fn method_discard_status_method_projection_and_service_to_method_work() -> Resul
         "self".into(),
     );
     let borrow_routes = plan(&[&old_borrow, &new_borrow], &[borrow_rules])?;
-    let host_mod = crate::api::discover(
+    let host_mod = crate::api::discover_with_resources(
+        &[("world", "realm")],
         "realms",
         r#"
-        #[api(resource = "world")] pub type Realm = crate::Realm;
+        #[api(import = "world")] pub type Realm = crate::Realm;
         #[api(resource_method)] pub fn count(realm: &Realm) -> u32 { 0 }
     "#,
     )?;

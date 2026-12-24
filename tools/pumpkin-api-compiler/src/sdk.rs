@@ -380,12 +380,13 @@ fn sdk_type(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::discover;
+    use crate::api::discover_with_resources;
 
     fn fixture(src: &str) -> Result<TokenStream, String> {
-        let module = discover(
+        let module = discover_with_resources(
+            &[("objects", "actor")],
             "actions",
-            &format!(r#"#[api(resource="objects")] pub type Actor=crate::Actor; {src}"#),
+            &format!(r#"#[api(import = "objects")] pub type Actor=crate::Actor; {src}"#),
         )?;
         let mut package = Resolve::default();
         package
@@ -475,10 +476,11 @@ mod tests {
 
     #[test]
     fn sync_methods_borrow_records_containing_lists() -> Result<(), String> {
-        let module = discover(
+        let module = discover_with_resources(
+            &[("objects", "actor")],
             "actions",
             r#"
-            #[api(resource = "objects")] pub type Actor = crate::Actor;
+            #[api(import = "objects")] pub type Actor = crate::Actor;
             #[api] pub struct Payload { pub note: String }
             #[api(method)] pub fn send_payload(actor: &Actor, payload: Payload) {}
             #[api(method)] pub async fn send_async(actor: &Actor, payload: Payload) {}
