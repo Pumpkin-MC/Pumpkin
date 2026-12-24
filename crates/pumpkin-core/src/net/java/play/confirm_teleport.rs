@@ -111,6 +111,7 @@ mod view_tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::bedrock::server::player_hotbar::SPlayerHotbar;
     use pumpkin_protocol::java::client::play::{
         CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
         CPlayerPosition, CRemovePlayerInfo, CRespawn, GameEvent, InitChat, PlayerAction,
@@ -120,7 +121,7 @@ mod view_tests {
     use pumpkin_protocol::java::server::play::{
         SChatMessage, SClientCommand, SConfirmTeleport, SSetHeldItem,
     };
-    use pumpkin_protocol::packet::MultiVersionJavaPacket;
+    use pumpkin_protocol::packet::{MultiVersionJavaPacket, Packet};
     use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
     use pumpkin_protocol::{ConnectionState, RawPacket, codec::var_int::VarInt};
     use pumpkin_util::{
@@ -178,6 +179,14 @@ mod view_tests {
     fn java_player_in(
         dimension: &Dimension,
     ) -> TestResult<(TestServer, Arc<World>, Arc<Player>, Peer)> {
+        let server = test_server(dimension)?;
+        let world = server.get_loaded_world(dimension).ok_or("No world")?;
+        let (player, peer) = join_test_player(&server, &world, "TeleportTest")?;
+        Ok((server, world, player, peer))
+    }
+
+    /// A server without players, with the world of `dimension`.
+    fn test_server(dimension: &Dimension) -> TestResult<TestServer> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -201,9 +210,7 @@ mod view_tests {
                 vec![],
             ),
         )?;
-        let world = server.get_loaded_world(dimension).ok_or("No world")?;
-        let (player, peer) = join_test_player(&server, &world, "TeleportTest")?;
-        Ok((server, world, player, peer))
+        Ok(server)
     }
 
     fn join_test_player(
@@ -950,62 +957,122 @@ mod view_tests {
         Ok(())
     }
 
-    /// Handlers can add packets the client never sent, also in place of the one it did.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn extra_packets_are_handled_after_the_received_one() -> TestResult<()> {
-        const RECEIVED: u8 = 1;
-        let (server, _world, player, _peer) = java_player_with_peer()?;
-        let slot_packet = SSetHeldItem::to_id(CURRENT_MC_VERSION);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let events = Arc::new(AtomicUsize::new(0));
-        listen(&server, {
-            let (cancelled, events) = (cancelled.clone(), events.clone());
-            move |event: &mut PacketReceivedEvent| {
-                events.fetch_add(1, Ordering::Relaxed);
-                event.cancelled = cancelled.load(Ordering::Relaxed);
-                event.extra_packets = [2u8, 3]
-                    .map(|slot| (slot_packet, vec![0, slot].into()))
-                    .into();
+    #[derive(Clone, Copy, Debug)]
+    enum Edition {
+        Java,
+        Bedrock,
+    }
+
+    const EDITIONS: [Edition; 2] = [Edition::Java, Edition::Bedrock];
+
+    /// A server with one logged-in player of `edition`.
+    async fn player_on(edition: Edition) -> TestResult<(TestServer, Arc<Player>)> {
+        match edition {
+            Edition::Java => {
+                let (server, _world, player) = java_player()?;
+                Ok((server, player))
             }
-        });
+            Edition::Bedrock => {
+                let server = test_server(&Dimension::OVERWORLD)?;
+                let world = server
+                    .get_loaded_world(&Dimension::OVERWORLD)
+                    .ok_or("No world")?;
+                let client = crate::net::bedrock::nethernet::test_client(&server).await?;
+                let player = Arc::new(Player::new(
+                    Arc::new(ClientPlatform::Bedrock(client.clone())),
+                    GameProfile {
+                        id: Uuid::new_v4(),
+                        name: "BedrockTest".into(),
+                        properties: ArcSwap::from_pointee(vec![]),
+                        profile_actions: None,
+                    },
+                    PlayerConfig::default(),
+                    &world,
+                    GameMode::Creative,
+                ));
+                client.set_player(player.clone());
+                world.add_player(&player)?;
+                Ok((server, player))
+            }
+        }
+    }
+
+    /// A held slot change as `edition` sends it: Java `SSetHeldItem`, Bedrock `SPlayerHotbar`.
+    fn slot_packet(edition: Edition, slot: u8) -> (i32, bytes::Bytes) {
+        match edition {
+            Edition::Java => (
+                SSetHeldItem::to_id(CURRENT_MC_VERSION),
+                vec![0, slot].into(),
+            ),
+            // The slot as a one byte VarUInt, the inventory container, select it
+            Edition::Bedrock => (SPlayerHotbar::PACKET_ID, vec![slot, 0, 1].into()),
+        }
+    }
+
+    fn receive(player: &Player, edition: Edition, slot: u8) {
+        let (id, payload) = slot_packet(edition, slot);
+        player.inbound_packets.push(RawPacket { id, payload });
+    }
+
+    /// Records the slot of every `PlayerItemHeldEvent`.
+    fn held_slots(server: &Server) -> Arc<Mutex<Vec<u8>>> {
         let slots = Arc::new(Mutex::new(Vec::new()));
-        listen(&server, {
+        listen(server, {
             let slots = slots.clone();
             move |event: &mut PlayerItemHeldEvent| {
                 slots.lock().unwrap().push(event.new_slot);
             }
         });
+        slots
+    }
 
-        for (cancel, expected) in [(false, vec![1, 2, 3]), (true, vec![2, 3])] {
-            cancelled.store(cancel, Ordering::Relaxed);
-            player.inbound_packets.push(RawPacket {
-                id: slot_packet,
-                payload: vec![0, RECEIVED].into(),
+    /// Handlers can add packets the client never sent, also in place of the one it did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extra_packets_are_handled_after_the_received_one() -> TestResult<()> {
+        const RECEIVED: u8 = 1;
+        for edition in EDITIONS {
+            let (server, player) = player_on(edition).await?;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let events = Arc::new(AtomicUsize::new(0));
+            listen(&server, {
+                let (cancelled, events) = (cancelled.clone(), events.clone());
+                move |event: &mut PacketReceivedEvent| {
+                    events.fetch_add(1, Ordering::Relaxed);
+                    event.cancelled = cancelled.load(Ordering::Relaxed);
+                    event.extra_packets = [2, 3].map(|slot| slot_packet(edition, slot)).into();
+                }
             });
-            player.process_inbound_packets();
-            assert_eq!(std::mem::take(&mut *slots.lock().unwrap()), expected);
+            let slots = held_slots(&server);
+
+            for (cancel, expected) in [(false, vec![1, 2, 3]), (true, vec![2, 3])] {
+                cancelled.store(cancel, Ordering::Relaxed);
+                receive(&player, edition, RECEIVED);
+                player.process_inbound_packets();
+                let handled = std::mem::take(&mut *slots.lock().unwrap());
+                assert_eq!(handled, expected, "{edition:?}, cancelled: {cancel}");
+            }
+            // None for the extra packets
+            assert_eq!(events.load(Ordering::Relaxed), 2, "{edition:?}");
         }
-        // None for the extra packets
-        assert_eq!(events.load(Ordering::Relaxed), 2);
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn extra_packets_count_towards_the_limit_per_tick() -> TestResult<()> {
-        let (server, _world, player, _peer) = java_player_with_peer()?;
-        let slot_packet = || (SSetHeldItem::to_id(CURRENT_MC_VERSION), vec![0, 1].into());
-        listen(&server, move |event: &mut PacketReceivedEvent| {
-            event.extra_packets.push(slot_packet());
-        });
-        for _ in 0..64 {
-            let (id, payload) = slot_packet();
-            player.inbound_packets.push(RawPacket { id, payload });
-        }
+        for edition in EDITIONS {
+            let (server, player) = player_on(edition).await?;
+            listen(&server, move |event: &mut PacketReceivedEvent| {
+                event.extra_packets.push(slot_packet(edition, 1));
+            });
+            for _ in 0..64 {
+                receive(&player, edition, 1);
+            }
 
-        player.process_inbound_packets();
-        assert_eq!(player.inbound_packets.len(), 32);
-        player.process_inbound_packets();
-        assert!(player.inbound_packets.is_empty());
+            player.process_inbound_packets();
+            assert_eq!(player.inbound_packets.len(), 32, "{edition:?}");
+            player.process_inbound_packets();
+            assert!(player.inbound_packets.is_empty(), "{edition:?}");
+        }
         Ok(())
     }
 
@@ -1015,40 +1082,32 @@ mod view_tests {
         const FIRST: u8 = 1;
         const EXTRA: u8 = 2;
         const SECOND: u8 = 3;
-        let (server, _world, player, _peer) = java_player_with_peer()?;
-        let slot_packet = SSetHeldItem::to_id(CURRENT_MC_VERSION);
-        let events = Arc::new(AtomicUsize::new(0));
-        listen(&server, {
-            let events = events.clone();
-            move |event: &mut PacketReceivedEvent| {
-                if events.fetch_add(1, Ordering::Relaxed) == 0 {
-                    event.extra_packets = vec![(slot_packet, vec![0, EXTRA].into()); 100];
+        for edition in EDITIONS {
+            let (server, player) = player_on(edition).await?;
+            let events = Arc::new(AtomicUsize::new(0));
+            listen(&server, {
+                let events = events.clone();
+                move |event: &mut PacketReceivedEvent| {
+                    if events.fetch_add(1, Ordering::Relaxed) == 0 {
+                        event.extra_packets = vec![slot_packet(edition, EXTRA); 100];
+                    }
                 }
-            }
-        });
-        let slots = Arc::new(Mutex::new(Vec::new()));
-        listen(&server, {
-            let slots = slots.clone();
-            move |event: &mut PlayerItemHeldEvent| {
-                slots.lock().unwrap().push(event.new_slot);
-            }
-        });
-        for slot in [FIRST, SECOND] {
-            player.inbound_packets.push(RawPacket {
-                id: slot_packet,
-                payload: vec![0, slot].into(),
             });
-        }
+            let slots = held_slots(&server);
+            for slot in [FIRST, SECOND] {
+                receive(&player, edition, slot);
+            }
 
-        player.process_inbound_packets();
-        assert_eq!(slots.lock().unwrap().len(), 64);
-        assert_eq!(events.load(Ordering::Relaxed), 1);
-        player.process_inbound_packets();
-        let mut expected = vec![FIRST];
-        expected.extend([EXTRA; 100]);
-        expected.push(SECOND);
-        assert_eq!(*slots.lock().unwrap(), expected);
-        assert_eq!(events.load(Ordering::Relaxed), 2);
+            player.process_inbound_packets();
+            assert_eq!(slots.lock().unwrap().len(), 64, "{edition:?}");
+            assert_eq!(events.load(Ordering::Relaxed), 1, "{edition:?}");
+            player.process_inbound_packets();
+            let mut expected = vec![FIRST];
+            expected.extend([EXTRA; 100]);
+            expected.push(SECOND);
+            assert_eq!(*slots.lock().unwrap(), expected, "{edition:?}");
+            assert_eq!(events.load(Ordering::Relaxed), 2, "{edition:?}");
+        }
         Ok(())
     }
 }
