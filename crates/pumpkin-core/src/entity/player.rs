@@ -3322,19 +3322,43 @@ impl Player {
     }
 
     pub fn send_block_change(&self, location: BlockPos, state_id: u16) {
-        let je_packet = CBlockUpdate::new(location, (state_id as i32).into());
-        let be_packet = pumpkin_protocol::bedrock::client::update_block::CUpdateBlock::new(
-            location,
-            pumpkin_data::BlockState::to_be_network_id(pumpkin_data::BlockStateId::new_or_air(
-                state_id,
-            )),
-        );
-        self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        self.send_block_change_in(&self.world(), location, state_id);
+    }
+
+    pub(crate) fn send_block_change_in(
+        &self,
+        world: &Arc<World>,
+        location: BlockPos,
+        state_id: u16,
+    ) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                let state = if let Some(id) = BlockStateId::new(state_id) {
+                    let Some(projected) = world.project_block_update(client, location, id) else {
+                        return;
+                    };
+                    projected.as_u16()
+                } else {
+                    state_id
+                };
+                if Arc::ptr_eq(&self.living_entity.entity.world.load(), world) {
+                    client.try_send_packet(&CBlockUpdate::new(location, i32::from(state).into()));
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                client.try_enqueue_client_packet(&CUpdateBlock::new(
+                    location,
+                    BlockState::to_be_network_id(BlockStateId::new_or_air(state_id)),
+                ));
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
     }
 
     pub fn reset_block_change(&self, location: BlockPos) {
-        let state_id = self.world().get_block_state_id(&location);
-        self.send_block_change(location, state_id.as_u16());
+        let world = self.world();
+        let state_id = world.get_block_state_id(&location);
+        self.send_block_change_in(&world, location, state_id.as_u16());
     }
 
     pub fn send_hurt_animation(&self, yaw: f32) {
@@ -3573,11 +3597,11 @@ impl Player {
     /// break. The data must follow the ACK: before it the client still predicts the position as
     /// air and drops the block entity packet.
     fn send_block_change_ack(&self, client: &crate::net::java::JavaClient) {
-        let seq = client.packet_sequence.swap(-1, Ordering::Relaxed);
+        let seq = client.packet_sequence.swap(-1, Ordering::AcqRel);
         if seq != -1 {
             client.try_send_packet(&CAcknowledgeBlockChange::new(seq.into()));
         }
-        let resync = std::mem::take(
+        let mut resync = std::mem::take(
             &mut *client
                 .pending_block_entity_resync
                 .lock()
@@ -3587,20 +3611,28 @@ impl Player {
             return;
         }
         let world = self.world();
-        for (source, pos) in resync {
+        if resync.len() > 1 && world.anti_xray.load().rules.is_some() {
+            // Only the final prediction at each position can survive one cumulative ACK.
+            let mut seen = rustc_hash::FxHashSet::default();
+            resync.reverse();
+            resync.retain(|(source, pos, _)| {
+                source.as_ptr() == Arc::as_ptr(&world) && seen.insert(*pos)
+            });
+            resync.reverse();
+        }
+        for (source, pos, expected) in resync {
             if source.as_ptr() != Arc::as_ptr(&world) {
                 continue;
             }
             // The target can become hidden or lose its bypass between prediction and ACK.
             if world.anti_xray.load().rules.is_some()
-                && !world
-                    .get_block_state_id_if_loaded(&pos)
-                    .is_some_and(|id| world.can_sync_block(client, pos, id))
+                && world.inspect_block_state(client, pos) != Some(expected)
             {
                 continue;
             }
             if Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
                 && let Some(block_entity) = world.get_block_entity(&pos)
+                && world.can_send_block_entity(pos, block_entity.as_ref())
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
@@ -3936,36 +3968,42 @@ impl Player {
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         // Permission plugins may call back into the sender. Resolve the view outside
         // the lock, even for stationary players with no chunks pending.
-        let (version, view) = match self.client.as_ref() {
-            ClientPlatform::Java(client) => (
-                client.version.load(),
-                world.anti_xray.load().view_for(client, server).cloned(),
-            ),
-            ClientPlatform::Bedrock(_) => (JavaMinecraftVersion::V_1_20_2, None),
-            ClientPlatform::SimulatedPlayer(_) => (JavaMinecraftVersion::Unknown, None),
+        let (version, view, stale_view) = match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                let settings = world.anti_xray.load();
+                let view = settings.view_for(client, server).cloned();
+                // A permission hook can replace the rules while resolving this view.
+                let stale = settings.rules.is_some()
+                    && settings.config.use_permission
+                    && !settings.same_rules(&world.anti_xray.load());
+                (client.version.load(), view, stale)
+            }
+            ClientPlatform::Bedrock(_) => (JavaMinecraftVersion::V_1_20_2, None, false),
+            ClientPlatform::SimulatedPlayer(_) => (JavaMinecraftVersion::Unknown, None, false),
         };
 
         let view_distance = self.watched_section.load().view_distance;
         let mut revealed_entities = Vec::new();
-        let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            None
-        } else {
-            self.chunk_sender.try_lock().ok().and_then(|mut sender| {
-                if let Some(client) = self.client.java() {
-                    // The pre-teleport batch stays open while its writer is awaited.
-                    if sender.center_in_flight()
-                        || self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
-                        || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
-                    {
-                        return None;
+        let prepared_batch =
+            if stale_view || matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+                None
+            } else {
+                self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+                    if let Some(client) = self.client.java() {
+                        // The pre-teleport batch stays open while its writer is awaited.
+                        if sender.center_in_flight()
+                            || self.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                            || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
+                        {
+                            return None;
+                        }
+                        sender.sync_anti_xray(view.as_ref());
+                        revealed_entities =
+                            sender.flush_chunk_updates(&world.level.loaded_chunks, client);
                     }
-                    sender.sync_anti_xray(view.as_ref());
-                    revealed_entities =
-                        sender.flush_chunk_updates(&world.level.loaded_chunks, client);
-                }
-                sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
-            })
-        };
+                    sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                })
+            };
 
         // Reading an entity's update NBT may take locks or call plugin code.
         if !revealed_entities.is_empty()
@@ -4145,11 +4183,9 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let world = p.world();
-            let state = world.get_block_state(&pos);
-            // Is the block broken?
-            if state.is_air() {
-                p.stop_mining();
-            } else {
+            if let Some(state) = p.mining_state(&world, pos)
+                && !state.is_air()
+            {
                 let start = p.start_mining_time.load(Ordering::Relaxed);
                 let finished = p.continue_mining(pos, &world, state, start);
                 // Vanilla ServerPlayerGameMode.tick: since 26.3 the server drives the mining
@@ -4170,6 +4206,8 @@ impl Player {
                         p.sync_block_state(&world, pos);
                     }
                 }
+            } else {
+                p.stop_mining();
             }
         }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
@@ -4254,6 +4292,15 @@ impl Player {
         }
     }
 
+    fn mining_state(&self, world: &World, pos: BlockPos) -> Option<&'static BlockState> {
+        if let Some(client) = self.client.java() {
+            return world
+                .inspect_block_state(client, pos)
+                .map(BlockState::from_id);
+        }
+        Some(world.get_block_state(&pos))
+    }
+
     fn continue_mining(
         &self,
         location: BlockPos,
@@ -4308,15 +4355,22 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let world = self.world();
-        let state = world.get_block_state(&position);
-        if state.is_air() {
+        let state = self.mining_state(&world, position);
+        let Some(state) = state.filter(|state| !state.is_air()) else {
+            if state.is_none() {
+                world.set_block_breaking(
+                    &self.living_entity.entity,
+                    position,
+                    BlockBreakingProgress::Stop,
+                );
+            }
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
             self.current_block_destroy_stage
                 .store(-1, Ordering::Relaxed);
             self.current_block_breaking_speed
                 .store(0, Ordering::Relaxed);
             return;
-        }
+        };
 
         let starting_time = self.delayed_tick_start.load(Ordering::Relaxed);
         let speed = block::calc_block_breaking(self, state, Block::from_state_id(state.id));
@@ -4352,19 +4406,22 @@ impl Player {
         if !Arc::ptr_eq(&self.world(), world) {
             return;
         }
-        let state_id = world.get_block_state_id(&position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
-                // The ACK restores the client's pre-prediction state, including its disguise.
-                if !world.can_sync_block(client, position, state_id)
-                    || !Arc::ptr_eq(&self.living_entity.entity.world.load(), world)
-                {
+                // For a sealed position the ACK restores the existing client view. Sending
+                // an extra repair only for real stone would identify the disguised ores.
+                let Some(state_id) = world.inspect_block_state(client, position) else {
+                    return;
+                };
+                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), world) {
                     return;
                 }
-                client.try_send_packet(&CBlockUpdate::new(
+                if !client.try_send_packet(&CBlockUpdate::new(
                     position,
                     VarInt(i32::from(state_id.as_u16())),
-                ));
+                )) {
+                    return;
+                }
                 // A predicted break removed the client's block entity; the block update alone
                 // recreates it empty (sign text, banner patterns, skull profile... vanish).
                 // Re-send its data after the block-change ACK so the client applies it to the
@@ -4374,10 +4431,11 @@ impl Player {
                         .pending_block_entity_resync
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push((Arc::downgrade(world), position));
+                        .push((Arc::downgrade(world), position, state_id));
                 }
             }
             ClientPlatform::Bedrock(client) => {
+                let state_id = world.get_block_state_id(&position);
                 client.try_enqueue_client_packet(&CUpdateBlock::new(
                     position,
                     BlockState::to_be_network_id(state_id),

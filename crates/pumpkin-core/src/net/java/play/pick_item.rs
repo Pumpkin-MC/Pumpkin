@@ -12,7 +12,10 @@ impl JavaClient {
         }
 
         let world = player.world();
-        let block = world.get_block(&pick_item.pos);
+        let Some(id) = world.inspect_block_state(self, pick_item.pos) else {
+            return;
+        };
+        let block = id.to_block();
 
         if block.item_id == 0 {
             // Invalid block id (blocks such as tall seagrass)
@@ -26,6 +29,7 @@ impl JavaClient {
         if player.gamemode.load() == GameMode::Creative
             && pick_item.include_data
             && let Some(block_entity) = world.get_block_entity(&pick_item.pos)
+            && world.can_send_block_entity(pick_item.pos, block_entity.as_ref())
         {
             let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
             block_entity.write_nbt(&mut nbt);

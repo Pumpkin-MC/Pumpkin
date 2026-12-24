@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use dashmap::DashMap;
+use dashmap::{DashMap, try_result::TryResult};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use crate::net::java::chunk_data::CChunkData;
 use crate::net::java::chunk_data::anti_xray::{
     AntiXray, ChunkEdges, EdgeResult, LoadedChunks, MissingFaces,
 };
-use pumpkin_data::BlockStateId;
+use pumpkin_data::{BlockDirection, BlockStateId};
 use pumpkin_protocol::java::client::play::{CBlockUpdate, CMultiBlockUpdate, CUnloadChunk};
 use pumpkin_util::math::position::{BlockPos, chunk_section_from_pos};
 use pumpkin_util::math::vector2::Vector2;
@@ -353,8 +353,43 @@ enum CenterChunk {
 struct DeferredReveals {
     rules: Weak<AntiXray>,
     source: Weak<ChunkData>,
-    // None means a reveal. For actual openings remember the state that made the hole.
+    // Reveals follow the current target. Changes and covers require the original state.
     positions: FxHashMap<BlockPos, Option<BlockStateId>>,
+}
+
+impl DeferredReveals {
+    // Reuse the held palette guard. Re-entering a read lock can deadlock behind a writer.
+    // An unpublished face conceals the block, but a busy neighbor needs another tick.
+    fn try_hidden(
+        rules: &AntiXray,
+        loaded: &LoadedChunks,
+        palettes: &[BlockPalette],
+        min_y: i32,
+        block: BlockPos,
+    ) -> Option<bool> {
+        let faces = rules.local_faces(palettes, min_y, block);
+        if faces.open != 0 {
+            return Some(false);
+        }
+        for face in BlockDirection::all() {
+            if faces.edges & (1 << face as u8) == 0 {
+                continue;
+            }
+            let neighbor = block.offset(face.to_offset());
+            let adjacent = match loaded.try_get(&neighbor.chunk_position()) {
+                TryResult::Present(entry) => entry.value().clone(),
+                TryResult::Absent => continue,
+                TryResult::Locked => return None,
+            };
+            let outside = adjacent.section.block_sections.try_read().ok()?;
+            if AntiXray::palette_state(&outside, adjacent.section.min_y, neighbor)
+                .is_some_and(|id| !rules.is_solid(id))
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
 }
 
 #[derive(Debug)]
@@ -679,17 +714,13 @@ impl ChunkSender {
     ) {
         // A notification can precede this commit if the packet was cached or awaited the writer.
         let faces = missing.faces;
-        if missing.has_masks() {
-            self.ready_faces.remove(&pos);
-            if self.missing_faces.insert(pos, missing).is_some() {
-                // Two out-of-band packets can settle in a different order from their
-                // wire order. A fresh masked copy resolves which decoys the client sees.
-                self.missing_faces.remove(&pos);
-                self.pending_chunks.insert(pos);
-                return;
-            }
-        } else {
-            self.missing_faces.entry(pos).or_default().faces |= faces;
+        self.ready_faces.remove(&pos);
+        if self.missing_faces.insert(pos, missing).is_some() {
+            // Two out-of-band packets can settle in a different order from their
+            // wire order. A fresh masked copy resolves which decoys the client sees.
+            self.missing_faces.remove(&pos);
+            self.pending_chunks.insert(pos);
+            return;
         }
         for (face, dx, dz) in MissingFaces::DIRECTIONS {
             if faces.contains(face) {
@@ -713,33 +744,13 @@ impl ChunkSender {
         adjacent: Vector2<i32>,
         loaded: &LoadedChunks,
     ) {
-        let Some(missing) = self.missing_faces.get_mut(&pos) else {
-            return;
-        };
-        if !missing.faces.contains(face) {
-            return;
-        }
-        if missing.has_masks() {
-            if loaded.contains_key(&adjacent) {
-                *self.ready_faces.entry(pos).or_default() |= face;
-            }
-            return;
-        }
-        let Some(neighbor) = loaded.get(&adjacent).map(|entry| entry.value().clone()) else {
-            return;
-        };
-        missing.faces.remove(face);
-        if missing.faces.is_empty() {
-            self.missing_faces.remove(&pos);
-        }
-        if self.pending_chunks.contains(&pos) || self.parked_chunks.contains_key(&pos) {
-            return;
-        }
-        if let Some(rules) = self.anti_xray.as_ref().and_then(Weak::upgrade)
-            && let Some(chunk) = loaded.get(&pos).map(|entry| entry.value().clone())
-            && rules.may_expose(&chunk, &neighbor, face)
+        if self
+            .missing_faces
+            .get(&pos)
+            .is_some_and(|missing| missing.faces.contains(face))
+            && loaded.contains_key(&adjacent)
         {
-            self.pending_chunks.insert(pos);
+            *self.ready_faces.entry(pos).or_default() |= face;
         }
     }
 
@@ -749,8 +760,9 @@ impl ChunkSender {
         chunk: Vector2<i32>,
         changes: &[(BlockPos, BlockStateId)],
         reveals: &[(BlockPos, BlockStateId)],
+        covers: &[(BlockPos, BlockStateId)],
         rules: &Arc<AntiXray>,
-        loaded: &LoadedChunks,
+        source: &SyncChunk,
     ) -> bool {
         let sending_center = matches!(&self.center, Some((pos, CenterChunk::Sending(token)))
             if *pos == chunk && token.strong_count() != 0);
@@ -761,37 +773,35 @@ impl ChunkSender {
         {
             return !self.is_chunk_sent(&chunk);
         }
-        if let Some(source) = loaded
-            .get(&chunk)
-            .map(|entry| Arc::downgrade(entry.value()))
-        {
-            let pending = self
-                .deferred_reveals
-                .entry(chunk)
-                .or_insert_with(|| DeferredReveals {
-                    rules: Arc::downgrade(rules),
-                    source: source.clone(),
-                    positions: FxHashMap::default(),
-                });
-            if !pending.source.ptr_eq(&source) || pending.rules.as_ptr() != Arc::as_ptr(rules) {
-                pending.positions.clear();
-                pending.source = source;
-                pending.rules = Arc::downgrade(rules);
+        let pending = self
+            .deferred_reveals
+            .entry(chunk)
+            .or_insert_with(|| DeferredReveals {
+                rules: Arc::downgrade(rules),
+                source: Arc::downgrade(source),
+                positions: FxHashMap::default(),
+            });
+        if pending.rules.as_ptr() != Arc::as_ptr(rules) {
+            pending.positions.clear();
+            pending.source = Arc::downgrade(source);
+            pending.rules = Arc::downgrade(rules);
+        }
+        if pending.source.as_ptr() != Arc::as_ptr(source) {
+            // A snapshot of a previous instance needs a fresh chunk after delivery.
+            return true;
+        }
+        // At one section's worth of changes request a fresh copy instead of growing the queue.
+        let updates = reveals.iter().map(|&(pos, _)| (pos, None)).chain(
+            changes
+                .iter()
+                .chain(covers)
+                .map(|&(pos, id)| (pos, Some(id))),
+        );
+        for (pos, expected) in updates {
+            if pending.positions.len() == BlockPalette::VOLUME {
+                break;
             }
-            // Bound slow or cancelled deliveries. At one section's worth of changes
-            // the next tick will request a fresh copy instead of growing the queue.
-            let updates = reveals.iter().map(|&(pos, _)| (pos, None)).chain(
-                changes
-                    .iter()
-                    .filter(|(_, id)| !rules.is_solid(*id) && !id.to_block().has_block_entity())
-                    .map(|&(pos, id)| (pos, Some(id))),
-            );
-            for (pos, opening) in updates {
-                if pending.positions.len() == BlockPalette::VOLUME {
-                    break;
-                }
-                pending.positions.insert(pos, opening);
-            }
+            pending.positions.insert(pos, expected);
         }
         true
     }
@@ -822,13 +832,14 @@ impl ChunkSender {
             if !self.sent_chunks.contains(pos) {
                 return false;
             }
-            let Some(chunk) = loaded.get(pos).map(|entry| entry.value().clone()) else {
-                return false;
+            let chunk = match loaded.try_get(pos) {
+                TryResult::Present(entry) => entry.value().clone(),
+                TryResult::Absent => return false,
+                TryResult::Locked => return true,
             };
-            if pending.source.as_ptr() != Arc::as_ptr(&chunk) {
-                return false;
-            }
-            if pending.positions.len() == BlockPalette::VOLUME {
+            if pending.source.as_ptr() != Arc::as_ptr(&chunk)
+                || pending.positions.len() == BlockPalette::VOLUME
+            {
                 self.pending_chunks.insert(*pos);
                 return false;
             }
@@ -839,18 +850,34 @@ impl ChunkSender {
                 return true;
             };
             budget -= pending.positions.len();
-            for (&block, &opening) in &pending.positions {
-                let local = block.chunk_relative_position();
-                let y = (local.y - chunk.section.min_y) as usize;
-                if let Some(palette) = palettes.get(y / BlockPalette::SIZE) {
-                    let id =
-                        palette.get(local.x as usize, y % BlockPalette::SIZE, local.z as usize);
-                    if opening.map_or_else(|| rules.is_target(id), |expected| expected == id) {
-                        updates.push((block, id));
+            let min_y = chunk.section.min_y;
+            pending.positions.retain(|&block, expected| {
+                let Some(id) = AntiXray::palette_state(&palettes, min_y, block) else {
+                    return false;
+                };
+                if expected.is_some_and(|state| id != state) {
+                    return false;
+                }
+                let target = rules.protects(block, id);
+                if target {
+                    let Some(hidden) =
+                        DeferredReveals::try_hidden(&rules, loaded, &palettes, min_y, block)
+                    else {
+                        return true;
+                    };
+                    if hidden {
+                        if expected.is_some() {
+                            updates.push((block, rules.cover(block)));
+                        }
+                        return false;
                     }
                 }
-            }
-            false
+                if target || expected.is_some() {
+                    updates.push((block, id));
+                }
+                false
+            });
+            !pending.positions.is_empty()
         });
     }
 
@@ -876,8 +903,10 @@ impl ChunkSender {
             let Some(edges) = self.missing_faces.get_mut(pos) else {
                 return false;
             };
-            let Some(chunk) = loaded.get(pos).map(|entry| entry.value().clone()) else {
-                return false;
+            let chunk = match loaded.try_get(pos) {
+                TryResult::Present(entry) => entry.value().clone(),
+                TryResult::Absent => return false,
+                TryResult::Locked => return true,
             };
             if edges.source.as_ptr() != Arc::as_ptr(&chunk) {
                 self.pending_chunks.insert(*pos);
@@ -895,7 +924,12 @@ impl ChunkSender {
                 }
                 let adjacent = pos.add_raw(dx, dz);
                 // An unloaded neighbor will notify us again. A busy palette needs a retry.
-                if let Some(neighbor) = loaded.get(&adjacent).map(|entry| entry.value().clone()) {
+                let neighbor = match loaded.try_get(&adjacent) {
+                    TryResult::Present(entry) => Some(entry.value().clone()),
+                    TryResult::Absent => None,
+                    TryResult::Locked => continue,
+                };
+                if let Some(neighbor) = neighbor {
                     match edges.resolve(&rules, &chunk, &neighbor, face, &mut budget, &mut updates)
                     {
                         EdgeResult::Done => {}
@@ -956,12 +990,18 @@ impl ChunkSender {
         self.take_ready_reveals(loaded, &mut updates);
         let has_reveals = updates.len() != edge_count;
         if has_reveals {
-            // An opening on a newly loaded face can also have queued a reveal.
-            updates.sort_unstable_by_key(|(p, _)| {
+            let key = |(p, _): &(BlockPos, BlockStateId)| {
                 let chunk = p.chunk_position();
                 (chunk.x, chunk.y, p.0.y, p.0.x, p.0.z)
-            });
-            updates.dedup_by_key(|(pos, _)| *pos);
+            };
+            if edge_count == 0 {
+                updates.sort_unstable_by_key(key);
+            } else {
+                // Keep the later rechecked change when it overlaps a provisional edge.
+                updates.rotate_left(edge_count);
+                updates.sort_by_key(key);
+                updates.dedup_by_key(|(pos, _)| *pos);
+            }
         }
         for section in updates
             .chunk_by(|(a, _), (b, _)| chunk_section_from_pos(a) == chunk_section_from_pos(b))
@@ -1489,6 +1529,7 @@ mod tests {
         batch.loaded_chunks.insert(east, neighbor.clone());
         sender.neighbor_loaded(east, &batch.loaded_chunks);
         assert!(sender.pending_chunks.is_empty());
+        assert!(sender.take_edge_updates(&batch.loaded_chunks).is_empty());
         assert!(sender.missing_faces.is_empty());
 
         batch.loaded_chunks.remove(&east);
@@ -1498,10 +1539,15 @@ mod tests {
             .set_block_absolute_y(0, 4, 3, Block::AIR.default_state.id);
         batch.loaded_chunks.insert(east, neighbor);
         sender.neighbor_loaded(east, &batch.loaded_chunks);
-        assert!(sender.pending_chunks.remove(&pos));
-        // A second client can still receive the shared packet after the event.
-        sender.track_missing_faces(pos, packet.missing, &batch.loaded_chunks);
-        assert!(sender.pending_chunks.remove(&pos));
+        // Both an existing viewer and a late consumer of the cached packet get one cell.
+        let ore = [(
+            BlockPos::new(-1, 4, -29),
+            Block::DIAMOND_ORE.default_state.id,
+        )];
+        assert_eq!(sender.take_edge_updates(&batch.loaded_chunks), ore);
+        sender.track_missing_faces(pos, packet.missing.clone(), &batch.loaded_chunks);
+        assert_eq!(sender.take_edge_updates(&batch.loaded_chunks), ore);
+        assert!(sender.pending_chunks.is_empty());
         rules.encoded_chunks.clear();
         let corrected = ChunkSender::encode_batch_for(&batch, &raw, Some(rules))
             .pop()
@@ -1512,6 +1558,14 @@ mod tests {
             ChunkSender::encode_batch_for(&batch, &raw, None)[0].payload
         );
         assert!(corrected.missing.faces.is_empty());
+
+        // A chest requires the chunk's block entity snapshot, even if the mask was for ore.
+        chunk
+            .section
+            .set_block_absolute_y(15, 4, 3, Block::CHEST.default_state.id);
+        sender.track_missing_faces(pos, packet.missing, &batch.loaded_chunks);
+        assert!(sender.take_edge_updates(&batch.loaded_chunks).is_empty());
+        assert!(sender.pending_chunks.contains(&pos));
     }
 
     #[test]
@@ -1536,7 +1590,7 @@ mod tests {
         sender.sync_anti_xray(Some(rules));
         let mut updates = Vec::new();
         let token = sender.begin_delivery(pos);
-        assert!(sender.defer_reveals(pos, &[opening], &[ore], rules, loaded));
+        assert!(sender.defer_reveals(pos, &[opening], &[ore], &[], rules, chunk));
         sender.fail_delivery(&[(pos, token, DeliveryFailure::Cancelled)]);
         sender.take_ready_reveals(loaded, &mut updates);
         assert!(updates.is_empty());
@@ -1548,12 +1602,62 @@ mod tests {
         assert!(updates.contains(&opening) && updates.contains(&ore));
 
         sender.enqueue_chunk(pos);
-        assert!(sender.defer_reveals(pos, &[], &[ore], rules, loaded));
+        assert!(sender.defer_reveals(pos, &[], &[ore], &[], rules, chunk));
         sender.sync_anti_xray(None);
         sender.mark_sent_out_of_band(pos);
         updates.clear();
         sender.take_ready_reveals(loaded, &mut updates);
         assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn anti_xray_rechecks_deferred_changes_after_an_opening_is_filled() {
+        let pos = Vector2::new(0, 0);
+        let batch = batch_for(pos, 0);
+        let loaded = &batch.loaded_chunks;
+        let chunk = &batch.chunks[0].chunk;
+        let east = ChunkData::empty_sync(1, 0);
+        let stone = Block::STONE.default_state.id;
+        let ore = Block::DIAMOND_ORE.default_state.id;
+        let chest = Block::CHEST.default_state.id;
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] = BlockPalette::Homogeneous(stone);
+        chunk.section.set_block_absolute_y(15, 4, 5, ore);
+        chunk.section.set_block_absolute_y(15, 4, 6, ore);
+        chunk.section.set_block_absolute_y(8, 4, 5, chest);
+        east.section.set_block_absolute_y(0, 4, 6, stone);
+        loaded.insert(pos, chunk.clone());
+        loaded.insert(Vector2::new(1, 0), east.clone());
+        let settings = AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        );
+        let mut sender = ChunkSender::new();
+        sender.sync_anti_xray(settings.rules.as_ref());
+        sender.enqueue_chunk(pos);
+        let changed = BlockPos::new(8, 4, 5);
+        let covered = BlockPos::new(15, 4, 6);
+        assert!(sender.defer_reveals(
+            pos,
+            &[(changed, chest)],
+            &[(BlockPos::new(15, 4, 5), ore)],
+            &[(covered, ore)],
+            settings.rules.as_ref().unwrap(),
+            chunk,
+        ));
+        east.section.set_block_absolute_y(0, 4, 5, stone);
+        sender.mark_sent_out_of_band(pos);
+        let mut updates = Vec::new();
+        let busy = east.section.block_sections.write().unwrap();
+        sender.take_ready_reveals(loaded, &mut updates);
+        assert_eq!(updates, [(changed, stone)]);
+        drop(busy);
+        sender.take_ready_reveals(loaded, &mut updates);
+        assert_eq!(updates, [(changed, stone), (covered, stone)]);
+        assert!(sender.pending_chunks.is_empty());
     }
 
     #[test]

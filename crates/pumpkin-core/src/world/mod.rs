@@ -2,7 +2,7 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::net::chunk_sender::ChunkPacketCache;
-use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings};
+use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings, BlockFaces};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::{DashMap, DashSet};
@@ -22,6 +22,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
@@ -439,14 +440,16 @@ struct BlockChange {
 
 enum PendingBlockUpdate {
     Change(BlockStateId),
-    Reveal(u8),
+    // The first update on each face records its state before this flush.
+    Visibility { changed: u8, initially_open: u8 },
 }
 
 #[derive(Default)]
 struct SectionBlockUpdates {
-    blocks: Vec<(BlockPos, BlockStateId)>,
-    // Java-only reveals follow real updates in the same section packet.
-    bedrock_len: usize,
+    changes: Vec<(BlockPos, BlockStateId)>,
+    reveals: Vec<(BlockPos, BlockStateId)>,
+    covers: Vec<(BlockPos, BlockStateId)>,
+    replay_changes: bool,
 }
 
 fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
@@ -1607,6 +1610,64 @@ impl World {
         }
     }
 
+    pub(crate) fn send_falling_block_update(
+        &self,
+        entity: &Entity,
+        pos: BlockPos,
+        id: BlockStateId,
+    ) {
+        let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        let settings = self.anti_xray.load();
+        if settings.rules.is_some() && !tracked.has_viewers() {
+            return;
+        }
+        let bedrock = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+            pos,
+            BlockState::to_be_network_id(id),
+        );
+        let java = |state: BlockStateId| CBlockUpdate::new(pos, i32::from(state.as_u16()).into());
+        let Some(rules) = settings
+            .rules
+            .as_ref()
+            .filter(|rules| self.hides_block(rules, pos, id))
+        else {
+            tracked.send_to_tracking_players_editioned(&java(id), &bedrock, self);
+            return;
+        };
+        let cover = java(rules.cover(pos));
+        if !settings.config.use_permission {
+            tracked.send_to_tracking_players_editioned(&cover, &bedrock, self);
+            return;
+        }
+
+        // Permission hooks may change tracking. Never call them inside the tracker's viewer lock.
+        let players = self.players.load();
+        let mut protected = Vec::new();
+        let bypass = players.iter().filter_map(|player| {
+            let client = player.client.java()?;
+            if !tracked.is_seen_by(&player.gameprofile.id) {
+                return None;
+            }
+            if self.anti_xray_bypass(&settings, client) {
+                return Some(client);
+            }
+            protected.push(player);
+            None
+        });
+        Self::broadcast_java_clients(&java(id), bypass);
+        if settings.same_rules(&self.anti_xray.load()) {
+            Self::broadcast_java_players(
+                &cover,
+                protected
+                    .into_iter()
+                    .filter(|player| std::ptr::eq(player.world().as_ref(), self)),
+            );
+        }
+        tracked.send_to_tracking_players_bedrock(&bedrock, self);
+    }
+
     pub fn send_to_tracking_players_and_self<P: ClientPacket + Sync>(
         &self,
         entity: &Entity,
@@ -1761,7 +1822,7 @@ impl World {
                 to_reschedule.push(event);
                 continue;
             }
-            let block = self.get_block(&event.pos);
+            let (block, id) = self.get_block_and_state_id(&event.pos);
             if block.id != event.block
                 || !self.block_registry.on_synced_block_event(
                     block,
@@ -1773,25 +1834,57 @@ impl World {
             {
                 continue;
             }
-            self.broadcast_to_chunk_editioned(
-                chunk_pos,
-                &CBlockEvent::new(
-                    event.pos,
-                    event.r#type,
-                    event.data,
-                    VarInt(event.block.as_u16() as i32),
-                ),
-                &CBedrockBlockEvent {
-                    block_position: event.pos,
-                    event_type: event.r#type.into(),
-                    event_value: event.data.into(),
-                },
+            if self.players.load().is_empty() {
+                continue;
+            }
+            let java = CBlockEvent::new(
+                event.pos,
+                event.r#type,
+                event.data,
+                VarInt(event.block.as_u16() as i32),
             );
+            let bedrock = CBedrockBlockEvent {
+                block_position: event.pos,
+                event_type: event.r#type.into(),
+                event_value: event.data.into(),
+            };
+            let settings = self.anti_xray.load();
+            if let Some(rules) = &settings.rules
+                && self.hides_block(rules, event.pos, id)
+            {
+                self.broadcast_to_chunk_bypass(&settings, chunk_pos, &java, || true);
+                self.broadcast_to_chunk_bedrock(chunk_pos, &bedrock);
+            } else {
+                self.broadcast_to_chunk_editioned(chunk_pos, &java, &bedrock);
+            }
         }
         self.synced_block_event_queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(to_reschedule);
+    }
+
+    fn broadcast_to_chunk_bypass(
+        &self,
+        settings: &AntiXraySettings,
+        chunk_pos: Vector2<i32>,
+        packet: &impl ClientPacket,
+        still_valid: impl Fn() -> bool,
+    ) {
+        if !settings.config.use_permission {
+            return;
+        }
+        let players = self.players.load();
+        let recipients = players.iter().filter_map(|player| {
+            let client = player.client.java()?;
+            (player
+                .watched_section
+                .load()
+                .is_within_distance(chunk_pos.x, chunk_pos.y)
+                && self.anti_xray_bypass(settings, client))
+            .then_some(client)
+        });
+        Self::broadcast_java_clients(packet, recipients.take_while(|_| still_valid()));
     }
 
     pub fn broadcast_java_clients<'a, P: ClientPacket>(
@@ -3034,50 +3127,82 @@ impl World {
             .insert(position, PendingBlockUpdate::Change(block_state_id));
     }
 
-    fn reveal_after_block_change(&self, position: BlockPos, old: BlockStateId, new: BlockStateId) {
-        if let Some(anti_xray) = &self.anti_xray.load().rules
-            && anti_xray.is_solid(old)
-            && !anti_xray.is_solid(new)
-        {
-            self.queue_reveals(position, anti_xray);
-        }
-    }
-
-    pub(crate) fn reveal_nearby_blocks(&self, position: BlockPos) {
-        if let Some(anti_xray) = &self.anti_xray.load().rules {
-            self.queue_reveals(position, anti_xray);
-        }
-    }
-
-    fn queue_reveals(&self, position: BlockPos, anti_xray: &AntiXray) {
-        let radius = anti_xray.update_radius;
-        if radius <= 0
-            || position.0.y >= anti_xray.max_block_height.saturating_add(radius)
+    fn update_anti_xray_neighbors(&self, position: BlockPos, old: BlockStateId, new: BlockStateId) {
+        let settings = self.anti_xray.load();
+        let Some(rules) = &settings.rules else { return };
+        let was_solid = rules.is_solid(old);
+        if was_solid == rules.is_solid(new)
+            || position.0.y > rules.max_block_height
+            || rules.update_radius == 0
             || self.players.load().is_empty()
             || !self.level.is_chunk_loaded(&position.chunk_position())
         {
             return;
         }
 
-        // Resolve the real state at flush time. A reveal must never replace a queued change.
+        // Only a face neighbor can gain or lose its last opening. Don't replace a real change.
         let mut pending = self
             .unsent_block_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for pos in BlockPos::iterate_outwards(position, radius, radius, radius).skip(1) {
-            let distance = pos.manhattan_distance(position);
-            if distance > radius {
-                break;
+        for face in BlockDirection::all() {
+            let neighbor = position.offset(face.to_offset());
+            if neighbor.0.y >= rules.max_block_height {
+                continue;
             }
-            // The radius may shrink before the tick flushes these updates.
-            let distance = distance as u8;
-            let entry = pending
-                .entry(pos)
-                .or_insert(PendingBlockUpdate::Reveal(distance));
-            if let PendingBlockUpdate::Reveal(nearest) = entry {
-                *nearest = (*nearest).min(distance);
+            let bit = 1 << face.opposite() as u8;
+            if let PendingBlockUpdate::Visibility {
+                changed,
+                initially_open,
+            } = pending
+                .entry(neighbor)
+                .or_insert(PendingBlockUpdate::Visibility {
+                    changed: 0,
+                    initially_open: 0,
+                })
+                && *changed & bit == 0
+            {
+                *changed |= bit;
+                if !was_solid {
+                    *initially_open |= bit;
+                }
             }
         }
+    }
+
+    fn exposed_faces(
+        &self,
+        rules: &AntiXray,
+        pos: BlockPos,
+        targets_only: bool,
+    ) -> Option<(BlockStateId, BlockFaces)> {
+        let (id, mut faces) = self
+            .level
+            .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let min_y = chunk.section.min_y;
+                let id = AntiXray::palette_state(&sections, min_y, pos)?;
+                if targets_only && !rules.is_target(id) {
+                    return None;
+                }
+                Some((id, rules.local_faces(&sections, min_y, pos)))
+            })??;
+        if faces.edges != 0 {
+            for face in BlockDirection::all() {
+                let bit = 1 << face as u8;
+                if faces.edges & bit != 0 {
+                    let neighbor = pos.offset(face.to_offset());
+                    if let Some(id) = self.get_block_state_id_if_loaded(&neighbor) {
+                        faces.check(rules, bit, neighbor, id);
+                    }
+                }
+            }
+        }
+        Some((id, faces))
     }
 
     /// Queues block state changes for broadcast to nearby players.
@@ -3104,51 +3229,95 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
-        let settings = self.anti_xray.load();
-        for (position, update) in changes {
-            let block_state_id = match update {
-                PendingBlockUpdate::Change(id) => id,
-                PendingBlockUpdate::Reveal(distance) => {
-                    let Some(rules) = settings.rules.as_ref() else {
+        if changes.is_empty() {
+            return;
+        }
+        let settings = self.anti_xray.load_full();
+        for (pos, update) in changes {
+            let key = chunk_section_from_pos(&pos);
+            match update {
+                PendingBlockUpdate::Change(id) => block_state_updates_by_chunk_section
+                    .entry(key)
+                    .or_default()
+                    .changes
+                    .push((pos, id)),
+                PendingBlockUpdate::Visibility {
+                    changed,
+                    initially_open,
+                } => {
+                    let Some(rules) = &settings.rules else {
                         continue;
                     };
-                    if i32::from(distance) > rules.update_radius
-                        || position.0.y >= rules.max_block_height
-                    {
+                    if rules.update_radius == 0 || pos.0.y >= rules.max_block_height {
                         continue;
                     }
-                    let Some(id) = self.get_block_state_id_if_loaded(&position) else {
+                    let Some((id, BlockFaces { open, .. })) = self.exposed_faces(rules, pos, true)
+                    else {
                         continue;
                     };
-                    if !rules.is_target(id) {
+                    let was_hidden = ((open & !changed) | initially_open) == 0;
+                    let hidden = open == 0;
+                    if hidden == was_hidden {
                         continue;
                     }
-                    id
+                    // The opening and its target can live in separate sections or chunks.
+                    for face in BlockDirection::all() {
+                        if changed & (1 << face as u8) != 0 {
+                            let source = chunk_section_from_pos(&pos.offset(face.to_offset()));
+                            if source != key {
+                                block_state_updates_by_chunk_section
+                                    .entry(source)
+                                    .or_default()
+                                    .replay_changes = true;
+                            }
+                        }
+                    }
+                    let section = block_state_updates_by_chunk_section.entry(key).or_default();
+                    if hidden {
+                        section.covers.push((pos, id));
+                    } else {
+                        section.reveals.push((pos, id));
+                    }
                 }
-            };
-            let chunk_section = chunk_section_from_pos(&position);
-            let section = block_state_updates_by_chunk_section
-                .entry(chunk_section)
-                .or_default();
-            let index = section.blocks.len();
-            section.blocks.push((position, block_state_id));
-            if matches!(update, PendingBlockUpdate::Change(_)) {
-                if section.bedrock_len < index {
-                    section.blocks.swap(index, section.bedrock_len);
-                }
-                section.bedrock_len += 1;
             }
         }
 
-        let rules = settings.rules.clone();
-        drop(settings);
         // TODO: Send light updates to update the wire directly next to a broken block
         for (chunk_section, section) in block_state_updates_by_chunk_section {
-            let updates = section.blocks;
-            let (changes, reveals) = updates.split_at(section.bedrock_len);
+            let changes = section.changes.as_slice();
+            if changes.is_empty() && section.reveals.is_empty() && section.covers.is_empty() {
+                continue;
+            }
             let chunk_pos = Vector2::new(chunk_section.x, chunk_section.z);
-            if updates.len() == 1 && !changes.is_empty() {
-                let (block_pos, block_state_id) = updates[0];
+            let mut projected = Cow::Borrowed(changes);
+            let mut replay_changes = section.replay_changes;
+            if let Some(rules) = &settings.rules {
+                // A real change can supersede an adjacent visibility update at the same position.
+                for (i, &(pos, id)) in changes.iter().enumerate() {
+                    if rules.protects(pos, id) {
+                        replay_changes = true;
+                        if self.hides_block(rules, pos, id) {
+                            projected.to_mut()[i].1 = rules.cover(pos);
+                        }
+                    }
+                }
+                if !section.reveals.is_empty() || !section.covers.is_empty() {
+                    let updates = projected.to_mut();
+                    updates.extend_from_slice(&section.reveals);
+                    updates.extend(
+                        section
+                            .covers
+                            .iter()
+                            .map(|&(pos, _)| (pos, rules.cover(pos))),
+                    );
+                }
+            }
+            let active = settings
+                .rules
+                .as_ref()
+                .filter(|_| replay_changes || matches!(projected, Cow::Owned(_)));
+            if changes.len() == 1 && active.is_none() {
+                let (block_pos, block_state_id) = changes[0];
                 let packet =
                     CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into());
                 let be_block_id = BlockState::to_be_network_id(block_state_id);
@@ -3166,14 +3335,17 @@ impl World {
             } else {
                 let players = self.players.load();
                 let mut java_recipients = Vec::new();
-                let mut changes_only = Vec::new();
-                let active = rules.as_ref().filter(|_| !reveals.is_empty());
-                if let Some(rules) = active {
+                let mut bypass_players = Vec::new();
+                let mut pending_clients = Vec::new();
+                let source = active.and_then(|rules| {
                     // New requests must not join a snapshot taken before this opening.
                     // Already reserved copies are corrected per recipient below.
                     rules.encoded_chunks.invalidate(chunk_pos);
-                }
-
+                    self.level
+                        .loaded_chunks
+                        .get(&chunk_pos)
+                        .map(|entry| entry.value().clone())
+                });
                 let recipients = players.iter().filter(|p| {
                     p.watched_section
                         .load()
@@ -3198,6 +3370,19 @@ impl World {
                     match p.client.as_ref() {
                         ClientPlatform::Java(java_client) => {
                             if let Some(rules) = active {
+                                // Permission hooks can run plugin code. Resolve them outside the sender lock.
+                                if self.anti_xray_bypass(&settings, java_client) {
+                                    if !changes.is_empty() {
+                                        bypass_players.push(java_client);
+                                    }
+                                    continue;
+                                }
+                                let Some(source) = &source else {
+                                    continue;
+                                };
+                                if !settings.same_rules(&self.anti_xray.load()) {
+                                    continue;
+                                }
                                 let mut sender = p
                                     .chunk_sender
                                     .lock()
@@ -3208,12 +3393,13 @@ impl World {
                                 if sender.defer_reveals(
                                     chunk_pos,
                                     changes,
-                                    reveals,
+                                    &section.reveals,
+                                    &section.covers,
                                     rules,
-                                    &self.level.loaded_chunks,
+                                    source,
                                 ) {
-                                    if !changes.is_empty() {
-                                        changes_only.push(java_client);
+                                    if !changes.is_empty() && sender.is_chunk_sent(&chunk_pos) {
+                                        pending_clients.push(java_client);
                                     }
                                     continue;
                                 }
@@ -3240,9 +3426,29 @@ impl World {
                     }
                 }
 
-                Self::send_section_updates(changes, &changes_only);
-                Self::send_section_updates(&updates, &java_recipients);
-                self.send_revealed_entities(reveals, &java_recipients);
+                if !bypass_players.is_empty() {
+                    // A later permission hook may have changed an earlier recipient's view.
+                    Self::send_section_updates(
+                        changes,
+                        bypass_players
+                            .into_iter()
+                            .filter(|client| self.anti_xray_bypass(&settings, client)),
+                    );
+                }
+                if active.is_some() && settings.config.use_permission {
+                    // A later listener may also have moved an earlier non-bypass recipient.
+                    let same_rules = settings.same_rules(&self.anti_xray.load());
+                    let current =
+                        |client: &&JavaClient| same_rules && self.is_current_viewer(client);
+                    pending_clients.retain(current);
+                    java_recipients.retain(current);
+                }
+                Self::send_section_updates(
+                    &projected[..changes.len()],
+                    pending_clients.into_iter(),
+                );
+                Self::send_section_updates(&projected, java_recipients.iter().copied());
+                self.send_revealed_entities(&section.reveals, &java_recipients);
             }
             for &(pos, _) in changes {
                 if let Some(entity) = self.get_block_entity(&pos) {
@@ -3282,20 +3488,20 @@ impl World {
         }
     }
 
-    fn send_section_updates(updates: &[(BlockPos, BlockStateId)], recipients: &[&JavaClient]) {
-        if recipients.is_empty() {
+    fn send_section_updates<'a>(
+        updates: &[(BlockPos, BlockStateId)],
+        recipients: impl Iterator<Item = &'a JavaClient>,
+    ) {
+        if updates.is_empty() {
             return;
         }
         if let &[(pos, id)] = updates {
             Self::broadcast_java_clients(
                 &CBlockUpdate::new(pos, i32::from(id.as_u16()).into()),
-                recipients.iter().copied(),
+                recipients,
             );
         } else {
-            Self::broadcast_java_clients(
-                &CMultiBlockUpdate::new(updates),
-                recipients.iter().copied(),
-            );
+            Self::broadcast_java_clients(&CMultiBlockUpdate::new(updates), recipients);
         }
     }
 
@@ -7679,7 +7885,7 @@ impl World {
             return block_state_id;
         }
 
-        self.reveal_after_block_change(*position, replaced_block_state_id, block_state_id);
+        self.update_anti_xray_neighbors(*position, replaced_block_state_id, block_state_id);
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);
         let is_new_block = old_block != new_block;
@@ -8319,18 +8525,21 @@ impl World {
         }
         let broken_block = Block::from_state_id(broken_state_id);
         if trigger_effect && !broken_block.is_air() && broken_state_id != new_state_id {
-            let je_packet = CWorldEvent::new(
-                Self::destroy_particles_event(broken_block) as i32,
-                *position,
-                broken_state_id.as_u16().into(),
-                false,
-            );
+            let event = Self::destroy_particles_event(broken_block);
+            let data = i32::from(broken_state_id.as_u16());
+            let je_packet = CWorldEvent::new(event as i32, *position, data, false);
             let be_packet = CLevelEvent {
                 event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            self.broadcast_to_chunk_editioned(position.chunk_position(), &je_packet, &be_packet);
+            let chunk_pos = position.chunk_position();
+            if let Some(settings) = self.hidden_world_event(event, *position, data) {
+                self.broadcast_to_chunk_bypass(&settings, chunk_pos, &je_packet, || true);
+                self.broadcast_to_chunk_bedrock(chunk_pos, &be_packet);
+            } else {
+                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+            }
         }
 
         broken_state_id != new_state_id || !broken_block.is_air()
@@ -8780,6 +8989,34 @@ impl World {
         self.sync_world_event_from(None, world_event, position, data);
     }
 
+    fn hidden_world_event(
+        &self,
+        event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) -> Option<Arc<AntiXraySettings>> {
+        let id = match event {
+            WorldEvent::ParticlesMobblockSpawn => Block::SPAWNER.default_state.id,
+            WorldEvent::ParticlesDestroyBlock | WorldEvent::ParticlesAndSoundDestroyBlock => {
+                BlockStateId::new(u16::try_from(data).ok()?)?
+            }
+            _ => return None,
+        };
+        let settings = self.anti_xray.load();
+        let rules = settings.rules.as_ref()?;
+        if !rules.protects(position, id) {
+            return None;
+        }
+        // Break effects carry the previous state. Only spawner effects need to distinguish
+        // the live block from a minecart using the same event.
+        if let Some((current, faces)) = self.exposed_faces(rules, position, false)
+            && (faces.open != 0 || (event == WorldEvent::ParticlesMobblockSpawn && current != id))
+        {
+            return None;
+        }
+        Some(arc_swap::Guard::into_inner(settings))
+    }
+
     /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
     pub fn sync_world_event_from(
         &self,
@@ -8791,12 +9028,27 @@ impl World {
         let packet = CWorldEvent::new(world_event as i32, position, data, false);
         let origin = position.0.to_f64();
         let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
         let recipients = players.iter().filter(|p| {
             source.is_none_or(|source| source.entity_id() != p.entity_id())
                 && p.get_entity().pos.load().squared_distance_to_vec(&origin)
                     < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
         });
-        Self::broadcast_java_players(&packet, recipients);
+        let Some(settings) = self.hidden_world_event(world_event, position, data) else {
+            Self::broadcast_java_players(&packet, recipients);
+            return;
+        };
+        if settings.config.use_permission {
+            Self::broadcast_java_clients(
+                &packet,
+                recipients.filter_map(|player| {
+                    let client = player.client.java()?;
+                    self.anti_xray_bypass(&settings, client).then_some(client)
+                }),
+            );
+        }
     }
 
     /// Sends a world event every player hears when `global_sound_events` is on, and a
@@ -9830,32 +10082,103 @@ impl World {
     }
 
     fn hides_block(&self, rules: &AntiXray, pos: BlockPos, id: BlockStateId) -> bool {
-        pos.0.y < rules.max_block_height
-            && rules.is_target(id)
-            && BlockDirection::all().into_iter().all(|face| {
-                let neighbor = pos.offset(face.to_offset());
-                self.get_block_state_id_if_loaded(&neighbor).map_or_else(
-                    || neighbor.chunk_position() != pos.chunk_position(),
-                    |id| rules.is_solid(id),
-                )
-            })
+        rules.protects(pos, id)
+            && self
+                .exposed_faces(rules, pos, true)
+                .is_none_or(|(current, faces)| current != id || faces.open == 0)
     }
 
-    pub(crate) fn can_sync_block(
+    fn anti_xray_bypass(&self, settings: &AntiXraySettings, client: &JavaClient) -> bool {
+        // Permission hooks may reload the rules or move the player. Never run one under a lock.
+        settings.config.use_permission
+            && self
+                .server
+                .upgrade()
+                .is_some_and(|server| settings.view_for(client, &server).is_none())
+            && settings.same_rules(&self.anti_xray.load())
+            && self.is_current_viewer(client)
+    }
+
+    fn is_current_viewer(&self, client: &JavaClient) -> bool {
+        client
+            .player
+            .load()
+            .as_ref()
+            .as_ref()
+            .is_some_and(|player| std::ptr::eq(player.get_entity().world.load().as_ref(), self))
+    }
+
+    /// Client probes must behave alike for a buried target and its apparent cover.
+    /// Use the state sampled with the faces, including when the position changed mid-tick.
+    pub(crate) fn inspect_block_state(
+        &self,
+        client: &JavaClient,
+        pos: BlockPos,
+    ) -> Option<BlockStateId> {
+        let settings = self.anti_xray.load();
+        let Some(rules) = settings
+            .rules
+            .as_ref()
+            .filter(|rules| pos.0.y < rules.max_block_height)
+        else {
+            return Some(self.get_block_state_id(&pos));
+        };
+        let (
+            id,
+            BlockFaces {
+                open, protected, ..
+            },
+        ) = self.exposed_faces(rules, pos, false)?;
+        // A concealed non-solid target (e.g. a chest) must not let an adjacent stone
+        // answer probes. Check only ambiguous faces, after releasing the palette lock.
+        if open & !protected != 0
+            || (protected != 0
+                && BlockDirection::all().into_iter().any(|face| {
+                    protected & (1 << face as u8) != 0
+                        && self
+                            .exposed_faces(rules, pos.offset(face.to_offset()), true)
+                            .is_some_and(|(_, faces)| faces.open != 0)
+                }))
+        {
+            return Some(id);
+        }
+        if self.anti_xray_bypass(&settings, client) {
+            return self.get_block_state_id_if_loaded(&pos);
+        }
+        None
+    }
+
+    pub(crate) fn can_inspect_block(&self, client: &JavaClient, pos: BlockPos) -> bool {
+        self.anti_xray.load().rules.is_none() || self.inspect_block_state(client, pos).is_some()
+    }
+
+    pub(crate) fn project_block_update(
         &self,
         client: &JavaClient,
         pos: BlockPos,
         id: BlockStateId,
-    ) -> bool {
+    ) -> Option<BlockStateId> {
         let settings = self.anti_xray.load();
         let Some(rules) = &settings.rules else {
-            return true;
+            return Some(id);
         };
-        !self.hides_block(rules, pos, id)
-            || (settings.config.use_permission
-                && self.server.upgrade().is_some_and(|server| {
-                    settings.view_for(client, &server).is_none()
-                        && settings.same_rules(&self.anti_xray.load())
+        if !self.hides_block(rules, pos, id) || self.anti_xray_bypass(&settings, client) {
+            return Some(id);
+        }
+        settings
+            .same_rules(&self.anti_xray.load())
+            .then(|| rules.cover(pos))
+    }
+
+    pub(crate) fn can_send_block_entity(&self, pos: BlockPos, entity: &dyn BlockEntity) -> bool {
+        let settings = self.anti_xray.load();
+        settings
+            .rules
+            .as_ref()
+            .is_none_or(|rules| pos.0.y >= rules.max_block_height)
+            || (entity.get_position() == pos
+                && self.get_block_state_id_if_loaded(&pos).is_some_and(|id| {
+                    entity.get_id() == u32::from(id.to_block().block_entity_type)
                 }))
     }
 
@@ -11239,6 +11562,100 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_only_sends_spawner_events_to_viewers_who_can_see_the_block()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            net::java::chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION},
+        };
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION, world::WorldEvent};
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket,
+            java::{
+                client::play::{CBlockEvent, CKeepAlive, CWorldEvent},
+                packet_decoder::TCPNetworkDecoder,
+            },
+        };
+        use pumpkin_world::{
+            chunk::{ChunkData, palette::BlockPalette},
+            cylindrical_chunk_iterator::Cylindrical,
+            world::BlockFlags,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                use_permission: true,
+                hidden_blocks: vec!["spawner".into()],
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let pos = BlockPos::new(8, 4, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let section = (pos.0.y - chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().map_err(|_| "blocks")?[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        let spawner = Block::SPAWNER.default_state.id;
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk.clone());
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
+        let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "SpawnerWatch")?;
+        viewer.get_entity().set_pos(pos.to_centered_f64());
+        viewer
+            .watched_section
+            .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+        let client = viewer.client.java().ok_or("Missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+
+        for (marker, bypass, exposed) in [(1, false, false), (2, true, false), (3, false, true)] {
+            server.permission_manager.set_permission(
+                viewer.gameprofile.id,
+                BYPASS_PERMISSION,
+                bypass,
+            );
+            if exposed {
+                chunk
+                    .section
+                    .set_block_absolute_y(8, 5, 8, Block::AIR.default_state.id);
+            }
+            chunk.section.set_block_absolute_y(8, 4, 8, spawner);
+            world.add_synced_block_event(pos, &Block::SPAWNER, 1, 0);
+            world.flush_synced_block_events();
+            world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, pos, 0);
+            assert!(world.break_block_naturally(&pos, None, true, BlockFlags::SKIP_DROPS));
+            let data = i32::from(spawner.as_u16());
+            world.sync_world_event(WorldEvent::ParticlesDestroyBlock, pos, data);
+            world.sync_world_event(WorldEvent::ParticlesAndSoundDestroyBlock, pos, data);
+            // A spawner minecart uses the same event without a spawner block at the position.
+            world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, pos, 0);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets = test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker,
+            )
+            .await?;
+            let count = |id| packets.iter().filter(|packet| packet.id == id).count();
+            let visible = usize::from(bypass || exposed);
+            assert_eq!(count(CBlockEvent::to_id(CURRENT_MC_VERSION)), visible);
+            assert_eq!(
+                count(CWorldEvent::to_id(CURRENT_MC_VERSION)),
+                1 + 4 * visible
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_login_finishes_when_a_plugin_teleports_during_the_center_send()

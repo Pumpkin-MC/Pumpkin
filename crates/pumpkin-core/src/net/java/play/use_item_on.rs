@@ -38,6 +38,9 @@ impl JavaClient {
         };
 
         let world = player.world();
+        if !world.can_inspect_block(self, position) {
+            return Ok(());
+        }
         if world.is_in_spawn_protection(player, &position) {
             player.send_system_message(&TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -75,7 +78,10 @@ impl JavaClient {
             if !Arc::ptr_eq(&player.world(), &world) {
                 return Ok(());
             }
-            let block = world.get_block(&position);
+            let Some(id) = world.inspect_block_state(self, position) else {
+                return Ok(());
+            };
+            let block = id.to_block();
             if let Some(factory) = server
                 .block_registry
                 .get_screen_handler_factory(block, player, &position, server, &world)
@@ -122,7 +128,10 @@ impl JavaClient {
             return Ok(());
         }
         // statistic event may change the block and hand stack
-        let block = world.get_block(&position);
+        let Some(id) = world.inspect_block_state(self, position) else {
+            return Ok(());
+        };
+        let block = id.to_block();
         item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
         let held_item_empty = inventory.held_item().is_empty();
@@ -296,15 +305,15 @@ impl JavaClient {
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
+        let world = player.world();
         match server
             .block_registry
             .place_block(player, block, server, place_context, held_stack)
         {
             Ok(Some((final_block_pos, new_state))) => {
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    final_block_pos,
-                    VarInt(i32::from(new_state.as_u16())),
-                ));
+                if Arc::ptr_eq(&world, &player.world()) {
+                    player.send_block_change_in(&world, final_block_pos, new_state.as_u16());
+                }
                 Ok(true)
             }
             Ok(None) => Ok(false),

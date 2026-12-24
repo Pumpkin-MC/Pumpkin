@@ -36,7 +36,7 @@ pub struct LevelConfig {
     // TODO: More options
 }
 
-/// Paper Anti-Xray settings for the Java chunk view.
+/// Anti-Xray settings for the Java chunk view.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq, toml_spanner::Toml)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
@@ -50,7 +50,7 @@ pub struct AntiXrayConfig {
     /// Exclusive upper Y limit, rounded down to a multiple of 16.
     #[toml(default = Self::default().max_block_height)]
     pub max_block_height: i32,
-    /// Manhattan distance for revealing nearby blocks, clamped to 0–2. Zero disables reveals.
+    /// Zero disables neighbor updates. Both 1 and 2 update only face neighbors whose exposure changes.
     #[toml(default = Self::default().update_radius)]
     pub update_radius: i32,
     /// Whether lava source blocks conceal adjacent blocks.

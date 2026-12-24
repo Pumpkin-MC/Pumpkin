@@ -70,7 +70,7 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
         let block_pos = BlockPos::new(pos.x, pos.y, pos.z);
         let old = Level::set_block_state(&self.world.level, &block_pos, state.id);
         self.world
-            .reveal_after_block_change(block_pos, old, state.id);
+            .update_anti_xray_neighbors(block_pos, old, state.id);
         self.changed_positions.push((block_pos, state.id));
     }
 

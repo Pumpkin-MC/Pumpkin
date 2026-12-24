@@ -31,7 +31,11 @@ impl JavaClient {
                     let position = player_action.position;
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
-                    let block = world.get_block(&position);
+                    let Some(id) = world.inspect_block_state(self, position) else {
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    };
+                    let block = id.to_block();
 
                     if let Some(server_arc) = world.server.upgrade() {
                         let mut interact_event = PlayerInteractEvent::new(
@@ -75,7 +79,11 @@ impl JavaClient {
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
-                    let (block, state) = world.get_block_and_state(&position);
+                    let Some(id) = world.inspect_block_state(self, position) else {
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    };
+                    let (block, state) = pumpkin_data::BlockState::from_id_with_block(id);
 
                     let gamemode = player.gamemode.load();
                     if player.block_action_restricted(block) {
@@ -134,10 +142,6 @@ impl JavaClient {
                             player
                                 .current_block_destroy_stage
                                 .store(progress, Ordering::Relaxed);
-                            // Instant breaks reveal through the actual block change.
-                            if speed > 0.0 && Arc::ptr_eq(&entity.world.load(), &world) {
-                                world.reveal_nearby_blocks(position);
-                            }
                         }
                     }
                     self.update_sequence(player_action.sequence.0);
@@ -199,7 +203,17 @@ impl JavaClient {
                         return;
                     }
 
-                    let Some(state) = world.get_block_state_if_loaded(&location) else {
+                    let state = if world.anti_xray.load().rules.is_some() {
+                        world
+                            .inspect_block_state(self, location)
+                            .map(pumpkin_data::BlockState::from_id)
+                    } else {
+                        world.get_block_state_if_loaded(&location)
+                    };
+                    let Some(state) = state else {
+                        if is_mining_target && world.anti_xray.load().rules.is_some() {
+                            player.stop_mining();
+                        }
                         self.update_sequence(player_action.sequence.0);
                         return;
                     };
@@ -285,9 +299,6 @@ impl JavaClient {
         if sequence < 0 {
             error!("Expected packet sequence >= 0");
         }
-        self.packet_sequence.store(
-            self.packet_sequence.load(Ordering::Relaxed).max(sequence),
-            Ordering::Relaxed,
-        );
+        self.packet_sequence.fetch_max(sequence, Ordering::Release);
     }
 }

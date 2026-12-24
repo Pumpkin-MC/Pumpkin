@@ -6,16 +6,17 @@ use bitflags::bitflags;
 use dashmap::DashMap;
 use pumpkin_config::world::AntiXrayConfig;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::{Block, BlockId, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_util::random::xoroshiro128::mix_stafford_13;
 use pumpkin_world::chunk::{
     ChunkData,
     palette::{BlockPalette, NetworkSerialization},
 };
 use pumpkin_world::level::SyncChunk;
 use rustc_hash::FxBuildHasher;
-use std::num::NonZeroU32;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock, TryLockError, Weak};
 use tracing::warn;
 
@@ -54,7 +55,7 @@ impl MissingFaces {
     }
 }
 
-/// Modes 2 and 3 share the changed edge cells with the cached packet until delivery.
+/// Share the changed edge cells with the cached packet until delivery.
 #[derive(Clone, Debug, Default)]
 pub struct ChunkEdges {
     pub(crate) faces: MissingFaces,
@@ -70,10 +71,6 @@ struct EdgeSection {
 }
 
 impl ChunkEdges {
-    pub(crate) const fn has_masks(&self) -> bool {
-        self.sections.is_some()
-    }
-
     /// Only scan cells that changed on the wire. Read the real state at correction time.
     pub(crate) fn resolve(
         &mut self,
@@ -125,7 +122,7 @@ impl ChunkEdges {
                     if !rules.is_target(id) {
                         continue;
                     }
-                    // A custom replacement list can require a full client block entity snapshot.
+                    // A block update alone cannot restore the full client block entity snapshot.
                     if id.to_block().has_block_entity() {
                         return EdgeResult::Resend;
                     }
@@ -235,8 +232,30 @@ static BASE_STATES: LazyLock<Box<[State]>> = LazyLock::new(|| {
 
 enum Engine {
     Hide(Option<BlockStateId>),
-    Obfuscate(Box<[BlockStateId]>),
-    ObfuscateLayer(Box<[BlockStateId]>),
+    Obfuscate(Decoys),
+    ObfuscateLayer(Decoys),
+}
+
+struct Decoys {
+    choices: Box<[BlockStateId]>,
+    salt: RandomState,
+}
+
+impl Decoys {
+    // The salt belongs to the rules, so cache eviction and player permissions cannot reroll a layer.
+    fn layer_seed(&self, pos: BlockPos) -> u64 {
+        self.salt.hash_one((pos.chunk_position(), pos.0.y))
+    }
+
+    fn index(&self, layer: u64, x: usize, z: usize) -> usize {
+        let hash = mix_stafford_13(layer ^ (z * SIDE + x) as u64);
+        let index = (u128::from(hash) * self.choices.len() as u128) >> u64::BITS;
+        index as usize
+    }
+
+    fn block(&self, layer: u64, x: usize, z: usize) -> BlockStateId {
+        self.choices[self.index(layer, x, z)]
+    }
 }
 
 /// A single published view keeps the runtime settings and their packet cache together.
@@ -285,6 +304,25 @@ impl AntiXraySettings {
                     .as_ref()
                     .is_some_and(|player| player.has_permission(server, BYPASS_PERMISSION))
         })
+    }
+}
+
+#[derive(Default)]
+pub struct BlockFaces {
+    pub(crate) open: u8,
+    pub(crate) edges: u8,
+    // A non-solid neighbor may itself be disguised as a solid block.
+    pub(crate) protected: u8,
+}
+
+impl BlockFaces {
+    pub(crate) fn check(&mut self, rules: &AntiXray, bit: u8, pos: BlockPos, id: BlockStateId) {
+        if !rules.is_solid(id) {
+            self.open |= bit;
+            if rules.protects(pos, id) {
+                self.protected |= bit;
+            }
+        }
     }
 }
 
@@ -338,11 +376,14 @@ impl AntiXray {
             if choices.is_empty() {
                 choices.push(Block::DIAMOND_ORE.default_state.id);
             }
-            let choices = choices.into_boxed_slice();
+            let decoys = Decoys {
+                choices: choices.into_boxed_slice(),
+                salt: RandomState::new(),
+            };
             if config.engine_mode == AntiXrayConfig::OBFUSCATE_LAYER {
-                Engine::ObfuscateLayer(choices)
+                Engine::ObfuscateLayer(decoys)
             } else {
-                Engine::Obfuscate(choices)
+                Engine::Obfuscate(decoys)
             }
         } else {
             for block in hidden {
@@ -374,11 +415,56 @@ impl AntiXray {
         self.states[usize::from(id.as_u16())].contains(State::SOLID)
     }
 
-    const fn uses_edge_updates(&self) -> bool {
-        matches!(
-            self.engine,
-            Engine::Obfuscate(_) | Engine::ObfuscateLayer(_)
-        )
+    pub(crate) fn palette_state(
+        palettes: &[BlockPalette],
+        min_y: i32,
+        block: BlockPos,
+    ) -> Option<BlockStateId> {
+        let local = block.chunk_relative_position();
+        let y = local.y.checked_sub(min_y)? as usize;
+        let palette = palettes.get(y / BlockPalette::SIZE)?;
+        Some(palette.get(local.x as usize, y % BlockPalette::SIZE, local.z as usize))
+    }
+
+    // Read all local faces under one palette guard. Resolve horizontal edges separately
+    // so the world never waits for a second chunk while holding the first lock.
+    pub(crate) fn local_faces(
+        &self,
+        palettes: &[BlockPalette],
+        min_y: i32,
+        block: BlockPos,
+    ) -> BlockFaces {
+        let chunk = block.chunk_position();
+        let mut faces = BlockFaces::default();
+        for face in BlockDirection::all() {
+            let neighbor = block.offset(face.to_offset());
+            let bit = 1 << face as u8;
+            if neighbor.chunk_position() != chunk {
+                faces.edges |= bit;
+            } else if let Some(id) = Self::palette_state(palettes, min_y, neighbor) {
+                faces.check(self, bit, neighbor, id);
+            } else {
+                faces.open |= bit;
+            }
+        }
+        faces
+    }
+
+    pub(crate) fn cover(&self, pos: BlockPos) -> BlockStateId {
+        match &self.engine {
+            Engine::Hide(state) => state.unwrap_or(if pos.0.y < 0 {
+                Block::DEEPSLATE.default_state.id
+            } else {
+                Block::STONE.default_state.id
+            }),
+            Engine::Obfuscate(decoys) => {
+                let local = pos.chunk_relative_position();
+                decoys.block(decoys.layer_seed(pos), local.x as usize, local.z as usize)
+            }
+            Engine::ObfuscateLayer(decoys) => {
+                decoys.choices[(decoys.layer_seed(pos) % decoys.choices.len() as u64) as usize]
+            }
+        }
     }
 
     fn section_count(&self, chunk: &ChunkData) -> usize {
@@ -389,42 +475,8 @@ impl AntiXray {
         (height as usize / SIDE).min(chunk.section.count)
     }
 
-    pub(crate) fn may_expose(
-        &self,
-        chunk: &ChunkData,
-        neighbor: &ChunkData,
-        face: MissingFaces,
-    ) -> bool {
-        // Called under the sender lock. Never wait for either palette lock.
-        // On contention let the ordinary Rayon encoder do the full check.
-        let Ok(inside) = chunk.section.block_sections.try_read() else {
-            return true;
-        };
-        let Ok(outside) = neighbor.section.block_sections.try_read() else {
-            return true;
-        };
-        for (source, adjacent) in inside
-            .iter()
-            .zip(outside.iter())
-            .take(self.section_count(chunk))
-        {
-            if matches!(adjacent, BlockPalette::Homogeneous(id) if self.is_solid(*id))
-                || !source.contains_matching(|id| self.is_target(id))
-            {
-                continue;
-            }
-            for y in 0..SIDE {
-                for i in 0..SIDE {
-                    let ((x, z), (nx, nz)) = face.coordinates(i);
-                    if self.is_target(source.get(x, y, z))
-                        && !self.is_solid(adjacent.get(nx, y, nz))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+    pub(crate) fn protects(&self, pos: BlockPos, id: BlockStateId) -> bool {
+        pos.0.y < self.max_block_height && self.is_target(id)
     }
 
     pub(crate) fn is_target(&self, id: BlockStateId) -> bool {
@@ -440,14 +492,6 @@ fn configured_blocks(names: &[String]) -> impl Iterator<Item = &'static Block> {
         }
         block
     })
-}
-
-// Paper's per-packet xorshift32 and unsigned multiply-high selection.
-fn random_cover(state: &mut u32, choices: &[BlockStateId]) -> BlockStateId {
-    *state ^= *state << 13;
-    *state ^= *state >> 17;
-    *state ^= *state << 5;
-    choices[((u64::from(*state) * choices.len() as u64) >> u32::BITS) as usize]
 }
 
 pub(super) struct SectionBlocks {
@@ -491,58 +535,28 @@ impl SectionMask {
         }
     }
 
-    fn project(
+    fn record_edges(
         &self,
         palette: &BlockPalette,
-        mut cover: impl FnMut(usize) -> BlockStateId,
+        cover: impl Fn(usize, usize, usize) -> BlockStateId,
         index: usize,
         missing: MissingFaces,
         edges: &mut Vec<EdgeSection>,
-    ) -> SectionBlocks {
-        if missing.is_empty() {
-            return self.project_blocks(palette, |_, y, _| cover(y));
-        }
-
-        let mut columns = [MissingFaces::empty(); SIDE];
-        let mut rows = [MissingFaces::empty(); SIDE];
-        columns[0] = missing & MissingFaces::WEST;
-        columns[LAST] = missing & MissingFaces::EAST;
-        rows[0] = missing & MissingFaces::NORTH;
-        rows[LAST] = missing & MissingFaces::SOUTH;
-
-        // Compare the actual draw while writing. A matching decoy needs no
-        // correction, and drawing again would change mode 2's random sequence.
-        let [mut west, mut east, mut north, mut south] = [[0u16; SIDE]; 4];
-        let projected = self.project_blocks(palette, |x, y, z| {
-            let decoy = cover(y);
-            let faces = columns[x] | rows[z];
-            if !faces.is_empty() && palette.get(x, y, z) != decoy {
-                if faces.contains(MissingFaces::WEST) {
-                    west[y] |= 1 << z;
-                }
-                if faces.contains(MissingFaces::EAST) {
-                    east[y] |= 1 << z;
-                }
-                if faces.contains(MissingFaces::NORTH) {
-                    north[y] |= 1 << x;
-                }
-                if faces.contains(MissingFaces::SOUTH) {
-                    south[y] |= 1 << x;
+    ) {
+        for face in missing.iter() {
+            let mut rows = [0u16; SIDE];
+            for (y, row) in rows.iter_mut().enumerate() {
+                for i in 0..SIDE {
+                    let ((x, z), _) = face.coordinates(i);
+                    if self.hidden[y][z] & (1 << x) != 0 && palette.get(x, y, z) != cover(x, y, z) {
+                        *row |= 1 << i;
+                    }
                 }
             }
-            decoy
-        });
-        for (face, rows) in [
-            (MissingFaces::WEST, west),
-            (MissingFaces::EAST, east),
-            (MissingFaces::NORTH, north),
-            (MissingFaces::SOUTH, south),
-        ] {
             if rows.iter().any(|&row| row != 0) {
                 edges.push(EdgeSection { index, face, rows });
             }
         }
-        projected
     }
 
     const fn face_mut(&mut self, direction: MissingFaces) -> &mut [u16; SIDE] {
@@ -621,11 +635,10 @@ impl SectionMask {
 
 pub(super) struct ChunkMask<'a> {
     rules: &'a AntiXray,
-    min_y: i32,
+    origin: BlockPos,
     sections: Vec<SectionMask>,
     missing: MissingFaces,
     edges: Vec<EdgeSection>,
-    random_state: u32,
 }
 
 impl<'a> ChunkMask<'a> {
@@ -670,19 +683,12 @@ impl<'a> ChunkMask<'a> {
                 }
             }
         }
-        let random_state = match &rules.engine {
-            Engine::Obfuscate(choices) | Engine::ObfuscateLayer(choices) if choices.len() > 1 => {
-                rand::random::<NonZeroU32>().get()
-            }
-            _ => 0,
-        };
         Ok(Self {
             rules,
-            min_y,
+            origin: BlockPos::new(chunk.x * SIDE as i32, min_y, chunk.z * SIDE as i32),
             sections,
             missing,
             edges: Vec::new(),
-            random_state,
         })
     }
 
@@ -694,32 +700,13 @@ impl<'a> ChunkMask<'a> {
         let mask = self.sections.get_mut(index)?;
         let rules = self.rules;
         let palette = &palettes[index];
-        let bottom = self.min_y + (index * SIDE) as i32;
-        let cover;
-        let choices: &[BlockStateId] = match &rules.engine {
-            Engine::Hide(state) => {
-                cover = state.unwrap_or(if bottom < 0 {
-                    Block::DEEPSLATE.default_state.id
-                } else {
-                    Block::STONE.default_state.id
-                });
-                std::slice::from_ref(&cover)
+        let bottom = self.origin.0.y + (index * SIDE) as i32;
+        let layer = |y: usize| BlockPos::new(self.origin.0.x, bottom + y as i32, self.origin.0.z);
+        let fixed = match &rules.engine {
+            Engine::Hide(_) => Some(rules.cover(layer(0))),
+            Engine::Obfuscate(decoys) | Engine::ObfuscateLayer(decoys) => {
+                (decoys.choices.len() == 1).then_some(decoys.choices[0])
             }
-            Engine::Obfuscate(choices) | Engine::ObfuscateLayer(choices) => choices,
-        };
-        let fixed = (choices.len() == 1).then_some(choices[0]);
-        // Paper advances once per horizontal layer, including layers without
-        // targets. An all-air section has no palette data to obfuscate.
-        let layers = if fixed.is_none() && matches!(rules.engine, Engine::ObfuscateLayer(_)) {
-            if matches!(palette, BlockPalette::Homogeneous(id) if *id == Block::AIR.default_state.id)
-            {
-                return None;
-            }
-            Some(std::array::from_fn::<_, SIDE, _>(|_| {
-                random_cover(&mut self.random_state, choices)
-            }))
-        } else {
-            None
         };
         if !palette.contains_matching(|id| Some(id) != fixed && rules.is_target(id)) {
             return None;
@@ -728,75 +715,44 @@ impl<'a> ChunkMask<'a> {
         if !mask.find_hidden(rules, palettes, index) {
             return None;
         }
-        let missing = if rules.uses_edge_updates() {
-            self.missing
-        } else {
-            MissingFaces::empty()
-        };
-        if let Some(layers) = layers {
-            return Some(mask.project(palette, |y| layers[y], index, missing, &mut self.edges));
+        let missing = self.missing;
+        if fixed.is_none()
+            && let Engine::Obfuscate(decoys) = &rules.engine
+        {
+            let seeds = std::array::from_fn::<_, SIDE, _>(|y| decoys.layer_seed(layer(y)));
+            let cover = |x, y, z| decoys.block(seeds[y], x, z);
+            mask.record_edges(palette, cover, index, missing, &mut self.edges);
+            return Some(mask.project_blocks(palette, cover));
         }
-        Some(mask.project(
-            palette,
-            |_| fixed.unwrap_or_else(|| random_cover(&mut self.random_state, choices)),
-            index,
-            missing,
-            &mut self.edges,
-        ))
+        let layers = fixed.map_or_else(
+            || std::array::from_fn(|y| rules.cover(layer(y))),
+            |id| [id; SIDE],
+        );
+        let cover = |_, y, _| layers[y];
+        mask.record_edges(palette, cover, index, missing, &mut self.edges);
+        Some(mask.project_blocks(palette, cover))
     }
 
     pub(super) fn into_edges(self, chunk: &ChunkData, loaded: &LoadedChunks) -> ChunkEdges {
-        if self.missing.is_empty() {
+        if self.edges.is_empty() {
             return ChunkEdges::default();
         }
-        if self.rules.uses_edge_updates() {
-            if self.edges.is_empty() {
-                return ChunkEdges::default();
-            }
-            let source = loaded
-                .get(&Vector2::new(chunk.x, chunk.z))
-                .filter(|entry| std::ptr::eq(entry.value().as_ref(), chunk))
-                .map_or_else(Weak::new, |entry| Arc::downgrade(entry.value()));
-            return ChunkEdges {
-                faces: self
-                    .edges
-                    .iter()
-                    .fold(MissingFaces::empty(), |faces, edge| faces | edge.face),
-                source,
-                sections: Some(self.edges.into()),
-            };
-        }
-        let mut affected = MissingFaces::empty();
-        // Only a replacement on the missing face can need a later correction.
-        for section in &self.sections {
-            if affected == self.missing {
-                break;
-            }
-            for layer in &section.hidden {
-                if layer[0] != 0 {
-                    affected.insert(MissingFaces::NORTH);
-                }
-                if layer[LAST] != 0 {
-                    affected.insert(MissingFaces::SOUTH);
-                }
-                let columns = layer.iter().fold(0, |columns, row| columns | row);
-                if columns & 1 != 0 {
-                    affected.insert(MissingFaces::WEST);
-                }
-                if columns & (1 << LAST) != 0 {
-                    affected.insert(MissingFaces::EAST);
-                }
-            }
-            affected &= self.missing;
-        }
+        let source = loaded
+            .get(&Vector2::new(chunk.x, chunk.z))
+            .filter(|entry| std::ptr::eq(entry.value().as_ref(), chunk))
+            .map_or_else(Weak::new, |entry| Arc::downgrade(entry.value()));
         ChunkEdges {
-            faces: affected,
-            ..Default::default()
+            faces: self
+                .edges
+                .iter()
+                .fold(MissingFaces::empty(), |faces, edge| faces | edge.face),
+            source,
+            sections: Some(self.edges.into()),
         }
     }
 
     pub(super) fn hides(&self, pos: &BlockPos) -> bool {
-        let y = pos.0.y.wrapping_sub(self.min_y) as usize;
+        let y = pos.0.y.wrapping_sub(self.origin.0.y) as usize;
         self.sections.get(y / SIDE).is_some_and(|section| {
             section.hidden[y & LAST][pos.0.z as usize & LAST] & (1 << (pos.0.x as usize & LAST))
                 != 0
@@ -852,7 +808,6 @@ mod tests {
         let rules = obfuscation_rules(AntiXrayConfig::OBFUSCATE);
         let center = ChunkData::empty(0, 0);
         let mut mask = ChunkMask::new(&rules, &center, &LoadedChunks::default()).unwrap();
-        mask.random_state = 0x1234_5678;
         let stone = Block::STONE.default_state.id;
         let diamond = Block::DIAMOND_ORE.default_state.id;
         let gold = Block::GOLD_ORE.default_state.id;
@@ -865,11 +820,14 @@ mod tests {
         source.set(8, 4, 5, chest);
         source.set(8, 8, 5, ender_chest);
         source.set(8, 12, 5, air);
-        let projected = unpack(mask.project(&[source], 0).unwrap());
-        // First eight replacements in Paper's xorshift32 sequence for this seed.
+        let projected = unpack(mask.project(std::slice::from_ref(&source), 0).unwrap());
+        let Engine::Obfuscate(decoys) = &rules.engine else {
+            panic!("expected per-block decoys");
+        };
+        // These four Stafford inputs select each weighted slot once, including both diamonds.
         assert_eq!(
-            std::array::from_fn(|i| projected.get(i, 1, 0)),
-            [gold, diamond, diamond, gold, diamond, diamond, gold, air],
+            [(0, 0), (1, 0), (0, 4), (2, 0)].map(|(x, z)| decoys.block(0, x, z)),
+            [diamond, diamond, gold, air],
         );
         assert_eq!(projected.get(8, 4, 5), chest);
         assert_ne!(projected.get(8, 8, 5), ender_chest);
@@ -877,7 +835,7 @@ mod tests {
         assert_eq!(projected.get(8, 12, 6), stone);
         assert!(!rules.is_target(air));
 
-        // Both ores touch the missing north face. Only the second drew its real state.
+        // A decoy matching the real ore needs no boundary repair.
         let edges = mask.into_edges(&center, &LoadedChunks::default());
         let north = edges
             .sections
@@ -886,7 +844,46 @@ mod tests {
             .iter()
             .find(|edge| edge.face == MissingFaces::NORTH)
             .unwrap();
-        assert_eq!(north.rows[1], u16::MAX ^ 0b10);
+        for x in 0..SIDE {
+            assert_eq!(
+                north.rows[1] & (1 << x) != 0,
+                projected.get(x, 1, 0) != source.get(x, 1, 0),
+            );
+        }
+    }
+
+    #[test]
+    fn anti_xray_per_block_covers_survive_reencoding_and_match_updates() {
+        let rules = obfuscation_rules(AntiXrayConfig::OBFUSCATE);
+        let center = ChunkData::empty(-3, -5);
+        let loaded = LoadedChunks::default();
+        let mut source = [
+            BlockPalette::Homogeneous(Block::STONE.default_state.id),
+            BlockPalette::Homogeneous(Block::STONE.default_state.id),
+        ];
+        let mut first = ChunkMask::new(&rules, &center, &loaded).unwrap();
+        let _ = first.project(&source, 0);
+        let before = unpack(first.project(&source, 1).unwrap());
+
+        // Neither an earlier opening nor the identity of a buried target should change its cover.
+        source[0].set(1, 3, 5, Block::AIR.default_state.id);
+        source[1].set(8, 7, 3, Block::DIAMOND_ORE.default_state.id);
+        let mut next = ChunkMask::new(&rules, &center, &loaded).unwrap();
+        let _ = next.project(&source, 0);
+        let after = unpack(next.project(&source, 1).unwrap());
+        for y in [0, 7, LAST - 1] {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    let pos = BlockPos::new(
+                        center.x * SIDE as i32 + x as i32,
+                        center.section.min_y + (SIDE + y) as i32,
+                        center.z * SIDE as i32 + z as i32,
+                    );
+                    assert_eq!(before.get(x, y, z), after.get(x, y, z));
+                    assert_eq!(before.get(x, y, z), rules.cover(pos));
+                }
+            }
+        }
     }
 
     #[test]
@@ -894,7 +891,6 @@ mod tests {
         let rules = obfuscation_rules(AntiXrayConfig::OBFUSCATE_LAYER);
         let center = ChunkData::empty(0, 0);
         let mut mask = ChunkMask::new(&rules, &center, &LoadedChunks::default()).unwrap();
-        mask.random_state = 0x1234_5679;
         let stone = Block::STONE.default_state.id;
         let diamond = Block::DIAMOND_ORE.default_state.id;
         let gold = Block::GOLD_ORE.default_state.id;
@@ -909,17 +905,17 @@ mod tests {
         let lower = unpack(mask.project(&source, 0).unwrap());
         let upper = unpack(mask.project(&source, 1).unwrap());
 
-        // Paper consumes the first draw even though the bottom layer is exposed.
         assert_eq!(lower.get(2, 0, 4), stone);
-        assert_eq!(lower.get(2, 1, 4), diamond);
-        assert_eq!(lower.get(LAST, 1, LAST), diamond);
         assert_eq!(lower.get(5, 2, 4), stone);
-        assert_eq!(lower.get(8, 2, 8), air);
-        assert_eq!(lower.get(1, 2, 1), air);
-        assert_eq!(lower.get(1, 3, 1), gold);
-        assert_eq!(lower.get(1, LAST, 1), diamond);
-        assert_eq!(upper.get(1, 0, 1), air);
-        assert_eq!(upper.get(1, 1, 1), diamond);
+        assert_eq!(upper.get(1, LAST, 1), stone);
+        for y in 1..2 * SIDE - 1 {
+            let section = if y < SIDE { &lower } else { &upper };
+            let decoy = section.get(1, y % SIDE, 1);
+            assert!([diamond, gold, air].contains(&decoy));
+            assert_eq!(section.get(LAST, y % SIDE, LAST), decoy);
+            let pos = BlockPos::new(8, center.section.min_y + y as i32, 8);
+            assert_eq!(rules.cover(pos), decoy);
+        }
         assert_eq!(source[0].get(8, 2, 8), diamond);
     }
 
