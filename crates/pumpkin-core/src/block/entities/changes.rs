@@ -6,7 +6,7 @@
 //! flush visits only the entities that changed instead of every block entity in the world.
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crossbeam::queue::SegQueue;
 use pumpkin_util::math::position::BlockPos;
@@ -32,8 +32,8 @@ pub(crate) struct PendingChanges {
 pub struct BlockEntityChanges {
     bits: AtomicU8,
     /// The world's queue and the packed position (vanilla `BlockPos.asLong`), packed to keep
-    /// this at 32 bytes per block entity.
-    queue: OnceLock<(Arc<ChangeQueue>, i64)>,
+    /// this at 32 bytes per block entity. Locked only when a change queues the entity.
+    queue: Mutex<Option<(Arc<ChangeQueue>, i64)>>,
 }
 
 impl Default for BlockEntityChanges {
@@ -47,7 +47,7 @@ impl BlockEntityChanges {
     pub const fn new() -> Self {
         Self {
             bits: AtomicU8::new(0),
-            queue: OnceLock::new(),
+            queue: Mutex::new(None),
         }
     }
 
@@ -56,14 +56,14 @@ impl BlockEntityChanges {
     pub const fn new_unsaved() -> Self {
         Self {
             bits: AtomicU8::new(UNSAVED),
-            queue: OnceLock::new(),
+            queue: Mutex::new(None),
         }
     }
 
     fn mark(&self, bits: u8) {
         let previous = self.bits.fetch_or(bits | QUEUED, Ordering::AcqRel);
         if previous & QUEUED == 0
-            && let Some((queue, pos)) = self.queue.get()
+            && let Some((queue, pos)) = &*self.queue.lock().unwrap_or_else(PoisonError::into_inner)
         {
             queue.push(BlockPos::from_i64(*pos));
         }
@@ -112,10 +112,12 @@ impl BlockEntityChanges {
         }
     }
 
-    /// Connects the entity to its world's queue and queues it if it changed before.
+    /// Connects the entity to its world's queue and queues it if it changed before. Replaces the
+    /// queue of a previous world, like vanilla `BlockEntity.setLevel`.
     pub(crate) fn attach(&self, queue: &Arc<ChangeQueue>, pos: BlockPos) {
-        // A block entity belongs to one world, so a second attach finds the same queue.
-        let _ = self.queue.set((queue.clone(), pos.as_long()));
+        *self.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((queue.clone(), pos.as_long()));
+        // A set flag may stand for an entry in the previous queue, so queue again below.
         let previous = self.bits.fetch_and(!QUEUED, Ordering::AcqRel);
         if previous & (UNSAVED | COMPARATOR) != 0 {
             self.mark(0);
@@ -190,6 +192,24 @@ mod tests {
         let clean = BlockEntityChanges::new();
         clean.attach(&queue, pos);
         assert!(drain(&queue).is_empty());
+    }
+
+    #[test]
+    fn attaching_to_another_world_moves_the_queue() {
+        let (first, second) = (Arc::new(ChangeQueue::new()), Arc::new(ChangeQueue::new()));
+        let pos = BlockPos::new(1, 2, 3);
+        let changes = BlockEntityChanges::new();
+        changes.attach(&first, pos);
+        // Still queued in the first world when it moves.
+        changes.mark_changed();
+        changes.attach(&second, pos);
+        assert_eq!(drain(&first), [pos]);
+        assert_eq!(drain(&second), [pos]);
+        assert!(changes.take_pending().comparator);
+
+        changes.mark_comparator();
+        assert!(drain(&first).is_empty());
+        assert_eq!(drain(&second), [pos]);
     }
 
     #[test]
