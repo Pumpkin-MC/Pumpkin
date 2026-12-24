@@ -255,7 +255,15 @@ impl DecoratedPotBlockEntity {
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return false;
         };
-        if !self.unpack_loot_table_in(&world) {
+        if !self.has_loot_table() {
+            return false;
+        }
+        // Unload unpublishes the chunk before saving it. Check both identities under the hold.
+        let _hold = world.level.hold_unloads();
+        if !world.level.is_chunk_loaded(&self.position.chunk_position())
+            || !self.is_live(&world)
+            || !self.unpack_loot_table_in(&world)
+        {
             return false;
         }
         // A listener can detach this inventory by removing the pot or reloading its NBT.
@@ -483,6 +491,7 @@ mod tests {
         Reload,
         Insert,
         Replace,
+        Unload,
     }
 
     impl EventRwHandler<LootGenerateEvent> for DuringRoll {
@@ -495,6 +504,12 @@ mod tests {
                 let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
                 let stack = ItemStack::new(1, &Item::DIAMOND);
                 match self {
+                    Self::Unload => {
+                        // The scheduler unpublishes before the unload hook snapshots the pot.
+                        if !world.level.unloads_held() {
+                            reload_pot_chunk(&world);
+                        }
+                    }
                     Self::Remove => {
                         world.set_block_state(
                             &POS,
@@ -526,6 +541,60 @@ mod tests {
                 }
             })
         }
+    }
+
+    fn reload_pot_chunk(world: &World) {
+        use pumpkin_world::level::ChunkSaveHook;
+        let (_, chunk) = world
+            .level
+            .loaded_chunks
+            .remove(&POS.chunk_position())
+            .unwrap();
+        world.before_chunk_save(&chunk, true);
+        world
+            .level
+            .loaded_chunks
+            .insert(POS.chunk_position(), chunk);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unloading_a_pot_cannot_replay_its_roll() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = place_pot(&server);
+        let mut data = NbtCompound::new();
+        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+        data.put_long("LootTableSeed", 123);
+        world
+            .load_block_entity_nbt(POS, &data)
+            .ok_or("missing pot")?;
+        let stale = pot_inventory(&world).ok_or("missing inventory")?;
+        reload_pot_chunk(&world);
+        let pot = pot_inventory(&world).ok_or("missing restored inventory")?;
+        server.plugin_manager.register_blocking(
+            Arc::new(DuringRoll::Unload),
+            EventPriority::Normal,
+            None,
+        );
+        let stack = pot.get_stack(0);
+        // A cached inventory reference must not roll the saved table a second time.
+        assert!(stale.get_stack(0).is_empty());
+        assert!(
+            world
+                .get_nearby_entities(POS.to_centered_f64(), 1.0)
+                .is_empty()
+        );
+        assert_eq!((stack.item.id, stack.item_count), (Item::EMERALD.id, 3));
+        assert!(!world.level.unloads_held());
+        reload_pot_chunk(&world);
+        let restored = world.get_block_entity(&POS).ok_or("missing saved pot")?;
+        assert!(!restored.has_loot_table());
+        let saved = restored
+            .get_inventory()
+            .ok_or("missing saved inventory")?
+            .get_stack(0);
+        assert!(stack.are_equal(&saved));
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
