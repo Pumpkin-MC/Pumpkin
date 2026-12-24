@@ -15,6 +15,9 @@ enum Direction {
     Clientbound,
 }
 
+// TODO: `java-packets.wit` and `bedrock-packets.wit` in the repository are older than the packets.
+// Regenerating them turns `LightData`, which became generic, and `GameRule`, which is part of
+// `pumpkin-data`, into `inexpressible-host-type`. Fix that first, the interface is public.
 pub fn build() -> String {
     let mut interface = Interface::new("java-packets");
 

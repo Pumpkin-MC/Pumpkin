@@ -1,11 +1,9 @@
+use crate::assets::read_json;
 use std::collections::BTreeMap;
-use std::fs;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let json: BTreeMap<String, serde_json::Value> =
-        serde_json::from_str(&fs::read_to_string("../../assets/entities.json").unwrap())
-            .expect("Failed to parse entities.json");
+    let json: BTreeMap<String, serde_json::Value> = read_json("entities.json");
 
     let mut interface = Interface::new("entity-types");
 

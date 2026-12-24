@@ -1,10 +1,8 @@
-use std::fs;
+use crate::assets::read_json;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let screens: Vec<String> =
-        serde_json::from_str(&fs::read_to_string("../../assets/screens.json").unwrap())
-            .expect("Failed to parse screens.json");
+    let screens: Vec<String> = read_json("screens.json");
 
     let mut interface = Interface::new("screens");
 

@@ -23,6 +23,16 @@ fn build_placed_features()
     };
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
+    fn codec(name: &'static Block, properties: &[(&str, &str)]) -> BlockStateCodec {
+        let properties = properties
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        BlockStateCodec {
+            name,
+            properties: Some(properties),
+        }
+    }
     let mut map = std::collections::HashMap::new();
     map.insert(
         pumpkin_data::placed_feature::PlacedFeature::Acacia,
@@ -397,7 +407,63 @@ fn build_placed_features()
             ],
         },
     );
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: BrownMushroomDappledForest , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: BrownMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 2u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::BrownMushroomDappledForest,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::BrownMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 2u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
     map.insert(
         pumpkin_data::placed_feature::PlacedFeature::BrownMushroomNether,
         PlacedFeature {
@@ -443,10 +509,239 @@ fn build_placed_features()
             ],
         },
     );
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: BrownMushroomNormal , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: BrownMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 256u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: BrownMushroomOldGrowth , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: BrownMushroom) , placement : vec ! [PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (3i32) , }) , PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 4u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: BrownMushroomSwamp , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: BrownMushroom) , placement : vec ! [PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (2i32) , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: BrownMushroomTaiga , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: BrownMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 4u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::BrownMushroomNormal,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::BrownMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 256u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::BrownMushroomOldGrowth,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::BrownMushroom),
+            placement: vec![
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(3i32),
+                }),
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 4u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::BrownMushroomSwamp,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::BrownMushroom),
+            placement: vec![
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(2i32),
+                }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::BrownMushroomTaiga,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::BrownMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 4u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
     map.insert(
         pumpkin_data::placed_feature::PlacedFeature::CaveVines,
         PlacedFeature {
@@ -6413,10 +6708,234 @@ fn build_placed_features()
             ],
         },
     );
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: RedMushroomNormal , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: RedMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 512u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: RedMushroomOldGrowth , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: RedMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 171u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: RedMushroomSwamp , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: RedMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 64u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
-    map . insert (pumpkin_data :: placed_feature :: PlacedFeature :: RedMushroomTaiga , PlacedFeature { feature : Feature :: Named (pumpkin_data :: configured_feature :: ConfiguredFeature :: RedMushroom) , placement : vec ! [PlacementModifier :: RarityFilter (RarityFilterPlacementModifier { chance : 256u32 , }) , PlacementModifier :: InSquare (SquarePlacementModifier) , PlacementModifier :: Heightmap (HeightmapPlacementModifier { heightmap : HeightMap :: MotionBlocking , }) , PlacementModifier :: Biome (BiomePlacementModifier) , PlacementModifier :: Count (CountPlacementModifier { count : IntProvider :: Constant (96i32) , }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , y : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 3i32 , max_inclusive : 3i32 , plateau : 0i32 })) , z : IntProvider :: Object (NormalIntProvider :: Trapezoid (TrapezoidIntProvider { min_inclusive : - 7i32 , max_inclusive : 7i32 , plateau : 0i32 })) , }) , PlacementModifier :: BlockPredicateFilter (BlockFilterPlacementModifier { predicate : BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: BelowHeightmap (BelowHeightmapBlockPredicate { heightmap : HeightMap :: MotionBlocking , }) , BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : Some (Vector3 :: new (0i32 , - 1i32 , 0i32)) } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , })] , })] , }) , })] , }) ;
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::RedMushroomNormal,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::RedMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 512u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::RedMushroomOldGrowth,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::RedMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 171u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::RedMushroomSwamp,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::RedMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 64u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
+    map.insert(
+        pumpkin_data::placed_feature::PlacedFeature::RedMushroomTaiga,
+        PlacedFeature {
+            feature: Feature::Named(pumpkin_data::configured_feature::ConfiguredFeature::RedMushroom),
+            placement: vec![
+                PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: 256u32 }),
+                PlacementModifier::InSquare(SquarePlacementModifier),
+                PlacementModifier::Heightmap(HeightmapPlacementModifier {
+                    heightmap: HeightMap::MotionBlocking,
+                }),
+                PlacementModifier::Biome(BiomePlacementModifier),
+                PlacementModifier::Count(CountPlacementModifier {
+                    count: IntProvider::Constant(96i32),
+                }),
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                    y: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -3i32,
+                        max_inclusive: 3i32,
+                        plateau: 0i32,
+                    })),
+                    z: IntProvider::Object(NormalIntProvider::Trapezoid(TrapezoidIntProvider {
+                        min_inclusive: -7i32,
+                        max_inclusive: 7i32,
+                        plateau: 0i32,
+                    })),
+                }),
+                PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier {
+                    predicate: BlockPredicate::AllOf(AllOfBlockPredicate {
+                        predicates: vec![
+                            BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
+                            }),
+                            BlockPredicate::AnyOf(AnyOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::BelowHeightmap(BelowHeightmapBlockPredicate {
+                                        heightmap: HeightMap::MotionBlocking,
+                                    }),
+                                    BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, -1i32, 0i32)),
+                                        },
+                                        tag: pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+                                    }),
+                                ],
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        },
+    );
     map.insert(
         pumpkin_data::placed_feature::PlacedFeature::RedPoplar,
         PlacedFeature {

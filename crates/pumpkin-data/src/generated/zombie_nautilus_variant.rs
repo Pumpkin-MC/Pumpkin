@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum ZombieNautilusVariant {
     #[default]
-    Temperate = 0u8,
-    Warm = 1u8,
+    Temperate,
+    Warm,
 }
 impl ZombieNautilusVariant {
     pub const ALL: &'static [Self] = &[Self::Temperate, Self::Warm];
@@ -59,11 +59,7 @@ impl ZombieNautilusVariant {
             Self::Warm => Some("warm"),
         }
     }
-    #[must_use]
-    pub const fn all() -> &'static [Self] {
-        Self::ALL
-    }
-    #[doc = "Selects the appropriate variant based on the biome name, using vanilla zombie nautilus biome tags."]
+    #[doc = "Selects the variant that spawns in this biome, from the variants' spawn conditions."]
     #[must_use]
     pub fn select_for_biome(biome_name: &str) -> Self {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
@@ -71,9 +67,13 @@ impl ZombieNautilusVariant {
             .0
             .contains(&bare)
         {
-            Self::Warm
-        } else {
-            Self::Temperate
+            return Self::Warm;
         }
+        Self::Temperate
+    }
+    #[doc = "Returns every vanilla variant."]
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        Self::ALL
     }
 }

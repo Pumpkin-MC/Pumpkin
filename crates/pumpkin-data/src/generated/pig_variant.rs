@@ -2,10 +2,10 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PigVariant {
-    Cold = 0u8,
+    Cold,
     #[default]
-    Temperate = 1u8,
-    Warm = 2u8,
+    Temperate,
+    Warm,
 }
 impl PigVariant {
     pub const ALL: &'static [Self] = &[Self::Cold, Self::Temperate, Self::Warm];
@@ -66,11 +66,7 @@ impl PigVariant {
             Self::Warm => None,
         }
     }
-    #[must_use]
-    pub const fn all() -> &'static [Self] {
-        Self::ALL
-    }
-    #[doc = "Selects the appropriate variant based on the biome name, using vanilla farm animal biome tags."]
+    #[doc = "Selects the variant that spawns in this biome, from the variants' spawn conditions."]
     #[must_use]
     pub fn select_for_biome(biome_name: &str) -> Self {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
@@ -78,14 +74,19 @@ impl PigVariant {
             .0
             .contains(&bare)
         {
-            Self::Cold
-        } else if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS
+            return Self::Cold;
+        }
+        if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS
             .0
             .contains(&bare)
         {
-            Self::Warm
-        } else {
-            Self::Temperate
+            return Self::Warm;
         }
+        Self::Temperate
+    }
+    #[doc = "Returns every vanilla variant."]
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        Self::ALL
     }
 }

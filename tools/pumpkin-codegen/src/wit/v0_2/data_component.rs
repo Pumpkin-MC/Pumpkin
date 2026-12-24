@@ -1,12 +1,11 @@
-use crate::data_component::DataComponentValue;
+use crate::assets::read_json;
+use crate::item::data_component::DataComponentValue;
+use crate::names;
 use std::collections::BTreeMap;
-use std::fs;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let data_components: BTreeMap<String, DataComponentValue> =
-        serde_json::from_str(&fs::read_to_string("../../assets/data_component.json").unwrap())
-            .expect("Failed to parse data_component.json");
+    let data_components: BTreeMap<String, DataComponentValue> = read_json("data_component.json");
 
     let mut interface = Interface::new("data-components");
 
@@ -15,10 +14,7 @@ pub fn build() -> String {
     data_component_vec.sort_by_key(|(_, val)| val.id());
 
     for (raw_name, _) in data_component_vec {
-        let name = raw_name
-            .strip_prefix("minecraft:")
-            .unwrap_or(raw_name)
-            .replace(['_', '/'], "-");
+        let name = names::bare(raw_name).replace(['_', '/'], "-");
         component_enum.case(name);
     }
 

@@ -9,11 +9,9 @@ pub fn get_context_int_provider_json(id: &str) -> Option<&'static str> {
         "minecraft:brewing/uses_default" | "brewing/uses_default" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/brewing/uses_default.json"
         )),
-        "minecraft:compostable/always_add_one" | "compostable/always_add_one" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_int_provider/compostable/always_add_one.json"
-            ))
-        }
+        "minecraft:compostable/always_add_one" | "compostable/always_add_one" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_int_provider/compostable/always_add_one.json"),
+        ),
         "minecraft:compostable/low" | "compostable/low" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/compostable/low.json"
         )),
@@ -49,19 +47,15 @@ pub fn get_context_int_provider_json(id: &str) -> Option<&'static str> {
         "minecraft:cooking/time_coal_block" | "cooking/time_coal_block" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_coal_block.json"
         )),
-        "minecraft:cooking/time_dried_kelp_block" | "cooking/time_dried_kelp_block" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_dried_kelp_block.json"
-            ))
-        }
+        "minecraft:cooking/time_dried_kelp_block" | "cooking/time_dried_kelp_block" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_dried_kelp_block.json"),
+        ),
         "minecraft:cooking/time_dry_plants" | "cooking/time_dry_plants" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_dry_plants.json"
         )),
-        "minecraft:cooking/time_hanging_signs" | "cooking/time_hanging_signs" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_hanging_signs.json"
-            ))
-        }
+        "minecraft:cooking/time_hanging_signs" | "cooking/time_hanging_signs" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_hanging_signs.json"),
+        ),
         "minecraft:cooking/time_lava_bucket" | "cooking/time_lava_bucket" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_lava_bucket.json"
         )),
@@ -76,16 +70,12 @@ pub fn get_context_int_provider_json(id: &str) -> Option<&'static str> {
                 "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_items_extra_small.json"
             ))
         }
-        "minecraft:cooking/time_wood_items_large" | "cooking/time_wood_items_large" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_items_large.json"
-            ))
-        }
-        "minecraft:cooking/time_wood_items_small" | "cooking/time_wood_items_small" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_items_small.json"
-            ))
-        }
+        "minecraft:cooking/time_wood_items_large" | "cooking/time_wood_items_large" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_items_large.json"),
+        ),
+        "minecraft:cooking/time_wood_items_small" | "cooking/time_wood_items_small" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_items_small.json"),
+        ),
         "minecraft:cooking/time_wood_slabs" | "cooking/time_wood_slabs" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_int_provider/cooking/time_wood_slabs.json"
         )),
@@ -111,16 +101,12 @@ pub fn get_context_float_provider_json(id: &str) -> Option<&'static str> {
         "minecraft:brewing/speed_default" | "brewing/speed_default" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_float_provider/brewing/speed_default.json"
         )),
-        "minecraft:cooking/fast_speed_multiplier" | "cooking/fast_speed_multiplier" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_float_provider/cooking/fast_speed_multiplier.json"
-            ))
-        }
-        "minecraft:cooking/normal_speed_multiplier" | "cooking/normal_speed_multiplier" => {
-            Some(include_str!(
-                "../../../../assets/datapack/data/minecraft/context_float_provider/cooking/normal_speed_multiplier.json"
-            ))
-        }
+        "minecraft:cooking/fast_speed_multiplier" | "cooking/fast_speed_multiplier" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_float_provider/cooking/fast_speed_multiplier.json"),
+        ),
+        "minecraft:cooking/normal_speed_multiplier" | "cooking/normal_speed_multiplier" => Some(
+            include_str!("../../../../assets/datapack/data/minecraft/context_float_provider/cooking/normal_speed_multiplier.json"),
+        ),
         "minecraft:cooking/speed_default" | "cooking/speed_default" => Some(include_str!(
             "../../../../assets/datapack/data/minecraft/context_float_provider/cooking/speed_default.json"
         )),

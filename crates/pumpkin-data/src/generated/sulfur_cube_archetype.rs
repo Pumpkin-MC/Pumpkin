@@ -6,7 +6,7 @@ use crate::enchantment::{EnchantmentEntityEffect, LevelBasedValue, ReplaceDiskPr
 use crate::sound::Sound;
 use crate::tag::Tag;
 use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
-use pumpkin_util::math::float_provider::FloatProvider;
+use pumpkin_util::math::float_provider::*;
 static LOOT_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
     LootPredicateValue::Object(
         [(

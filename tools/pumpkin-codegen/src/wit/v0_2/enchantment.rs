@@ -1,15 +1,7 @@
-use std::collections::BTreeMap;
-use std::fs;
+use crate::assets::data_ids;
 
 pub fn build() -> String {
-    let dir = std::path::Path::new("../../assets/datapack/data/minecraft/enchantment");
-    let mut enchantment_vec: Vec<String> = fs::read_dir(dir)
-        .expect("Missing enchantment directory")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
-        .map(|e| e.path().file_stem().unwrap().to_string_lossy().into_owned())
-        .collect();
-    enchantment_vec.sort();
+    let enchantment_vec = data_ids("enchantment");
 
     let mut cases = String::new();
     for raw_name in enchantment_vec {

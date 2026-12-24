@@ -1,6 +1,7 @@
+use crate::assets::read_json;
+use crate::names;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use std::fs;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
@@ -11,15 +12,11 @@ struct CustomStatisticEntry {
 #[derive(Deserialize)]
 struct StatisticData {
     id: i32,
-    registry: String,
     entries: IndexMap<String, CustomStatisticEntry>,
 }
 
 pub fn build() -> String {
-    let stats_json =
-        fs::read_to_string("../../assets/stats.json").expect("Failed to read stats.json");
-    let stats_data: IndexMap<String, StatisticData> =
-        serde_json::from_str(&stats_json).expect("Failed to parse stats.json");
+    let stats_data: IndexMap<String, StatisticData> = read_json("stats.json");
 
     let mut interface = Interface::new("statistics");
 
@@ -29,10 +26,7 @@ pub fn build() -> String {
     category_entries.sort_by_key(|(_, data)| data.id);
 
     for (raw_name, _) in category_entries {
-        let name = raw_name
-            .strip_prefix("minecraft:")
-            .unwrap_or(raw_name)
-            .replace('_', "-");
+        let name = names::bare(raw_name).replace('_', "-");
         category_enum.case(name);
     }
 
@@ -49,10 +43,7 @@ pub fn build() -> String {
         entries.sort_by_key(|(_, entry)| entry.id);
 
         for (raw_name, _) in entries {
-            let name = raw_name
-                .strip_prefix("minecraft:")
-                .unwrap_or(raw_name)
-                .replace('_', "-");
+            let name = names::bare(raw_name).replace('_', "-");
             custom_enum.case(name);
         }
 

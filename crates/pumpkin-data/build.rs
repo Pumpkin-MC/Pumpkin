@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assets_dir.join("conventional_tags").display()
     );
 
+    // TODO: a datapack of an older version is never replaced after `MC_VERSION` changes.
     if mc_data_dir.is_dir() {
         copy_conventional_tags(&assets_dir, &datapack_dir);
         return Ok(());

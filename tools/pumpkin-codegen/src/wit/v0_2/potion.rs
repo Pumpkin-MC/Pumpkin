@@ -1,6 +1,6 @@
+use crate::assets::read_json;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
@@ -9,9 +9,7 @@ struct PotionRaw {
 }
 
 pub fn build() -> String {
-    let raw_map: BTreeMap<String, PotionRaw> =
-        serde_json::from_str(&fs::read_to_string("../../assets/potion.json").unwrap())
-            .expect("Failed to parse potion.json");
+    let raw_map: BTreeMap<String, PotionRaw> = read_json("potion.json");
 
     let mut potions: Vec<(String, PotionRaw)> = raw_map.into_iter().collect();
     potions.sort_by_key(|(_, raw)| raw.id);

@@ -1749,7 +1749,8 @@ impl Structure {
                             },
                             PoolAliasBinding::Direct {
                                 alias: "minecraft:trial_chambers/spawner/contents/slow_ranged",
-                                target: "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
+                                target:
+                                    "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
                             },
                         ],
                         weight: 1u32,

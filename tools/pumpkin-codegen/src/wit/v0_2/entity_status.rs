@@ -1,11 +1,10 @@
+use crate::assets::read_json;
 use heck::ToKebabCase;
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let events: BTreeMap<String, u8> =
-        serde_json::from_str(&fs::read_to_string("../../assets/entity_statuses.json").unwrap())
-            .expect("Failed to parse entity_statuses.json");
+    let events: BTreeMap<String, u8> = read_json("entity_statuses.json");
 
     let mut interface = Interface::new("entity-statuses");
 

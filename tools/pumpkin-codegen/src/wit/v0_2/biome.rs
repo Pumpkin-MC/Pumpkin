@@ -1,18 +1,9 @@
-use std::collections::BTreeMap;
-use std::fs;
+use crate::assets::data_ids;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 /// Vanilla biome names, sorted, which is their network ID order.
 fn biome_names() -> Vec<String> {
-    let dir = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/biome");
-    let mut biome_vec: Vec<String> = fs::read_dir(dir)
-        .expect("Missing worldgen/biome directory")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
-        .map(|e| e.path().file_stem().unwrap().to_string_lossy().into_owned())
-        .collect();
-    biome_vec.sort();
-    biome_vec
+    data_ids("worldgen/biome")
 }
 
 /// The worldgen SDK's `Biome` enum, kept in the crate so it packages on its own.

@@ -1,18 +1,16 @@
+use crate::assets::read_json;
+use crate::names;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use wit_encoder::{Enum, Interface, Record, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
 struct AttributeEntry {
     id: u8,
-    default_value: f64,
 }
 
 pub fn build() -> String {
-    let attributes: BTreeMap<String, AttributeEntry> =
-        serde_json::from_str(&fs::read_to_string("../../assets/attributes.json").unwrap())
-            .expect("Failed to parse attributes.json");
+    let attributes: BTreeMap<String, AttributeEntry> = read_json("attributes.json");
 
     let mut interface = Interface::new("attributes");
 
@@ -21,10 +19,7 @@ pub fn build() -> String {
 
     let mut attribute_enum = Enum::empty();
     for (raw_name, _) in sorted_attributes {
-        let name = raw_name
-            .strip_prefix("minecraft:")
-            .unwrap_or(&raw_name)
-            .replace('_', "-");
+        let name = names::bare(&raw_name).replace('_', "-");
         attribute_enum.case(name);
     }
 

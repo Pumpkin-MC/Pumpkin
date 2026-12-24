@@ -1,20 +1,16 @@
-use std::fs;
+use crate::assets::read_json;
+use crate::names;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let game_events: Vec<crate::game_event::GameEvent> =
-        serde_json::from_str(&fs::read_to_string("../../assets/game_event.json").unwrap())
-            .expect("Failed to parse game_event.json");
+    let game_events: Vec<crate::world::game_event::GameEvent> = read_json("game_event.json");
 
     let mut interface = Interface::new("game-events");
 
     let mut game_event_enum = Enum::empty();
     for game_event in game_events {
         let game_event = game_event.name;
-        let name = game_event
-            .strip_prefix("minecraft:")
-            .unwrap_or(&game_event)
-            .replace('_', "-");
+        let name = names::bare(&game_event).replace('_', "-");
         game_event_enum.case(name);
     }
 

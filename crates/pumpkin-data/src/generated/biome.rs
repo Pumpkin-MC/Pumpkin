@@ -8064,7 +8064,12 @@ impl Biome {
             water_ambient: &[],
             water_creature: &[],
         },
-        spawn_costs: phf::phf_map! { "enderman" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "ghast" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "skeleton" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "strider" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } },
+        spawn_costs: phf::phf_map! {
+            "enderman" => SpawnCosts { energy_budget: 0.15f64, charge: 0.7f64 },
+            "ghast" => SpawnCosts { energy_budget: 0.15f64, charge: 0.7f64 },
+            "skeleton" => SpawnCosts { energy_budget: 0.15f64, charge: 0.7f64 },
+            "strider" => SpawnCosts { energy_budget: 0.15f64, charge: 0.7f64 },
+        },
     };
     pub const SPARSE_JUNGLE: Biome = Biome {
         id: 52,
@@ -9570,7 +9575,9 @@ impl Biome {
             water_ambient: &[],
             water_creature: &[],
         },
-        spawn_costs: phf::phf_map! { "enderman" => SpawnCosts { energy_budget : 0.12f64 , charge : 1f64 , } },
+        spawn_costs: phf::phf_map! {
+            "enderman" => SpawnCosts { energy_budget: 0.12f64, charge: 1f64 },
+        },
     };
     pub const WINDSWEPT_FOREST: Biome = Biome {
         id: 63,

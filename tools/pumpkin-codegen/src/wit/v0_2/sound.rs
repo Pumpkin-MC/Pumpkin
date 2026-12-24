@@ -1,13 +1,12 @@
-use std::fs;
+use crate::assets::read_json;
 use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
-    let sounds: Vec<String> =
-        serde_json::from_str(&fs::read_to_string("../../assets/sounds.json").unwrap())
-            .expect("Failed to parse sounds.json");
+    let sounds: Vec<String> = read_json("sounds.json");
 
     let mut interface = Interface::new("sounds");
 
+    // TODO: read `sound_category.json`, like the enum of the server does.
     let mut category_enum = Enum::empty();
     category_enum.case("master");
     category_enum.case("music");

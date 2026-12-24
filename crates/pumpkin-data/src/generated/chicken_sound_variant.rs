@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum ChickenSoundVariant {
     #[default]
-    Classic = 0u8,
-    Picky = 1u8,
+    Classic,
+    Picky,
 }
 impl ChickenSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Classic, Self::Picky];
@@ -114,6 +114,7 @@ impl ChickenSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

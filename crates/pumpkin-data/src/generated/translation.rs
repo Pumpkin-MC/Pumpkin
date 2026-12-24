@@ -26711,7 +26711,7 @@ pub mod bedrock {
     pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACLIENTREQUIRED: &str =
         "disconnectionScreen.editor.joinIntentPolicyFailure.vanillaClientRequired";
     #[doc = "Editor world only accepts Editor clients with EditorIntent."]
-    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTWITHEDITORINTENTREQUIRED : & str = "disconnectionScreen.editor.joinIntentPolicyFailure.editorClientWithEditorIntentRequired" ;
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTWITHEDITORINTENTREQUIRED: &str = "disconnectionScreen.editor.joinIntentPolicyFailure.editorClientWithEditorIntentRequired";
     #[doc = "Non-Editor world only accepts vanilla connections."]
     pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACONNECTIONREQUIRED: &str =
         "disconnectionScreen.editor.joinIntentPolicyFailure.vanillaConnectionRequired";

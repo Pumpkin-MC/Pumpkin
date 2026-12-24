@@ -1,12 +1,10 @@
+use crate::assets::read_json;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use wit_encoder::{Enum, Interface, Type, TypeDef, TypeDefKind, Variant, VariantCase};
 
 pub fn build() -> String {
-    let game_rules: BTreeMap<String, Value> =
-        serde_json::from_str(&fs::read_to_string("../../assets/game_rules.json").unwrap())
-            .expect("Failed to parse game_rules.json");
+    let game_rules: BTreeMap<String, Value> = read_json("game_rules.json");
 
     let mut interface = Interface::new("game-rules");
 

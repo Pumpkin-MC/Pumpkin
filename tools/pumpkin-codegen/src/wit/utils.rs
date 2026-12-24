@@ -267,7 +267,7 @@ pub fn translate_enum_to_wit(
                 let (mut case, warning) = match &v.fields {
                     Fields::Named(fields) => {
                         let sub_record_name = format!("{}-{}", enum_wit_name, variant_wit_name);
-                        let fields_list = collect_fields(&fields.named, defined_types);
+                        let _fields_list = collect_fields(&fields.named, defined_types);
                         (
                             VariantCase::value(variant_wit_name, WitType::named(sub_record_name)),
                             None,

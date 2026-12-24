@@ -208,24 +208,18 @@ impl EnchantmentProvider {
             "minecraft:pillager_spawn_crossbow" | "pillager_spawn_crossbow" => Some(include_str!(
                 "../../../../assets/datapack/data/minecraft/enchantment_provider/pillager_spawn_crossbow.json"
             )),
-            "minecraft:raid/pillager_post_wave_3" | "raid/pillager_post_wave_3" => {
-                Some(include_str!(
-                    "../../../../assets/datapack/data/minecraft/enchantment_provider/raid/pillager_post_wave_3.json"
-                ))
-            }
-            "minecraft:raid/pillager_post_wave_5" | "raid/pillager_post_wave_5" => {
-                Some(include_str!(
-                    "../../../../assets/datapack/data/minecraft/enchantment_provider/raid/pillager_post_wave_5.json"
-                ))
-            }
+            "minecraft:raid/pillager_post_wave_3" | "raid/pillager_post_wave_3" => Some(
+                include_str!("../../../../assets/datapack/data/minecraft/enchantment_provider/raid/pillager_post_wave_3.json"),
+            ),
+            "minecraft:raid/pillager_post_wave_5" | "raid/pillager_post_wave_5" => Some(
+                include_str!("../../../../assets/datapack/data/minecraft/enchantment_provider/raid/pillager_post_wave_5.json"),
+            ),
             "minecraft:raid/vindicator" | "raid/vindicator" => Some(include_str!(
                 "../../../../assets/datapack/data/minecraft/enchantment_provider/raid/vindicator.json"
             )),
-            "minecraft:raid/vindicator_post_wave_5" | "raid/vindicator_post_wave_5" => {
-                Some(include_str!(
-                    "../../../../assets/datapack/data/minecraft/enchantment_provider/raid/vindicator_post_wave_5.json"
-                ))
-            }
+            "minecraft:raid/vindicator_post_wave_5" | "raid/vindicator_post_wave_5" => Some(
+                include_str!("../../../../assets/datapack/data/minecraft/enchantment_provider/raid/vindicator_post_wave_5.json"),
+            ),
             _ => None,
         }
     }
