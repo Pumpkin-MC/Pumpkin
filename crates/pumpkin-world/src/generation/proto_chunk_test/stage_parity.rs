@@ -1093,7 +1093,9 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
 
 #[test]
 fn sulfur_pool_places_a_wet_block_entity_below_source_water() {
-    use crate::generation::feature::configured_features::CONFIGURED_FEATURES;
+    use crate::generation::{
+        feature::configured_features::CONFIGURED_FEATURES, proto_chunk::WorldgenPhaseSnapshot,
+    };
     use pumpkin_data::{
         Block,
         block_properties::{PotentSulfurLikeProperties, PotentSulfurState},
@@ -1135,6 +1137,8 @@ fn sulfur_pool_places_a_wet_block_entity_below_source_water() {
     assert_eq!(chunk.pending_block_entities.len(), 1);
     let entity = &chunk.pending_block_entities[0];
     assert_eq!(entity.get_string("id"), Some("minecraft:potent_sulfur"));
+    assert_eq!(entity.get_int("x"), Some(8));
+    assert_eq!(entity.get_int("z"), Some(8));
     let pos = BlockPos::new(8, entity.get_int("y").unwrap(), 8);
     let state = chunk.get_block_state(&pos.0);
     assert_eq!(state.to_block(), &Block::POTENT_SULFUR);
@@ -1146,4 +1150,21 @@ fn sulfur_pool_places_a_wet_block_entity_below_source_water() {
         chunk.get_block_state(&pos.up().0),
         Block::WATER.default_state.id
     );
+
+    let guest = chunk.pending_block_entities.pop().unwrap();
+    let snapshot = WorldgenPhaseSnapshot::new(&chunk);
+    chunk.add_block_entity(guest.clone());
+    chunk.add_block_entity(guest);
+    let checkpoint = snapshot.begin_vanilla_features(&mut chunk);
+    chunk.ensure_block_entity(pos, state.to_state());
+    let edits = checkpoint.finish(&mut chunk);
+    snapshot.restore(&mut chunk, Some(edits));
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+
+    let mut snapshot = WorldgenPhaseSnapshot::new(&chunk);
+    snapshot.set_block_state(&mut chunk, 8, pos.0.y, 8, Block::STONE.default_state);
+    snapshot.restore(&mut chunk, None);
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    chunk.set_block_state(8, pos.0.y, 8, Block::STONE.default_state);
+    assert!(chunk.take_pending_block_entities().is_empty());
 }

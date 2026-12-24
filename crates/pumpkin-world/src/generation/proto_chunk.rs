@@ -804,14 +804,17 @@ impl ProtoChunk {
             return;
         };
         let mut found = false;
-        self.pending_block_entities.retain(|nbt| {
-            if !Self::entity_at(nbt, pos) {
-                return true;
-            }
-            let keep = !found && nbt.get_string("id") == Some(id);
-            found |= keep;
-            keep
-        });
+        // Delegated decoration must append its own entry after the guest checkpoint.
+        if self.feature_writes.is_none() {
+            self.pending_block_entities.retain(|nbt| {
+                if !Self::entity_at(nbt, pos) {
+                    return true;
+                }
+                let keep = !found && nbt.get_string("id") == Some(id);
+                found |= keep;
+                keep
+            });
+        }
         if !found {
             let mut nbt = NbtCompound::new();
             nbt.put_string("id", id.to_owned());
@@ -865,7 +868,22 @@ impl ProtoChunk {
     }
 
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
-        std::mem::take(&mut self.pending_block_entities)
+        // Wasm rollback relies on stable indices until decoration has finished.
+        let mut pending = std::mem::take(&mut self.pending_block_entities);
+        pending.retain(|nbt| {
+            if nbt.get_string("id") != Some("minecraft:potent_sulfur") {
+                return true;
+            }
+            let (Some(x), Some(y), Some(z)) =
+                (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+            else {
+                return false;
+            };
+            let pos = BlockPos::new(x, y, z);
+            self.contains_feature_position(pos)
+                && self.get_block_state(&pos.0).to_block_id() == BlockId::POTENT_SULFUR
+        });
+        pending
     }
 
     pub fn add_structure_entity(&mut self, nbt: NbtCompound) {
@@ -1256,15 +1274,12 @@ impl ProtoChunk {
         } else if self.flat_block_map[index] == block_state.id {
             return;
         }
-        // A later feature or template can replace a generated block entity.
+        // A later feature or template can replace a generated sculk growth.
         if !self.pending_block_entities.is_empty() {
             let previous = self.flat_block_map[index].to_block_id();
             if matches!(
                 previous,
-                BlockId::SCULK_SENSOR
-                    | BlockId::SCULK_SHRIEKER
-                    | BlockId::SCULK_CATALYST
-                    | BlockId::POTENT_SULFUR
+                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
             ) && previous != block_state.id.to_block_id()
             {
                 let pos = BlockPos::new((self.x << 4) + local_x, y, (self.z << 4) + local_z);
@@ -2498,9 +2513,10 @@ impl BlockPlacer for ProtoChunk {
 
 impl GenerationCache for ProtoChunk {
     fn contains_feature_position(&self, pos: BlockPos) -> bool {
+        let bottom = i32::from(self.bottom_y());
         pos.0.x >> 4 == self.x
             && pos.0.z >> 4 == self.z
-            && (0..i32::from(self.height())).contains(&(pos.0.y - i32::from(self.bottom_y())))
+            && (bottom..bottom + i32::from(self.height())).contains(&pos.0.y)
     }
 
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {
