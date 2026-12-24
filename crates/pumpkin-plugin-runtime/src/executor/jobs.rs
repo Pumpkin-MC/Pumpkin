@@ -151,7 +151,7 @@ where
                     Ok(())
                 }
                 Err(error) => {
-                    let message = error.to_string();
+                    let message = format!("{error:#}");
                     let _ = result.send(Err(error));
                     Err(wasmtime::Error::msg(message))
                 }

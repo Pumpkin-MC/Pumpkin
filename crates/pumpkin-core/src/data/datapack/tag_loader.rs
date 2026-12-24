@@ -319,6 +319,9 @@ fn visit<'a, T: Copy>(
         return;
     };
     // A tag named in a cycle is not built yet when its user is.
+    // TODO: order by required references first and skip an optional one that closes a cycle, like
+    // vanilla `DependencySorter.orderByDependencies`. If `a` names `b` optionally and `b` requires
+    // `a`, visiting `a` first drops `b`, though vanilla builds both.
     for e in entries.iter().filter(|e| e.entry.tag) {
         if let Some((dependency, _)) = builders.get_key_value(&e.entry.id) {
             visit(dependency, builders, element, visited, built);
@@ -519,6 +522,7 @@ mod tests {
         );
     }
 
+    // TODO: test a cycle of a required and an optional reference, where both tags are built.
     #[test]
     fn tags_naming_each_other_are_not_built() {
         let builders = HashMap::from([

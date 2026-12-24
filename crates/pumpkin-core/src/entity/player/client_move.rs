@@ -46,11 +46,11 @@ pub enum ClientMoveOutcome {
 }
 
 impl Player {
-    const fn clamp_horizontal(pos: f64) -> f64 {
+    pub(crate) const fn clamp_horizontal(pos: f64) -> f64 {
         pos.clamp(-3.0E7, 3.0E7)
     }
 
-    const fn clamp_vertical(pos: f64) -> f64 {
+    pub(crate) const fn clamp_vertical(pos: f64) -> f64 {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
@@ -235,6 +235,10 @@ impl Player {
             entity.horizontal_collision.store(false, Ordering::Relaxed);
             self.apply_and_broadcast_look(requested);
             entity.movement.store(Vector3::default());
+            // Vanilla `handlePlayerPositionChange` also calls `getChunkSource().move` for a passenger.
+            if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+                chunker::update_position(&player);
+            }
             return ClientMoveOutcome::Applied;
         }
 
