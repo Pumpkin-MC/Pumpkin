@@ -364,14 +364,18 @@ impl Plugin {
                     .await?
             }
         };
-        Ok(PluginMetadata {
+        let metadata = PluginMetadata {
             name: metadata.name,
             version: metadata.version,
             authors: metadata.authors,
             description: metadata.description,
             dependencies: metadata.dependencies,
             permissions: metadata.permissions,
-        })
+        };
+        if !metadata.has_valid_name() {
+            return Err(PluginInitError::InvalidPluginName(metadata.name).into());
+        }
+        Ok(metadata)
     }
 
     pub async fn call_on_load(
@@ -1172,6 +1176,9 @@ pub async fn init_plugin(
         dependencies: metadata.dependencies,
         permissions: metadata.permissions,
     };
+    if !metadata.has_valid_name() {
+        return Err(PluginInitError::InvalidPluginName(metadata.name));
+    }
 
     store
         .data_mut()

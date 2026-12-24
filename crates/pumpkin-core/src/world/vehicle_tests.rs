@@ -2484,13 +2484,14 @@ async fn exit_recomputes_support_after_a_pose_callback() -> TestResult {
     Ok(())
 }
 
-async fn portal_server(folder: &tempfile::TempDir) -> TestResult<Arc<Server>> {
+async fn portal_server(folder: &tempfile::TempDir, allow_end: bool) -> TestResult<Arc<Server>> {
     use crate::data::VanillaData;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 
     let basic = BasicConfiguration {
         default_level_name: folder.path().to_string_lossy().into_owned(),
-        allow_end: false,
+        allow_end,
+        allow_nether: !allow_end,
         ..Default::default()
     };
     let mut advanced = AdvancedConfiguration::default();
@@ -2528,7 +2529,7 @@ async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult 
     }
 
     let folder = tempfile::tempdir()?;
-    let server = portal_server(&folder).await?;
+    let server = portal_server(&folder, false).await?;
     let worlds = server.worlds.load_full();
     let [world, nether] = &worlds[..] else {
         return Err("missing nether".into());
@@ -2568,6 +2569,73 @@ async fn world_change_excludes_remount_until_the_player_arrives() -> TestResult 
     for level in worlds.iter() {
         level.level.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_platform_creation_keeps_a_new_seat_in_the_source_world() -> TestResult {
+    use crate::plugin::api::events::{
+        block::block_break::BlockBreakEvent, player::player_teleport::TeleportCause,
+    };
+    use crate::world::{BlockFlags, portal::PortalType};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct BoardOnBreak(Arc<dyn EntityBase>, Arc<dyn EntityBase>, AtomicBool);
+    impl EventRwHandler<BlockBreakEvent> for BoardOnBreak {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
+                self.2.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = portal_server(&folder, true).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    let pig: Arc<dyn EntityBase> =
+        PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(pig.clone()));
+    assert!(world.spawn_entity(boat.clone()));
+    let spawn = BlockPos::new(100, 50, 0);
+    for pos in [spawn, spawn.add(0, 0, -2)] {
+        let chunk = pos.chunk_position();
+        end.level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    end.set_block_state(&spawn, Block::STONE.default_state.id, BlockFlags::empty());
+    let transition = PortalType::end_destination(&world, end.clone(), pig.as_ref())
+        .await
+        .ok_or("missing End destination")?;
+    let listener = Arc::new(BoardOnBreak(
+        pig.clone(),
+        boat.clone(),
+        AtomicBool::new(false),
+    ));
+    server
+        .plugin_manager
+        .register_blocking(listener.clone(), EventPriority::Normal, None);
+    Entity::complete_portal_teleport(&world, &pig, TeleportCause::EndPortal, transition);
+    assert!(listener.2.load(Ordering::Relaxed));
+    assert!(world.get_entity_by_id(pig.get_entity().entity_id).is_some());
+    assert!(
+        end.get_entity_by_uuid(pig.get_entity().entity_uuid)
+            .is_none()
+    );
+    assert_mounted(boat.get_entity(), pig.get_entity());
+    server.shutdown().await;
     Ok(())
 }
 
@@ -2851,7 +2919,7 @@ async fn check_player_teleport_seat(
         world::portal::TeleportTransition,
     };
     let folder = tempfile::tempdir()?;
-    let server = portal_server(&folder).await?;
+    let server = portal_server(&folder, false).await?;
     let worlds = server.worlds.load_full();
     let [world, nether] = &worlds[..] else {
         return Err("missing nether".into());
