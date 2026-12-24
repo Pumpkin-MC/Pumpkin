@@ -1342,12 +1342,9 @@ impl DatapackManager {
                 .parent()
                 .ok_or_else(|| "Structure has no parent directory".to_string())?;
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            let file = fs::File::create(&file_path).map_err(|error| error.to_string())?;
-            pumpkin_nbt::nbt_compress::write_gzip_compound_tag(
-                structure,
-                std::io::BufWriter::new(file),
-            )
-            .map_err(|error| error.to_string())?;
+            let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(structure)
+                .map_err(|error| error.to_string())?;
+            fs::write(&file_path, bytes).map_err(|error| error.to_string())?;
             Ok(file_path)
         })
         .await
@@ -2105,9 +2102,11 @@ fn load_pack_contents(
             for fn_sub in ["function", "functions"] {
                 let fn_dir = ns_path.join(fn_sub);
                 if fn_dir.is_dir() {
-                    let before = acc.functions.len();
-                    function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
-                    counts.functions += acc.functions.len() - before;
+                    counts.functions += function_loader::load_functions_from_dir(
+                        &namespace,
+                        &fn_dir,
+                        acc.functions,
+                    );
                 }
             }
 
