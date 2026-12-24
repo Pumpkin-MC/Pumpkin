@@ -1136,6 +1136,12 @@ impl Level {
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
 
+        // Another fetch may have published the chunk since the caller looked. Its listeners were
+        // notified before this one was added, so waiting would never end.
+        if let Some(chunk) = self.read_chunk_sync(&pos, Arc::clone) {
+            return Some(chunk);
+        }
+
         {
             let mut lock = self
                 .chunk_loading
@@ -1809,6 +1815,29 @@ mod tests {
         drop(outer);
         assert!(!level.unload_gate().defers(pos));
         level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fetching_a_chunk_that_was_just_published_returns() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(0, 0);
+        // With the chunk system stopped, nothing can notify the listener anymore.
+        level.shutdown().await;
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        level.insert_loaded_chunk(pos, chunk.clone());
+
+        let fetched = timeout(Duration::from_secs(5), level.fetch_chunk(pos))
+            .await
+            .expect("the fetch must not wait for a notification that was already sent")
+            .unwrap();
+        assert!(Arc::ptr_eq(&chunk, &fetched));
     }
 
     #[tokio::test]
