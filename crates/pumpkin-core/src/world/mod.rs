@@ -3,6 +3,7 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -1904,7 +1905,7 @@ impl World {
         if self.moving_blocks.is_empty() {
             ticking_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1915,7 +1916,7 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1924,7 +1925,7 @@ impl World {
             self.moving_blocks.tick(self, moving_blocks);
         }
         for be in &ticking_block_entities {
-            if be.game_event_listener().is_some() {
+            if be.requires_serial_tick() {
                 be.tick(self);
             }
         }
@@ -6138,6 +6139,9 @@ impl World {
         // A beacon menu holds the live data delegate across /data edits.
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
+            existing.clone()
+        } else if let Some(sulfur) = existing.as_any().downcast_ref::<PotentSulfurBlockEntity>() {
+            sulfur.load_additional(&load_nbt);
             existing.clone()
         } else if let Some(command) = existing.as_any().downcast_ref::<CommandBlockEntity>() {
             // A running command can edit its own block and still has to report its result.
