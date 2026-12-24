@@ -444,7 +444,7 @@ pub struct World {
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
-    wet_vein_retries: crossbeam::queue::SegQueue<ChunkPos>,
+    generation_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -638,7 +638,7 @@ impl World {
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
-            wet_vein_retries: crossbeam::queue::SegQueue::new(),
+            generation_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
             encoded_chunk_cache: DashMap::new(),
@@ -646,8 +646,8 @@ impl World {
         }
     }
 
-    fn finish_sculk_veins(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
-        if loaded.is_empty() && self.wet_vein_retries.is_empty() {
+    fn finish_generated_blocks(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
+        if loaded.is_empty() && self.generation_retries.is_empty() {
             return;
         }
         let Some(water) = self.block_registry.get_pumpkin_fluid(Fluid::WATER.id) else {
@@ -655,7 +655,7 @@ impl World {
         };
         let mut owners = FxHashSet::default();
         // Drain before processing, so a competing writer costs at most one retry per tick.
-        while let Some(owner) = self.wet_vein_retries.pop() {
+        while let Some(owner) = self.generation_retries.pop() {
             owners.insert(owner);
         }
         for pos in loaded {
@@ -667,6 +667,7 @@ impl World {
         }
         for owner in owners {
             if let Some(chunk) = self.level.read_chunk_sync(&owner, Arc::clone) {
+                self.post_process_generation(&chunk);
                 self.finish_chunk_veins(&chunk, |pos| {
                     water.on_scheduled_tick(self, &Fluid::WATER, &pos);
                 });
@@ -690,7 +691,8 @@ impl World {
         }
         let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
             // Another flow may be using this owner as its outlet.
-            self.wet_vein_retries.push(ChunkPos::new(chunk.x, chunk.z));
+            self.generation_retries
+                .push(ChunkPos::new(chunk.x, chunk.z));
             return;
         };
         let (mut pending, mut ticked) = {
@@ -851,7 +853,7 @@ impl World {
             })
         };
         let Some(residual) = self.tick_vein_water(pos, initial, &region, ticked, tick_water) else {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         };
         if !still_loaded() {
@@ -899,7 +901,7 @@ impl World {
                 )
                 .is_none()
         {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         }
         if !still_loaded() {
@@ -1048,7 +1050,7 @@ impl World {
 
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
-        self.finish_sculk_veins(&loaded_for_poi);
+        self.finish_generated_blocks(&loaded_for_poi);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self

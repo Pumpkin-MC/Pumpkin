@@ -1134,6 +1134,16 @@ fn sulfur_pool_places_a_wet_block_entity_below_source_water() {
             BlockPos::new(8, 0, 8),
         )
     );
+    assert!(!chunk.block_ticks.is_empty());
+    for tick in &chunk.block_ticks {
+        assert_eq!(tick.value, &Block::CAVE_AIR);
+        assert_eq!(tick.delay, 0);
+        assert_eq!(
+            chunk.get_block_state(&tick.position.0).to_block(),
+            &Block::CAVE_AIR
+        );
+    }
+    assert!(!chunk.post_processing.is_empty());
     assert_eq!(chunk.pending_block_entities.len(), 1);
     let entity = &chunk.pending_block_entities[0];
     assert_eq!(entity.get_string("id"), Some("minecraft:potent_sulfur"));

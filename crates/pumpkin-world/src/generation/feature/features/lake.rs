@@ -114,6 +114,10 @@ impl LakeFeature {
                                 &place_pos.0,
                                 if place_air { air_state } else { fluid_state },
                             );
+                            if place_air {
+                                chunk.schedule_block_tick(place_pos, &Block::CAVE_AIR);
+                                chunk.mark_above_for_post_processing(place_pos);
+                            }
                         }
                     }
                 }
@@ -147,6 +151,7 @@ impl LakeFeature {
                                 )
                             {
                                 chunk.set_block_state(&barrier_pos.0, barrier_state);
+                                chunk.mark_above_for_post_processing(barrier_pos);
                             }
                         }
                     }
