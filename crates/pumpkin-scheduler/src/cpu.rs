@@ -331,8 +331,12 @@ impl CpuExecutor {
         }
         // An install can wait behind worker-local maintenance. Reserve its share
         // before Rayon queues it, just as we do for queued simulation jobs.
-        let _finished = pools.reserve_install();
-        pools.simulation.install(job)
+        let slot = pools.reserve_install();
+        pools.simulation.install(move || {
+            // The caller can still be running stolen work when this job finishes.
+            let _finished = slot;
+            job()
+        })
     }
 
     #[must_use]
@@ -588,6 +592,49 @@ mod tests {
         drop(workers);
         pending.join().unwrap();
         drop(holds);
+    }
+
+    #[test]
+    fn simulation_progresses_while_the_install_caller_runs_stolen_work() {
+        let pools = CpuExecutor::build(1).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let compute = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Compute,
+        };
+        let timeout = Duration::from_secs(5);
+        // Leave only the install caller free to pick up another compute job.
+        let (started, ready) = mpsc::channel();
+        compute.spawn_broadcast(move || {
+            if rayon::current_thread_index() != Some(0) {
+                let (release, wait) = mpsc::channel::<()>();
+                started.send(release).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }
+        });
+        let _holds: Vec<_> = (1..compute.current_num_threads())
+            .map(|_| ready.recv_timeout(timeout).unwrap())
+            .collect();
+        let (stolen, running) = mpsc::channel();
+        let (completed, result) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let other = compute.clone();
+        compute.spawn(move || {
+            let next = simulation.clone();
+            simulation.install(move || {
+                other.spawn(move || {
+                    next.spawn(move || completed.send(()).unwrap());
+                    stolen.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                });
+                running.recv_timeout(timeout).unwrap();
+            });
+        });
+        result.recv_timeout(timeout).unwrap();
+        drop(release);
     }
 
     #[test]
