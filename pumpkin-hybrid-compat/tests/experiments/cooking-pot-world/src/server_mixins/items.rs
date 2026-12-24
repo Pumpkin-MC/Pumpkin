@@ -1510,8 +1510,8 @@ pub(super) fn serve(
             (player(this)?.gamemode.load() == pumpkin_util::GameMode::Creative).into(),
         ),
         // Only a player spectates.
-        ("Entity", "isSpectator") if matches!(this, Some(Object::Entity(_))) => Some(0),
-        ("Player" | "ServerPlayer" | "Entity", "isSpectator") => Some(
+        ("Entity" | "LivingEntity", "isSpectator") if matches!(this, Some(Object::Entity(_))) => Some(0),
+        ("Player" | "ServerPlayer" | "Entity" | "LivingEntity", "isSpectator") => Some(
             (player(this)?.gamemode.load() == pumpkin_util::GameMode::Spectator).into(),
         ),
         ("Player" | "ServerPlayer" | "Entity", "getScoreboardName") => {

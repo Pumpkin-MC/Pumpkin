@@ -223,7 +223,7 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 |---|---|
 | Registros y datos | El cliente recibe los registros del mod en su orden y todos sus datos (especies, movimientos, tablas) |
 | Pokémon | Aparecen solos, se mueven, se guardan y se dan por comando |
-| Captura y combate | Poké Ball y combate salvaje hasta el final: ganar, perder, cambiar de Pokémon (por turno o tras debilitarse), rendirse y huir alejándose. Showdown corre en QuickJS |
+| Captura y combate | Poké Ball y combate salvaje hasta el final: ganar, perder, cambiar de Pokémon (por turno o tras debilitarse), rendirse y huir alejándose. Entre dos jugadores, retar, aceptar, ganar y rendirse. Showdown corre en QuickJS |
 | Reglas de juego | Las del mod y las de 1.21.1 por su nombre en `/gamerule`: consultar y cambiar. Las del mod se guardan con el mundo |
 | Mundo | Rasgos por código y edificios de aldea |
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger |
@@ -257,7 +257,7 @@ Límites conocidos:
 - `/gamerule` admite también los nombres de 26.3 en una instancia de 1.21.1. `spawnChunkRadius` no existe, porque Pumpkin no tiene chunks de aparición.
 - La lista de recetas no se reenvía con `/reload`.
 - Las tablas de botín con tipos propios del mod se omiten.
-- Faltan la colocación desde el libro de recetas, la pesca, el pasto, los fósiles, los barcos y los combates contra entrenadores o jugadores.
+- Faltan la colocación desde el libro de recetas, la pesca, el pasto, los fósiles, los barcos y los combates contra entrenadores.
 
 ### Los mods de 26.3, repasados
 
