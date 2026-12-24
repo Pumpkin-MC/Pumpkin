@@ -96,6 +96,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:chain_command_block_three_stage_pipeline" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/chain_command_block_three_stage_pipeline.json"
         )),
+        "pumpkin:chiseled_bookshelf_contents" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/chiseled_bookshelf_contents.json"
+        )),
         "pumpkin:command_block_chain_execution" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/command_block_chain_execution.json"
         )),
@@ -344,6 +347,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:hopper_pushes_sideways_into_barrel" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_pushes_sideways_into_barrel.json"
+        )),
+        "pumpkin:hopper_shelf_transfers" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_shelf_transfers.json"
         )),
         "pumpkin:hopper_transfers_to_chest" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_transfers_to_chest.json"
@@ -750,6 +756,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shears_max_vine_age_and_fire_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shears_max_vine_age_and_fire_item_events.json"
         )),
+        "pumpkin:shelf_reconnects_on_waterlogging" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shelf_reconnects_on_waterlogging.json"
+        )),
+        "pumpkin:shelf_swaps_hotbar" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shelf_swaps_hotbar.json"
+        )),
         "pumpkin:shrieker_preserves_placed_state" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_preserves_placed_state.json"
         )),
@@ -1042,6 +1054,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:campfire_waterlogged_extinguishes_lit",
         "pumpkin:carpet_and_moss_carpet_break_without_support",
         "pumpkin:chain_command_block_three_stage_pipeline",
+        "pumpkin:chiseled_bookshelf_contents",
         "pumpkin:command_block_chain_execution",
         "pumpkin:commands_gamemode_give_setblock",
         "pumpkin:comparator_cake_bites_0_2_4_6",
@@ -1125,6 +1138,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:hopper_pulls_from_chest_above",
         "pumpkin:hopper_pulls_item_entity_from_above",
         "pumpkin:hopper_pushes_sideways_into_barrel",
+        "pumpkin:hopper_shelf_transfers",
         "pumpkin:hopper_transfers_to_chest",
         "pumpkin:hopper_unlocks_when_redstone_removed",
         "pumpkin:impulse_command_block_setblock_on_power",
@@ -1260,6 +1274,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shears_max_vine_age_and_fire_item_events",
+        "pumpkin:shelf_reconnects_on_waterlogging",
+        "pumpkin:shelf_swaps_hotbar",
         "pumpkin:shrieker_preserves_placed_state",
         "pumpkin:shrieker_vibration_and_duration",
         "pumpkin:shulker_box_open_blocked",

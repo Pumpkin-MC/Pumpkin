@@ -130,7 +130,14 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
-    /// onBlockAdded in source code
+    /// Vanilla `BlockBehaviour.onPlace` also runs when only properties change.
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
+        if args.old_state_id.to_block() != args.block {
+            self.placed(args);
+        }
+    }
+
+    /// Called when a different block replaces the previous one.
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
