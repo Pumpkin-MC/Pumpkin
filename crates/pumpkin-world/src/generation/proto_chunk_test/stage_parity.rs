@@ -1008,7 +1008,7 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
     let wet = BlockPos::new(4, -48, 0);
     let replaced = BlockPos::new(7, -48, 0);
     for encode in [
-        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        ChunkData::internal_to_bytes,
         ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ] {
         for support_removed_first in [false, true] {

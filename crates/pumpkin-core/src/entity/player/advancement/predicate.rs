@@ -174,8 +174,8 @@ impl TagOrIdMatcher {
 /// Enchantment requirement for an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnchantmentPredicate {
-    pub enchantment: String,
-    pub min_level: i64,
+    pub enchantments: Option<TagOrIdMatcher>,
+    pub levels: Option<IntBounds>,
 }
 
 /// Strongly-typed condition for item matching.
@@ -202,8 +202,13 @@ impl ItemPredicate {
         }
         for target_ench in &self.enchantments {
             let matched = enchantments.iter().any(|(name, level)| {
-                matches_tag_or_id(RegistryKey::Enchantment, &target_ench.enchantment, name)
-                    && i64::from(*level) >= target_ench.min_level
+                target_ench.enchantments.as_ref().is_none_or(|selector| {
+                    !selector.patterns.is_empty()
+                        && selector.matches(RegistryKey::Enchantment, name)
+                }) && target_ench
+                    .levels
+                    .as_ref()
+                    .is_none_or(|bounds| bounds.matches(i64::from(*level)))
             });
             if !matched {
                 return false;
@@ -236,17 +241,12 @@ impl ItemPredicate {
                 .and_then(Value::as_array)
         {
             for ench_cond in enchants {
-                if let Some(target_ench) = ench_cond.get("enchantments").and_then(Value::as_str) {
-                    let min_level = ench_cond
-                        .get("levels")
-                        .and_then(|l| l.get("min"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(1);
-                    enchantments.push(EnchantmentPredicate {
-                        enchantment: target_ench.to_string(),
-                        min_level,
-                    });
-                }
+                enchantments.push(EnchantmentPredicate {
+                    enchantments: ench_cond
+                        .get("enchantments")
+                        .and_then(TagOrIdMatcher::from_value),
+                    levels: ench_cond.get("levels").and_then(IntBounds::from_value),
+                });
             }
         }
 
@@ -1822,7 +1822,8 @@ pub enum CriterionConditions {
     AvoidVibration,
     BeeNestDestroyed {
         block: Option<String>,
-        num_bees_inside: Option<i32>,
+        item: Option<ItemPredicate>,
+        num_bees_inside: Option<IntBounds>,
     },
     ChanneledLightning {
         victim_type: Option<String>,
@@ -1872,38 +1873,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
         use pumpkin_data::advancement_data::AdvancementCondition as AC;
         match cond {
             AC::InventoryChanged(ic) => {
-                let items =
-                    ic.items
-                        .iter()
-                        .map(|item| ItemPredicate {
-                            items: if item.items.is_empty() && item.tag.is_none() {
-                                None
-                            } else {
-                                let mut patterns = Vec::new();
-                                if let Some(t) = item.tag {
-                                    patterns.push(format!("#{t}"));
-                                }
-                                for i in item.items {
-                                    patterns.push((*i).to_string());
-                                }
-                                Some(TagOrIdMatcher { patterns })
-                            },
-                            count: (item.count_min.is_some() || item.count_max.is_some())
-                                .then_some(IntBounds {
-                                    min: item.count_min,
-                                    max: item.count_max,
-                                }),
-                            durability: None,
-                            enchantments: item
-                                .enchantments
-                                .iter()
-                                .map(|e| EnchantmentPredicate {
-                                    enchantment: e.enchantment.to_string(),
-                                    min_level: e.min_level,
-                                })
-                                .collect(),
-                        })
-                        .collect();
+                let items = ic.items.iter().map(from_item_condition).collect();
                 let slots = ic.slots.map(|s| InventorySlotsPredicate {
                     empty: (s.empty_min.is_some() || s.empty_max.is_some()).then_some(IntBounds {
                         min: s.empty_min,
@@ -2212,10 +2182,15 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::AvoidVibration => Self::AvoidVibration,
             AC::BeeNestDestroyed {
                 block,
+                item,
                 num_bees_inside,
             } => Self::BeeNestDestroyed {
                 block: block.map(ToString::to_string),
-                num_bees_inside,
+                item: item.as_ref().map(from_item_condition),
+                num_bees_inside: num_bees_inside.map(|n| IntBounds {
+                    min: Some(i64::from(n)),
+                    max: Some(i64::from(n)),
+                }),
             },
             AC::ChanneledLightning { victim_type } => Self::ChanneledLightning {
                 victim_type: victim_type.map(ToString::to_string),
@@ -2405,7 +2380,19 @@ fn from_item_condition(i: &pumpkin_data::advancement_data::ItemCondition) -> Ite
                 max: i.durability_max,
             },
         ),
-        enchantments: Vec::new(),
+        enchantments: i
+            .enchantments
+            .iter()
+            .map(|e| EnchantmentPredicate {
+                enchantments: Some(TagOrIdMatcher {
+                    patterns: vec![e.enchantment.to_string()],
+                }),
+                levels: Some(IntBounds {
+                    min: e.min_level.map(i64::from),
+                    max: e.max_level.map(i64::from),
+                }),
+            })
+            .collect(),
     }
 }
 
@@ -2670,10 +2657,8 @@ impl CriterionConditions {
                     .or_else(|| val.get("block"))
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                num_bees_inside: val
-                    .get("num_bees_inside")
-                    .and_then(Value::as_i64)
-                    .map(|v| v as i32),
+                item: val.get("item").map(ItemPredicate::from_value),
+                num_bees_inside: val.get("num_bees_inside").and_then(IntBounds::from_value),
             },
             "minecraft:channeled_lightning" => Self::ChanneledLightning {
                 victim_type: val
@@ -2896,6 +2881,35 @@ pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn enchantment_selector_accepts_any_listed_enchantment() {
+        let predicate = ItemPredicate::from_value(&json!({
+            "predicates": { "minecraft:enchantments": [{
+                "enchantments": ["minecraft:fortune", "minecraft:silk_touch"]
+            }]}
+        }));
+        assert!(!predicate.matches("diamond_pickaxe", 1, &[]));
+        assert!(!predicate.matches("diamond_pickaxe", 1, &[("efficiency", 2)]));
+        assert!(predicate.matches("diamond_pickaxe", 1, &[("silk_touch", 1)]));
+    }
+
+    #[test]
+    fn enchantment_levels_match_exact_values_and_bounded_ranges() {
+        for (levels, first) in [(json!(3), 3), (json!({"min": 1, "max": 3}), 1)] {
+            let predicate = ItemPredicate::from_value(&json!({
+                "predicates": { "minecraft:enchantments": [{
+                    "enchantments": "minecraft:fortune", "levels": levels
+                }]}
+            }));
+            let matches =
+                |level| predicate.matches("diamond_pickaxe", 1, &[("minecraft:fortune", level)]);
+            assert!(!matches(first - 1));
+            assert!(matches(first));
+            assert!(matches(3));
+            assert!(!matches(4));
+        }
+    }
 
     #[test]
     fn blowback_requires_the_breeze_wind_charge_and_projectile_damage() -> Result<(), &'static str>
