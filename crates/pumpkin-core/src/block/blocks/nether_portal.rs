@@ -27,8 +27,8 @@ use crate::{
     },
     world::{
         World,
-        natural_spawner::{any_player_close_enough_for_spawning, is_valid_spawn_floor},
         portal::nether::NetherPortal,
+        spawner::natural_spawner::{any_player_close_enough_for_spawning, is_valid_spawn_floor},
     },
 };
 
@@ -163,9 +163,12 @@ impl BlockBehaviour for NetherPortalBlock {
             args.position,
             target_world.dimension.minecraft_name
         );
-        args.entity
-            .get_entity()
-            .try_use_portal(args.entity, target_world, *args.position);
+        args.entity.get_entity().try_use_portal(
+            args.entity,
+            target_world,
+            *args.position,
+            crate::world::portal::PortalType::Nether,
+        );
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
@@ -218,7 +221,16 @@ mod tests {
 
         let base = piglin.get_entity();
         assert_eq!(base.portal_cooldown.load(Ordering::Relaxed), 300);
-        assert_eq!(base.body_yaw.load(), base.yaw.load());
+        if let Some(vehicle) = base.get_vehicle() {
+            // Chicken.positionRider aligns a mounted passenger's body yaw to the chicken's body yaw.
+            assert_eq!(base.body_yaw.load(), vehicle.get_entity().body_yaw.load());
+            assert_eq!(
+                vehicle.get_entity().portal_cooldown.load(Ordering::Relaxed),
+                300
+            );
+        } else {
+            assert_eq!(base.body_yaw.load(), base.yaw.load());
+        }
 
         let mob = piglin.get_mob().ok_or("expected Mob")?;
         let living = &mob.get_mob_entity().living_entity;

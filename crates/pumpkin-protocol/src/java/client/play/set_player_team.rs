@@ -150,10 +150,41 @@ impl ClientPacket for CSetPlayerTeam<'_> {
                 write.write_var_int(&VarInt(self.players.len() as i32))?;
             }
             for player in &self.players {
-                write.write_string_bounded(player, 40)?;
+                if *version >= JavaMinecraftVersion::V_26_4 {
+                    write.write_string(player)?;
+                } else {
+                    write.write_string_bounded(player, 40)?;
+                }
             }
         }
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ser::NetworkReadExt;
+
+    #[test]
+    fn modern_team_member_names_use_the_utf8_string_limit() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let name = "long_score_holder_".repeat(3);
+        let packet = CSetPlayerTeam {
+            team_name: "red".into(),
+            method: TeamMethod::AddPlayers,
+            parameters: None,
+            players: vec![name.clone()].into(),
+        };
+        let mut bytes = Vec::new();
+        packet.write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)?;
+        let mut data = bytes.as_slice();
+        assert_eq!(data.get_str()?.as_ref(), "red");
+        assert_eq!(data.get_u8()?, 3);
+        assert_eq!(data.get_var_int()?.0, 1);
+        assert_eq!(data.get_str()?.as_ref(), name);
+        assert!(data.is_empty());
         Ok(())
     }
 }
