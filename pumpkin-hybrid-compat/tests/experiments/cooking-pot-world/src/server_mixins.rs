@@ -647,7 +647,6 @@ enum Object {
     ChunkStatusFull,
     Chunk(Arc<World>, i32, i32),
     Section(Arc<World>, i32, i32, i32),
-    ChunkSource(Arc<World>),
     /// `RedstoneWireBlock.POWER`.
     Power,
     /// A `BlockStateProperties` property by its key, read and set on Pumpkin's states.
@@ -2037,6 +2036,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
             .map_err(|_| "ya hay ganchos de guardado")?;
     }
     CODE.set((jar.to_owned(), directory.clone())).ok();
+    texts::load_languages(&jars);
     JARS.set(jars.clone()).ok();
     if let Some(injection) = find(END_CITY, "generatePieces") {
         END_CITY_REDIRECT.set(injection).ok();
@@ -2345,7 +2345,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
                 Some(Object::Server(_)) => " en el servidor".to_owned(),
                 Some(Object::World(_)) => " en un nivel".to_owned(),
                 Some(Object::BuiltInRegistry(registry)) => format!(" en el registro {registry}"),
-                Some(_) => " en otro objeto del servidor".to_owned(),
+                Some(other) => format!(" en otro objeto del servidor ({:?})", std::mem::discriminant(&other)),
                 None => String::new(),
             };
             warn(&format!(
@@ -4218,14 +4218,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             _ => return None,
         },
         ("ChunkAccess" | "LevelChunk", "markUnsaved") => 0,
-        ("ServerLevel" | "Level", "getChunkSource") => add(Object::ChunkSource(world(this)?)),
-        ("ServerChunkCache", "blockChanged") => match this? {
-            Object::ChunkSource(world) => {
-                world.block_changed(&position(argument(arguments[0]))?);
-                0
-            }
-            _ => return None,
-        },
+        // The chunk source is the level itself (`level::serve`).
+        ("ServerChunkCache", "blockChanged") => {
+            world(this)?.block_changed(&position(argument(arguments[0]))?);
+            0
+        }
         // `BlockState.updateIndirectNeighbourShapes`: the block's `prepare`.
         ("BlockState", "updateIndirectNeighbourShapes") => {
             let id = state_id(this)?;

@@ -2,7 +2,7 @@
 //! `TextComponent`: a translatable text goes to the client as its key, for the client's language,
 //! and only `getString` resolves it, in the English of vanilla and of the mods' JARs.
 
-use super::{JARS, MODULE, Object, add, argument, collective, constant};
+use super::{MODULE, Object, add, argument, collective, constant};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_hybrid_compat::aot::general_runtime::{
     array_list, boolean, list_push, read_array, read_double, read_float, read_integer, read_string, string,
@@ -17,10 +17,10 @@ use pumpkin_util::{
         hover::HoverEvent,
         style::Style,
     },
-    translation::{Locale, get_translation},
+    translation::{Locale, add_translation, get_translation},
     version::JavaMinecraftVersion,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::OnceLock};
+use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 
 /// A text of the module: `MutableComponent`'s `append` and `setStyle` change it in place.
 pub(super) type Text = Rc<RefCell<TextComponent>>;
@@ -49,26 +49,20 @@ pub(super) fn version() -> JavaMinecraftVersion {
     })
 }
 
-/// The mods' English texts, which Fabric's resource loader gives to the server's `Language`.
-fn mod_language(key: &str) -> Option<&'static str> {
-    static LANGUAGE: OnceLock<HashMap<String, String>> = OnceLock::new();
-    if LANGUAGE.get().is_none() {
-        let mut texts = HashMap::new();
-        for bytes in JARS.get()?.iter().flat_map(|jar| super::resources::languages(jar)) {
-            let read: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
-            texts.extend(read.into_iter().filter_map(|(key, value)| Some((key, value.as_str()?.to_owned()))));
+/// Gives the server's `Language` the mods' English texts, as Fabric's resource loader does.
+pub(super) fn load_languages(jars: &[std::path::PathBuf]) {
+    for bytes in jars.iter().flat_map(|jar| super::resources::languages(jar)) {
+        let read: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+        for (key, value) in &read {
+            if let Some(value) = value.as_str() {
+                add_translation("minecraft", key.as_str(), value, Locale::EnUs);
+            }
         }
-        let _ = LANGUAGE.set(texts);
     }
-    LANGUAGE.get()?.get(key).map(String::as_str)
 }
 
 /// `Language.getOrDefault(key)` with its values; `None` for a key no language has.
 pub(super) fn translate(key: &str, values: &[String]) -> Option<String> {
-    if let Some(pattern) = mod_language(key) {
-        let values: Vec<&str> = values.iter().map(String::as_str).collect();
-        return Some(collective::format(pattern, &values));
-    }
     let namespaced = format!("minecraft:{key}");
     let pattern = get_translation(&namespaced, Locale::EnUs);
     if pattern != namespaced.to_lowercase() {

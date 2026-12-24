@@ -342,6 +342,7 @@ fn install(jar: &Path) -> pumpkin_hybrid_compat::Result<()> {
             lang,
         })
         .map_err(|_| "Collective ya está instalado")?;
+    super::texts::load_languages(&[jar.to_owned()]);
     let _ = JAR.set(jar.to_owned());
     *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(State::default());
     tracing::info!("Loading Collective version 8.87.");

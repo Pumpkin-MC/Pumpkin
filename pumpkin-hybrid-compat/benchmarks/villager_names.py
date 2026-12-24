@@ -60,7 +60,8 @@ with launch(command, folder, log) as server:
     names_file = folder / "config/serilum/collective/entity_names.json"
     lists = json.loads(names_file.read_text()) if names_file.exists() else {}
     known = set(lists.get("female_names", [])) | set(lists.get("male_names", []))
-    send(server, "forceload add 0 0")
+    # The whole area: vanilla keeps the neighbours of a forced chunk loaded, Pumpkin does not.
+    send(server, "forceload add -3 -3 9 3")
     time.sleep(5)
     cmd("fill -3 99 -3 9 99 3 minecraft:glass", r"[Ff]illed[^\r\n]*")
     mobs = {"villager": "villager", "trader": "wandering_trader", "pig": "pig", "named": "villager"}

@@ -68,6 +68,13 @@ with launch(command, folder, log) as server:
         def block(x, y, z, kind):
             return cmd(f"execute if block {x} {y} {z} minecraft:{kind}", r"Test (passed|failed)[^\r\n]*")
 
+        def settled(read, done, timeout=90):
+            """`read()` once `done`, or as it is after `timeout`: a server behind its ticks is late, not wrong."""
+            end = time.monotonic() + timeout
+            while not done(value := read()) and time.monotonic() < end:
+                time.sleep(3)
+            return value
+
         send(server, f"gamemode survival {PLAYER}")
         send(server, "forceload add 0 0")
         time.sleep(10)
@@ -83,12 +90,14 @@ with launch(command, folder, log) as server:
         time.sleep(15)
         result["mine"] = act("mine 2 100 2", r"FET_MINED \S+")
         time.sleep(12)
-        result["logs"] = [block(2, y, 2, "air") for y in range(100, 106)]
+        result["logs"] = settled(lambda: [block(2, y, 2, "air") for y in range(100, 106)],
+                                 lambda found: all(at and "passed" in at for at in found))
         result["lowest"] = block(2, 100, 2, "oak_log")
         result["leaves"] = [block(x, 105, 2, "oak_leaves") for x in (1, 3)]
         send(server, f"tp {PLAYER} 2.5 100 2.5")
         time.sleep(4)
-        result["picked"] = cmd(f"clear {PLAYER} minecraft:oak_log 0", r"(Found|No items)[^\r\n]*")
+        result["picked"] = settled(lambda: cmd(f"clear {PLAYER} minecraft:oak_log 0", r"(Found|No items)[^\r\n]*"),
+                                   lambda found: found and "Found 6" in found)
         result["axe"] = cmd(f"data get entity {PLAYER} Inventory[{{Slot:0b}}]", r"(has the following|Found no)[^\r\n]*")
         send(server, "forceload remove all")
     time.sleep(3)

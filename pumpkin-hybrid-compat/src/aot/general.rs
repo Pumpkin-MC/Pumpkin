@@ -7560,11 +7560,14 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
                             Opcode::New(name) => OPENED.contains(&name.as_ref()),
                             Opcode::Invokestatic(call)
                             | Opcode::Invokeinterface(call, _)
-                            | Opcode::Invokevirtual(call) => matches!(
-                                call.class_name.as_ref(),
-                                "net/minecraft/server/packs/resources/ResourceManager"
-                                    | "net/fabricmc/fabric/api/resource/ResourceManagerHelper"
-                            ),
+                            | Opcode::Invokevirtual(call) => match call.class_name.as_ref() {
+                                "net/minecraft/server/packs/resources/ResourceManager" => true,
+                                // Not to register a built-in pack, which opens no resource.
+                                "net/fabricmc/fabric/api/resource/ResourceManagerHelper" => {
+                                    call.name_and_type.name != "registerBuiltinResourcePack"
+                                }
+                                _ => false,
+                            },
                             _ => false,
                         })
                     })

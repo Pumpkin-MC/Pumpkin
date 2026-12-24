@@ -33,6 +33,12 @@ use std::{
 
 const USE: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;";
 
+/// Whether `Registry.get(id)` is the value, as up to 1.21.1. Since 1.21.2 it is its holder, in an
+/// `Optional` that a bridge makes of the host's answer: both arrive with the same descriptor.
+fn gets_values() -> bool {
+    super::texts::version() <= pumpkin_util::version::JavaMinecraftVersion::V_1_21
+}
+
 /// Whether this is a registry entry's holder. Vanilla's game events are only ever named as one.
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
@@ -872,7 +878,7 @@ pub(super) fn serve(
                 // for an id the registry lacks.
                 Object::Identifier(id) => {
                     let found = <&'static pumpkin_data::Block as pumpkin_util::resource_location::FromResourceLocation>::from_resource_location(&id.into());
-                    if descriptor == "(Lnet/minecraft/resources/Identifier;)Ljava/lang/Object;" {
+                    if gets_values() {
                         Some(found.map_or(0, super::block))
                     } else {
                         Some(found.map_or(0, |found| add(Object::BlockHolder(found))))
@@ -938,6 +944,9 @@ pub(super) fn serve(
         {
             let Some(Object::Identifier(id)) = first() else { return Some(None) };
             let found = pumpkin_data::item::Item::from_registry_key(&id);
+            if name == "get" && !gets_values() {
+                return Some(Some(found.map_or(0, |found| add(Object::ItemHolder(item_object(found))))));
+            }
             Some(match (name, found) {
                 ("containsKey", found) => i64::from(found.is_some()),
                 (_, found) => item_object(found.unwrap_or(&pumpkin_data::item::Item::AIR)),

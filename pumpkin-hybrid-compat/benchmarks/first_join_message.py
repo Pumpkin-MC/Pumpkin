@@ -73,7 +73,8 @@ def run(phase, result, steps):
             rows = []
             for row in ANSI.sub("", log.read_bytes()[start:].decode(errors="replace")).splitlines():
                 row = re.sub(r"^\[[^\]]*\] \[[^\]]*\]: (System chat: )?|^\S+\s+INFO\s+", "", row).rstrip()
-                if row.strip() and marker not in row and "Saving chunks" not in row:
+                # The update check answers whenever GitHub does, also within a listing.
+                if row.strip() and marker not in row and "Saving chunks" not in row and "A new version of Pumpkin" not in row:
                     rows.append(row)
             return rows
 

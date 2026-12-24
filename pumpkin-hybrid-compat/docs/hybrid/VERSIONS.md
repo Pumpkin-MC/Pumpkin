@@ -213,7 +213,7 @@ Pendiente (etapa 2):
 - **Recarga de datos propios de mods (`SERVER_DATA`, etapa 2C).** Conectar `ResourceManagerHelper.get(PackType.SERVER_DATA).registerReloadListener` para cargar especies, movimientos, habilidades, evoluciones y apariciones de Cobblemon.
 - **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`, etapa 2D).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (`WistensuFlowerHeadBlock`, `WistensuFlowerVineBlock`).
 - **Conexión de clientes 1.21.1 con mods y combates (etapa 2E).** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.
-- **Reflexión de Kotlin y Villager Names.** `KClasses.getMemberProperties` sigue devolviendo una lista vacía (shortcut) en la validación de configuración; Villager Names sigue bloqueado en el entorno de `.local/claude-mv` como ya ocurría en el punto de partida `47939788f`.
+- **Reflexión de Kotlin y Villager Names.** `KClasses.getMemberProperties` sigue devolviendo una lista vacía (shortcut) en la validación de configuración. El fallo de Villager Names no era del mod: su prueba llenaba un chunk sin cargar.
 
 ## Cobblemon 1.8.4 en juego (24-12-2026)
 
@@ -243,3 +243,16 @@ Límites conocidos:
 - La lista de recetas no se reenvía con `/reload`.
 - Las tablas de botín con tipos propios del mod se omiten.
 - Faltan la colocación desde el libro de recetas, la pesca, el pasto, los fósiles, los barcos y los combates contra entrenadores o jugadores.
+
+### Los mods de 26.3, repasados
+
+Con el código de Cobblemon dentro, los mods de 26.3 dan lo mismo que sus servidores reales: Alternate Current 140/140 en frío y en caliente, First Join Message 24/24, XP Tome 15/15, FallingTree 6/6, Starter Kit 5/5, Villager Names 8/8 y Flat Savanna con sus alturas de siempre (6356/6400).
+
+El repaso encontró cuatro regresiones, ya corregidas:
+
+- **`Registry.get(id)`.** Hasta 1.21.1 devuelve el objeto; desde 1.21.2, su `Holder` en un `Optional`. Las dos llamadas llegan al host con la misma firma, así que decide la versión de la instancia.
+- **`getChunkSource()`.** El nivel responde por sus chunks, y `blockChanged` ya lo acepta.
+- **Paquetes integrados.** Registrar uno con `ResourceManagerHelper` no abre ningún recurso, así que no cambia los flujos de `java.io` del mod.
+- **Textos de los mods.** Se dan al motor con `add_translation`, y la consola los muestra en inglés en lugar de su clave.
+
+Pumpkin no mantiene cargados los vecinos de un chunk forzado, como sí hace el servidor de Minecraft.
