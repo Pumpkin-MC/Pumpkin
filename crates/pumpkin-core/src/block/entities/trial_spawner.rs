@@ -1704,6 +1704,7 @@ mod tests {
         ai::test_support,
         mob::{Mob, MobEntity},
     };
+    use crate::test_support::TestServer;
     use crate::world::game_event::GameEventListener;
     use pumpkin_data::{Block, dimension::Dimension};
     use pumpkin_world::chunk::ChunkData;
@@ -1857,10 +1858,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trial_spawner_resumes_ejection_from_cooldown_start()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+    async fn trial_spawner_resumes_ejection_from_cooldown_start() {
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -1913,14 +1912,11 @@ mod tests {
                 .count(),
             2
         );
-        server.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test]
     async fn trial_spawner_activation_and_omen() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -1987,7 +1983,6 @@ mod tests {
         be.write_nbt(&mut saved);
         assert_eq!(saved.get_long("cooldown_ends_at"), Some(start + 180));
         assert!(saved.get_compound("spawn_data").is_none());
-        server.shutdown().await;
         Ok(())
     }
 

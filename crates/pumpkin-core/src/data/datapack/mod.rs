@@ -2822,6 +2822,7 @@ mod tests {
         DatapackManager, FunctionChainGuard, FunctionRunError, MAX_FUNCTION_CHAIN_COMMANDS,
         MAX_FUNCTION_CHAIN_DEPTH, enable_legacy_pack_features,
     };
+    use crate::test_support::TestServer;
 
     #[test]
     fn function_chain_depth_is_bounded_instead_of_recursing_forever() {
@@ -2978,6 +2979,10 @@ mod tests {
         );
     }
 
+    fn disposable_server() -> TestServer {
+        TestServer::start(async |dir| Ok(test_server(dir.path()).await)).expect("test server")
+    }
+
     async fn test_server(world_dir: &std::path::Path) -> std::sync::Arc<crate::server::Server> {
         use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
         use pumpkin_util::world_seed::Seed;
@@ -3110,8 +3115,7 @@ mod tests {
 
     #[tokio::test]
     async fn fans_out_through_dispatcher_and_hits_the_command_chain_limit() {
-        let world_dir = tempfile::tempdir().expect("tempdir");
-        let server = test_server(world_dir.path()).await;
+        let server = disposable_server();
 
         // Fan-out under the depth cap: each level spends its budget on leaf lines
         // before the recursive call, so the command budget trips first.
@@ -3134,8 +3138,7 @@ mod tests {
 
     #[tokio::test]
     async fn recurse_through_dispatcher_and_hit_the_depth_limit() {
-        let world_dir = tempfile::tempdir().expect("tempdir");
-        let server = test_server(world_dir.path()).await;
+        let server = disposable_server();
 
         server
             .datapack_manager

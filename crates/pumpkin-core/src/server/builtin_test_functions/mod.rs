@@ -119,6 +119,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
         register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
         register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
+        register_test_function("pumpkin:mob_walks_through_open_door", vindicator::test_mob_walks_through_open_door);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);

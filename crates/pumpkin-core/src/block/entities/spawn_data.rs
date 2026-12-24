@@ -237,13 +237,13 @@ impl EquipmentTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
 
     #[tokio::test]
     async fn invalid_passengers_are_skipped_with_their_subtrees()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Peaceful);
         let pos = Vector3::new(8.0, 64.0, 8.0);
