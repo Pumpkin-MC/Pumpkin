@@ -14,9 +14,13 @@ pub mod recipes;
 pub mod spawn_egg;
 pub mod suspicious_effects;
 
-pub const GENERATORS: &[Generator] = &[
+/// Written to `pumpkin-data-tables`.
+pub const TABLES: &[Generator] = &[(dispense_behavior::build, "dispense_behavior.rs")];
+
+/// Written to `pumpkin-data`.
+pub const DATA: &[Generator] = &[
+    (spawn_egg::build, "spawn_egg.rs"),
     (data_component::build, "data_component.rs"),
-    (dispense_behavior::build, "dispense_behavior.rs"),
     (effect::build, "effect.rs"),
     (enchantments::build, "enchantment.rs"),
     (enchantment_provider::build, "enchantment_provider.rs"),
@@ -24,6 +28,5 @@ pub const GENERATORS: &[Generator] = &[
     (potion::build, "potion.rs"),
     (potion_brewing::build, "potion_brewing.rs"),
     (recipes::build, "recipes.rs"),
-    (spawn_egg::build, "spawn_egg.rs"),
     (suspicious_effects::build, "suspicious_effects.rs"),
 ];

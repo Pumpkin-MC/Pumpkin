@@ -552,7 +552,7 @@ impl PaletteBlocks {
 
         let entries: Vec<_> = source.palettes[index]
             .iter()
-            .map(|&state| PaletteEntry::from_state_id(state))
+            .map(|&state| PaletteEntry::from_state_id(state.into()))
             .collect();
         source.blocks().map(move |([x, y, z], state)| {
             let pos = Vector3::new(i32::from(x), i32::from(y), i32::from(z));
@@ -1533,7 +1533,7 @@ mod tests {
                 );
                 assert_eq!(
                     block.state,
-                    PaletteEntry::from_state_id(entries[state as usize])
+                    PaletteEntry::from_state_id(entries[state as usize].into())
                 );
             }
         }

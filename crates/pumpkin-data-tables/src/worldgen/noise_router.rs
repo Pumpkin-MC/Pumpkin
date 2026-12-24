@@ -1,5 +1,5 @@
 /* This file is generated. Do not edit manually. */
-use crate::chunk::DoublePerlinNoiseParameters;
+use crate::noise_parameter::DoublePerlinNoiseParameters;
 pub trait NoiseEvaluationContext {
     fn sample_noise(
         &mut self,

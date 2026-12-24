@@ -20,7 +20,8 @@ pub mod trim_material;
 pub mod trim_pattern;
 pub mod wolf_variant;
 
-pub const GENERATORS: &[Generator] = &[
+/// Written to `pumpkin-data-tables`.
+pub const TABLES: &[Generator] = &[
     (banner_pattern::build, "banner_pattern.rs"),
     (mob_variant::build_cat_sound, "cat_sound_variant.rs"),
     (cat_variant::build, "cat_variant.rs"),
@@ -39,7 +40,6 @@ pub const GENERATORS: &[Generator] = &[
     (mob_variant::build_pig_sound, "pig_sound_variant.rs"),
     (mob_variant::build_pig, "pig_variant.rs"),
     (synced_registries::build, "registry.rs"),
-    (sulfur_cube_archetype::build, "sulfur_cube_archetype.rs"),
     (trim_material::build, "trim_material.rs"),
     (trim_pattern::build, "trim_pattern.rs"),
     (mob_variant::build_wolf_sound, "wolf_sound_variant.rs"),
@@ -49,3 +49,6 @@ pub const GENERATORS: &[Generator] = &[
         "zombie_nautilus_variant.rs",
     ),
 ];
+
+/// Written to `pumpkin-data`.
+pub const DATA: &[Generator] = &[(sulfur_cube_archetype::build, "sulfur_cube_archetype.rs")];

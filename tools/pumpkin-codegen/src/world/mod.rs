@@ -20,12 +20,11 @@ pub mod test_instance;
 pub mod translations;
 pub mod world_event;
 
-pub const GENERATORS: &[Generator] = &[
-    (advancement::build, "advancement.rs"),
+/// Written to `pumpkin-data-tables`.
+pub const TABLES: &[Generator] = &[
     (chunk_view_lut::build, "chunk_view_lut.rs"),
     (plain_enums::build_entity_pose, "entity_pose.rs"),
     (game_event::build, "game_event.rs"),
-    (game_rules::build, "game_rules.rs"),
     (loot_table::build, "loot_table.rs"),
     (map_color::build, "map_color.rs"),
     (map_decoration::build, "map_decoration.rs"),
@@ -42,4 +41,10 @@ pub const GENERATORS: &[Generator] = &[
     (test_instance::build, "test_instance.rs"),
     (translations::build, "translation.rs"),
     (world_event::build, "world_event.rs"),
+];
+
+/// Written to `pumpkin-data`.
+pub const DATA: &[Generator] = &[
+    (advancement::build, "advancement.rs"),
+    (game_rules::build, "game_rules.rs"),
 ];

@@ -501,7 +501,6 @@ pub fn build() -> TokenStream {
     let nether_tree = biome_trees.nether.into_token_stream();
     quote! {
         use crate::biome::de::Deserialize;
-        use crate::entity_type::EntityType;
         use crate::tag::Taggable;
         use crate::tag::RegistryKey;
         use pumpkin_util::biome::{TemperatureModifier, Weather};
@@ -600,8 +599,8 @@ pub fn build() -> TokenStream {
         }
 
         impl SpawnCosts {
-            pub fn applies_to(entity_type: &EntityType) -> bool {
-                matches!(entity_type.resource_name, #(#charged_entities)|*)
+            pub fn applies_to(entity_type: &str) -> bool {
+                matches!(entity_type, #(#charged_entities)|*)
             }
         }
 

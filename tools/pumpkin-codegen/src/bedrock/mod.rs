@@ -8,10 +8,14 @@ pub mod jigsaw;
 pub mod recipe;
 pub mod voxel_shape;
 
-pub const GENERATORS: &[Generator] = &[
+/// Written to `pumpkin-data-tables`.
+pub const TABLES: &[Generator] = &[
     (biome::build, "bedrock_biome.rs"),
     (creative::build, "bedrock_creative.rs"),
     (jigsaw::build, "bedrock_jigsaw.rs"),
     (recipe::build, "bedrock_recipe.rs"),
     (voxel_shape::build, "bedrock_voxel_shape.rs"),
 ];
+
+/// Written to `pumpkin-data`.
+pub const DATA: &[Generator] = &[];

@@ -1,8 +1,11 @@
 # pumpkin-codegen
 
-The root [AGENTS.md](../../AGENTS.md) applies here too. This tool turns the extracted vanilla data in `assets/` into the Rust code in `crates/pumpkin-data/src/generated/`.
+The root [AGENTS.md](../../AGENTS.md) applies here too. This tool turns the extracted vanilla data in `assets/` into Rust code in two crates:
 
-- Each folder in `src/` covers one area: `bedrock`, `block`, `entity`, `item`, `protocol`, `registry`, `world`, `worldgen` and `wit`. Its `mod.rs` lists the generators of the area and the files they write. A generator is usually named after its input: `item/items.rs` reads `assets/items.json`, `world/loot_table.rs` reads the loot tables in `assets/datapack/`, and so on.
+- `crates/pumpkin-data-tables/src/<area>/` gets everything that needs no hand-written type. That crate must never depend on `pumpkin-data`, which re-exports it. Prefer it for new data: a change to the logic in `pumpkin-data` then does not compile the data again.
+- `crates/pumpkin-data/src/generated/` gets the rest, such as the constants of `Block` and `Item`.
+
+- Each folder in `src/` covers one area: `bedrock`, `block`, `entity`, `item`, `protocol`, `registry`, `world`, `worldgen` and `wit`. Its `mod.rs` lists the generators of the area and the files they write, `TABLES` for the first crate and `DATA` for the second. A generator is usually named after its input: `item/items.rs` reads `assets/items.json`, `world/loot_table.rs` reads the loot tables in `assets/datapack/`, and so on.
 - Use the shared modules instead of writing the same thing again:
   - `assets.rs` reads files. A missing or invalid file stops the run and names the file.
   - `names.rs` turns ids into identifiers.

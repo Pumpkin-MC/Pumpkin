@@ -2988,7 +2988,7 @@ pub fn build() -> TokenStream {
     let (end_router, end_compiled) = reprs.end.into_token_stream_compiled("end");
 
     quote! {
-        use crate::chunk::DoublePerlinNoiseParameters;
+        use crate::noise_parameter::DoublePerlinNoiseParameters;
 
         pub trait NoiseEvaluationContext {
             fn sample_noise(&mut self, noise_id: DoublePerlinNoiseParameters, x: f64, y: f64, z: f64) -> f32;

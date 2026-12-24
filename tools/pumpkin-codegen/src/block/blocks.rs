@@ -1087,8 +1087,28 @@ enum BlockShapeOffsetType {
     Xyz,
 }
 
+/// The numeric id of every block, for tables that cannot use `BlockId`.
+pub fn build_ids() -> TokenStream {
+    let blocks: BlockAssets = read_json("blocks.json");
+    let ids = blocks.blocks.iter().map(|block| {
+        let name = format_ident!("{}", const_block_name_from_block_name(&block.name));
+        let id = Literal::u16_unsuffixed(block.id.0);
+        quote! { pub const #name: u16 = #id; }
+    });
+    quote! { #(#ids)* }
+}
+
+/// The block data that has no logic. [`build`] turns it into the types of `pumpkin-data`.
+pub fn build_tables() -> TokenStream {
+    generate().1
+}
+
 /// Reads all block assets and generates the complete block registry `TokenStream`.
 pub fn build() -> TokenStream {
+    generate().0
+}
+
+fn generate() -> (TokenStream, TokenStream) {
     let be_blocks_data = read_bytes("bedrock/block_states.nbt");
     let mut be_blocks_cursor = Cursor::new(be_blocks_data);
     let be_blocks = get_be_data_from_nbt(&mut be_blocks_cursor);
@@ -1664,7 +1684,7 @@ pub fn build() -> TokenStream {
             .collect::<Vec<u16>>(),
     );
 
-    quote! {
+    let main = quote! {
         #[allow(clippy::wildcard_imports, clippy::enum_glob_use, clippy::too_many_lines, clippy::match_same_arms)]
         use pumpkin_util::math::boundingbox::BoundingBox;
 
@@ -1795,9 +1815,7 @@ pub fn build() -> TokenStream {
             fn from_value(value: &str) -> Self;
         }
 
-        pub const COLLISION_SHAPES: &[BoundingBox] = &[
-            #(#shapes),*
-        ];
+        pub use pumpkin_data_tables::block_tables::COLLISION_SHAPES;
 
         pub const SOUND_TYPES: &[SoundType] = &[
             #(#sound_types),*
@@ -1838,10 +1856,6 @@ pub fn build() -> TokenStream {
                 }
             }
 
-            const STATE_ID_TO_BEDROCK: &[u32] = &[
-                #block_state_to_bedrock_t
-            ];
-
             /// Get a [`BlockState`] from a [`BlockStateId`].
             /// If you need access to the block use `BlockState::from_id_with_block` instead.
             #[inline]
@@ -1863,7 +1877,7 @@ pub fn build() -> TokenStream {
             #[must_use]
             pub const fn to_be_network_id(id: BlockStateId) -> u32 {
                 // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
-                unsafe { *lookup(Self::STATE_ID_TO_BEDROCK, id.as_u16()) }
+                unsafe { *lookup(&pumpkin_data_tables::block_tables::STATE_ID_TO_BEDROCK, id.as_u16()) }
             }
         }
 
@@ -1887,10 +1901,11 @@ pub fn build() -> TokenStream {
         mod mappings {
             use super::NoteblockInstrument;
             use crate::block_state::PistonBehavior;
+            use pumpkin_data_tables::block_tables::STATE_ROWS;
             use crate::{Block, BlockId, BlockState, BlockStateId};
             use phf;
 
-            const STATE_COUNT: usize = #state_count;
+            const STATE_COUNT: usize = STATE_ROWS.len();
 
             pub(super) static BLOCK_FROM_NAME_MAP: phf::Map<&'static str, BlockId> = phf::phf_map!{
                 #(#block_from_name_entries)*
@@ -1947,11 +1962,6 @@ pub fn build() -> TokenStream {
                 }
                 states
             };
-
-            #[doc = r" The fields of a [`BlockState`] in order, without its id. The id is the position of the row."]
-            struct StateRow(u16, u8, u8, &'static [u16], &'static [u16], u8, u8);
-
-            const STATE_ROWS: &[StateRow; STATE_COUNT] = &[#state_rows];
 
             // layout asserts
             const _: () = {
@@ -2175,7 +2185,31 @@ pub fn build() -> TokenStream {
                 matches!(self, Self::AscendingEast | Self::AscendingWest | Self::AscendingNorth | Self::AscendingSouth)
             }
         }
-    }
+    };
+    let tables = quote! {
+        use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
+
+        pub const COLLISION_SHAPES: &[BoundingBox] = &[
+            #(#shapes),*
+        ];
+
+        /// The fields of a `BlockState` in order, without its id. The id is the position of the row.
+        pub struct StateRow(
+            pub u16,
+            pub u8,
+            pub u8,
+            pub &'static [u16],
+            pub &'static [u16],
+            pub u8,
+            pub u8,
+        );
+
+        pub const STATE_ROWS: &[StateRow; #state_count] = &[#state_rows];
+
+        /// The network id of every state on Bedrock.
+        pub static STATE_ID_TO_BEDROCK: [u32; #state_count] = [#block_state_to_bedrock_t];
+    };
+    (main, tables)
 }
 
 /// Parses the Bedrock Edition block palette NBT file into a map of block names to their state variants.

@@ -1,6 +1,5 @@
 /* This file is generated. Do not edit manually. */
 use crate::biome::de::Deserialize;
-use crate::entity_type::EntityType;
 use crate::tag::RegistryKey;
 use crate::tag::Taggable;
 use pumpkin_util::biome::{TemperatureModifier, Weather};
@@ -86,11 +85,8 @@ impl<'de> Deserialize<'de> for &'static Biome {
     }
 }
 impl SpawnCosts {
-    pub fn applies_to(entity_type: &EntityType) -> bool {
-        matches!(
-            entity_type.resource_name,
-            "enderman" | "ghast" | "skeleton" | "strider"
-        )
+    pub fn applies_to(entity_type: &str) -> bool {
+        matches!(entity_type, "enderman" | "ghast" | "skeleton" | "strider")
     }
 }
 impl Biome {

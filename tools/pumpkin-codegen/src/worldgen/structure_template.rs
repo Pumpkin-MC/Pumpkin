@@ -264,7 +264,10 @@ pub fn build() -> TokenStream {
                         .get(names::bare(&entry.name))
                         .unwrap_or_else(|| panic!("unknown block {} in a structure", entry.name));
                     let offset = state_offset(block, &prop_map, entry);
-                    format!("state(BlockId::{}, {offset}),", names::shouty(&entry.name))
+                    format!(
+                        "state(block_ids::{}, {offset}),",
+                        names::shouty(&entry.name)
+                    )
                 }));
                 quote! {
                     &[#entries]
@@ -339,7 +342,7 @@ pub fn build() -> TokenStream {
     let pack_names: Vec<&str> = packs.iter().map(|(name, _)| name.as_str()).collect();
 
     quote! {
-        use crate::{BlockId, BlockStateId};
+        use crate::block_ids;
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct StaticBlockEntity {
@@ -354,11 +357,18 @@ pub fn build() -> TokenStream {
             pub nbt: &'static [u8],
         }
 
+        /// A block state by its position in the states of its block.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct PaletteState {
+            pub block: u16,
+            pub offset: u16,
+        }
+
         #[derive(Clone, Copy, Debug)]
         pub struct StaticStructureTemplate {
             pub size: [i32; 3],
             pub author: &'static str,
-            pub palettes: &'static [&'static [BlockStateId]],
+            pub palettes: &'static [&'static [PaletteState]],
             pub block_count: usize,
             /// See [`Self::blocks`].
             block_runs: &'static [u8],
@@ -377,9 +387,8 @@ pub fn build() -> TokenStream {
             }
         }
 
-        /// A state by its position in the states of its block.
-        const fn state(block: BlockId, offset: usize) -> BlockStateId {
-            block.to_block().states[offset].id
+        const fn state(block: u16, offset: u16) -> PaletteState {
+            PaletteState { block, offset }
         }
 
         #(#definitions)*

@@ -54,6 +54,7 @@
 
 # --- Data, codegen & testing ---
 /crates/pumpkin-data/                                                       @Pumpkin-MC/data
+/crates/pumpkin-data-tables/                                                @Pumpkin-MC/data
 /crates/pumpkin-core/src/data/datapack/                                     @Pumpkin-MC/data
 /tools/pumpkin-codegen/                                                     @Pumpkin-MC/data
 /crates/pumpkin-gametest/                                                   @Pumpkin-MC/data

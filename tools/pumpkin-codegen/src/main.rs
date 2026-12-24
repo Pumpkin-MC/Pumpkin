@@ -19,15 +19,12 @@ mod wit;
 mod world;
 mod worldgen;
 
-/// Builds the content of a file in [`OUT_DIR`].
+/// Builds the content of a file.
 pub type Generator = (fn() -> TokenStream, &'static str);
-
-/// Output directory where all generated Rust source files are written.
-pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
 
 const HEADER: &str = "/* This file is generated. Do not edit manually. */\n";
 
-/// Runs all generators in parallel and writes their output to [`OUT_DIR`].
+/// Runs all generators in parallel and writes their output.
 ///
 /// Arguments select outputs by name: `cargo run -- item` only regenerates `item.rs`, and `wit` the
 /// data of the plugin API.
@@ -35,24 +32,37 @@ fn main() {
     std::env::set_current_dir(env!("CARGO_MANIFEST_DIR")).expect("the source directory is gone");
     download_datapack();
 
-    let mut generators: Vec<Generator> = [
-        bedrock::GENERATORS,
-        block::GENERATORS,
-        entity::GENERATORS,
-        item::GENERATORS,
-        protocol::GENERATORS,
-        registry::GENERATORS,
-        world::GENERATORS,
-        worldgen::GENERATORS,
-    ]
-    .concat();
+    let areas = [
+        ("bedrock", bedrock::TABLES, bedrock::DATA),
+        ("block", block::TABLES, block::DATA),
+        ("entity", entity::TABLES, entity::DATA),
+        ("item", item::TABLES, item::DATA),
+        ("protocol", protocol::TABLES, protocol::DATA),
+        ("registry", registry::TABLES, registry::DATA),
+        ("world", world::TABLES, world::DATA),
+        ("worldgen", worldgen::TABLES, worldgen::DATA),
+    ];
+    let mut generators = Vec::new();
+    for (area, tables, data) in areas {
+        let folder = Path::new("../../crates/pumpkin-data-tables/src").join(area);
+        generators.extend(
+            tables
+                .iter()
+                .map(|&(build, file)| (build, file, folder.join(file))),
+        );
+        let folder = Path::new("../../crates/pumpkin-data/src/generated");
+        generators.extend(
+            data.iter()
+                .map(|&(build, file)| (build, file, folder.join(file))),
+        );
+    }
 
     let filters: Vec<String> = std::env::args().skip(1).collect();
     let matches =
         |filter: &str, file: &str| filter == file || Some(filter) == file.strip_suffix(".rs");
     for filter in &filters {
         assert!(
-            filter == "wit" || generators.iter().any(|(_, file)| matches(filter, file)),
+            filter == "wit" || generators.iter().any(|(_, file, _)| matches(filter, file)),
             "there is no output {filter}"
         );
     }
@@ -62,24 +72,24 @@ fn main() {
     if selected("wit") {
         wit::build();
     }
-    generators.retain(|(_, file)| selected(file));
-    generators.par_iter().for_each(|(build, file)| {
+    generators.retain(|(_, file, _)| selected(file));
+    generators.par_iter().for_each(|(build, file, path)| {
         let start = Instant::now();
         let code = output::format_tokens(build());
-        output::write_if_changed(&Path::new(OUT_DIR).join(file), &format!("{HEADER}{code}"));
+        output::write_if_changed(path, &format!("{HEADER}{code}"));
         println!("Generated {file} in {} ms", start.elapsed().as_millis());
     });
 }
 
-/// The build script of `pumpkin-data` downloads the datapack if it is missing.
+/// The build script of `pumpkin-data-tables` downloads the datapack if it is missing.
 fn download_datapack() {
     if assets::data_path("").is_dir() {
         return;
     }
-    println!("The vanilla datapack is missing, building pumpkin-data to download it");
+    println!("The vanilla datapack is missing, building pumpkin-data-tables to download it");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let status = Command::new(cargo)
-        .args(["check", "-p", "pumpkin-data"])
+        .args(["check", "-p", "pumpkin-data-tables"])
         .status()
         .expect("failed to run cargo");
     assert!(status.success(), "failed to download the vanilla datapack");
