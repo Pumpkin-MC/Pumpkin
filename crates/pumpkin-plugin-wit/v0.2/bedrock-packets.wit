@@ -897,6 +897,14 @@ interface bedrock-packets {
     /// Layout style of the crafting section.
     layout-craft: s32,
   }
+  /// Sent back by the client once the end credits concluded, so the server puts the
+  /// player back into the game.
+  record s-show-credits {
+    /// Runtime entity identifier of the player viewing the credits.
+    player-runtime-id: s64,
+    /// State transition flag (0: credits started, 1: credits ended).
+    credits-state: s32,
+  }
   /// Sent by the client when selecting a recipe in the stonecutter container.
   record s-stonecutter-set-recipe {
     /// Container ID of the stonecutter.
@@ -1529,14 +1537,40 @@ interface bedrock-packets {
   }
   /// Identifiers for common level-wide events and particle effects.
   enum level-event {
+    /// Plays amethyst resonance with the pitch in thousandths.
+    sound-amethyst-resonate,
     /// Emits block break particles at the target position.
     particles-destroy-block,
+    /// Bedrock particle events combine the legacy particle mask and particle type.
+    particles-creaking-crumble,
     /// Initiates a block cracking animation.
     block-start-break,
     /// Cancels or completes a block cracking animation.
     block-stop-break,
     /// Advances the crack stage of a block cracking animation.
     block-update-break,
+  }
+  /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.
+  record c-creaking-heart-trail {
+    creaking: tuple<f64, f64, f64>,
+    heart: tuple<s32, s32, s32>,
+    creaking-amount: s32,
+    heart-amount: s32,
+  }
+  /// Generated; extracted from variant arm. See `vibration-target.actor` for details.
+  record vibration-target-actor {
+    unique-id: s64,
+    attachment: s32,
+  }
+  variant vibration-target {
+    position(tuple<f64, f64, f64>),
+    actor(vibration-target-actor),
+  }
+  /// Bedrock's `LevelEventGeneric` for a vibration travelling to a block or actor.
+  record c-vibration-signal {
+    origin: tuple<f64, f64, f64>,
+    target: vibration-target,
+    travel-ticks: s32,
   }
   /// Plays a sound effect at a designated world position or associated with an actor.
   record c-level-sound-event {
@@ -1982,6 +2016,14 @@ interface bedrock-packets {
   record property-sync-data {
     int-entries-list: list<tuple<s32, s32>>,
     float-entries-list: list<tuple<s32, f32>>,
+  }
+  /// Bedrock's client-visible Creaking poses, in the order sent in the schema.
+  enum creaking-state {
+    neutral,
+    hostile-observed,
+    hostile-unobserved,
+    twitching,
+    crumbling,
   }
   /// Sent by the server to create, modify, or remove an attachment link between two entities (e.g. riding).
   record c-set-actor-link {
@@ -2682,6 +2724,9 @@ interface bedrock-packets {
     s-set-local-player-as-initialized(s-set-local-player-as-initialized),
     /// Sent by the client to sync inventory UI layout options and selected crafting tabs.
     s-set-player-inventory-options(s-set-player-inventory-options),
+    /// Sent back by the client once the end credits concluded, so the server puts the
+    /// player back into the game.
+    s-show-credits(s-show-credits),
     /// Sent by the client when selecting a recipe in the stonecutter container.
     s-stonecutter-set-recipe(s-stonecutter-set-recipe),
     /// Sent by a split-screen sub-client over an existing Bedrock connection to authenticate and join.
@@ -2741,6 +2786,12 @@ interface bedrock-packets {
     c-jigsaw-structure-data,
     /// Broadcasts visual or auditory level-wide events, such as particles or block breaking.
     c-level-event(c-level-event),
+    /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.
+    c-creaking-heart-trail(c-creaking-heart-trail),
+    /// A single point on the Bedrock Warden's sonic boom trail.
+    c-sonic-explosion,
+    /// Bedrock's `LevelEventGeneric` for a vibration travelling to a block or actor.
+    c-vibration-signal(c-vibration-signal),
     /// Plays a sound effect at a designated world position or associated with an actor.
     c-level-sound-event(c-level-sound-event),
     /// Sent by the server to inform the client of matchmaking status.
@@ -2787,6 +2838,8 @@ interface bedrock-packets {
     c-resource-packs-info(c-resource-packs-info),
     /// Sent by the server to update metadata and Molang properties of an entity (e.g. name tags, fire, scale).
     c-set-actor-data(c-set-actor-data),
+    /// Declares the Creaking's Molang properties during Bedrock login (protocol 2259).
+    c-creaking-property-schema,
     /// Sent by the server to create, modify, or remove an attachment link between two entities (e.g. riding).
     c-set-actor-link(c-set-actor-link),
     /// Sent by the server to set the movement velocity of an entity (e.g. knockback or explosion velocity).

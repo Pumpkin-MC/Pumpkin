@@ -60,7 +60,7 @@ fn main() {
         |file: &str| filters.is_empty() || filters.iter().any(|filter| matches(filter, file));
 
     if selected("wit") {
-        wit::v0_2::main();
+        wit::build();
     }
     generators.retain(|(_, file)| selected(file));
     generators.par_iter().for_each(|(build, file)| {
