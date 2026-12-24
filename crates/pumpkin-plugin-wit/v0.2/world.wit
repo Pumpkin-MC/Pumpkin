@@ -420,9 +420,10 @@ interface %world {
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
         /// Turns the head. Players nearby see it like any other head turn.
+        /// Players turn with their client, so this does nothing for them.
         @since(version = 0.2.1)
         set-head-yaw: func(yaw: f32);
-        /// Turns the body of a living entity. Other entities have no body rotation and are left alone.
+        /// Turns the body of a living entity. Players and entities without a body rotation are left alone.
         /// A mob's own body control may turn it again in its next tick.
         /// Java clients aren't told: they turn the body themselves, after the head and the movement.
         @since(version = 0.2.1)
