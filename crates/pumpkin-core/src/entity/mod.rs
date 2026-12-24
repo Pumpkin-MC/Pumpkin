@@ -2029,6 +2029,8 @@ pub struct Entity {
     pub last_sent_pos: AtomicCell<Vector3<f64>>,
     /// Cache for the last sent head yaw byte
     pub last_sent_head_yaw: AtomicU8,
+    /// Tracking range in blocks a plugin set in place of the entity type's.
+    pub tracking_range_override: AtomicCell<Option<u32>>,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
@@ -2223,6 +2225,14 @@ impl Entity {
         self.world.load().get_entity_by_id(parent)
     }
 
+    /// The tracking range in blocks, before passengers and the players' view distance change it.
+    #[must_use]
+    pub fn tracking_range(&self) -> u32 {
+        self.tracking_range_override
+            .load()
+            .unwrap_or(self.entity_type.client_tracking_range * 16)
+    }
+
     pub fn reserve_ids(count: i32) -> i32 {
         CURRENT_ID.fetch_add(count, Relaxed)
     }
@@ -2372,6 +2382,7 @@ impl Entity {
             last_sent_pitch: AtomicU8::new(0),
             last_sent_head_yaw: AtomicU8::new(0),
             last_sent_pos: AtomicCell::new(position),
+            tracking_range_override: AtomicCell::new(None),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
         }

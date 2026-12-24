@@ -1306,6 +1306,9 @@ interface player {
         can-see: func(other: player) -> bool;
         /// Checks if this player can see another specified player.
         can-see-player: func(other: player) -> bool;
+        /// Whether `target` is in this player's world and close enough for the server to show it to them.
+        @since(version = 0.2.1)
+        is-in-tracking-range: func(target: borrow<entity>) -> bool;
 
         /// Sets the tab list ping / latency indicator in milliseconds.
         set-tab-list-ping: func(latency-ms: s32);

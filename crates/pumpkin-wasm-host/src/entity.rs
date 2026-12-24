@@ -133,6 +133,24 @@ impl HostEntity for PluginHostState {
         })
     }
 
+    fn get_tracking_range(&mut self, entity: Resource<Entity>) -> wasmtime::Result<u32> {
+        Ok(self.get(&entity)?.get_entity().tracking_range())
+    }
+
+    fn set_tracking_range(
+        &mut self,
+        entity: Resource<Entity>,
+        blocks: Option<u32>,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&entity)?.get_entity();
+        entity.tracking_range_override.store(blocks);
+        let world = entity.world.load();
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+            tracked.update_players(world.players.load().as_ref(), &world);
+        }
+        Ok(())
+    }
+
     fn is_on_ground(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
         Ok(entity

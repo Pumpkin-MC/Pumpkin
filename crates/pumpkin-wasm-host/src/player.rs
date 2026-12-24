@@ -2241,6 +2241,20 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         Ok(player.can_see(&other.gameprofile.id))
     }
 
+    fn is_in_tracking_range(
+        &mut self,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<bool> {
+        let target_id = self.get(&target)?.get_entity().entity_id;
+        let player = self.get(&player)?;
+        Ok(player
+            .world()
+            .entity_tracker
+            .get_tracked_entity(target_id)
+            .is_some_and(|tracked| tracked.is_in_view_of(player)))
+    }
+
     fn set_tab_list_ping(
         &mut self,
         player: Resource<Player>,
