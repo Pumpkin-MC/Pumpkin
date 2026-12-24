@@ -214,3 +214,32 @@ Pendiente (etapa 2):
 - **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`, etapa 2D).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (`WistensuFlowerHeadBlock`, `WistensuFlowerVineBlock`).
 - **Conexión de clientes 1.21.1 con mods y combates (etapa 2E).** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.
 - **Reflexión de Kotlin y Villager Names.** `KClasses.getMemberProperties` sigue devolviendo una lista vacía (shortcut) en la validación de configuración; Villager Names sigue bloqueado en el entorno de `.local/claude-mv` como ya ocurría en el punto de partida `47939788f`.
+
+## Cobblemon 1.8.4 en juego (24-12-2026)
+
+Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que habla el protocolo completo:
+
+| Parte | Comprobado |
+|---|---|
+| Registros y datos | El cliente recibe los registros del mod en su orden y todos sus datos (especies, movimientos, tablas) |
+| Pokémon | Aparecen solos, se mueven, se guardan y se dan por comando |
+| Captura y combate | Poké Ball y combate salvaje hasta el final; Showdown corre en QuickJS |
+| Mundo | Rasgos por código y edificios de aldea |
+| Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger |
+| Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
+| Recetas en el cliente | Las 2 117 recetas del servidor, leídas hasta el último byte |
+
+Cómo encaja cada pieza:
+
+- **Clases compañeras.** Las clases de Minecraft que el código del mod necesita con comportamiento (`RecipeManager`, `Menus`, `Containers`, `LootTable`…) están escritas en Java en `src/aot/jdk/pumpkin/codecs`. El compilador las pone en lugar de las de Minecraft del mismo nombre.
+- **Tipos de receta del mod.** El host pasa cada receta al `RecipeManager` compañero, que la lee con el serializador del mod. Las que son de Minecraft las sigue llevando el motor.
+- **Soporte para pociones.** El motor ofrece dos ganchos (`mod-brewing.patch`): qué admite cada hueco y qué sale. Los atienden los mixins del mod.
+- **Recetas para clientes anteriores a 1.21.2.** Esos clientes reciben la lista entera (`UPDATE_RECIPES`); el motor solo escribe el paquete posterior. `server_mixins/recipe_sync.rs` la compone con las de Minecraft, las de los paquetes de datos y las de los mods, sin las que usan objetos que el cliente no tiene.
+- **Componentes de objetos.** El traductor escribe comida, pociones, encantamientos, atributos, herramientas, adornos, discos y perfiles con los campos que leen los clientes anteriores a 1.21.5. Con los de 26.3, el cliente se desconecta.
+
+Límites conocidos:
+
+- La comida de 1.21.1 llega siempre con 1,6 s, sin efectos ni recipiente. `can_break` y `can_place_on` no llegan al cliente.
+- La lista de recetas no se reenvía con `/reload`.
+- Las tablas de botín con tipos propios del mod se omiten.
+- Faltan la colocación desde el libro de recetas, la pesca, el pasto, los fósiles, los barcos y los combates contra entrenadores o jugadores.
