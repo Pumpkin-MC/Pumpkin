@@ -23,8 +23,6 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, BannerPattern, RegistryKey, Taggable, get_tag_values};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
-pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
-
 #[must_use]
 pub fn is_banner_item(item: &Item) -> bool {
     item.registry_key.ends_with("_banner")
@@ -53,11 +51,11 @@ pub fn get_dye_color(stack: &ItemStack) -> Option<DyeColor> {
 pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     if pattern_stack.is_empty() {
         return BannerPattern::MINECRAFT_NO_ITEM_REQUIRED
-            .0
+            .values()
             .iter()
             .map(|s| {
                 if s.contains(':') {
-                    (*s).to_string()
+                    s.to_string()
                 } else {
                     format!("minecraft:{s}")
                 }
@@ -74,7 +72,7 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
             .iter()
             .map(|s| {
                 if s.contains(':') {
-                    (*s).to_string()
+                    s.to_string()
                 } else {
                     format!("minecraft:{s}")
                 }
@@ -228,6 +226,8 @@ impl LoomScreenHandler {
         self.setup_result_slot(clean_pattern);
     }
 
+    // TODO: a pattern a data pack adds gives no result: `BannerPatternHolder::Reference` only knows
+    // the built-in ones. Keep it selectable, the client's button ids count it.
     fn setup_result_slot(&self, pattern: &str) {
         let mut banner_stack = self.input_inventory.get_stack(0);
         let dye_stack = self.input_inventory.get_stack(1);

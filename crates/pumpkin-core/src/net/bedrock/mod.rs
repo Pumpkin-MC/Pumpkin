@@ -245,6 +245,8 @@ pub struct BedrockClient {
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
+    /// The dynamic stonecutter recipes last sent to the client.
+    pub(crate) stonecutter_recipes: ArcSwap<Box<[pumpkin_data::bedrock_recipe::StonecutterRecipe]>>,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
@@ -309,6 +311,7 @@ impl BedrockClient {
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            stonecutter_recipes: ArcSwap::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
@@ -375,6 +378,7 @@ impl BedrockClient {
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            stonecutter_recipes: ArcSwap::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: self.last_seen.clone(),

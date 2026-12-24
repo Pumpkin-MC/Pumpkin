@@ -1,4 +1,5 @@
 use pumpkin_data::Block;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::float_provider::FloatProvider;
@@ -15,7 +16,7 @@ use crate::generation::proto_chunk::GenerationCache;
 
 pub struct LargeSpeleothemFeature {
     pub base_block: &'static Block,
-    pub replaceable_blocks: &'static [u16],
+    pub replaceable_blocks: HolderSet,
     pub floor_to_ceiling_search_range: i32,
     pub column_radius: IntProvider,
     pub height_scale: FloatProvider,

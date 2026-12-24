@@ -17,7 +17,8 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
 use crate::block::entities::{
-    block_entity_from_nbt, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
+    block_entity_from_nbt, command_block::CommandBlockEntity, hanging_sign::HangingSignBlockEntity,
+    mob_spawner::MobSpawnerBlockEntity, sign::SignBlockEntity,
     trial_spawner::TrialSpawnerBlockEntity,
 };
 use crate::block::registry::BlockRegistry;
@@ -355,13 +356,14 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && ((!matches!(
+                    && (!matches!(
                         existing_be.resource_location(),
                         CommandBlockEntity::ID
+                            | SignBlockEntity::ID
+                            | HangingSignBlockEntity::ID
                             | MobSpawnerBlockEntity::ID
                             | TrialSpawnerBlockEntity::ID
-                    ) && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
-                        || player.can_use_game_master_blocks())
+                    ) || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);

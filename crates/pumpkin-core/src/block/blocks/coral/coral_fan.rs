@@ -23,7 +23,7 @@ pub struct CoralFanBlock;
 impl BlockMetadata for CoralFanBlock {
     fn ids() -> Box<[BlockId]> {
         let alive_wall_fans: Vec<BlockId> = tag::Block::MINECRAFT_WALL_CORALS
-            .1
+            .built_in_ids()
             .iter()
             .map(|v| BlockId::new_or_air(*v))
             .collect();

@@ -600,7 +600,7 @@ impl pumpkin::plugin::world::Host for PluginHostState {
     fn get_blocks_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
         use pumpkin_data::tag::Taggable;
         Ok(pumpkin_data::Block::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+            .map(|vals| vals.iter().map(str::to_string).collect())
             .unwrap_or_default())
     }
 
@@ -617,7 +617,7 @@ impl pumpkin::plugin::world::Host for PluginHostState {
                     None
                 }
             });
-        Ok(ids.map(<[u16]>::to_vec).unwrap_or_default())
+        Ok(ids.map(|ids| ids.to_vec()).unwrap_or_default())
     }
 
     fn get_block_tags(&mut self, block_name: String) -> wasmtime::Result<Vec<String>> {
@@ -625,13 +625,12 @@ impl pumpkin::plugin::world::Host for PluginHostState {
             return Ok(Vec::new());
         };
         let block_id = block.id.as_u16();
-        Ok(
-            pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::Block)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&block_id))
-                .map(|(name, _)| (*name).to_string())
-                .collect(),
-        )
+        Ok(pumpkin_data::loaded_tags::snapshot()
+            .all(pumpkin_data::tag::RegistryKey::Block)
+            .into_iter()
+            .filter(|(_, ids)| ids.contains(&block_id))
+            .map(|(name, _)| name.to_string())
+            .collect())
     }
 
     fn is_entity_type_in_tag(
@@ -652,7 +651,7 @@ impl pumpkin::plugin::world::Host for PluginHostState {
     fn get_entity_types_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
         use pumpkin_data::tag::Taggable;
         Ok(pumpkin_data::entity::EntityType::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+            .map(|vals| vals.iter().map(str::to_string).collect())
             .unwrap_or_default())
     }
 
@@ -664,13 +663,12 @@ impl pumpkin::plugin::world::Host for PluginHostState {
             return Ok(Vec::new());
         };
         let entity_id = entity_type.id;
-        Ok(
-            pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::EntityType)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&entity_id))
-                .map(|(tag_name, _)| (*tag_name).to_string())
-                .collect(),
-        )
+        Ok(pumpkin_data::loaded_tags::snapshot()
+            .all(pumpkin_data::tag::RegistryKey::EntityType)
+            .into_iter()
+            .filter(|(_, ids)| ids.contains(&entity_id))
+            .map(|(tag_name, _)| tag_name.to_string())
+            .collect())
     }
 }
 impl pumpkin::plugin::particles::Host for PluginHostState {}

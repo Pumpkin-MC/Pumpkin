@@ -125,8 +125,8 @@ fn is_snow_fox_biome(biome: &Biome) -> bool {
         .strip_prefix("minecraft:")
         .unwrap_or(biome.registry_id);
     tag::WorldgenBiome::MINECRAFT_SPAWNS_SNOW_FOXES
-        .0
-        .contains(&bare)
+        .values()
+        .contains(bare)
 }
 
 /// Vanilla `FoxMoveControl`: moves only while the fox is not sleeping, sitting, or faceplanted.

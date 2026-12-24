@@ -67,8 +67,7 @@ const STARE_CONE_SIZE: f64 = 0.025;
 const LINE_OF_SIGHT_RANGE: f64 = 128.0;
 
 fn is_projectile_damage(dt: DamageType) -> bool {
-    let (names, _) = pumpkin_data::tag::DamageType::MINECRAFT_IS_PROJECTILE;
-    names.contains(&dt.message_id)
+    dt.has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_IS_PROJECTILE)
 }
 
 const ENDERMAN_HUNTS: &[Hunt] = &[Hunt::new(

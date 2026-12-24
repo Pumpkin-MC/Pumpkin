@@ -2880,11 +2880,16 @@ impl World {
             client.send_game_packet(data).await;
         }
 
+        let recipes = crate::net::bedrock::recipe::crafting_data(&server.recipe_manager);
+        let stonecutter_recipes = crate::net::bedrock::recipe::stonecutter_recipes(&recipes);
         let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
-            recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
+            recipes,
             clean_recipes: true,
         };
         if let Ok(data) = client.serialize_packet(&crafting_data) {
+            client
+                .stonecutter_recipes
+                .store(Arc::new(stonecutter_recipes));
             client.send_game_packet(data).await;
         }
 
@@ -3164,15 +3169,7 @@ impl World {
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13
         {
-            let version = client.version.load();
-            let mut tags = Vec::new();
-            for &key in pumpkin_data::tag::RegistryKey::NETWORK_KEYS {
-                if pumpkin_data::tag::get_registry_key_tags(version, key)
-                    .is_some_and(|map| !map.is_empty())
-                {
-                    tags.push(key);
-                }
-            }
+            let tags = pumpkin_data::loaded_tags::snapshot();
             let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
             client.send_packet(&packet).await;
         }
@@ -3408,6 +3405,8 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
+        // TODO: send `CUpdateRecipes` here and on a reload, like vanilla `PlayerList`: the client
+        // lists the stonecutter recipes from it.
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
@@ -5928,9 +5927,9 @@ impl World {
         structures: &pumpkin_data::tag::Tag,
     ) -> bool {
         let wanted: Vec<_> = structures
-            .0
+            .values()
             .iter()
-            .filter_map(|name| pumpkin_data::structures::StructureKeys::from_name(name))
+            .filter_map(pumpkin_data::structures::StructureKeys::from_name)
             .collect();
         self.level
             .world_gen

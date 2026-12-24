@@ -4,6 +4,11 @@
 //! (prefixed with packet ID `0xfe`), compressed (typically using Deflate or Snappy),
 //! and transmitted over the `NetherNet` transport layer.
 
+// TODO: these packet IDs differ from Mojang's 1.26.70 schemas (`Mojang/bedrock-protocol-docs`):
+// `CMatchmakingState` 328 -> 353, `SMatchmakingCancel` 329 -> 356, `SRegisterAudioContent` 330 -> 360,
+// `CPlayAudioContent` 331 -> 359, `SStonecutterSetRecipe` 332 -> 354, `CStonecutterSetRecipe` 333 -> 355,
+// `CSetPassengerOfBlock` 335 -> 357. The old IDs belong to other packets: 332 is `ServerboundDataStore`.
+
 pub mod client;
 pub mod enum_as_str;
 pub mod network_item;

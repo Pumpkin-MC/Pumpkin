@@ -1590,7 +1590,9 @@ fn build_configured_features()
         ConfiguredFeature::SpeleothemCluster(Box::new(SpeleothemClusterFeature {
             base_block: &pumpkin_data::Block::DRIPSTONE_BLOCK,
             pointed_block: &pumpkin_data::Block::POINTED_DRIPSTONE,
-            replaceable_blocks: &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS.1,
+            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS,
+            ),
             floor_to_ceiling_search_range: 12i32,
             height: IntProvider::Object(NormalIntProvider::Uniform(UniformIntProvider {
                 min_inclusive: 3i32,
@@ -2853,7 +2855,7 @@ fn build_configured_features()
         ConfiguredFeature::SpeleothemCluster(Box::new(SpeleothemClusterFeature {
             base_block: &pumpkin_data::Block::PACKED_ICE,
             pointed_block: &pumpkin_data::Block::ICICLE,
-            replaceable_blocks: &[],
+            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Direct(&[]),
             floor_to_ceiling_search_range: 32i32,
             height: IntProvider::Object(NormalIntProvider::Uniform(UniformIntProvider {
                 min_inclusive: 3i32,
@@ -2964,7 +2966,9 @@ fn build_configured_features()
         pumpkin_data::configured_feature::ConfiguredFeature::LargeDripstone,
         ConfiguredFeature::LargeSpeleothem(Box::new(LargeSpeleothemFeature {
             base_block: &pumpkin_data::Block::DRIPSTONE_BLOCK,
-            replaceable_blocks: &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS.1,
+            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS,
+            ),
             floor_to_ceiling_search_range: 30i32,
             column_radius: IntProvider::Object(NormalIntProvider::Clamped(ClampedIntProvider {
                 source: Box::new(IntProvider::Object(NormalIntProvider::Uniform(
@@ -3014,7 +3018,9 @@ fn build_configured_features()
         pumpkin_data::configured_feature::ConfiguredFeature::LargeIcicle,
         ConfiguredFeature::LargeSpeleothem(Box::new(LargeSpeleothemFeature {
             base_block: &pumpkin_data::Block::PACKED_ICE,
-            replaceable_blocks: &pumpkin_data::tag::Block::MINECRAFT_LARGE_ICICLE_REPLACEABLE.1,
+            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                &pumpkin_data::tag::Block::MINECRAFT_LARGE_ICICLE_REPLACEABLE,
+            ),
             floor_to_ceiling_search_range: 30i32,
             column_radius: IntProvider::Object(NormalIntProvider::Clamped(ClampedIntProvider {
                 source: Box::new(IntProvider::Object(NormalIntProvider::Uniform(
@@ -3217,7 +3223,7 @@ fn build_configured_features()
             })),
         }),
     );
-    map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: Mangrove , ConfiguredFeature :: Tree (Box :: new (TreeFeature { trunk_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LOG , properties : Some (props) , } . get_state () } }) , trunk_placer : TrunkPlacer { base_height : 2u8 , height_rand_a : 1u8 , height_rand_b : 4u8 , r#type : TrunkType :: UpwardsBranching (UpwardsBranchingTrunkPlacer { extra_branch_steps : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 4i32 })) , place_branch_per_log_probability : 0.5f32 , extra_branch_length : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 1i32 })) , can_grow_through : & pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH . 1 , }) , } , foliage_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("distance" . to_string () , "7" . to_string ()) ; props . insert ("persistent" . to_string () , "false" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LEAVES , properties : Some (props) , } . get_state () } }) , foliage_placer : FoliagePlacer { radius : IntProvider :: Constant (3i32) , offset : IntProvider :: Constant (0i32) , r#type : FoliageType :: RandomSpread (RandomSpreadFoliagePlacer { foliage_height : IntProvider :: Constant (2i32) , leaf_placement_attempts : 70i32 , }) } , minimum_size : FeatureSize { min_clipped_height : None , r#type : FeatureSizeType :: TwoLayersFeatureSize (TwoLayersFeatureSize { limit : 2u8 , lower_size : 0u8 , upper_size : 2u8 , }) } , ignore_vines : true , below_trunk_provider : BlockStateProvider :: Rule (RuleBasedBlockStateProvider { fallback : None , rules : vec ! [BlockStateRule { if_true : BlockPredicate :: Not (NotBlockPredicate { predicate : Box :: new (BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK , })) , }) , then : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: DIRT . default_state }) }] , }) , decorators : vec ! [TreeDecorator :: LeaveVine (LeavesVineTreeDecorator { probability : 0.125f32 }) , TreeDecorator :: AttachedToLeaves (AttachedToLeavesTreeDecorator { probability : 0.14f32 , exclusion_radius_xz : 1i32 , exclusion_radius_y : 0i32 , block_provider : BlockStateProvider :: RandomizedInt (RandomizedIntBlockStateProvider { source : Box :: new (BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("age" . to_string () , "0" . to_string ()) ; props . insert ("hanging" . to_string () , "true" . to_string ()) ; props . insert ("stage" . to_string () , "0" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_PROPAGULE , properties : Some (props) , } . get_state () } })) , property : pumpkin_data :: block_properties :: PropertyKey :: Age , values : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 4i32 })) , }) , required_empty_blocks : 2i32 , directions : vec ! [BlockDirection :: Down] , }) , TreeDecorator :: Beehive (BeehiveTreeDecorator { probability : 0.01f32 })] , root_placer : Some (RootPlacer :: Mangrove (MangroveRootPlacer { trunk_offset_y : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 3i32 })) , root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , above_root_placement : Some (AboveRootPlacement { above_root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: MOSS_CARPET . default_state }) , above_root_placement_chance : 0.5f32 , }) , mangrove_root_placement : MangroveRootPlacement { can_grow_through : & pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH . 1 , muddy_roots_in : const { & [pumpkin_data :: BlockId :: MUD . as_u16 () , pumpkin_data :: BlockId :: MUDDY_MANGROVE_ROOTS . as_u16 ()] } , muddy_roots_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MUDDY_MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , max_root_width : 8i32 , max_root_length : 15i32 , random_skew_chance : 0.2f32 , } , })) , }))) ;
+    map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: Mangrove , ConfiguredFeature :: Tree (Box :: new (TreeFeature { trunk_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LOG , properties : Some (props) , } . get_state () } }) , trunk_placer : TrunkPlacer { base_height : 2u8 , height_rand_a : 1u8 , height_rand_b : 4u8 , r#type : TrunkType :: UpwardsBranching (UpwardsBranchingTrunkPlacer { extra_branch_steps : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 4i32 })) , place_branch_per_log_probability : 0.5f32 , extra_branch_length : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 1i32 })) , can_grow_through : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH) , }) , } , foliage_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("distance" . to_string () , "7" . to_string ()) ; props . insert ("persistent" . to_string () , "false" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LEAVES , properties : Some (props) , } . get_state () } }) , foliage_placer : FoliagePlacer { radius : IntProvider :: Constant (3i32) , offset : IntProvider :: Constant (0i32) , r#type : FoliageType :: RandomSpread (RandomSpreadFoliagePlacer { foliage_height : IntProvider :: Constant (2i32) , leaf_placement_attempts : 70i32 , }) } , minimum_size : FeatureSize { min_clipped_height : None , r#type : FeatureSizeType :: TwoLayersFeatureSize (TwoLayersFeatureSize { limit : 2u8 , lower_size : 0u8 , upper_size : 2u8 , }) } , ignore_vines : true , below_trunk_provider : BlockStateProvider :: Rule (RuleBasedBlockStateProvider { fallback : None , rules : vec ! [BlockStateRule { if_true : BlockPredicate :: Not (NotBlockPredicate { predicate : Box :: new (BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK , })) , }) , then : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: DIRT . default_state }) }] , }) , decorators : vec ! [TreeDecorator :: LeaveVine (LeavesVineTreeDecorator { probability : 0.125f32 }) , TreeDecorator :: AttachedToLeaves (AttachedToLeavesTreeDecorator { probability : 0.14f32 , exclusion_radius_xz : 1i32 , exclusion_radius_y : 0i32 , block_provider : BlockStateProvider :: RandomizedInt (RandomizedIntBlockStateProvider { source : Box :: new (BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("age" . to_string () , "0" . to_string ()) ; props . insert ("hanging" . to_string () , "true" . to_string ()) ; props . insert ("stage" . to_string () , "0" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_PROPAGULE , properties : Some (props) , } . get_state () } })) , property : pumpkin_data :: block_properties :: PropertyKey :: Age , values : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 4i32 })) , }) , required_empty_blocks : 2i32 , directions : vec ! [BlockDirection :: Down] , }) , TreeDecorator :: Beehive (BeehiveTreeDecorator { probability : 0.01f32 })] , root_placer : Some (RootPlacer :: Mangrove (MangroveRootPlacer { trunk_offset_y : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 3i32 })) , root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , above_root_placement : Some (AboveRootPlacement { above_root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: MOSS_CARPET . default_state }) , above_root_placement_chance : 0.5f32 , }) , mangrove_root_placement : MangroveRootPlacement { can_grow_through : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH) , muddy_roots_in : const { pumpkin_data :: loaded_tags :: HolderSet :: Direct (& [pumpkin_data :: BlockId :: MUD . as_u16 () , pumpkin_data :: BlockId :: MUDDY_MANGROVE_ROOTS . as_u16 ()]) } , muddy_roots_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MUDDY_MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , max_root_width : 8i32 , max_root_length : 15i32 , random_skew_chance : 0.2f32 , } , })) , }))) ;
     map.insert(
         pumpkin_data::configured_feature::ConfiguredFeature::MangroveVegetation,
         ConfiguredFeature::RandomSelector(RandomFeature {
@@ -3868,8 +3874,9 @@ fn build_configured_features()
                         SpeleothemFeature {
                             base_block: &pumpkin_data::Block::DRIPSTONE_BLOCK,
                             pointed_block: &pumpkin_data::Block::POINTED_DRIPSTONE,
-                            replaceable_blocks:
-                                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS.1,
+                            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS,
+                            ),
                             chance_of_taller_generation: 0.2f32,
                             chance_of_directional_spread: 0.7f32,
                             chance_of_spread_radius2: 0.5f32,
@@ -3916,8 +3923,9 @@ fn build_configured_features()
                         SpeleothemFeature {
                             base_block: &pumpkin_data::Block::DRIPSTONE_BLOCK,
                             pointed_block: &pumpkin_data::Block::POINTED_DRIPSTONE,
-                            replaceable_blocks:
-                                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS.1,
+                            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                                &pumpkin_data::tag::Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS,
+                            ),
                             chance_of_taller_generation: 0.2f32,
                             chance_of_directional_spread: 0.7f32,
                             chance_of_spread_radius2: 0.5f32,
@@ -4615,118 +4623,15 @@ fn build_configured_features()
         pumpkin_data::configured_feature::ConfiguredFeature::SulfurPool,
         ConfiguredFeature::NoOp,
     );
-    map.insert(
-        pumpkin_data::configured_feature::ConfiguredFeature::SulfurSpike,
-        ConfiguredFeature::SimpleRandomSelector(SimpleRandomFeature {
-            features: vec![
-                PlacedFeature {
-                    feature: Feature::Inlined(Box::new(ConfiguredFeature::Speleothem(
-                        SpeleothemFeature {
-                            base_block: &pumpkin_data::Block::SULFUR,
-                            pointed_block: &pumpkin_data::Block::SULFUR_SPIKE,
-                            replaceable_blocks:
-                                &pumpkin_data::tag::Block::MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS
-                                    .1,
-                            chance_of_taller_generation: 0.2f32,
-                            chance_of_directional_spread: 0.7f32,
-                            chance_of_spread_radius2: 0.5f32,
-                            chance_of_spread_radius3: 0.5f32,
-                        },
-                    ))),
-                    placement: vec![
-                        PlacementModifier::EnvironmentScan(EnvironmentScanPlacementModifier {
-                            direction_of_search: BlockDirection::Down,
-                            target_condition: BlockPredicate::Solid(SolidBlockPredicate {
-                                offset: OffsetBlocksBlockPredicate { offset: None },
-                            }),
-                            allowed_search_condition: Some(BlockPredicate::AnyOf(
-                                AnyOfBlockPredicate {
-                                    predicates: vec![
-                                        BlockPredicate::MatchingBlockTag(
-                                            MatchingBlockTagPredicate {
-                                                offset: OffsetBlocksBlockPredicate { offset: None },
-                                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
-                                            },
-                                        ),
-                                        BlockPredicate::MatchingBlocks(
-                                            MatchingBlocksBlockPredicate {
-                                                offset: OffsetBlocksBlockPredicate { offset: None },
-                                                blocks: MatchingBlocksWrapper::Single(
-                                                    "minecraft:water".to_string(),
-                                                ),
-                                            },
-                                        ),
-                                    ],
-                                },
-                            )),
-                            max_steps: 12i32,
-                        }),
-                        PlacementModifier::Offset(OffsetPlacementModifier {
-                            x: IntProvider::Constant(0i32),
-                            y: IntProvider::Constant(1i32),
-                            z: IntProvider::Constant(0i32),
-                        }),
-                    ],
-                },
-                PlacedFeature {
-                    feature: Feature::Inlined(Box::new(ConfiguredFeature::Speleothem(
-                        SpeleothemFeature {
-                            base_block: &pumpkin_data::Block::SULFUR,
-                            pointed_block: &pumpkin_data::Block::SULFUR_SPIKE,
-                            replaceable_blocks:
-                                &pumpkin_data::tag::Block::MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS
-                                    .1,
-                            chance_of_taller_generation: 0.2f32,
-                            chance_of_directional_spread: 0.7f32,
-                            chance_of_spread_radius2: 0.5f32,
-                            chance_of_spread_radius3: 0.5f32,
-                        },
-                    ))),
-                    placement: vec![
-                        PlacementModifier::EnvironmentScan(EnvironmentScanPlacementModifier {
-                            direction_of_search: BlockDirection::Up,
-                            target_condition: BlockPredicate::Solid(SolidBlockPredicate {
-                                offset: OffsetBlocksBlockPredicate { offset: None },
-                            }),
-                            allowed_search_condition: Some(BlockPredicate::AnyOf(
-                                AnyOfBlockPredicate {
-                                    predicates: vec![
-                                        BlockPredicate::MatchingBlockTag(
-                                            MatchingBlockTagPredicate {
-                                                offset: OffsetBlocksBlockPredicate { offset: None },
-                                                tag: pumpkin_data::tag::Block::MINECRAFT_AIR,
-                                            },
-                                        ),
-                                        BlockPredicate::MatchingBlocks(
-                                            MatchingBlocksBlockPredicate {
-                                                offset: OffsetBlocksBlockPredicate { offset: None },
-                                                blocks: MatchingBlocksWrapper::Single(
-                                                    "minecraft:water".to_string(),
-                                                ),
-                                            },
-                                        ),
-                                    ],
-                                },
-                            )),
-                            max_steps: 12i32,
-                        }),
-                        PlacementModifier::Offset(OffsetPlacementModifier {
-                            x: IntProvider::Constant(0i32),
-                            y: IntProvider::Constant(-1i32),
-                            z: IntProvider::Constant(0i32),
-                        }),
-                    ],
-                },
-            ],
-        }),
-    );
+    map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: SulfurSpike , ConfiguredFeature :: SimpleRandomSelector (SimpleRandomFeature { features : vec ! [PlacedFeature { feature : Feature :: Inlined (Box :: new (ConfiguredFeature :: Speleothem (SpeleothemFeature { base_block : & pumpkin_data :: Block :: SULFUR , pointed_block : & pumpkin_data :: Block :: SULFUR_SPIKE , replaceable_blocks : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS) , chance_of_taller_generation : 0.2f32 , chance_of_directional_spread : 0.7f32 , chance_of_spread_radius2 : 0.5f32 , chance_of_spread_radius3 : 0.5f32 , }))) , placement : vec ! [PlacementModifier :: EnvironmentScan (EnvironmentScanPlacementModifier { direction_of_search : BlockDirection :: Down , target_condition : BlockPredicate :: Solid (SolidBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } }) , allowed_search_condition : Some (BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:water" . to_string ()) , })] , })) , max_steps : 12i32 }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Constant (0i32) , y : IntProvider :: Constant (1i32) , z : IntProvider :: Constant (0i32) })] , } , PlacedFeature { feature : Feature :: Inlined (Box :: new (ConfiguredFeature :: Speleothem (SpeleothemFeature { base_block : & pumpkin_data :: Block :: SULFUR , pointed_block : & pumpkin_data :: Block :: SULFUR_SPIKE , replaceable_blocks : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS) , chance_of_taller_generation : 0.2f32 , chance_of_directional_spread : 0.7f32 , chance_of_spread_radius2 : 0.5f32 , chance_of_spread_radius3 : 0.5f32 , }))) , placement : vec ! [PlacementModifier :: EnvironmentScan (EnvironmentScanPlacementModifier { direction_of_search : BlockDirection :: Up , target_condition : BlockPredicate :: Solid (SolidBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } }) , allowed_search_condition : Some (BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:water" . to_string ()) , })] , })) , max_steps : 12i32 }) , PlacementModifier :: Offset (OffsetPlacementModifier { x : IntProvider :: Constant (0i32) , y : IntProvider :: Constant (- 1i32) , z : IntProvider :: Constant (0i32) })] , }] , })) ;
     map.insert(
         pumpkin_data::configured_feature::ConfiguredFeature::SulfurSpikeCluster,
         ConfiguredFeature::SpeleothemCluster(Box::new(SpeleothemClusterFeature {
             base_block: &pumpkin_data::Block::SULFUR,
             pointed_block: &pumpkin_data::Block::SULFUR_SPIKE,
-            replaceable_blocks:
-                &pumpkin_data::tag::Block::MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS.1,
+            replaceable_blocks: pumpkin_data::loaded_tags::HolderSet::Tag(
+                &pumpkin_data::tag::Block::MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS,
+            ),
             floor_to_ceiling_search_range: 12i32,
             height: IntProvider::Object(NormalIntProvider::Uniform(UniformIntProvider {
                 min_inclusive: 1i32,
@@ -4849,7 +4754,7 @@ fn build_configured_features()
             schedule_tick: None,
         }),
     );
-    map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: TallMangrove , ConfiguredFeature :: Tree (Box :: new (TreeFeature { trunk_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LOG , properties : Some (props) , } . get_state () } }) , trunk_placer : TrunkPlacer { base_height : 4u8 , height_rand_a : 1u8 , height_rand_b : 9u8 , r#type : TrunkType :: UpwardsBranching (UpwardsBranchingTrunkPlacer { extra_branch_steps : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 6i32 })) , place_branch_per_log_probability : 0.5f32 , extra_branch_length : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 1i32 })) , can_grow_through : & pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH . 1 , }) , } , foliage_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("distance" . to_string () , "7" . to_string ()) ; props . insert ("persistent" . to_string () , "false" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LEAVES , properties : Some (props) , } . get_state () } }) , foliage_placer : FoliagePlacer { radius : IntProvider :: Constant (3i32) , offset : IntProvider :: Constant (0i32) , r#type : FoliageType :: RandomSpread (RandomSpreadFoliagePlacer { foliage_height : IntProvider :: Constant (2i32) , leaf_placement_attempts : 70i32 , }) } , minimum_size : FeatureSize { min_clipped_height : None , r#type : FeatureSizeType :: TwoLayersFeatureSize (TwoLayersFeatureSize { limit : 3u8 , lower_size : 0u8 , upper_size : 2u8 , }) } , ignore_vines : true , below_trunk_provider : BlockStateProvider :: Rule (RuleBasedBlockStateProvider { fallback : None , rules : vec ! [BlockStateRule { if_true : BlockPredicate :: Not (NotBlockPredicate { predicate : Box :: new (BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK , })) , }) , then : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: DIRT . default_state }) }] , }) , decorators : vec ! [TreeDecorator :: LeaveVine (LeavesVineTreeDecorator { probability : 0.125f32 }) , TreeDecorator :: AttachedToLeaves (AttachedToLeavesTreeDecorator { probability : 0.14f32 , exclusion_radius_xz : 1i32 , exclusion_radius_y : 0i32 , block_provider : BlockStateProvider :: RandomizedInt (RandomizedIntBlockStateProvider { source : Box :: new (BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("age" . to_string () , "0" . to_string ()) ; props . insert ("hanging" . to_string () , "true" . to_string ()) ; props . insert ("stage" . to_string () , "0" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_PROPAGULE , properties : Some (props) , } . get_state () } })) , property : pumpkin_data :: block_properties :: PropertyKey :: Age , values : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 4i32 })) , }) , required_empty_blocks : 2i32 , directions : vec ! [BlockDirection :: Down] , }) , TreeDecorator :: Beehive (BeehiveTreeDecorator { probability : 0.01f32 })] , root_placer : Some (RootPlacer :: Mangrove (MangroveRootPlacer { trunk_offset_y : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 3i32 , max_inclusive : 7i32 })) , root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , above_root_placement : Some (AboveRootPlacement { above_root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: MOSS_CARPET . default_state }) , above_root_placement_chance : 0.5f32 , }) , mangrove_root_placement : MangroveRootPlacement { can_grow_through : & pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH . 1 , muddy_roots_in : const { & [pumpkin_data :: BlockId :: MUD . as_u16 () , pumpkin_data :: BlockId :: MUDDY_MANGROVE_ROOTS . as_u16 ()] } , muddy_roots_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MUDDY_MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , max_root_width : 8i32 , max_root_length : 15i32 , random_skew_chance : 0.2f32 , } , })) , }))) ;
+    map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: TallMangrove , ConfiguredFeature :: Tree (Box :: new (TreeFeature { trunk_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LOG , properties : Some (props) , } . get_state () } }) , trunk_placer : TrunkPlacer { base_height : 4u8 , height_rand_a : 1u8 , height_rand_b : 9u8 , r#type : TrunkType :: UpwardsBranching (UpwardsBranchingTrunkPlacer { extra_branch_steps : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 1i32 , max_inclusive : 6i32 })) , place_branch_per_log_probability : 0.5f32 , extra_branch_length : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 1i32 })) , can_grow_through : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH) , }) , } , foliage_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("distance" . to_string () , "7" . to_string ()) ; props . insert ("persistent" . to_string () , "false" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_LEAVES , properties : Some (props) , } . get_state () } }) , foliage_placer : FoliagePlacer { radius : IntProvider :: Constant (3i32) , offset : IntProvider :: Constant (0i32) , r#type : FoliageType :: RandomSpread (RandomSpreadFoliagePlacer { foliage_height : IntProvider :: Constant (2i32) , leaf_placement_attempts : 70i32 , }) } , minimum_size : FeatureSize { min_clipped_height : None , r#type : FeatureSizeType :: TwoLayersFeatureSize (TwoLayersFeatureSize { limit : 3u8 , lower_size : 0u8 , upper_size : 2u8 , }) } , ignore_vines : true , below_trunk_provider : BlockStateProvider :: Rule (RuleBasedBlockStateProvider { fallback : None , rules : vec ! [BlockStateRule { if_true : BlockPredicate :: Not (NotBlockPredicate { predicate : Box :: new (BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK , })) , }) , then : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: DIRT . default_state }) }] , }) , decorators : vec ! [TreeDecorator :: LeaveVine (LeavesVineTreeDecorator { probability : 0.125f32 }) , TreeDecorator :: AttachedToLeaves (AttachedToLeavesTreeDecorator { probability : 0.14f32 , exclusion_radius_xz : 1i32 , exclusion_radius_y : 0i32 , block_provider : BlockStateProvider :: RandomizedInt (RandomizedIntBlockStateProvider { source : Box :: new (BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("age" . to_string () , "0" . to_string ()) ; props . insert ("hanging" . to_string () , "true" . to_string ()) ; props . insert ("stage" . to_string () , "0" . to_string ()) ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_PROPAGULE , properties : Some (props) , } . get_state () } })) , property : pumpkin_data :: block_properties :: PropertyKey :: Age , values : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 0i32 , max_inclusive : 4i32 })) , }) , required_empty_blocks : 2i32 , directions : vec ! [BlockDirection :: Down] , }) , TreeDecorator :: Beehive (BeehiveTreeDecorator { probability : 0.01f32 })] , root_placer : Some (RootPlacer :: Mangrove (MangroveRootPlacer { trunk_offset_y : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 3i32 , max_inclusive : 7i32 })) , root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("waterlogged" . to_string () , "false" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , above_root_placement : Some (AboveRootPlacement { above_root_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : pumpkin_data :: Block :: MOSS_CARPET . default_state }) , above_root_placement_chance : 0.5f32 , }) , mangrove_root_placement : MangroveRootPlacement { can_grow_through : pumpkin_data :: loaded_tags :: HolderSet :: Tag (& pumpkin_data :: tag :: Block :: MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH) , muddy_roots_in : const { pumpkin_data :: loaded_tags :: HolderSet :: Direct (& [pumpkin_data :: BlockId :: MUD . as_u16 () , pumpkin_data :: BlockId :: MUDDY_MANGROVE_ROOTS . as_u16 ()]) } , muddy_roots_provider : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: MUDDY_MANGROVE_ROOTS , properties : Some (props) , } . get_state () } }) , max_root_width : 8i32 , max_root_length : 15i32 , random_skew_chance : 0.2f32 , } , })) , }))) ;
     map.insert(
         pumpkin_data::configured_feature::ConfiguredFeature::TreesBadlands,
         ConfiguredFeature::RandomSelector(RandomFeature {

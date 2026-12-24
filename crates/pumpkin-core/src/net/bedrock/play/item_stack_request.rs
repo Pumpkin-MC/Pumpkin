@@ -545,11 +545,10 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                let available = handler.get_available_recipes(&input_stack);
-                                let server = player.world().server.upgrade();
+                                let available = handler.recipes_for_input();
                                 let recipe_idx =
                                     crate::net::bedrock::recipe::stonecutter_output_for_recipe_id(
-                                        server.as_deref().map(|s| s.recipe_manager.as_ref()),
+                                        &self.stonecutter_recipes.load(),
                                         recipe_id.0,
                                     )
                                     .and_then(|(out_id, out_aux)| {
@@ -846,6 +845,8 @@ impl BedrockClient {
                                     .as_any_mut()
                                     .downcast_mut::<LoomScreenHandler>()
                             {
+                                // TODO: map Bedrock's short pattern codes (`bo`) to pattern names, and
+                                // reject patterns that are not in `selectable_patterns`.
                                 loom.select_pattern(&pattern_id);
                                 let result_stack = loom.output_inventory.get_stack(0);
                                 record_preview_update(

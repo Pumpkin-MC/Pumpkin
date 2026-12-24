@@ -1,4 +1,5 @@
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockStateId, HorizontalFacingExt};
 use pumpkin_util::math::clamped_map;
@@ -30,7 +31,7 @@ pub struct PlacementOptions {
 pub struct SpeleothemClusterFeature {
     pub base_block: &'static Block,
     pub pointed_block: &'static Block,
-    pub replaceable_blocks: &'static [u16],
+    pub replaceable_blocks: HolderSet,
     pub floor_to_ceiling_search_range: i32,
     pub height: IntProvider,
     pub radius: IntProvider,

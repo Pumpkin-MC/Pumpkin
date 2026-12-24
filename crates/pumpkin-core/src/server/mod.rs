@@ -9,6 +9,7 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -148,6 +149,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    /// Held while the enabled packs are loaded and sent out, or read for a joining client.
+    datapack_reload: std::sync::Mutex<()>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -420,6 +423,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_reload: std::sync::Mutex::new(()),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -1048,19 +1052,32 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    // TODO: load off this thread into new state and swap it in at once, like vanilla
+    // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.load_datapacks();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
+    }
+
+    /// Loads the packs enabled now and sends them out. One reload at a time, so the last one
+    /// to finish is the one for the last selection.
+    fn load_datapacks(&self) {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
+        let world_path = self.basic_config.get_world_path();
+        self.datapack_manager
+            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.broadcast_tags();
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
@@ -1069,6 +1086,38 @@ impl Server {
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }
+            }
+        }
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let Ok(data) = JavaClient::encode_packet(&packet) else {
+            return;
+        };
+        for player in self.player_list() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                java_client.try_enqueue_packet(data.clone());
             }
         }
     }

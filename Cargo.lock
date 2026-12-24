@@ -3212,6 +3212,7 @@ dependencies = [
 name = "pumpkin-data"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
+ "arc-swap",
  "crc32c",
  "criterion",
  "flate2",

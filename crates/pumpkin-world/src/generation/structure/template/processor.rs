@@ -4,7 +4,7 @@ use pumpkin_data::{
         StaticAxis, StaticBlockEntityModifier, StaticHeightmapType, StaticPosRuleTest,
         StaticProcessor, StaticProcessorList, StaticRottableBlocks, StaticRuleTest,
     },
-    tag::Taggable,
+    tag::{RegistryKey, Tag, Taggable, get_latest_map},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
@@ -58,7 +58,7 @@ pub enum StructureProcessor {
 
 #[derive(Clone, Debug)]
 pub enum BlockTagFilter {
-    Static(&'static [u16]),
+    Static(&'static Tag),
     Dynamic(String),
 }
 
@@ -66,19 +66,14 @@ impl BlockTagFilter {
     #[must_use]
     pub fn from_tag_str(tag: &str) -> Self {
         let raw_tag = tag.strip_prefix('#').unwrap_or(tag);
-        if let Some(ids) =
-            pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Block, raw_tag)
-        {
-            return Self::Static(ids);
+        let built_in = get_latest_map(RegistryKey::Block);
+        if let Some(&tag) = built_in.get(raw_tag) {
+            return Self::Static(tag);
         }
-        if !raw_tag.contains(':') {
-            let with_namespace = format!("minecraft:{raw_tag}");
-            if let Some(ids) = pumpkin_data::tag::get_tag_ids(
-                pumpkin_data::tag::RegistryKey::Block,
-                &with_namespace,
-            ) {
-                return Self::Static(ids);
-            }
+        if !raw_tag.contains(':')
+            && let Some(&tag) = built_in.get(format!("minecraft:{raw_tag}").as_str())
+        {
+            return Self::Static(tag);
         }
         Self::Dynamic(tag.to_string())
     }
@@ -86,7 +81,7 @@ impl BlockTagFilter {
     #[must_use]
     pub fn matches(&self, block_id: BlockId) -> bool {
         match self {
-            Self::Static(ids) => ids.binary_search(&block_id.as_u16()).is_ok(),
+            Self::Static(tag) => tag.contains(block_id.as_u16()),
             Self::Dynamic(tag) => check_block_has_tag(block_id, tag),
         }
     }
@@ -1221,7 +1216,7 @@ fn convert_static_rule_test(rule: &StaticRuleTest) -> RuleTest {
             },
             probability: *probability,
         },
-        StaticRuleTest::TagMatch(tag) => RuleTest::TagMatch(BlockTagFilter::Static(tag.1)),
+        StaticRuleTest::TagMatch(tag) => RuleTest::TagMatch(BlockTagFilter::Static(tag)),
     }
 }
 
@@ -1306,9 +1301,7 @@ impl StructureProcessor {
             } => Self::BlockRot {
                 integrity: *integrity,
                 rottable_blocks: rottable_blocks.as_ref().map(|r| match r {
-                    StaticRottableBlocks::Tag(t) => {
-                        RottableBlocks::Tag(BlockTagFilter::Static(t.1))
-                    }
+                    StaticRottableBlocks::Tag(t) => RottableBlocks::Tag(BlockTagFilter::Static(t)),
                     StaticRottableBlocks::Block(b) => RottableBlocks::Block(*b),
                     StaticRottableBlocks::List(l) => RottableBlocks::List(l.to_vec()),
                 }),
@@ -1339,7 +1332,7 @@ impl StructureProcessor {
                 offset: *offset,
             },
             StaticProcessor::ProtectedBlocks(tag) => {
-                Self::ProtectedBlocks(BlockTagFilter::Static(tag.1))
+                Self::ProtectedBlocks(BlockTagFilter::Static(tag))
             }
             StaticProcessor::BlackstoneReplace => Self::BlackstoneReplace,
             StaticProcessor::JigsawReplacement => Self::JigsawReplacement,
