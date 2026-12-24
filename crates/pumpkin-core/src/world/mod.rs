@@ -375,7 +375,8 @@ impl BlockTicksThisTick {
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
-    /// The key clients know this world by. Distinct for every world of the server.
+    /// The key clients know this world by. Distinct for every world of the server, and the same
+    /// after an unload or a restart.
     key: String,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,

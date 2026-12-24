@@ -11594,7 +11594,7 @@ mod tests {
             .ok_or("No respawn packet")?;
         let mut payload = respawn.payload.as_ref();
         let _dimension_type = payload.get_var_int()?;
-        assert_eq!(payload.get_str()?.as_ref(), "minecraft:arena");
+        assert_eq!(payload.get_str()?.as_ref(), "pumpkin:arena");
         Ok(())
     }
 
