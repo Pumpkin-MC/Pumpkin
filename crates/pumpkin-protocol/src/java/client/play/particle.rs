@@ -491,6 +491,42 @@ mod tests {
     }
 
     #[test]
+    fn force_spawn_follows_important_in_1_21_4() {
+        use crate::ServerPacket;
+
+        let packet = CParticle::new(
+            true,
+            false,
+            Vector3::new(1.0, 2.0, 3.0),
+            Vector3::default(),
+            0.5,
+            10,
+            VarInt(i32::from(Particle::ExplosionEmitter.to_id())),
+            &[],
+        );
+        for (version, force_spawn) in [
+            (JavaMinecraftVersion::V_1_21_2, false),
+            (JavaMinecraftVersion::V_1_21_4, true),
+        ] {
+            let mut bytes = Vec::new();
+            packet.write_packet_data(&mut bytes, &version).unwrap();
+            if force_spawn {
+                assert_eq!(&bytes[..2], &[0, 1]);
+            }
+            let mut input = bytes.as_slice();
+            let decoded = CParticle::read(&mut input, &version).unwrap();
+            assert_eq!(
+                decoded,
+                CParticle {
+                    force_spawn,
+                    ..packet.clone()
+                }
+            );
+            assert!(input.is_empty());
+        }
+    }
+
+    #[test]
     fn particle_item_preserves_varint_count_and_defaults_unknown_mode() {
         use crate::ServerPacket;
         // Java 26.4 ItemStackTemplate for 300 eggs with an empty component patch.
