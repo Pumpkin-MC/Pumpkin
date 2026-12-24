@@ -462,6 +462,38 @@ impl PlayerInventory {
         }
     }
 
+    /// Applies a pending update only if the slot still matches the pre-event stack.
+    #[must_use]
+    pub fn replace_slot_if_unchanged(
+        &self,
+        slot: usize,
+        expected: &ItemStack,
+        updated: ItemStack,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            let mut inv = self
+                .main_inventory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !inv[slot].are_equal(expected) {
+                return false;
+            }
+            inv[slot] = updated;
+        } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(slot_type).are_equal(expected) {
+                return false;
+            }
+            equipment.put(slot_type, updated);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
@@ -653,14 +685,6 @@ impl PlayerInventory {
             .iter()
             .find_map(|(index, equipment)| (equipment == slot).then_some(*index))
     }
-
-    /// Equipment slot currently mapped to an inventory slot index, if any.
-    pub fn equipment_slot_for_index(&self, slot_index: usize) -> Option<EquipmentSlot> {
-        if slot_index == self.get_selected_slot() as usize {
-            return Some(EquipmentSlot::MAIN_HAND);
-        }
-        self.equipment_slots.get(&slot_index).cloned()
-    }
 }
 
 #[cfg(test)]
@@ -673,6 +697,25 @@ mod tests {
         let equipment_slots = Arc::new(build_equipment_slots());
         let entity_equipment = Arc::new(Mutex::new(EntityEquipment::new()));
         PlayerInventory::new(entity_equipment, equipment_slots)
+    }
+
+    #[test]
+    fn slot_damage_preserves_listener_edits() {
+        let inventory = create_test_inventory();
+        let original = ItemStack::new(1, &Item::BRUSH);
+        let mut edited = original.clone();
+        edited.set_damage(5);
+        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
+            inventory.set_slot(slot, edited.clone());
+            assert!(!inventory.replace_slot_if_unchanged(
+                slot,
+                &original,
+                ItemStack::EMPTY.clone()
+            ));
+            assert_eq!(inventory.get_slot(slot).get_damage(), 5);
+            assert!(inventory.replace_slot_if_unchanged(slot, &edited, ItemStack::EMPTY.clone()));
+            assert!(inventory.get_slot(slot).is_empty());
+        }
     }
 
     #[test]

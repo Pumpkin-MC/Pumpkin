@@ -149,8 +149,13 @@ impl PluginRuntime {
             let plugin_pre =
                 crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
 
-            let (plugin, store, metadata) =
-                crate::init_plugin(engine, plugin_pre, &self.legacy_sync_reentry).await?;
+            let (plugin, store, metadata) = crate::init_plugin(
+                engine,
+                plugin_pre,
+                &self.legacy_sync_reentry,
+                &self.cache_dir,
+            )
+            .await?;
             (
                 Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
                 store,
@@ -571,21 +576,9 @@ pub async fn on_unload(
         .shutdown(move |mut guest| {
             Box::pin(async move {
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                let (context_res, context_rep) = guest.with(|mut store| {
-                    let resource = store.data_mut().add(context)?;
-                    let rep = resource.rep();
-                    Ok::<_, wasmtime::Error>((resource, rep))
-                })?;
-
-                let result = plugin.call_on_unload(&mut guest, context_res).await;
-
-                guest.with(|mut store| {
-                    let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
-                        wasmtime::component::Resource::new_own(context_rep),
-                    );
-                });
-
-                result
+                let context_res = guest.with(|mut store| store.data_mut().add(context))?;
+                // The guest owns the context once lowered, including its destruction.
+                plugin.call_on_unload(&mut guest, context_res).await
             })
         })
         .await
@@ -651,6 +644,15 @@ mod tests {
             );
         }
         component.finish()
+    }
+
+    #[test]
+    fn accepts_the_current_plugin_api_version() {
+        let version = "0.2.1";
+        assert!(matches!(
+            plugin_api_version(&component(Some(version), &[])),
+            Ok(detected) if detected == version
+        ));
     }
 
     #[test]

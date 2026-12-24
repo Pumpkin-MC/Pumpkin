@@ -369,27 +369,35 @@ impl DatapackManager {
             .context_float_providers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
+        // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
+        // damage types and the other synced registries keep their startup contents, so the raw
+        // IDs clients, chunks and plugins hold stay valid.
         for (id, entry) in &damage_type_registry {
             all_dynamic_registries
                 .entry("minecraft:damage_type".to_string())
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
-
-        *self
-            .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
+            all_dynamic_registries,
+            |registries| {
+                register_command_damage_types(&damage_type_registry);
+                *self
+                    .damage_types
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                *self
+                    .dynamic_registries
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = registries;
+            },
+        ) {
+            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
+        }
         *self
             .loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
 
         *self
             .trade_registry
@@ -902,6 +910,17 @@ impl DatapackManager {
             .get_registry_entries(registry_id)
     }
 
+    pub fn register_dynamic_registry_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Result<u32, dynamic_registry_manager::RegisterEntryError> {
+        self.dynamic_registry_manager
+            .register_entry(registry_id, entry_id, data, max_raw_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -910,7 +929,9 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_all_synced_registries(&self) -> Vec<pumpkin_data::registry::Registry> {
-        let mut registries = self.dynamic_registry_manager.get_synced_registries();
+        let mut registries = self
+            .dynamic_registry_manager
+            .get_synced_registries_for_client();
         if let Some(test_instances) = registries
             .iter_mut()
             .find(|registry| registry.registry_id == "minecraft:test_instance")
@@ -1321,12 +1342,9 @@ impl DatapackManager {
                 .parent()
                 .ok_or_else(|| "Structure has no parent directory".to_string())?;
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            let file = fs::File::create(&file_path).map_err(|error| error.to_string())?;
-            pumpkin_nbt::nbt_compress::write_gzip_compound_tag(
-                structure,
-                std::io::BufWriter::new(file),
-            )
-            .map_err(|error| error.to_string())?;
+            let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(structure)
+                .map_err(|error| error.to_string())?;
+            fs::write(&file_path, bytes).map_err(|error| error.to_string())?;
             Ok(file_path)
         })
         .await
@@ -1830,8 +1848,6 @@ fn build_damage_type_registry(
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
@@ -1854,10 +1870,6 @@ fn build_damage_type_registry(
 
         let dt = damage_type_loader::to_damage_type(numeric_id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
-        names.push(id.clone());
 
         damage_type_registry.insert(
             id.clone(),
@@ -1871,12 +1883,24 @@ fn build_damage_type_registry(
         );
     }
 
+    damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
         Box::new(move |req_id: &str| static_map.get(req_id).copied()),
         names,
     );
-
-    damage_type_registry
 }
 
 struct PackContentAccumulators<'a> {
@@ -2078,9 +2102,11 @@ fn load_pack_contents(
             for fn_sub in ["function", "functions"] {
                 let fn_dir = ns_path.join(fn_sub);
                 if fn_dir.is_dir() {
-                    let before = acc.functions.len();
-                    function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
-                    counts.functions += acc.functions.len() - before;
+                    counts.functions += function_loader::load_functions_from_dir(
+                        &namespace,
+                        &fn_dir,
+                        acc.functions,
+                    );
                 }
             }
 
@@ -2796,6 +2822,7 @@ mod tests {
         DatapackManager, FunctionChainGuard, FunctionRunError, MAX_FUNCTION_CHAIN_COMMANDS,
         MAX_FUNCTION_CHAIN_DEPTH, enable_legacy_pack_features,
     };
+    use crate::test_support::TestServer;
 
     #[test]
     fn function_chain_depth_is_bounded_instead_of_recursing_forever() {
@@ -2952,6 +2979,10 @@ mod tests {
         );
     }
 
+    fn disposable_server() -> TestServer {
+        TestServer::start(async |dir| Ok(test_server(dir.path()).await)).expect("test server")
+    }
+
     async fn test_server(world_dir: &std::path::Path) -> std::sync::Arc<crate::server::Server> {
         use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
         use pumpkin_util::world_seed::Seed;
@@ -3084,8 +3115,7 @@ mod tests {
 
     #[tokio::test]
     async fn fans_out_through_dispatcher_and_hits_the_command_chain_limit() {
-        let world_dir = tempfile::tempdir().expect("tempdir");
-        let server = test_server(world_dir.path()).await;
+        let server = disposable_server();
 
         // Fan-out under the depth cap: each level spends its budget on leaf lines
         // before the recursive call, so the command budget trips first.
@@ -3108,8 +3138,7 @@ mod tests {
 
     #[tokio::test]
     async fn recurse_through_dispatcher_and_hit_the_depth_limit() {
-        let world_dir = tempfile::tempdir().expect("tempdir");
-        let server = test_server(world_dir.path()).await;
+        let server = disposable_server();
 
         server
             .datapack_manager
@@ -3409,6 +3438,38 @@ mod tests {
         assert_eq!(
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn reload_keeps_plugin_biome_raw_ids() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/biomes");
+        std::fs::create_dir_all(pack.join("data/test/worldgen/biome")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/worldgen/biome/added.json"),
+            r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":true,"effects":{"water_color":0},"carvers":[],"features":[]}"#,
+        )
+        .unwrap();
+
+        let manager = DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        manager.load_all(world.path(), &[], &recipes);
+        let registry = "minecraft:worldgen/biome";
+        let plugin_id = manager
+            .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
+            .unwrap();
+
+        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
+            Some(plugin_id)
+        );
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "test:added"),
+            None
         );
     }
 

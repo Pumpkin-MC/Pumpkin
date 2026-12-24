@@ -19,7 +19,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
     OnPlaceArgs, OnProjectileHitArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs,
-    PathComputationType, PlacedArgs, UseWithItemArgs,
+    PathComputationType, UseWithItemArgs,
 };
 use crate::entity::player::Player;
 use crate::entity::projectile::{may_break, may_interact};
@@ -89,11 +89,6 @@ impl BlockBehaviour for DecoratedPotBlock {
         args.state_id
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = DecoratedPotBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Pass;
@@ -121,8 +116,12 @@ impl BlockBehaviour for DecoratedPotBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 
-        args.world
-            .add_synced_block_event(*args.position, EVENT_POT_WOBBLES, WOBBLE_POSITIVE);
+        args.world.add_synced_block_event(
+            *args.position,
+            &Block::DECORATED_POT,
+            EVENT_POT_WOBBLES,
+            WOBBLE_POSITIVE,
+        );
         let used_item_id = i32::from(args.item_stack.item.id);
         let mut awarded = args
             .item_stack
@@ -173,8 +172,12 @@ impl BlockBehaviour for DecoratedPotBlock {
                 SoundCategory::Blocks,
                 &args.position.to_centered_f64(),
             );
-            args.world
-                .add_synced_block_event(*args.position, EVENT_POT_WOBBLES, WOBBLE_NEGATIVE);
+            args.world.add_synced_block_event(
+                *args.position,
+                &Block::DECORATED_POT,
+                EVENT_POT_WOBBLES,
+                WOBBLE_NEGATIVE,
+            );
             args.world.emit_game_event(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),

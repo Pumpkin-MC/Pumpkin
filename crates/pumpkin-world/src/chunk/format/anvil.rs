@@ -443,6 +443,7 @@ impl AnvilRegion {
             {
                 sync_file(file)?;
                 self.unsynced = false;
+                self.remove_pending_external_deletes();
             }
             return Ok(());
         }
@@ -462,7 +463,8 @@ impl AnvilRegion {
         for (&index, chunk) in staged {
             let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
-                write_file_atomically(&path, &chunk.compressed_data, sync)?;
+                // A later region sync only has the .mca handle, not this external payload.
+                write_file_atomically(&path, &chunk.compressed_data, true)?;
                 stale_external.retain(|pending| pending != &path);
                 let mut stub = Vec::with_capacity(SECTOR_BYTES);
                 stub.put_u32(1);
@@ -532,7 +534,14 @@ impl AnvilRegion {
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
+            self.remove_pending_external_deletes();
         }
+        self.truncate_unused_tail();
+        self.staged.clear();
+        Ok(())
+    }
+
+    fn remove_pending_external_deletes(&mut self) {
         for path in self.pending_external_deletes.drain(..) {
             if let Err(err) = std::fs::remove_file(&path)
                 && err.kind() != std::io::ErrorKind::NotFound
@@ -540,9 +549,6 @@ impl AnvilRegion {
                 warn!("Failed to remove {}: {err}", path.display());
             }
         }
-        self.truncate_unused_tail();
-        self.staged.clear();
-        Ok(())
     }
 
     fn external_path(&self, index: usize) -> PathBuf {
@@ -1073,6 +1079,14 @@ mod tests {
             AnvilRegion::encode_chunk(noise(2, 100), &config).unwrap(),
         );
         region.flush(false).unwrap();
+        assert!(external.exists());
+        assert!(
+            region
+                .flush_with_sync(true, |_| Err(std::io::Error::other("sync failed")))
+                .is_err()
+        );
+        assert!(external.exists());
+        region.flush(true).unwrap();
         assert!(!external.exists());
     }
 
