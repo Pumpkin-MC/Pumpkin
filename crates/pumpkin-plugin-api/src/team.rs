@@ -11,8 +11,9 @@ pub struct TeamSettingsBuilder {
     friendly_fire: bool,
     see_friendly_invisibles: bool,
     nametag_visibility: NametagVisibility,
+    death_message_visibility: NametagVisibility,
     collision_rule: CollisionRule,
-    color: NamedColor,
+    color: Option<NamedColor>,
     prefix: Option<TextComponent>,
     suffix: Option<TextComponent>,
 }
@@ -32,8 +33,9 @@ impl TeamSettingsBuilder {
             friendly_fire: true,
             see_friendly_invisibles: false,
             nametag_visibility: NametagVisibility::Always,
+            death_message_visibility: NametagVisibility::Always,
             collision_rule: CollisionRule::Always,
-            color: NamedColor::White,
+            color: None,
             prefix: None,
             suffix: None,
         }
@@ -67,6 +69,13 @@ impl TeamSettingsBuilder {
         self
     }
 
+    /// Sets who sees the death messages of the members.
+    #[must_use]
+    pub const fn death_message_visibility(mut self, vis: NametagVisibility) -> Self {
+        self.death_message_visibility = vis;
+        self
+    }
+
     /// Sets the collision rule for members of this team.
     #[must_use]
     pub const fn collision_rule(mut self, rule: CollisionRule) -> Self {
@@ -77,7 +86,7 @@ impl TeamSettingsBuilder {
     /// Sets the display and glowing color for this team.
     #[must_use]
     pub const fn color(mut self, color: NamedColor) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -103,6 +112,7 @@ impl TeamSettingsBuilder {
             friendly_fire: self.friendly_fire,
             see_friendly_invisibles: self.see_friendly_invisibles,
             nametag_visibility: self.nametag_visibility,
+            death_message_visibility: self.death_message_visibility,
             collision_rule: self.collision_rule,
             color: self.color,
             prefix: self.prefix.unwrap_or_else(|| TextComponent::text("")),
@@ -186,16 +196,16 @@ impl<'a> Team<'a> {
         }
     }
 
-    /// Gets the team color.
+    /// Gets the team color, if the team has one.
     #[must_use]
     pub fn color(&self) -> Option<NamedColor> {
-        self.get_settings().map(|s| s.color)
+        self.get_settings().and_then(|s| s.color)
     }
 
-    /// Sets the team color.
-    pub fn set_color(&self, color: NamedColor) {
+    /// Sets the team color, `None` removes it.
+    pub fn set_color(&self, color: impl Into<Option<NamedColor>>) {
         if let Some(mut s) = self.get_settings() {
-            s.color = color;
+            s.color = color.into();
             self.update_settings(s);
         }
     }
@@ -353,7 +363,7 @@ mod tests {
 
         assert!(!settings.friendly_fire);
         assert!(settings.see_friendly_invisibles);
-        assert_eq!(settings.color, NamedColor::Red);
+        assert_eq!(settings.color, Some(NamedColor::Red));
         assert_eq!(
             settings.nametag_visibility,
             NametagVisibility::HideForOtherTeams

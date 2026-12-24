@@ -1,7 +1,5 @@
 //! The interfaces with the packets of a protocol.
 
-use std::collections::HashSet;
-
 use heck::ToKebabCase;
 use syn::{Fields, Item, ItemStruct};
 use wit_encoder::{Interface, Type as WitType, TypeDef, TypeDefKind, Variant, VariantCase};
@@ -15,15 +13,7 @@ pub fn build(definitions: &Definitions) -> String {
     interface.use_type("uuid", "uuid", None);
     interface.use_type("common", "nbt-tree", None);
 
-    let mut names = HashSet::new();
-    for definition in &definitions.all {
-        let name = definition.wit_name().to_kebab_case();
-        assert!(
-            names.insert(name.clone()),
-            "there are two types named {name}"
-        );
-    }
-    let translator = Translator { defined: names };
+    let translator = Translator::new(definitions);
 
     let mut serverbound = Variant::empty();
     let mut clientbound = Variant::empty();

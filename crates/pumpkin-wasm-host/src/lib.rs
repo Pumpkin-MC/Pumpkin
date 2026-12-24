@@ -47,7 +47,7 @@ pub mod entity;
 pub mod events;
 pub mod forms;
 pub mod gametest;
-pub mod generated_packets;
+pub mod generated;
 pub mod gui;
 pub mod i18n;
 pub mod inventory;
@@ -57,6 +57,7 @@ pub mod java_dialogs;
 pub mod living_entity;
 pub mod logging;
 pub mod mob;
+mod packet_convert;
 pub mod permission;
 pub mod player;
 pub mod plugin;
@@ -542,6 +543,58 @@ impl Plugin {
                 guest
                     .call_native_concurrent(move || {
                         plugin.call_handle_command_suggestion(handler_id, sender, server, &request)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ai_goal_should_continue(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        goal_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        entity: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<bool> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(
+                    plugin.func_handle_ai_goal_should_continue(),
+                    (goal_id, server, entity),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ai_goal_should_continue(goal_id, server, entity)
+                    })
+                    .await
+            }
+        }
+    }
+
+    pub async fn call_handle_ai_goal_can_start(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        goal_id: u32,
+        server: Resource<pumpkin::plugin::server::Server>,
+        entity: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<bool> {
+        match self {
+            Self::Wasm(plugin) => guest
+                .call(
+                    plugin.func_handle_ai_goal_can_start(),
+                    (goal_id, server, entity),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_ai_goal_can_start(goal_id, server, entity)
                     })
                     .await
             }
@@ -1191,7 +1244,7 @@ pub async fn init_plugin(
 #[cfg(test)]
 mod tests {
     use super::WasmPluginLoader;
-    use crate::generated_packets::{clientbound_java_any_to_wit, serialize_java_packet};
+    use crate::generated::packets::{clientbound_java_any_to_wit, serialize_java_packet};
     use crate::pumpkin::plugin::java_packets::{CSetBlockDestroyStage, ClientboundPacket};
     use pumpkin_core::plugin::loader::PluginLoader;
     use pumpkin_protocol::VarInt;

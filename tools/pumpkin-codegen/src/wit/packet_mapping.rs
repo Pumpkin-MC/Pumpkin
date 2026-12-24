@@ -1,21 +1,30 @@
 //! The host code that converts packets between `pumpkin-protocol` and the plugin API.
+//!
+//! Every type that packets use gets an implementation of `ToWit` and `FromWit`. The host has the
+//! implementations for the types that `pumpkin-protocol` does not define, in `packet_convert.rs`.
 
-use heck::{ToPascalCase, ToSnakeCase};
+use std::collections::{HashMap, HashSet};
+
+use heck::ToPascalCase;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use syn::{Fields, GenericArgument, Generics, Item, PathArguments, Type, Visibility};
+use syn::{
+    Fields, FieldsNamed, GenericArgument, Generics, Item, ItemEnum, PathArguments, Type, Visibility,
+};
 
 use super::protocol::{Definition, Definitions, Side};
+use super::types::{Translator, case_ident, field_ident};
 use crate::output;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// From the plugin API to a packet that is sent.
-    Serialize,
-    /// From a received packet to the plugin API. Fails if a value has no representation there.
-    Deserialize,
-    /// From a packet that the server sends to the plugin API.
+/// Types with an implementation in the host, because the interface differs from the packet.
+const BY_HAND: &[&str] = &["CParticle"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Direction {
+    /// From a packet to the plugin API.
     ToWit,
+    /// From the plugin API to a packet.
+    FromWit,
 }
 
 /// Packets with a type that has no conversion are left out, plugins see them as unknown.
@@ -28,69 +37,55 @@ pub fn build(java: &Definitions, bedrock: &Definitions) -> String {
 }
 
 fn java_mapping(definitions: &Definitions) -> TokenStream {
-    let write = quote! { JavaClient::write_packet_for_version };
-    let serialize = arms(definitions, Side::Client, |packet| {
+    let types = Types::new(definitions);
+    let serialize = types.serialize(&quote! {
         // A plugin may supply malformed particle options.
-        let error = if packet.definition.ident() == "CParticle" {
-            quote! { ok()? }
-        } else {
-            quote! { unwrap() }
-        };
-        packet.serialize_arm(&quote! { #write(&p, version, &mut buf).#error; })
+        JavaClient::write_packet_for_version(&packet, version, &mut buf).ok()?;
     });
     let states = ["config", "handshake", "login", "play", "status"].map(|state| {
         let variant = match state {
             "handshake" => format_ident!("HandShake"),
             _ => format_ident!("{}", state.to_pascal_case()),
         };
-        let arms = arms(definitions, Side::Server, |packet| {
-            if packet.definition.state != state {
-                return None;
-            }
-            let path = &packet.path;
-            packet.deserialize_arm(
-                &quote! { #path::to_id(version) },
-                &quote! {
-                    <#path as ServerPacket>::read(&mut payload, &version).ok()?
-                },
-            )
-        });
+        let arms = types.deserialize(
+            state,
+            |path| quote! { #path::to_id(version) },
+            |path| quote! { <#path as ServerPacket>::read(&mut payload, &version).ok()? },
+        );
         if arms.is_empty() {
             quote! { ConnectionState::#variant => None, }
         } else {
             quote! { ConnectionState::#variant => match id { #(#arms)* _ => None, }, }
         }
     });
-    let to_wit = to_wit(definitions);
+    let implementations = types.implementations();
+    let find = types.find();
 
     quote! {
-        use crate::pumpkin::plugin::{bedrock_packets, java_packets, uuid::Uuid};
-        use crate::uuid::UuidExt;
+        use crate::packet_convert::{FromWit, ToWit};
+        use crate::pumpkin::plugin::{bedrock_packets, java_packets, common::InexpressibleHostType};
         use bytes::Bytes;
         use pumpkin_core::net::{bedrock::BedrockClient, java::JavaClient};
-        use pumpkin_protocol::codec::{
-            lp_vector_3d::LpVector3d, var_int::VarInt, var_long::VarLong, var_uint::VarUInt,
-            var_ulong::VarULong,
-        };
         use pumpkin_protocol::packet::MultiVersionJavaPacket;
         use pumpkin_protocol::{
             BServerPacket, ConnectionState, Packet, ServerPacket, bedrock, java,
         };
-        use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-        use pumpkin_util::text::TextComponent;
         use pumpkin_util::version::JavaMinecraftVersion;
         use std::any::Any;
         use std::io::Cursor;
 
+        /// `None` if the packet has no conversion, or if a value does not fit into it.
         #[must_use]
         pub fn serialize_java_packet(
             packet: &java_packets::ClientboundPacket,
             version: JavaMinecraftVersion,
         ) -> Option<Bytes> {
+            let mut buf = Vec::new();
             match packet {
                 #(#serialize)*
-                _ => None,
+                _ => return None,
             }
+            Some(buf.into())
         }
 
         #[must_use]
@@ -106,35 +101,36 @@ fn java_mapping(definitions: &Definitions) -> TokenStream {
             }
         }
 
-        #to_wit
+        #find
+        #implementations
     }
 }
 
 fn bedrock_mapping(definitions: &Definitions) -> TokenStream {
-    let write = quote! { BedrockClient::write_raw_packet };
-    let serialize = arms(definitions, Side::Client, |packet| {
-        packet.serialize_arm(&quote! { #write(&p, &mut buf).unwrap(); })
+    let types = Types::new(definitions);
+    let serialize = types.serialize(&quote! {
+        BedrockClient::write_raw_packet(&packet, &mut buf).ok()?;
     });
-    let deserialize = arms(definitions, Side::Server, |packet| {
-        let path = &packet.path;
-        packet.deserialize_arm(
-            &quote! { <#path as Packet>::PACKET_ID as i32 },
-            &quote! {
-                <#path as BServerPacket>::read(&mut Cursor::new(payload)).ok()?
-            },
-        )
-    });
-    let to_wit = to_wit(definitions);
+    let deserialize = types.deserialize(
+        "",
+        |path| quote! { <#path as Packet>::PACKET_ID as i32 },
+        |path| quote! { <#path as BServerPacket>::read(&mut Cursor::new(payload)).ok()? },
+    );
+    let implementations = types.implementations();
+    let find = types.find();
 
     quote! {
+        /// `None` if the packet has no conversion, or if a value does not fit into it.
         #[must_use]
         pub fn serialize_bedrock_packet(
             packet: &bedrock_packets::ClientboundPacket,
         ) -> Option<Bytes> {
+            let mut buf = Vec::new();
             match packet {
                 #(#serialize)*
-                _ => None,
+                _ => return None,
             }
+            Some(buf.into())
         }
 
         #[must_use]
@@ -148,422 +144,589 @@ fn bedrock_mapping(definitions: &Definitions) -> TokenStream {
             }
         }
 
-        #to_wit
+        #find
+        #implementations
     }
 }
 
-fn arms(
-    definitions: &Definitions,
-    side: Side,
-    arm: impl Fn(&Packet) -> Option<TokenStream>,
-) -> Vec<TokenStream> {
-    definitions
-        .packets(side)
-        .filter_map(|definition| arm(&Packet::new(definitions, definition)))
-        .collect()
+/// The types of a protocol, and which of them can be converted.
+struct Types<'a> {
+    definitions: &'a Definitions,
+    translator: Translator,
+    by_name: HashMap<String, &'a Definition>,
+    convertible: HashSet<(String, Direction)>,
 }
 
-/// The trait that converts sent packets, and the function that finds the type of a packet.
-fn to_wit(definitions: &Definitions) -> TokenStream {
-    let module = definitions.protocol.module;
-    let interface = format_ident!("{module}_packets");
-    let convert = format_ident!("ToWitClientbound{}", module.to_pascal_case());
-    let find = format_ident!("clientbound_{module}_any_to_wit");
-
-    let mut implementations = Vec::new();
-    let mut casts = Vec::new();
-    for definition in definitions.packets(Side::Client) {
-        let packet = Packet::new(definitions, definition);
-        let Some(value) = packet.to_wit(&quote! { self }, Mode::ToWit) else {
-            continue;
+impl<'a> Types<'a> {
+    fn new(definitions: &'a Definitions) -> Self {
+        let by_name: HashMap<_, _> = definitions
+            .all
+            .iter()
+            .map(|definition| (definition.wit_name(), definition))
+            .collect();
+        let directions = [Direction::ToWit, Direction::FromWit];
+        let convertible = by_name
+            .keys()
+            .flat_map(|name| directions.map(|direction| (name.clone(), direction)))
+            .collect();
+        let mut types = Self {
+            definitions,
+            translator: Translator::new(definitions),
+            by_name,
+            convertible,
         };
-        let path = &packet.path;
-        let lifetime = packet.has_generics.then(|| quote! { <'_> });
-        implementations.push(quote! {
-            impl #convert for #path #lifetime {
-                fn to_wit(&self) -> #interface::ClientboundPacket {
-                    #value
-                }
+        // Types refer to each other, so remove the impossible ones until nothing changes.
+        loop {
+            let impossible: Vec<_> = types
+                .convertible
+                .iter()
+                .filter(|(name, direction)| {
+                    !types.can_convert_definition(types.by_name[name], *direction)
+                })
+                .cloned()
+                .collect();
+            if impossible.is_empty() {
+                return types;
             }
-        });
-        casts.push(quote! {
-            if let Some(p) = any.downcast_ref::<#path>() {
-                return Some(p.to_wit());
+            for entry in impossible {
+                types.convertible.remove(&entry);
             }
-        });
-    }
-
-    quote! {
-        pub trait #convert {
-            fn to_wit(&self) -> #interface::ClientboundPacket;
-        }
-
-        #(#implementations)*
-
-        #[must_use]
-        pub fn #find(any: &dyn Any) -> Option<#interface::ClientboundPacket> {
-            #(#casts)*
-            None
-        }
-    }
-}
-
-struct Packet<'a> {
-    definition: &'a Definition,
-    /// The Rust type.
-    path: TokenStream,
-    has_generics: bool,
-    /// The type in the bindings of the plugin API.
-    wit_type: TokenStream,
-    /// The case of the variant with all packets.
-    wit_case: TokenStream,
-}
-
-impl<'a> Packet<'a> {
-    fn new(definitions: &Definitions, definition: &'a Definition) -> Self {
-        let interface = format_ident!("{}_packets", definitions.protocol.module);
-        let all = match definition.side {
-            Side::Server => quote! { #interface::ServerboundPacket },
-            Side::Client => quote! { #interface::ClientboundPacket },
-        };
-        let name = format_ident!("{}", definition.wit_name().to_pascal_case());
-        let module = &definition.module;
-        let ident = definition.ident();
-        let generics: &Generics = match &definition.item {
-            Item::Struct(item) => &item.generics,
-            Item::Enum(item) => &item.generics,
-            _ => unreachable!("only structs and enums are collected"),
-        };
-        Self {
-            definition,
-            path: quote! { #module::#ident },
-            has_generics: !generics.params.is_empty(),
-            wit_type: quote! { #interface::#name },
-            wit_case: quote! { #all::#name },
         }
     }
 
-    fn serialize_arm(&self, write: &TokenStream) -> Option<TokenStream> {
-        let Self {
-            path,
-            wit_case,
-            wit_type,
-            ..
-        } = self;
-        let value = match &self.definition.item {
+    fn converts(&self, definition: &Definition, direction: Direction) -> bool {
+        self.convertible
+            .contains(&(definition.wit_name(), direction))
+    }
+
+    fn can_convert_definition(&self, definition: &Definition, direction: Direction) -> bool {
+        if BY_HAND.contains(&definition.ident().to_string().as_str()) {
+            return true;
+        }
+        let is_owned = definition.is_packet || direction == Direction::ToWit;
+        match &definition.item {
             Item::Struct(item) => {
-                let Values { prepare, fields } =
-                    self.fields(&item.fields, Mode::Serialize, &quote! { data })?;
-                quote! { #(#prepare)* let p = #path { #(#fields)* }; }
+                has_only_lifetimes(&item.generics)
+                    && match &item.fields {
+                        Fields::Named(fields) => fields.named.iter().all(|field| {
+                            matches!(field.vis, Visibility::Public(_))
+                                && self.can_convert_field(&field.ty, direction, is_owned)
+                        }),
+                        Fields::Unit => true,
+                        Fields::Unnamed(_) => false,
+                    }
             }
             Item::Enum(item) => {
-                let arms = variants(item, Mode::Serialize, wit_type, path)?;
-                quote! { let p = match data { #(#arms)* }; }
+                has_only_lifetimes(&item.generics)
+                    && item
+                        .variants
+                        .iter()
+                        .flat_map(|variant| &variant.fields)
+                        .all(|field| self.can_convert(&field.ty, direction))
             }
-            _ => return None,
-        };
-        Some(quote! {
-            #wit_case(data) => {
-                #value
-                let mut buf = Vec::new();
-                #write
-                Some(buf.into())
-            }
-        })
-    }
-
-    fn deserialize_arm(&self, id: &TokenStream, read: &TokenStream) -> Option<TokenStream> {
-        let value = self.to_wit(&quote! { p }, Mode::Deserialize)?;
-        Some(quote! {
-            id if id == #id => {
-                let p = #read;
-                Some(#value)
-            }
-        })
-    }
-
-    /// Converts the packet `source` to the case of the plugin API.
-    fn to_wit(&self, source: &TokenStream, mode: Mode) -> Option<TokenStream> {
-        let Self {
-            path,
-            wit_case,
-            wit_type,
-            ..
-        } = self;
-        match &self.definition.item {
-            Item::Struct(item) => {
-                let Values { fields, .. } = self.fields(&item.fields, mode, source)?;
-                Some(quote! { #wit_case(#wit_type { #(#fields)* }) })
-            }
-            Item::Enum(item) if matches!(item.vis, Visibility::Public(_)) => {
-                let from = match mode {
-                    Mode::ToWit => &quote! { Self },
-                    Mode::Serialize | Mode::Deserialize => path,
-                };
-                let arms = variants(item, mode, from, wit_type)?;
-                Some(quote! { #wit_case(match #source { #(#arms)* }) })
-            }
-            _ => None,
+            _ => false,
         }
     }
 
-    fn fields(&self, fields: &Fields, mode: Mode, source: &TokenStream) -> Option<Values> {
-        let Fields::Named(fields) = fields else {
-            return None;
-        };
-        let is_particle = self.definition.ident() == "CParticle";
-        let mut values = Values::default();
-        for field in &fields.named {
-            if !matches!(field.vis, Visibility::Public(_)) {
-                return None;
-            }
-            let name = field.ident.as_ref()?;
-            let wit_name = format_ident!("{}", name.to_string().to_snake_case());
-            let ty = ValueType::of(&field.ty);
-
-            let (target, value) = match mode {
-                Mode::Serialize => (name, &wit_name),
-                Mode::Deserialize | Mode::ToWit => (&wit_name, name),
-            };
-            let source = quote! { #source.#value };
-            let value = if is_particle && name == "max_speed" {
-                // WIT 0.2 has a single speed.
-                if mode == Mode::Serialize {
-                    quote! { Vector3::new(#source, #source, #source) }
-                } else {
-                    quote! { #source.x }
-                }
-            } else if is_particle && name == "randomization" {
-                if mode != Mode::Serialize {
-                    continue;
-                }
-                quote! { Default::default() }
-            } else if ty.name == "DynamicRecipe" && mode == Mode::Serialize {
-                quote! { &[] }
-            } else {
-                let (prepare, value) = ty.convert(&source, &wit_name, mode)?;
-                values.prepare.push(prepare);
-                value
-            };
-            values.fields.push(quote! { #target: #value, });
+    /// `can_borrow` is whether the converted values live long enough to be referred to.
+    fn can_convert_field(&self, ty: &Type, direction: Direction, can_borrow: bool) -> bool {
+        match direction {
+            Direction::ToWit => self.can_convert(ty, direction) || self.is_inexpressible(ty),
+            Direction::FromWit if is_empty_when_sent(ty) => true,
+            Direction::FromWit => match borrowed(ty) {
+                Some(borrowed) if can_borrow => self.can_convert(&borrowed.owned, direction),
+                _ => self.can_convert(ty, direction),
+            },
         }
-        Some(values)
     }
-}
 
-#[derive(Default)]
-struct Values {
-    /// Variables for fields that are references.
-    prepare: Vec<TokenStream>,
-    fields: Vec<TokenStream>,
-}
+    fn is_inexpressible(&self, ty: &Type) -> bool {
+        self.translator.is_inexpressible(ty)
+    }
 
-/// The arms that turn the variants of `from` into those of `to`.
-fn variants(
-    item: &syn::ItemEnum,
-    mode: Mode,
-    from: &TokenStream,
-    to: &TokenStream,
-) -> Option<Vec<TokenStream>> {
-    let convert = |variant: &syn::Variant| {
-        let name = &variant.ident;
-        let fields = match &variant.fields {
-            Fields::Unit => return Some(quote! { #from::#name => #to::#name, }),
-            Fields::Unnamed(fields) => &fields.unnamed,
-            // They are a record of their own in WIT.
-            Fields::Named(_) => return None,
-        };
-        let mut bindings = Vec::new();
-        let mut prepare = Vec::new();
-        let mut values = Vec::new();
-        for (i, field) in fields.iter().enumerate() {
-            let binding = format_ident!("value{i}");
-            let ty = ValueType::of(&field.ty);
-            // Only received packets are owned, the others are matched by reference.
-            let source = if mode == Mode::Deserialize {
-                quote! { #binding }
-            } else {
-                quote! { (*#binding) }
-            };
-            let (preparation, value) = ty.convert(&source, &binding, mode)?;
-            bindings.push(binding);
-            prepare.push(preparation);
-            values.push(value);
-        }
-        Some(quote! { #from::#name(#(#bindings),*) => { #(#prepare)* #to::#name(#(#values),*) } })
-    };
-    item.variants.iter().map(convert).collect()
-}
-
-struct ValueType {
-    name: String,
-    is_ref: bool,
-    is_slice: bool,
-}
-
-impl ValueType {
-    fn of(ty: &Type) -> Self {
-        let new = |name: String| Self {
-            name,
-            is_ref: false,
-            is_slice: false,
-        };
+    fn can_convert(&self, ty: &Type, direction: Direction) -> bool {
         match ty {
+            Type::Paren(paren) => self.can_convert(&paren.elem, direction),
+            Type::Group(group) => self.can_convert(&group.elem, direction),
+            Type::Reference(reference) => match direction {
+                Direction::ToWit => self.can_convert(&reference.elem, direction),
+                // Plugins store these the same way.
+                Direction::FromWit => is_shared(&reference.elem),
+            },
+            Type::Array(array) => self.can_convert(&array.elem, direction),
+            Type::Slice(slice) => self.can_convert(&slice.elem, direction),
+            Type::Tuple(tuple) => {
+                (2..=4).contains(&tuple.elems.len())
+                    && tuple.elems.iter().all(|ty| self.can_convert(ty, direction))
+            }
             Type::Path(path) => {
                 let segment = path.path.segments.last().expect("a path is never empty");
-                if segment.ident == "Box"
-                    && let PathArguments::AngleBracketed(arguments) = &segment.arguments
-                    && let Some(GenericArgument::Type(Type::Slice(slice))) = arguments.args.first()
-                    && Self::of(&slice.elem).name == "u8"
-                {
-                    return new("BoxedU8Slice".to_owned());
+                let arguments = type_arguments(&segment.arguments);
+                let name = segment.ident.to_string();
+                match name.as_str() {
+                    "Option" | "Vec" | "Box" | "Cow" | "EnumAsStr" | "HashMap" => {
+                        let is_str = |ty: &&Type| is_named(ty, "str");
+                        if name == "Cow" && !arguments.iter().any(is_str) {
+                            return false;
+                        }
+                        arguments.iter().all(|ty| self.can_convert(ty, direction))
+                    }
+                    "IdOr" => arguments.iter().any(|ty| is_named(ty, "SoundEvent")),
+                    "NonZero" => arguments.iter().any(|ty| is_named(ty, "i32")),
+                    "Bitset" => direction == Direction::ToWit,
+                    "String"
+                    | "str"
+                    | "TextComponent"
+                    | "Identifier"
+                    | "ResourceLocation"
+                    | "LpVector3d"
+                    | "Uuid"
+                    | "NbtCompound"
+                    | "Nbt"
+                    | "bool"
+                    | "i8"
+                    | "u8"
+                    | "i16"
+                    | "u16"
+                    | "i32"
+                    | "u32"
+                    | "i64"
+                    | "u64"
+                    | "f32"
+                    | "f64"
+                    | "VarInt"
+                    | "VarUInt"
+                    | "VarLong"
+                    | "VarULong"
+                    | "Bytes"
+                    | "Vector2"
+                    | "Vector3"
+                    | "BlockPos"
+                    | "SyncedActorDataList" => true,
+                    _ => self.convertible.contains(&(name, direction)),
                 }
-                new(segment.ident.to_string())
             }
-            Type::Reference(reference) => Self {
-                is_ref: true,
-                ..Self::of(&reference.elem)
-            },
-            Type::Slice(slice) => Self {
-                is_slice: true,
-                ..Self::of(&slice.elem)
-            },
-            _ => new(String::new()),
+            _ => false,
         }
     }
 
-    /// The statements that a conversion needs first, and the converted value. `None` if there is
-    /// no conversion for the type.
-    fn convert(
+    /// The arms that write the packets a plugin sends.
+    fn serialize(&self, write: &TokenStream) -> Vec<TokenStream> {
+        let packets = self.definitions.packets(Side::Client);
+        packets
+            .filter(|definition| self.converts(definition, Direction::FromWit))
+            .map(|definition| {
+                let case = self.packet_case(definition);
+                let path = path(definition);
+                if is_unit(definition) {
+                    return quote! { #case => { let packet = #path; #write } };
+                }
+                let value = match &definition.item {
+                    Item::Struct(item) if !is_by_hand(definition) => {
+                        let Fields::Named(fields) = &item.fields else {
+                            unreachable!("tuple structs are not convertible")
+                        };
+                        self.packet_from_wit(&path, fields)
+                    }
+                    _ => quote! { let packet = <#path as FromWit<_>>::from_wit(data)?; },
+                };
+                quote! { #case(data) => { #value #write } }
+            })
+            .collect()
+    }
+
+    /// Packets may refer to values, so those need variables.
+    fn packet_from_wit(&self, path: &TokenStream, fields: &FieldsNamed) -> TokenStream {
+        let mut variables = Vec::new();
+        let mut values = Vec::new();
+        for field in &fields.named {
+            let name = field.ident.as_ref().expect("the fields are named");
+            let source = field_ident(name);
+            if is_empty_when_sent(&field.ty) {
+                values.push(quote! { #name: &[] });
+            } else if let Some(Borrowed { owned, borrow }) = borrowed(&field.ty) {
+                let owned = without_lifetimes(&owned);
+                let variable = format_ident!("{source}_value");
+                variables.push(quote! {
+                    let #variable = <#owned as FromWit<_>>::from_wit(&data.#source)?;
+                });
+                let value = match borrow {
+                    Borrow::Value => quote! { &#variable },
+                    Borrow::Option => quote! { #variable.as_ref() },
+                    Borrow::OptionDeref => quote! { #variable.as_deref() },
+                };
+                values.push(quote! { #name: #value });
+            } else {
+                values.push(quote! { #name: FromWit::from_wit(&data.#source)? });
+            }
+        }
+        quote! { #(#variables)* let packet = #path { #(#values),* }; }
+    }
+
+    /// The arms that read the packets a client sends.
+    fn deserialize(
         &self,
-        source: &TokenStream,
-        name: &Ident,
-        mode: Mode,
-    ) -> Option<(TokenStream, TokenStream)> {
-        if mode != Mode::Serialize {
-            return Some((TokenStream::new(), self.to_wit(source, mode)?));
-        }
-        let (value, has_borrow) = self.to_rust(source)?;
-        if self.is_ref && !has_borrow {
-            // The packet refers to the converted value.
-            let variable = format_ident!("{name}_value");
-            Some((quote! { let #variable = #value; }, quote! { &#variable }))
-        } else {
-            Some((TokenStream::new(), value))
+        state: &str,
+        id: impl Fn(&TokenStream) -> TokenStream,
+        read: impl Fn(&TokenStream) -> TokenStream,
+    ) -> Vec<TokenStream> {
+        let packets = self.definitions.packets(Side::Server);
+        packets
+            .filter(|definition| {
+                definition.state == state && self.converts(definition, Direction::ToWit)
+            })
+            .map(|definition| {
+                let case = self.packet_case(definition);
+                let path = path(definition);
+                let id = id(&path);
+                if is_unit(definition) {
+                    return quote! { id if id == #id => Some(#case), };
+                }
+                let read = read(&path);
+                quote! {
+                    id if id == #id => {
+                        let packet = #read;
+                        ToWit::to_wit(&packet).map(#case)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The function that converts the packets the server sends.
+    fn find(&self) -> TokenStream {
+        let module = self.definitions.protocol.module;
+        let interface = format_ident!("{module}_packets");
+        let find = format_ident!("clientbound_{module}_any_to_wit");
+        let packets = self.definitions.packets(Side::Client);
+        let casts = packets
+            .filter(|definition| self.converts(definition, Direction::ToWit))
+            .map(|definition| {
+                let case = self.packet_case(definition);
+                let path = path(definition);
+                if is_unit(definition) {
+                    quote! { if any.is::<#path>() { return Some(#case); } }
+                } else {
+                    quote! {
+                        if let Some(packet) = any.downcast_ref::<#path>() {
+                            return ToWit::to_wit(packet).map(#case);
+                        }
+                    }
+                }
+            });
+        quote! {
+            #[must_use]
+            pub fn #find(any: &dyn Any) -> Option<#interface::ClientboundPacket> {
+                #(#casts)*
+                None
+            }
         }
     }
 
-    // TODO: a number or an identifier from a plugin that does not fit into the packet panics here.
-    // The generated functions return an `Option`, so they could return `None` instead.
-    /// The value for a packet, and whether it is already a reference if the packet needs one.
-    fn to_rust(&self, source: &TokenStream) -> Option<(TokenStream, bool)> {
-        let owned = match (self.name.as_str(), self.is_slice) {
-            // Plugins store these the same way.
-            ("String", _) | ("str", false) | ("u8", true) if self.is_ref => {
-                return Some((quote! { &#source }, true));
-            }
-            ("str", true) => quote! { #source.iter().map(|s| s.as_str()).collect::<Vec<&str>>() },
-            ("String", _) | ("str", false) | ("u8", true) => quote! { #source.clone() },
-            (name, false) if is_same(name) => source.clone(),
-            ("Identifier", false) => quote! {
-                pumpkin_util::identifier::Identifier::try_from(#source.clone()).unwrap()
-            },
-            ("TextComponent", false) => quote! {
-                TextComponent::text(#source.clone())
-            },
-            ("VarInt", false) => quote! { VarInt(#source) },
-            ("VarInt", true) => quote! {
-                #source.iter().map(|v| VarInt(*v)).collect::<Vec<VarInt>>()
-            },
-            ("VarUInt", false) => quote! {
-                VarUInt(#source.try_into().unwrap())
-            },
-            ("VarLong" | "VarULong", is_slice) => {
-                let ty = format_ident!("{}", self.name);
-                if is_slice {
-                    quote! { #source.iter().map(|v| #ty(*v as _)).collect::<Vec<#ty>>() }
-                } else {
-                    quote! { #ty(#source.try_into().unwrap()) }
-                }
-            }
-            ("BlockPos", false) => quote! {
-                BlockPos::new(#source.0, #source.1, #source.2)
-            },
-            ("Vector3", false) => quote! {
-                Vector3::new(
-                    #source.0 as _, #source.1 as _, #source.2 as _,
-                )
-            },
-            ("LpVector3d", false) => quote! {{
-                let [x, y, z] = serde_json::from_str::<[f64; 3]>(&#source).ok()?;
-                LpVector3d(Vector3::new(x, y, z))
-            }},
-            ("BoxedU8Slice", false) => quote! { #source.clone().into_boxed_slice() },
-            ("Uuid", false) => quote! { Uuid::from_wit(&#source) },
-            ("Uuid", true) => quote! { #source.iter().map(Uuid::from_wit).collect::<Vec<_>>() },
-            (name, is_slice) if is_number(name) => {
-                if is_slice {
-                    let ty = format_ident!("{name}");
-                    quote! { #source.iter().map(|v| *v as #ty).collect::<Vec<#ty>>() }
-                } else {
-                    quote! { #source.try_into().unwrap() }
-                }
-            }
-            _ => return None,
-        };
-        Some((owned, false))
+    fn packet_case(&self, definition: &Definition) -> TokenStream {
+        let interface = format_ident!("{}_packets", self.definitions.protocol.module);
+        let name = case_ident(&definition.wit_name());
+        match definition.side {
+            Side::Server => quote! { #interface::ServerboundPacket::#name },
+            Side::Client => quote! { #interface::ClientboundPacket::#name },
+        }
     }
 
-    /// The value for the plugin API.
-    fn to_wit(&self, source: &TokenStream, mode: Mode) -> Option<TokenStream> {
-        let narrow = if mode == Mode::Deserialize {
-            quote! { ok()? }
-        } else {
-            quote! { unwrap() }
-        };
-        Some(match (self.name.as_str(), self.is_slice) {
-            ("String" | "str", true) => quote! {
-                #source.iter().map(|s| s.to_string()).collect()
-            },
-            // Only received packets are owned.
-            ("String", false) if mode == Mode::Deserialize => source.clone(),
-            ("String" | "str" | "Identifier", false) => quote! { #source.to_string() },
-            ("TextComponent", false) => quote! {
-                serde_json::to_string(&#source).unwrap_or_default()
-            },
-            ("VarInt" | "VarLong" | "VarULong", true) => quote! {
-                #source.iter().map(|v| v.0 as _).collect()
-            },
-            ("VarInt" | "VarUInt" | "VarLong" | "VarULong", false) => quote! {
-                #source.0.try_into().#narrow
-            },
-            ("BlockPos", false) => quote! { (#source.0.x, #source.0.y, #source.0.z) },
-            ("Vector3", false) => quote! { (#source.x as _, #source.y as _, #source.z as _) },
-            ("LpVector3d", false) => quote! {
-                serde_json::to_string(&[#source.0.x, #source.0.y, #source.0.z]).unwrap_or_default()
-            },
-            ("BoxedU8Slice", false) => quote! { #source.to_vec() },
-            ("Uuid", false) => quote! { Uuid::to_wit(&#source) },
-            ("Uuid", true) => quote! { #source.iter().map(Uuid::to_wit).collect() },
-            (name, false) if is_same(name) && self.is_ref => quote! { *#source },
-            (name, false) if is_same(name) => source.clone(),
-            (name, true) if is_number(name) => quote! {
-                #source.iter().map(|v| *v as _).collect()
-            },
-            (name, false) if is_number(name) => quote! { #source.try_into().#narrow },
-            _ => return None,
+    fn implementations(&self) -> TokenStream {
+        let all = self
+            .definitions
+            .all
+            .iter()
+            .filter(|definition| !is_unit(definition) && !is_by_hand(definition));
+        all.map(|definition| {
+            let mut code = TokenStream::new();
+            if self.converts(definition, Direction::ToWit) {
+                code.extend(self.to_wit(definition));
+            }
+            // The arms that send packets have the code for these.
+            let is_sent = definition.is_packet && matches!(definition.item, Item::Struct(_));
+            if self.converts(definition, Direction::FromWit) && !is_sent {
+                code.extend(self.from_wit(definition));
+            }
+            code
         })
+        .collect()
+    }
+
+    fn wit_type(&self, definition: &Definition) -> TokenStream {
+        let interface = format_ident!("{}_packets", self.definitions.protocol.module);
+        let name = case_ident(&definition.wit_name());
+        quote! { #interface::#name }
+    }
+
+    fn to_wit(&self, definition: &Definition) -> TokenStream {
+        let (path, wit) = (path(definition), self.wit_type(definition));
+        let (value, generics) = match &definition.item {
+            Item::Struct(item) => {
+                let Fields::Named(fields) = &item.fields else {
+                    unreachable!("tuple structs are not convertible")
+                };
+                let fields = self.record_to_wit(fields, |name| quote! { &self.#name });
+                (quote! { #wit { #fields } }, &item.generics)
+            }
+            Item::Enum(item) => {
+                let arms = self.arms_to_wit(item, &wit);
+                (quote! { match self { #arms } }, &item.generics)
+            }
+            _ => unreachable!("only structs and enums are collected"),
+        };
+        let lifetime = (!generics.params.is_empty()).then(|| {
+            let lifetimes = generics.params.iter().map(|_| quote! { '_ });
+            quote! { <#(#lifetimes),*> }
+        });
+        quote! {
+            impl ToWit<#wit> for #path #lifetime {
+                fn to_wit(&self) -> Option<#wit> {
+                    Some(#value)
+                }
+            }
+        }
+    }
+
+    fn record_to_wit(
+        &self,
+        fields: &FieldsNamed,
+        source: impl Fn(&Ident) -> TokenStream,
+    ) -> TokenStream {
+        let fields = fields.named.iter().map(|field| {
+            let name = field.ident.as_ref().expect("the fields are named");
+            let target = field_ident(name);
+            if self.is_inexpressible(&field.ty) {
+                return quote! { #target: InexpressibleHostType::Setinel };
+            }
+            let source = source(name);
+            quote! { #target: ToWit::to_wit(#source)? }
+        });
+        quote! { #(#fields),* }
+    }
+
+    fn arms_to_wit(&self, item: &ItemEnum, wit: &TokenStream) -> TokenStream {
+        let arms = item.variants.iter().map(|variant| {
+            let name = &variant.ident;
+            let case = case_ident(&name.to_string());
+            match &variant.fields {
+                Fields::Unit => quote! { Self::#name => #wit::#case, },
+                Fields::Unnamed(fields) => {
+                    let values = numbered(fields.unnamed.len());
+                    let converted = values.iter().map(|value| quote! { ToWit::to_wit(#value)? });
+                    let converted = tuple(converted.collect());
+                    quote! { Self::#name(#(#values),*) => #wit::#case(#converted), }
+                }
+                Fields::Named(fields) => {
+                    let names = fields.named.iter().map(|field| &field.ident);
+                    let record = variant_record(wit, item, &case);
+                    let fields = self.record_to_wit(fields, |name| quote! { #name });
+                    quote! { Self::#name { #(#names),* } => #wit::#case(#record { #fields }), }
+                }
+            }
+        });
+        quote! { #(#arms)* }
+    }
+
+    fn from_wit(&self, definition: &Definition) -> TokenStream {
+        let (path, wit) = (path(definition), self.wit_type(definition));
+        let record = |fields: &FieldsNamed, source: &TokenStream| {
+            let fields = fields.named.iter().map(|field| {
+                let name = field.ident.as_ref().expect("the fields are named");
+                let value = field_ident(name);
+                quote! { #name: FromWit::from_wit(&#source.#value)? }
+            });
+            quote! { #(#fields),* }
+        };
+        let (value, generics) = match &definition.item {
+            Item::Struct(item) => {
+                let Fields::Named(fields) = &item.fields else {
+                    unreachable!("tuple structs are not convertible")
+                };
+                let fields = record(fields, &quote! { value });
+                (quote! { Self { #fields } }, &item.generics)
+            }
+            Item::Enum(item) => {
+                let arms = item.variants.iter().map(|variant| {
+                    let name = &variant.ident;
+                    let case = case_ident(&name.to_string());
+                    match &variant.fields {
+                        Fields::Unit => quote! { #wit::#case => Self::#name, },
+                        Fields::Unnamed(fields) => {
+                            let values = numbered(fields.unnamed.len());
+                            let pattern = tuple(values.iter().map(|v| quote! { #v }).collect());
+                            let values = values.iter().map(|v| quote! { FromWit::from_wit(#v)? });
+                            quote! { #wit::#case(#pattern) => Self::#name(#(#values),*), }
+                        }
+                        Fields::Named(fields) => {
+                            let fields = record(fields, &quote! { value });
+                            quote! { #wit::#case(value) => Self::#name { #fields }, }
+                        }
+                    }
+                });
+                (quote! { match value { #(#arms)* } }, &item.generics)
+            }
+            _ => unreachable!("only structs and enums are collected"),
+        };
+        let lifetime = (!generics.params.is_empty()).then(|| {
+            let lifetimes = generics.params.iter().map(|_| quote! { 'a });
+            quote! { <#(#lifetimes),*> }
+        });
+        quote! {
+            impl<'a> FromWit<'a, #wit> for #path #lifetime {
+                fn from_wit(value: &'a #wit) -> Option<Self> {
+                    Some(#value)
+                }
+            }
+        }
     }
 }
 
-fn is_number(name: &str) -> bool {
-    matches!(
-        name,
-        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "bool"
-    )
+/// The record that the interface has for a variant with named fields.
+fn variant_record(wit: &TokenStream, item: &ItemEnum, case: &Ident) -> TokenStream {
+    // `wit` ends with the name of the enum.
+    let name = case_ident(&item.ident.to_string());
+    let record = format_ident!("{name}{case}");
+    let mut path: Vec<_> = wit.clone().into_iter().collect();
+    path.pop();
+    let path: TokenStream = path.into_iter().collect();
+    quote! { #path #record }
 }
 
-/// Whether the plugin API has the same type.
-fn is_same(name: &str) -> bool {
-    matches!(name, "bool" | "i8" | "u8" | "i32" | "i64" | "f32" | "f64")
+fn numbered(count: usize) -> Vec<Ident> {
+    (0..count).map(|i| format_ident!("value{i}")).collect()
+}
+
+/// WIT cases have one value, so more of them are a tuple.
+fn tuple(mut values: Vec<TokenStream>) -> TokenStream {
+    if values.len() == 1 {
+        values.remove(0)
+    } else {
+        quote! { (#(#values),*) }
+    }
+}
+
+fn path(definition: &Definition) -> TokenStream {
+    let (module, ident) = (&definition.module, definition.ident());
+    quote! { #module::#ident }
+}
+
+fn is_by_hand(definition: &Definition) -> bool {
+    BY_HAND.contains(&definition.ident().to_string().as_str())
+}
+
+fn is_unit(definition: &Definition) -> bool {
+    match &definition.item {
+        // An empty record is not valid in WIT.
+        Item::Struct(item) => item.fields.is_empty(),
+        _ => false,
+    }
+}
+
+fn has_only_lifetimes(generics: &Generics) -> bool {
+    generics.lifetimes().count() == generics.params.len()
+}
+
+/// Plugins cannot create recipes, so the packet has none.
+fn is_empty_when_sent(ty: &Type) -> bool {
+    matches!(ty, Type::Reference(reference)
+        if matches!(&*reference.elem, Type::Slice(slice) if is_named(&slice.elem, "DynamicRecipe")))
+}
+
+/// How to get a reference to a converted value.
+enum Borrow {
+    Value,
+    Option,
+    OptionDeref,
+}
+
+struct Borrowed {
+    owned: Type,
+    borrow: Borrow,
+}
+
+/// The owned type behind a field with a reference that needs a converted value.
+fn borrowed(ty: &Type) -> Option<Borrowed> {
+    match ty {
+        Type::Reference(reference) if !is_shared(&reference.elem) => Some(Borrowed {
+            owned: owned(&reference.elem),
+            borrow: Borrow::Value,
+        }),
+        Type::Path(path) => {
+            let segment = path.path.segments.last()?;
+            if segment.ident != "Option" {
+                return None;
+            }
+            let Type::Reference(reference) = type_arguments(&segment.arguments).first()? else {
+                return None;
+            };
+            if is_shared(&reference.elem) {
+                return None;
+            }
+            let is_slice = matches!(&*reference.elem, Type::Slice(_));
+            let owned = owned(&reference.elem);
+            Some(Borrowed {
+                owned: syn::parse_quote!(Option<#owned>),
+                borrow: if is_slice {
+                    Borrow::OptionDeref
+                } else {
+                    Borrow::Option
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+fn owned(ty: &Type) -> Type {
+    match ty {
+        Type::Slice(slice) => {
+            let element = &slice.elem;
+            syn::parse_quote!(Vec<#element>)
+        }
+        _ => ty.clone(),
+    }
+}
+
+/// `Vec<Link<'a>>` -> `Vec<_>`, so that names need no path. The packet determines the rest.
+fn without_lifetimes(ty: &Type) -> TokenStream {
+    let Type::Path(path) = ty else {
+        return quote! { _ };
+    };
+    let segment = path.path.segments.last().expect("a path is never empty");
+    match segment.ident.to_string().as_str() {
+        name @ ("Vec" | "Option") => {
+            let name = format_ident!("{name}");
+            let arguments = type_arguments(&segment.arguments);
+            let arguments = arguments.into_iter().map(without_lifetimes);
+            quote! { #name<#(#arguments),*> }
+        }
+        _ => quote! { _ },
+    }
+}
+
+/// Whether plugins store the type like packets, so that a packet can refer to the value of the
+/// plugin.
+fn is_shared(ty: &Type) -> bool {
+    match ty {
+        Type::Slice(slice) => ["u8", "i64", "String", "ResourceLocation"]
+            .iter()
+            .any(|name| is_named(&slice.elem, name)),
+        _ => is_named(ty, "str") || is_named(ty, "ResourceLocation"),
+    }
+}
+
+fn is_named(ty: &Type, name: &str) -> bool {
+    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name))
+}
+
+fn type_arguments(arguments: &PathArguments) -> Vec<&Type> {
+    let PathArguments::AngleBracketed(arguments) = arguments else {
+        return Vec::new();
+    };
+    let types = arguments.args.iter().filter_map(|argument| match argument {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    types.collect()
 }

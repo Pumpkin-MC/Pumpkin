@@ -123,6 +123,13 @@ pub fn build() -> Vec<(&'static str, String)> {
             ],
         ),
         (
+            "status-effect",
+            vec![
+                enumeration("status-effect-type", sorted("effect.json")),
+                status_effect_instance(),
+            ],
+        ),
+        (
             "statistics",
             vec![
                 enumeration(
@@ -159,6 +166,20 @@ fn attribute_modifier() -> TypeDef {
         Field::new("operation", Type::named("modifier-operation")),
     ]);
     TypeDef::new("attribute-modifier", TypeDefKind::Record(record))
+}
+
+fn status_effect_instance() -> TypeDef {
+    let mut duration = Field::new("duration", Type::U32);
+    duration.set_docs(Some("In ticks. 4294967295 never ends."));
+    let record = Record::new([
+        Field::new("effect-type", Type::named("status-effect-type")),
+        duration,
+        Field::new("amplifier", Type::U8),
+        Field::new("ambient", Type::Bool),
+        Field::new("show-particles", Type::Bool),
+        Field::new("show-icon", Type::Bool),
+    ]);
+    TypeDef::new("status-effect-instance", TypeDefKind::Record(record))
 }
 
 fn game_rule_value() -> TypeDef {

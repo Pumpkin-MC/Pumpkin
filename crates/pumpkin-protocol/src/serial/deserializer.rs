@@ -5,7 +5,6 @@ use std::{
 };
 
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
-use uuid::Uuid;
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
@@ -243,14 +242,6 @@ impl PacketRead for SocketAddr {
     }
 }
 
-impl PacketRead for Uuid {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let mut bytes = [0; 16];
-        reader.read_exact(&mut bytes)?;
-        Ok(Self::from_bytes(bytes))
-    }
-}
-
 impl<T: PacketRead> PacketRead for Option<T> {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         bool::read(reader)?.then(|| T::read(reader)).transpose()
@@ -414,20 +405,6 @@ impl<'a, T: PacketReadSlice<'a>> PacketReadSlice<'a> for Option<T> {
         bool::read_slice(buf)?
             .then(|| T::read_slice(buf))
             .transpose()
-    }
-}
-
-impl<'a> PacketReadSlice<'a> for uuid::Uuid {
-    fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        if buf.len() < 16 {
-            return Err(Error::new(ErrorKind::UnexpectedEof, "expected Uuid"));
-        }
-        let (bytes, rest) = buf.split_at(16);
-        *buf = rest;
-        let arr = bytes
-            .try_into()
-            .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid Uuid slice"))?;
-        Ok(Self::from_bytes(arr))
     }
 }
 

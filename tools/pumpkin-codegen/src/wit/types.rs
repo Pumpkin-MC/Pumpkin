@@ -2,17 +2,41 @@
 
 use std::collections::HashSet;
 
-use heck::ToKebabCase;
-use quote::ToTokens;
+use heck::{ToKebabCase, ToPascalCase, ToSnakeCase};
+use proc_macro2::Ident;
+use quote::{ToTokens, format_ident};
+use syn::ext::IdentExt;
 use syn::{Attribute, Fields, GenericArgument, ItemEnum, PathArguments, Type};
 use wit_encoder::{
     Enum, EnumCase, Field, Record, Type as WitType, TypeDef, TypeDefKind, Variant, VariantCase,
 };
 
+use super::protocol::Definitions;
+
 /// Translates types to WIT.
 pub struct Translator {
     /// The names of all types that the interface defines.
-    pub defined: HashSet<String>,
+    defined: HashSet<String>,
+}
+
+/// The name of a field in the interface.
+fn field_name(field: &Ident) -> String {
+    field.unraw().to_string().to_kebab_case()
+}
+
+/// The name the bindings have for a field.
+pub fn field_ident(field: &Ident) -> Ident {
+    let name = field.unraw().to_string().to_snake_case();
+    if syn::parse_str::<Ident>(&name).is_ok() {
+        format_ident!("{name}")
+    } else {
+        format_ident!("{name}_")
+    }
+}
+
+/// The name the bindings have for a type or a case.
+pub fn case_ident(name: &str) -> Ident {
+    format_ident!("{}", name.to_kebab_case().to_pascal_case())
 }
 
 /// A translated type.
@@ -52,6 +76,23 @@ impl Translation {
 }
 
 impl Translator {
+    pub fn new(definitions: &Definitions) -> Self {
+        let mut defined = HashSet::new();
+        for definition in &definitions.all {
+            let name = definition.wit_name().to_kebab_case();
+            assert!(
+                defined.insert(name.clone()),
+                "there are two types named {name}"
+            );
+        }
+        Self { defined }
+    }
+
+    /// Whether plugins only get a placeholder for the type.
+    pub fn is_inexpressible(&self, ty: &Type) -> bool {
+        !self.translate(ty).complete && matches!(self.translate(ty).ty, WitType::Named(_))
+    }
+
     fn translate(&self, ty: &Type) -> Translation {
         match ty {
             Type::Path(path) => self.translate_path(&path.path),
@@ -108,6 +149,11 @@ impl Translator {
             ("i64" | "u64" | "VarLong" | "VarULong", _) => WitType::S64,
             ("f32", _) => WitType::F32,
             ("f64", _) => WitType::F64,
+            // The value type is an enum of the interface.
+            ("SyncedActorDataList", _) => WitType::list(WitType::tuple([
+                WitType::S32,
+                WitType::named("metadata-value"),
+            ])),
             ("Bytes" | "BoxedU8Slice" | "ChunkData", _) => WitType::list(WitType::U8),
             ("BitSet" | "Bitset", _) => WitType::list(WitType::S64),
             ("Vector2", _) => WitType::tuple([WitType::F64, WitType::F64]),
@@ -146,7 +192,7 @@ impl Translator {
                     }
                     docs.push_str(&warning(&field.ty));
                 }
-                let mut field = Field::new(name.to_string().to_kebab_case(), translation.ty);
+                let mut field = Field::new(field_name(name), translation.ty);
                 field.set_docs(docs);
                 field
             })

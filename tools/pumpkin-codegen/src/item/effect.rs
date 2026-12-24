@@ -77,6 +77,29 @@ impl Modifiers {
     }
 }
 
+/// Bedrock numbers its effects differently since `levitation`, and it lacks some of them.
+fn bedrock_id(name: &str, id: u8) -> Option<u8> {
+    match name {
+        _ if id <= 22 => Some(id + 1),
+        "levitation" => Some(24),
+        "conduit_power" => Some(26),
+        "slow_falling" => Some(27),
+        "bad_omen" => Some(28),
+        "hero_of_the_village" => Some(29),
+        "darkness" => Some(30),
+        "trial_omen" => Some(31),
+        "wind_charged" => Some(32),
+        "weaving" => Some(33),
+        "oozing" => Some(34),
+        "infested" => Some(35),
+        "raid_omen" => Some(36),
+        "breath_of_the_nautilus" => Some(37),
+        "freezing" => Some(38),
+        "glowing" | "luck" | "unluck" | "dolphins_grace" => None,
+        _ => panic!("add the Bedrock id of the effect {name}"),
+    }
+}
+
 impl MobEffectCategory {
     /// Converts this category variant into a `TokenStream` for use in generated code.
     pub fn to_tokens(&self) -> TokenStream {
@@ -98,6 +121,7 @@ pub fn build() -> TokenStream {
     let mut minecraft_name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
     let mut all_effects = TokenStream::new();
+    let mut bedrock_ids = TokenStream::new();
 
     for (name, effect) in effects {
         let format_name = names::shouty(&name);
@@ -146,6 +170,9 @@ pub fn build() -> TokenStream {
         }]);
 
         all_effects.extend(quote! { &Self::#format_name, });
+        if let Some(bedrock_id) = bedrock_id(&name, id).map(i32::from) {
+            bedrock_ids.extend(quote! { #id => Some(#bedrock_id), });
+        }
         name_to_type.extend(quote! { #name => Some(&Self::#format_name), });
 
         minecraft_name_to_type.extend(quote! { #minecraft_name => Some(&Self::#format_name), });
@@ -206,23 +233,12 @@ pub fn build() -> TokenStream {
 
             pub const ALL: &'static [&'static Self] = &[#all_effects];
 
+            /// `None` if Bedrock has no such effect.
             #[must_use]
-            pub const fn to_bedrock_id(&self) -> i32 {
+            pub const fn to_bedrock_id(&self) -> Option<i32> {
                 match self.id {
-                    0..=22 => self.id as i32 + 1,
-                    24 => 24,
-                    27 => 27,
-                    28 => 26,
-                    30 => 28,
-                    31 => 29,
-                    32 => 30,
-                    33 => 31,
-                    34 => 32,
-                    35 => 33,
-                    36 => 34,
-                    37 => 35,
-                    38 => 36,
-                    _ => self.id as i32 + 1,
+                    #bedrock_ids
+                    _ => None,
                 }
             }
 

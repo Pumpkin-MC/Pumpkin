@@ -155,9 +155,10 @@ pub mod advancement {
 /// Java dialog WIT API re-exports.
 pub mod java_dialog {
     pub use crate::wit::pumpkin::plugin::java_dialogs::{
-        Action, ActionButton, AfterAction, CustomClickAction, Dialog, DialogBody, DialogInput,
-        DialogInputBool, DialogInputNumberRange, DialogInputSingleOption, DialogInputText,
-        DialogType, Link, LinkLabel, LinkType,
+        Action, ActionButton, AfterAction, ButtonList, ConfirmationButtons, CustomClickAction,
+        Dialog, DialogBody, DialogInput, DialogInputControl, DialogInputNumberRange,
+        DialogInputSingleOption, DialogInputText, DialogLayout, DialogListLayout, DialogOption,
+        MultiActionLayout,
     };
 }
 

@@ -1,3 +1,4 @@
+use crate::pumpkin::plugin::java_dialogs;
 use crate::pumpkin::plugin::{
     entity::Entity, event as wit_event, item_stack::ItemStack, player::Player, server::Server,
     text::TextComponent, world::World,
@@ -271,48 +272,44 @@ impl CleanupEvent for wit_event::DialogClearEvent {
 impl CleanupEvent for wit_event::DialogShowEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
         cleanup_player(state, &self.player);
-        cleanup_text_component(state, &self.dialog.title);
-        for body in &self.dialog.body {
-            match body {
-                crate::pumpkin::plugin::java_dialogs::DialogBody::PlainMessage(c) => {
-                    cleanup_text_component(state, c);
-                }
-                crate::pumpkin::plugin::java_dialogs::DialogBody::Item(item) => {
-                    cleanup_item_stack(state, item);
-                }
-            }
+        cleanup_dialog(state, &self.dialog);
+    }
+}
+
+pub(crate) fn cleanup_dialog(state: &mut PluginHostState, dialog: &java_dialogs::Dialog) {
+    use java_dialogs::{ActionButton, DialogBody, DialogInputControl, DialogLayout};
+
+    let mut buttons: Vec<&ActionButton> = Vec::new();
+    match &dialog.layout {
+        DialogLayout::Notice(action) => buttons.extend(action),
+        DialogLayout::Confirmation(layout) => buttons.extend([&layout.yes, &layout.no]),
+        DialogLayout::MultiAction(layout) => {
+            buttons.extend(&layout.actions);
+            buttons.extend(&layout.list.exit_action);
         }
-        for input in &self.dialog.inputs {
-            use crate::pumpkin::plugin::java_dialogs::DialogInput;
-            match input {
-                DialogInput::Bool(b) => cleanup_text_component(state, &b.label),
-                DialogInput::Text(t) => {
-                    cleanup_text_component(state, &t.label);
-                    cleanup_text_component(state, &t.placeholder);
-                }
-                DialogInput::NumberRange(n) => cleanup_text_component(state, &n.label),
-                DialogInput::SingleOption(s) => {
-                    cleanup_text_component(state, &s.label);
-                    for opt in &s.options {
-                        cleanup_text_component(state, opt);
-                    }
-                }
-            }
+        DialogLayout::DialogList(layout) => buttons.extend(&layout.list.exit_action),
+        DialogLayout::ServerLinks(list) => buttons.extend(&list.exit_action),
+    }
+    let mut texts = vec![&dialog.title];
+    texts.extend(&dialog.external_title);
+    for button in buttons {
+        texts.push(&button.label);
+        texts.extend(&button.tooltip);
+    }
+    for input in &dialog.inputs {
+        texts.push(&input.label);
+        if let DialogInputControl::SingleOption(input) = &input.control {
+            texts.extend(input.options.iter().filter_map(|o| o.display.as_ref()));
         }
-        for button in &self.dialog.buttons {
-            cleanup_text_component(state, &button.text);
-            if let Some(tooltip) = &button.tooltip {
-                cleanup_text_component(state, tooltip);
-            }
+    }
+    for body in &dialog.body {
+        match body {
+            DialogBody::PlainMessage(text) => texts.push(text),
+            DialogBody::Item(item) => cleanup_item_stack(state, item),
         }
-        for link in &self.dialog.links {
-            if let crate::pumpkin::plugin::java_dialogs::LinkLabel::Custom(c) = &link.label {
-                cleanup_text_component(state, c);
-            }
-        }
-        if let Some(ext_title) = &self.dialog.external_title {
-            cleanup_text_component(state, ext_title);
-        }
+    }
+    for text in texts {
+        cleanup_text_component(state, text);
     }
 }
 

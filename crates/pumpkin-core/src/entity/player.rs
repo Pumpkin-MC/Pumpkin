@@ -620,7 +620,7 @@ fn bedrock_container_type(window_type: Option<WindowType>, block: Option<&'stati
         Some(WindowType::Smoker) => 28,
         Some(WindowType::Stonecutter) => 29,
         Some(WindowType::CartographyTable) => 30,
-        Some(WindowType::Smithing) => 34,
+        Some(WindowType::Smithing) => 33,
         Some(WindowType::Crafter3x3) => 36,
         _ => 0,
     }
@@ -8071,7 +8071,20 @@ impl Player {
             effect.blend,
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        self.try_enqueue_effect(&je_packet, be_packet.as_ref());
+    }
+
+    /// Bedrock lacks some effects, so there may be no packet for it.
+    pub(crate) fn try_enqueue_effect(
+        &self,
+        je_packet: &pumpkin_protocol::java::client::play::CUpdateMobEffect,
+        be_packet: Option<&pumpkin_protocol::bedrock::client::CMobEffect>,
+    ) {
+        if let Some(be_packet) = be_packet {
+            self.try_enqueue_packet_editioned(je_packet, be_packet);
+        } else {
+            self.try_send_client_packet(je_packet);
+        }
     }
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {

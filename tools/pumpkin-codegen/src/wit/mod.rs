@@ -3,6 +3,7 @@
 
 mod biome;
 mod enchantment;
+mod name_mapping;
 mod names;
 mod packet_mapping;
 mod packets;
@@ -17,7 +18,8 @@ use wit_encoder::{Interface, Package, PackageName};
 use crate::output;
 
 const WIT_OUT_DIR: &str = "../../crates/pumpkin-plugin-wit/v0.2";
-const MAPPING: &str = "../../crates/pumpkin-wasm-host/src/generated_packets.rs";
+const MAPPING: &str = "../../crates/pumpkin-wasm-host/src/generated/packets.rs";
+const NAME_MAPPING: &str = "../../crates/pumpkin-wasm-host/src/generated/names.rs";
 const WORLDGEN_API_BIOMES: &str = "../../crates/pumpkin-worldgen-api/src/biome.rs";
 
 fn package_name() -> PackageName {
@@ -46,6 +48,7 @@ pub fn build() {
     }
 
     output::write_if_changed(Path::new(MAPPING), &packet_mapping::build(&java, &bedrock));
+    output::write_if_changed(Path::new(NAME_MAPPING), &name_mapping::build());
     output::write_if_changed(Path::new(WORLDGEN_API_BIOMES), &biome::build_worldgen_api());
     println!("Generated the plugin API");
 }

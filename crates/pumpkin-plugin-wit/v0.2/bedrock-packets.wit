@@ -144,6 +144,28 @@ interface bedrock-packets {
     /// True if the client supports caching sub-chunk blobs by hash.
     is-cache-supported: bool,
   }
+  /// The client's movement prediction state, sent after server-authoritative movement corrections.
+  record s-client-movement-prediction-sync {
+    actor-flags: actor-flags,
+    bounding-box-scale: f32,
+    bounding-box-width: f32,
+    bounding-box-height: f32,
+    movement-speed: f32,
+    underwater-movement-speed: f32,
+    lava-movement-speed: f32,
+    jump-strength: f32,
+    health: f32,
+    hunger: f32,
+    friction-modifier: f32,
+    bounciness: f32,
+    air-drag-modifier: f32,
+    actor-unique-id: s64,
+    is-flying: bool,
+  }
+  /// The flags of `entity_data_flag`, 64 per element.
+  record actor-flags {
+    bits: list<s64>,
+  }
   /// Sent by the client to request server-side execution of a slash command.
   record s-command-request {
     /// Raw command line string (with leading slash).
@@ -158,7 +180,7 @@ interface bedrock-packets {
   /// Metadata describing the origin and sender of an executed command.
   record command-origin-data {
     /// Origin type string (e.g. `player`, `command_block`, `server`).
-    r-type: string,
+    %type: string,
     /// UUID uniquely identifying the sender instance.
     uuid: uuid,
     /// Request identifier string for correlating command outputs.
@@ -242,10 +264,8 @@ interface bedrock-packets {
     unknown(s32),
   }
   variant transaction-data {
-    /// WARNING: Could not fully translate type `NormalTransactionData` to WIT
-    normal(inexpressible-host-type),
-    /// WARNING: Could not fully translate type `MismatchTransactionData` to WIT
-    mismatch(inexpressible-host-type),
+    normal,
+    mismatch,
     use-item(use-item-transaction-data),
     use-item-on-entity(use-item-on-entity-transaction-data),
     release-item(release-item-transaction-data),
@@ -678,20 +698,7 @@ interface bedrock-packets {
     legacy-request-id: s32,
     legacy-slots: list<legacy-set-item-slot>,
     actions: list<inventory-action>,
-    transaction: player-use-item-transaction-data,
-  }
-  record player-use-item-transaction-data {
-    action-type: s32,
-    trigger-type: u8,
-    block-position: tuple<s32, s32, s32>,
-    block-face: u8,
-    hot-bar-slot: s32,
-    item-in-hand: network-item-descriptor,
-    player-position: tuple<f64, f64, f64>,
-    click-position: tuple<f64, f64, f64>,
-    block-runtime-id: s32,
-    client-prediction: u8,
-    client-cooldown-state: u8,
+    transaction: use-item-transaction-data,
   }
   /// A block action (e.g. start/stop breaking) executed within a player input tick.
   record player-block-action {
@@ -712,6 +719,7 @@ interface bedrock-packets {
     game-pad,
     /// Motion controller (VR / AR).
     motion-controller,
+    game-pad-and-mouse,
   }
   /// Client rendering / gameplay mode.
   enum play-mode {
@@ -813,6 +821,7 @@ interface bedrock-packets {
     audio-content-id: string,
     shared-metadata: string,
     server-content: string,
+    playback-content: string,
   }
   /// Sent by the client to register service-signed audio content for the authenticated player session.
   record s-register-audio-content {
@@ -924,7 +933,7 @@ interface bedrock-packets {
     /// Whether translation is requested for localization strings in the message.
     needs-translation: bool,
     /// Formatting category and presentation target of the text.
-    r-type: text-packet-type,
+    %type: text-packet-type,
     /// Sender username (included in chat, whisper, and announcement packets).
     source-name: string,
     /// Primary text content or translation key.
@@ -988,9 +997,7 @@ interface bedrock-packets {
     /// Entity attributes (health, movement speed, follow range).
     attributes-list: list<synced-attribute>,
     /// Metadata dictionary (flags, name tags, scale).
-    /// 
-    /// WARNING: Could not fully translate type `SyncedActorDataList` to WIT
-    actor-data: inexpressible-host-type,
+    actor-data: list<tuple<s32, metadata-value>>,
     /// Dynamic Molang property synchronization data.
     synced-properties: property-sync-data,
     /// Entity attachment links (e.g. passenger or leash connections).
@@ -1022,9 +1029,7 @@ interface bedrock-packets {
     /// Movement velocity vector.
     velocity: tuple<f64, f64, f64>,
     /// Metadata dictionary for the item entity.
-    /// 
-    /// WARNING: Could not fully translate type `SyncedActorDataList` to WIT
-    entity-data: inexpressible-host-type,
+    entity-data: list<tuple<s32, metadata-value>>,
     /// Whether the item originated from fishing.
     is-from-fishing: bool,
   }
@@ -1051,9 +1056,7 @@ interface bedrock-packets {
     /// Game mode of the player.
     player-game-type: game-type,
     /// Entity metadata flags and properties.
-    /// 
-    /// WARNING: Could not fully translate type `SyncedActorDataList` to WIT
-    entity-data: inexpressible-host-type,
+    entity-data: list<tuple<s32, metadata-value>>,
     /// Dynamic Molang property synchronization.
     synced-properties: property-sync-data,
     /// Permissions and ability layers for this player.
@@ -1223,22 +1226,18 @@ interface bedrock-packets {
     /// Array of blob byte payloads corresponding to missed blob hashes.
     missing-blobs: list<missing-blob-data>,
   }
-  /// Operating system or client platform identifier reported by the client.
+  /// The platform shown for a player. The protocol of 1.26.70 has no other values.
   enum build-platform {
     unknown,
     google,
     ios,
     osx,
     amazon,
-    gear-vr,
-    uwp,
     win32,
     dedicated,
-    tv-os,
     sony,
     nintendo,
     xbox,
-    windows-phone,
     linux,
   }
   /// Game mode identifier used in Bedrock protocol packets.
@@ -1298,7 +1297,7 @@ interface bedrock-packets {
     ridden-unique-id: s64,
     /// Unique entity ID of the passenger / rider.
     rider-unique-id: s64,
-    /// Type of link (e.g. 0 for passenger, 1 for vehicle).
+    /// 0 removes the link, 1 is the rider in control, 2 any other passenger.
     link-type: u8,
     /// Whether the link takes effect immediately without smooth transition.
     immediate: bool,
@@ -1446,8 +1445,12 @@ interface bedrock-packets {
     /// Value associated with the gamerule.
     rule-value: rule-value,
   }
-  enum rule-value {
+  /// The typed value of a gamerule.
+  variant rule-value {
     null,
+    %bool(bool),
+    int(s32),
+    float(f32),
   }
   /// Sent by the server to synchronize the entire contents of an inventory or container window.
   record c-inventory-content {
@@ -1557,6 +1560,10 @@ interface bedrock-packets {
     creaking-amount: s32,
     heart-amount: s32,
   }
+  /// A single point on the Bedrock Warden's sonic boom trail.
+  record c-sonic-explosion {
+    position: tuple<f64, f64, f64>,
+  }
   /// Generated; extracted from variant arm. See `vibration-target.actor` for details.
   record vibration-target-actor {
     unique-id: s64,
@@ -1605,16 +1612,14 @@ interface bedrock-packets {
   }
   /// Optional details regarding the matchmaking transition.
   record matchmaking-state-options {
-    triggering-player-net-id: string,
-    result-code: s32,
-    error-reason: string,
-    estimated-wait-seconds: s32,
-    match-id: string,
-    session-id: string,
+    /// Name of the party member that caused the transition.
+    triggering-player-name: option<string>,
+    /// Whether the receiving player caused the transition.
+    triggered-by-local-player: option<bool>,
   }
   /// Sent by the server to inform the client of matchmaking status.
   record c-matchmaking-state {
-    state: u8,
+    state: matchmaking-state,
     destination-name: string,
     options: option<matchmaking-state-options>,
   }
@@ -1764,6 +1769,12 @@ interface bedrock-packets {
     /// Whether the front side of the sign is being edited.
     front-side: bool,
   }
+  /// How the client plays signed audio content.
+  enum audio-content-playback-type {
+    music,
+    sound,
+    concurrent-music,
+  }
   /// Options to attach a playing sound to an entity so its position follows the entity.
   record sound-attach-options {
     entity-runtime-id: s64,
@@ -1774,6 +1785,7 @@ interface bedrock-packets {
     position: tuple<s32, s32, s32>,
     volume: f32,
     pitch: f32,
+    loop-count: s32,
     bypass-listener-range-check: bool,
     handle: option<s64>,
     playback-position-seconds: option<f32>,
@@ -1784,7 +1796,7 @@ interface bedrock-packets {
   record c-play-audio-content {
     shared-metadata: string,
     playback-content: string,
-    playback-type: string,
+    playback-type: audio-content-playback-type,
     sound: audio-content-sound,
   }
   /// Sent by the server to inform the client of login results, version compatibility, or player spawn readiness.
@@ -1994,9 +2006,7 @@ interface bedrock-packets {
     /// The unique runtime ID of the entity being updated
     target-runtime-id: s64,
     /// A map of entity metadata properties (e.g., flags, name tags, scale)
-    /// 
-    /// WARNING: Could not fully translate type `SyncedActorDataList` to WIT
-    actor-data: inexpressible-host-type,
+    actor-data: list<tuple<s32, metadata-value>>,
     /// Dynamic properties synced between client and server
     synced-properties: property-sync-data,
     /// The server tick at which this update occurred
@@ -2247,32 +2257,36 @@ interface bedrock-packets {
     /// Telemetry and session tracking identifiers.
     telemetry: server-telemetry-data,
   }
+  /// What the client shows about the server the player is joining.
   record server-join-information {
     gathering: option<gathering-join-info>,
     store-entry-point: option<store-entry-point-info>,
     presence: option<presence-info>,
     managed-chat: option<managed-chat-join-info>,
   }
+  /// Whether the server routes chat through Mojang Managed Chat.
   record managed-chat-join-info {
     enabled: bool,
   }
+  /// The gathering (experience) the player is joining.
   record gathering-join-info {
     experience-id: uuid,
     experience-name: string,
-    experience-world-id: uuid,
-    experience-world-name: string,
+    world-id: option<uuid>,
+    world-name: option<string>,
     creator-id: string,
-    unknown-uuid-1: uuid,
-    unknown-uuid-2: uuid,
-    server-id: string,
+    target-id: option<uuid>,
+    scenario-id: option<string>,
+    server-id: option<string>,
   }
+  /// The store page the client offers for this server.
   record store-entry-point-info {
     store-id: string,
     store-name: string,
   }
+  /// Overrides the rich presence the client picks itself.
   record presence-info {
-    experience-name: string,
-    world-name: string,
+    rich-presence-id: option<string>,
   }
   record server-telemetry-data {
     server-id: string,
@@ -2330,7 +2344,7 @@ interface bedrock-packets {
     new-nether: bool,
     edu-shared-uri-button-name: string,
     edu-shared-uri-link-uri: string,
-    override-force-experimental-gameplay-has-value: bool,
+    override-force-experimental-gameplay: option<bool>,
     chat-restriction-level: s8,
     disable-player-interactions: bool,
     server-editor-connection-policy: s32,
@@ -2385,6 +2399,20 @@ interface bedrock-packets {
     server-port: s32,
     /// Whether the client should reload its local world context upon transferring.
     reload-world: bool,
+    /// The gathering the destination belongs to.
+    gathering: option<gathering-join-info>,
+    /// Changes the screen shown during the transfer.
+    ui-options: option<transfer-ui-options>,
+  }
+  /// The transfer screen. Unset fields keep the client's default.
+  record transfer-ui-options {
+    title-text: option<string>,
+    body-text: option<string>,
+    title-visible: option<bool>,
+    body-visible: option<bool>,
+    cancel-button-text: option<string>,
+    cancel-button-visible: option<bool>,
+    cancel-button-delay-seconds: option<f32>,
   }
   /// Updates player movement and interaction abilities such as flight and build permissions.
   record c-update-abilities {
@@ -2483,7 +2511,7 @@ interface bedrock-packets {
     /// Window identifier of the active trade screen.
     container-id: u8,
     /// Window type identifier (typically 15 for villager trading).
-    r-type: u8,
+    %type: u8,
     /// Count of trading options available.
     size: s32,
     /// Experience or progression tier of the trading merchant.
@@ -2667,9 +2695,8 @@ interface bedrock-packets {
     s-client-cache-blob-status(s-client-cache-blob-status),
     /// Sent by the client during login to inform the server whether client-side chunk blob caching is supported.
     s-client-cache-status(s-client-cache-status),
-    /// The client's movement prediction state (actor flags, bounding box, movement attributes,
-    /// flying). Only sent after server-authoritative movement corrections, so its body is not read.
-    s-client-movement-prediction-sync,
+    /// The client's movement prediction state, sent after server-authoritative movement corrections.
+    s-client-movement-prediction-sync(s-client-movement-prediction-sync),
     /// Sent by the client to request server-side execution of a slash command.
     s-command-request(s-command-request),
     /// Sent by either client or server to close an open container inventory window.
@@ -2789,7 +2816,7 @@ interface bedrock-packets {
     /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.
     c-creaking-heart-trail(c-creaking-heart-trail),
     /// A single point on the Bedrock Warden's sonic boom trail.
-    c-sonic-explosion,
+    c-sonic-explosion(c-sonic-explosion),
     /// Bedrock's `LevelEventGeneric` for a vibration travelling to a block or actor.
     c-vibration-signal(c-vibration-signal),
     /// Plays a sound effect at a designated world position or associated with an actor.

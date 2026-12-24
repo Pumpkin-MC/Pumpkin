@@ -1139,9 +1139,14 @@ mod tests {
         let mob: Arc<dyn Mob> = panda.clone();
         let slot = Arc::new(LookTargetSlot::default());
         let mut sulk = PandaBreedGoal::new(1.0, slot.clone());
-        let mut look =
-            LookAtEntityGoal::new(Arc::downgrade(&mob), &EntityType::PLAYER, 6.0, 1.0, false)
-                .with_target_slot(slot.clone());
+        let mut look = LookAtEntityGoal::new(
+            Arc::<dyn Mob>::downgrade(&mob),
+            &EntityType::PLAYER,
+            6.0,
+            1.0,
+            false,
+        )
+        .with_target_slot(slot.clone());
 
         // The look goal starts from the preset target; only the sulk can replace it with the
         // nearest player (there is none here).

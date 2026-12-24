@@ -11,6 +11,7 @@ use crate::pumpkin::{
     },
 };
 use crate::state::{PluginHostState, ScoreboardProvider};
+use pumpkin_core::world::scoreboard::NameTagVisibility;
 use pumpkin_core::world::scoreboard::{
     ObjectiveCriterion, ScoreboardObjective, ScoreboardScore, Team,
 };
@@ -547,13 +548,10 @@ impl scoreboard::HostScoreboard for PluginHostState {
         settings: TeamSettings,
     ) -> wasmtime::Result<()> {
         let provider = self.get(&res)?.clone();
-        let mut team = map_team_settings(name, settings, self)?;
+        let team = map_team_settings(name, settings, self)?;
         match provider {
             ScoreboardProvider::World(world) => {
                 let mut scoreboard = world.scoreboard.lock_ignore_poison();
-                if let Some(existing) = scoreboard.get_team(&team.name) {
-                    team.death_message_visibility = existing.death_message_visibility;
-                }
                 scoreboard.update_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
@@ -561,9 +559,6 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
-                    if let Some(existing) = sb.get_team(&team.name) {
-                        team.death_message_visibility = existing.death_message_visibility;
-                    }
                     sb.update_team(player.as_ref(), team);
                 }
             }
@@ -807,6 +802,24 @@ const fn map_display_slot(slot: DisplaySlot) -> pumpkin_data::scoreboard::Scoreb
     }
 }
 
+const fn from_wit_visibility(visibility: NametagVisibility) -> NameTagVisibility {
+    match visibility {
+        NametagVisibility::Always => NameTagVisibility::Always,
+        NametagVisibility::Never => NameTagVisibility::Never,
+        NametagVisibility::HideForOtherTeams => NameTagVisibility::HideForOtherTeams,
+        NametagVisibility::HideForOwnTeam => NameTagVisibility::HideForOwnTeam,
+    }
+}
+
+const fn to_wit_visibility(visibility: NameTagVisibility) -> NametagVisibility {
+    match visibility {
+        NameTagVisibility::Always => NametagVisibility::Always,
+        NameTagVisibility::Never => NametagVisibility::Never,
+        NameTagVisibility::HideForOtherTeams => NametagVisibility::HideForOtherTeams,
+        NameTagVisibility::HideForOwnTeam => NametagVisibility::HideForOwnTeam,
+    }
+}
+
 fn map_team_settings(
     name: String,
     settings: TeamSettings,
@@ -828,16 +841,7 @@ fn map_team_settings(
         name,
         display_name,
         options,
-        nametag_visibility: match settings.nametag_visibility {
-            NametagVisibility::Always => pumpkin_core::world::scoreboard::NameTagVisibility::Always,
-            NametagVisibility::Never => pumpkin_core::world::scoreboard::NameTagVisibility::Never,
-            NametagVisibility::HideForOtherTeams => {
-                pumpkin_core::world::scoreboard::NameTagVisibility::HideForOtherTeams
-            }
-            NametagVisibility::HideForOwnTeam => {
-                pumpkin_core::world::scoreboard::NameTagVisibility::HideForOwnTeam
-            }
-        },
+        nametag_visibility: from_wit_visibility(settings.nametag_visibility),
         collision_rule: match settings.collision_rule {
             CollisionRule::Always => pumpkin_core::world::scoreboard::CollisionRule::Always,
             CollisionRule::Never => pumpkin_core::world::scoreboard::CollisionRule::Never,
@@ -848,8 +852,8 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
-        color: Some(map_named_color(settings.color)),
-        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
+        color: settings.color.map(map_named_color),
+        death_message_visibility: from_wit_visibility(settings.death_message_visibility),
         player_prefix,
         player_suffix,
         players: Vec::new(),
@@ -906,17 +910,6 @@ fn map_team_to_settings(
     let friendly_fire = (team.options & 0x01) != 0;
     let see_friendly_invisibles = (team.options & 0x02) != 0;
 
-    let nametag_visibility = match team.nametag_visibility {
-        pumpkin_core::world::scoreboard::NameTagVisibility::Always => NametagVisibility::Always,
-        pumpkin_core::world::scoreboard::NameTagVisibility::Never => NametagVisibility::Never,
-        pumpkin_core::world::scoreboard::NameTagVisibility::HideForOtherTeams => {
-            NametagVisibility::HideForOtherTeams
-        }
-        pumpkin_core::world::scoreboard::NameTagVisibility::HideForOwnTeam => {
-            NametagVisibility::HideForOwnTeam
-        }
-    };
-
     let collision_rule = match team.collision_rule {
         pumpkin_core::world::scoreboard::CollisionRule::Always => CollisionRule::Always,
         pumpkin_core::world::scoreboard::CollisionRule::Never => CollisionRule::Never,
@@ -926,18 +919,14 @@ fn map_team_to_settings(
         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
     };
 
-    let color = map_named_color_rev(
-        team.color
-            .unwrap_or(pumpkin_util::text::color::NamedColor::White),
-    );
-
     Ok(TeamSettings {
         display_name,
         friendly_fire,
         see_friendly_invisibles,
-        nametag_visibility,
+        nametag_visibility: to_wit_visibility(team.nametag_visibility),
+        death_message_visibility: to_wit_visibility(team.death_message_visibility),
         collision_rule,
-        color,
+        color: team.color.map(map_named_color_rev),
         prefix,
         suffix,
     })

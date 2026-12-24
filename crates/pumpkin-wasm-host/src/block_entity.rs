@@ -867,8 +867,8 @@ impl HostBarrelBlockEntity for PluginHostState {
         get_container_from_be(self, &res)
     }
 
-    fn viewer_count(&mut self, _res: Resource<BarrelBlockEntity>) -> wasmtime::Result<u32> {
-        Ok(0)
+    fn viewer_count(&mut self, res: Resource<BarrelBlockEntity>) -> wasmtime::Result<u32> {
+        Ok(u32::from(self.get(&res)?.get_viewer_count()))
     }
 
     fn drop(&mut self, rep: Resource<BarrelBlockEntity>) -> wasmtime::Result<()> {
@@ -1108,8 +1108,8 @@ impl HostEnderChestBlockEntity for PluginHostState {
         self.add(self.get(&res)?.clone() as _)
     }
 
-    fn viewer_count(&mut self, _res: Resource<EnderChestBlockEntity>) -> wasmtime::Result<u32> {
-        Ok(0)
+    fn viewer_count(&mut self, res: Resource<EnderChestBlockEntity>) -> wasmtime::Result<u32> {
+        Ok(u32::from(self.get(&res)?.get_viewer_count()))
     }
 
     fn drop(&mut self, rep: Resource<EnderChestBlockEntity>) -> wasmtime::Result<()> {
@@ -1132,8 +1132,8 @@ impl HostShulkerBoxBlockEntity for PluginHostState {
         get_container_from_be(self, &res)
     }
 
-    fn viewer_count(&mut self, _res: Resource<ShulkerBoxBlockEntity>) -> wasmtime::Result<u32> {
-        Ok(0)
+    fn viewer_count(&mut self, res: Resource<ShulkerBoxBlockEntity>) -> wasmtime::Result<u32> {
+        Ok(u32::from(self.get(&res)?.get_viewer_count()))
     }
 
     fn drop(&mut self, rep: Resource<ShulkerBoxBlockEntity>) -> wasmtime::Result<()> {

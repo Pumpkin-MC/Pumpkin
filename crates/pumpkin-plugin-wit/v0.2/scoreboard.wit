@@ -8,6 +8,7 @@ interface scoreboard {
         hearts
     }
 
+    // TODO: vanilla also has `styled`, which needs a type for styles.
     variant number-format {
         blank,
         fixed(text-component),
@@ -54,8 +55,10 @@ interface scoreboard {
         friendly-fire: bool,
         see-friendly-invisibles: bool,
         nametag-visibility: nametag-visibility,
+        /// Who sees the death messages of the members.
+        death-message-visibility: nametag-visibility,
         collision-rule: collision-rule,
-        color: named-color,
+        color: option<named-color>,
         prefix: text-component,
         suffix: text-component
     }

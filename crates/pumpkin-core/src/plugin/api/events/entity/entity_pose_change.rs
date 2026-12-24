@@ -6,7 +6,7 @@ use pumpkin_macros::{Event, cancellable};
 pub struct EntityPoseChangeEvent {
     /// The ID of the entity.
     pub entity_id: i32,
-    /// The new pose name.
+    /// The number of the new `EntityPose`.
     pub pose: String,
 }
 

@@ -551,6 +551,8 @@ interface player {
         game-pad,
         /// Motion-based controller.
         motion-controller,
+        /// Game controller together with a mouse.
+        game-pad-and-mouse,
     }
 
     /// Represents the UI profile used by a Bedrock Edition client.
@@ -567,6 +569,7 @@ interface player {
     enum bedrock-graphics-mode {
         simple,
         fancy,
+        advanced,
         ray-traced,
         unknown,
     }
@@ -769,6 +772,18 @@ interface player {
         host-accepts-no-type-of-auth,
         not-authenticated-fast-fail,
         editor-not-allowed,
+        missing-structure-data,
+        unsupported-transport,
+        sub-client-login-not-bound,
+        session-runtime-error,
+        session-invalid-response,
+        session-network-error,
+        session-service-error,
+        session-service-unavailable,
+        session-throttled,
+        session-request-rejected,
+        session-unknown-error,
+        broken-data,
     }
 
     /// Policy for tearing down the player's network connection.

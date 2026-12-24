@@ -280,31 +280,37 @@ fn read_legacy_direction(nbt: &NbtCompound, key: &str) -> Option<BlockDirection>
     BlockDirection::by_index(usize::from((id as i8).unsigned_abs()))
 }
 
-/// Maps Java entity types to Bedrock runtime entity identifiers where the naming differs.
+/// The identifier of the Bedrock entity that shows a Java entity.
 #[must_use]
-pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
-    if entity_type.id == EntityType::EXPERIENCE_ORB.id {
-        "minecraft:xp_orb"
-    } else if entity_type.id == EntityType::FISHING_BOBBER.id {
-        "minecraft:fishing_hook"
-    } else if entity_type.id == EntityType::EVOKER_FANGS.id {
-        "minecraft:evocation_fang"
-    } else if entity_type.id == EntityType::TRIDENT.id {
-        "minecraft:thrown_trident"
-    } else if entity_type.id == EntityType::FIREWORK_ROCKET.id {
-        "minecraft:fireworks_rocket"
-    } else if entity_type.id == EntityType::EYE_OF_ENDER.id {
-        "minecraft:eye_of_ender_signal"
-    } else if entity_type.id == EntityType::ZOMBIE_VILLAGER.id {
-        "minecraft:zombie_villager_v2"
-    } else if entity_type.boat.is_some() {
-        if crate::entity::vehicle::boat::is_chest_boat(entity_type) {
+pub fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
+    if entity_type.boat.is_some() {
+        return if crate::entity::vehicle::boat::is_chest_boat(entity_type) {
             "minecraft:chest_boat"
         } else {
             "minecraft:boat"
-        }
-    } else {
-        entity_type.resource_name
+        };
+    }
+    match entity_type.resource_name {
+        "breeze_wind_charge" => "minecraft:breeze_wind_charge_projectile",
+        "end_crystal" => "minecraft:ender_crystal",
+        // Bedrock has no illusioner.
+        "evoker" | "illusioner" => "minecraft:evocation_illager",
+        "evoker_fangs" => "minecraft:evocation_fang",
+        "experience_bottle" => "minecraft:xp_bottle",
+        "experience_orb" => "minecraft:xp_orb",
+        "eye_of_ender" => "minecraft:eye_of_ender_signal",
+        "firework_rocket" => "minecraft:fireworks_rocket",
+        "fishing_bobber" => "minecraft:fishing_hook",
+        "tropical_fish" => "minecraft:tropicalfish",
+        "trident" => "minecraft:thrown_trident",
+        "wind_charge" => "minecraft:wind_charge_projectile",
+        "zombie_villager" => "minecraft:zombie_villager_v2",
+        "zombified_piglin" => "minecraft:zombie_pigman",
+        // Bedrock lacks these, so show the closest entity.
+        "furnace_minecart" | "spawner_minecart" => "minecraft:minecart",
+        "giant" => "minecraft:zombie",
+        "spectral_arrow" => "minecraft:arrow",
+        name => name,
     }
 }
 
@@ -8071,47 +8077,27 @@ mod tests {
 
     #[test]
     fn entity_type_bedrock_identifier_mappings() {
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EXPERIENCE_ORB),
-            "minecraft:xp_orb"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::FISHING_BOBBER),
-            "minecraft:fishing_hook"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EVOKER_FANGS),
-            "minecraft:evocation_fang"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::TRIDENT),
-            "minecraft:thrown_trident"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::FIREWORK_ROCKET),
-            "minecraft:fireworks_rocket"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EYE_OF_ENDER),
-            "minecraft:eye_of_ender_signal"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::ZOMBIE_VILLAGER),
-            "minecraft:zombie_villager_v2"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::OAK_BOAT),
-            "minecraft:boat"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::BAMBOO_RAFT),
-            "minecraft:boat"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::OAK_CHEST_BOAT),
-            "minecraft:chest_boat"
-        );
-        assert_eq!(entity_type_to_bedrock_identifier(&EntityType::COW), "cow");
+        for (entity_type, expected) in [
+            (&EntityType::EXPERIENCE_ORB, "minecraft:xp_orb"),
+            (&EntityType::FISHING_BOBBER, "minecraft:fishing_hook"),
+            (&EntityType::EVOKER_FANGS, "minecraft:evocation_fang"),
+            (&EntityType::EVOKER, "minecraft:evocation_illager"),
+            (&EntityType::TRIDENT, "minecraft:thrown_trident"),
+            (&EntityType::FIREWORK_ROCKET, "minecraft:fireworks_rocket"),
+            (&EntityType::EYE_OF_ENDER, "minecraft:eye_of_ender_signal"),
+            (&EntityType::ZOMBIE_VILLAGER, "minecraft:zombie_villager_v2"),
+            (&EntityType::ZOMBIFIED_PIGLIN, "minecraft:zombie_pigman"),
+            (&EntityType::END_CRYSTAL, "minecraft:ender_crystal"),
+            (&EntityType::TROPICAL_FISH, "minecraft:tropicalfish"),
+            (&EntityType::WIND_CHARGE, "minecraft:wind_charge_projectile"),
+            (&EntityType::SPECTRAL_ARROW, "minecraft:arrow"),
+            (&EntityType::OAK_BOAT, "minecraft:boat"),
+            (&EntityType::BAMBOO_RAFT, "minecraft:boat"),
+            (&EntityType::OAK_CHEST_BOAT, "minecraft:chest_boat"),
+            (&EntityType::COW, "cow"),
+        ] {
+            assert_eq!(entity_type_to_bedrock_identifier(entity_type), expected);
+        }
     }
 
     #[tokio::test]

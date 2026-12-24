@@ -1,7 +1,7 @@
 use crate::state::PluginHostState;
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, consume_text_component},
-    generated_packets,
+    generated::packets,
     pumpkin::plugin::event::{
         BedrockConnectionPacketReceivedEvent as BedrockConnectionPacketReceivedEventData,
         BedrockConnectionPacketSentEvent as BedrockConnectionPacketSentEventData,
@@ -52,9 +52,9 @@ impl ToFromWasmEvent for PacketReceivedEvent {
             .expect("failed to add player resource");
 
         let packet = match self.player.client.as_ref() {
-            // Typed view is 26.3
+            // Typed view is of `CURRENT_MC_VERSION`,
             // for older clients only valid after the multiversion plugin ran.
-            ClientPlatform::Java(_) => generated_packets::deserialize_java_serverbound_packet(
+            ClientPlatform::Java(_) => packets::deserialize_java_serverbound_packet(
                 ProtoConnectionState::Play,
                 self.packet_id,
                 &self.payload,
@@ -62,11 +62,8 @@ impl ToFromWasmEvent for PacketReceivedEvent {
             )
             .map_or(ServerboundPacket::Unknown, ServerboundPacket::Java),
             ClientPlatform::Bedrock(_) => {
-                generated_packets::deserialize_bedrock_serverbound_packet(
-                    self.packet_id,
-                    &self.payload,
-                )
-                .map_or(ServerboundPacket::Unknown, ServerboundPacket::Bedrock)
+                packets::deserialize_bedrock_serverbound_packet(self.packet_id, &self.payload)
+                    .map_or(ServerboundPacket::Unknown, ServerboundPacket::Bedrock)
             }
             ClientPlatform::SimulatedPlayer(_) => ServerboundPacket::Unknown,
         };
@@ -86,10 +83,6 @@ impl ToFromWasmEvent for PacketReceivedEvent {
         self.payload = data.raw_payload.into();
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported in this simple implementation.");
-    }
 }
 
 impl ToFromWasmEvent for PacketSentEvent {
@@ -101,12 +94,10 @@ impl ToFromWasmEvent for PacketSentEvent {
             .expect("failed to add player resource");
 
         let packet = match self.player.client.as_ref() {
-            ClientPlatform::Java(_) => {
-                generated_packets::clientbound_java_any_to_wit(self.packet.as_ref())
-                    .map_or(ClientboundPacket::Unknown, ClientboundPacket::Java)
-            }
+            ClientPlatform::Java(_) => packets::clientbound_java_any_to_wit(self.packet.as_ref())
+                .map_or(ClientboundPacket::Unknown, ClientboundPacket::Java),
             ClientPlatform::Bedrock(_) => {
-                generated_packets::clientbound_bedrock_any_to_wit(self.packet.as_ref())
+                packets::clientbound_bedrock_any_to_wit(self.packet.as_ref())
                     .map_or(ClientboundPacket::Unknown, ClientboundPacket::Bedrock)
             }
             ClientPlatform::SimulatedPlayer(_) => ClientboundPacket::Unknown,
@@ -140,10 +131,6 @@ impl ToFromWasmEvent for PacketSentEvent {
             .collect();
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported.");
-    }
 }
 
 const fn to_wasm_java_connection_state(state: ProtoConnectionState) -> JavaConnectionState {
@@ -176,10 +163,6 @@ impl ToFromWasmEvent for JavaConnectionPacketReceivedEvent {
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported.");
     }
 }
 
@@ -217,10 +200,6 @@ impl ToFromWasmEvent for JavaConnectionPacketSentEvent {
             .collect();
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported in this simple implementation.");
-    }
 }
 
 impl ToFromWasmEvent for BedrockConnectionPacketReceivedEvent {
@@ -243,10 +222,6 @@ impl ToFromWasmEvent for BedrockConnectionPacketReceivedEvent {
         self.packet_id = data.packet_id;
         self.payload = data.raw_payload.into();
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported in this simple implementation.");
     }
 }
 
@@ -283,10 +258,6 @@ impl ToFromWasmEvent for BedrockConnectionPacketSentEvent {
             .map(|p| (p.packet_id, p.payload.into()))
             .collect();
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Modifying packets from WASM is not yet supported in this simple implementation.");
     }
 }
 
@@ -605,7 +576,7 @@ mod tests {
         let version = pumpkin_data::packet::CURRENT_MC_VERSION;
         let id = pumpkin_protocol::java::server::play::SConfirmTeleport::to_id(version);
 
-        let packet = generated_packets::deserialize_java_serverbound_packet(
+        let packet = packets::deserialize_java_serverbound_packet(
             ProtoConnectionState::Play,
             id,
             &ACCEPT_TELEPORTATION_26_3,

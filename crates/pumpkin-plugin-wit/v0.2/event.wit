@@ -1,6 +1,6 @@
 @since(version = 0.1.0)
 interface event {
-    use common.{block-pos, game-mode, hand, position, click-type};
+    use common.{block-pos, entity-pose, game-mode, hand, position, click-type};
     use item-stack.{item-stack};
     use enchantments.{enchantment};
     use damage-types.{damage-type};
@@ -431,6 +431,7 @@ interface event {
 
     record packet-received-event {
         player: player,
+        /// Read-only, change `raw-payload` instead.
         packet: serverbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
@@ -445,6 +446,7 @@ interface event {
 
     record packet-sent-event {
         player: player,
+        /// Read-only, change `raw-payload` instead.
         packet: clientbound-packet,
         packet-id: s32,
         raw-payload: list<u8>,
@@ -781,7 +783,8 @@ interface event {
 
     record entity-pose-change-event {
         entity-id: s32,
-        pose: string,
+        /// Changing it has no effect.
+        pose: entity-pose,
         cancelled: bool
     }
 

@@ -3,6 +3,8 @@ use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use crate::{LockIgnorePoison, RwLockIgnorePoison};
 
 use std::sync::Arc;
+
+use pumpkin_core::entity::attributes::AttributeInstance;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use crate::pumpkin::plugin::{
@@ -161,7 +163,7 @@ impl HostLivingEntity for PluginHostState {
     fn set_health(&mut self, this: Resource<WitLivingEntity>, health: f32) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.health.store(health);
+            living.set_health(health);
         }
         Ok(())
     }
@@ -250,7 +252,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.absorption.store(amount);
+            living.set_absorption(amount);
         }
         Ok(())
     }
@@ -389,7 +391,23 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            let defaults = living.entity.entity_type.attributes;
+            {
+                let mut attributes = living
+                    .attributes
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (attribute, base) in defaults {
+                    attributes.insert(attribute.id, AttributeInstance::new(*base));
+                }
+            }
+            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
+                living,
+                defaults
+                    .iter()
+                    .map(|(attribute, _)| attribute.clone())
+                    .collect(),
+            );
         }
         Ok(())
     }
@@ -401,9 +419,13 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let entity = self.get(&this)?.clone();
         if let Some(living) = entity.get_living_entity() {
-            let slot = from_wit_equipment_slot(slot);
-            let equipment = living.entity_equipment.lock_ignore_poison();
-            let stack = equipment.get(&slot);
+            let stack = if matches!(slot, WitEquipmentSlot::MainHand) {
+                // The main hand of a player is a slot of the inventory.
+                living.held_item(entity.as_ref())
+            } else {
+                let slot = from_wit_equipment_slot(slot);
+                living.entity_equipment.lock_ignore_poison().get(&slot)
+            };
             if !stack.is_empty() {
                 return Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(stack)))?));
             }
@@ -466,7 +488,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
-        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
         Ok(entity
             .get_living_entity()
             .is_some_and(|living| living.remove_effect(status_effect)))
@@ -478,7 +500,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
-        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
         Ok(entity
             .get_living_entity()
             .is_some_and(|living| living.has_effect(status_effect)))
@@ -490,11 +512,13 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<Option<WitStatusEffectInstance>> {
         let entity = self.get(&this)?;
-        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
         if let Some(living) = entity.get_living_entity()
             && let Some(eff) = living.get_effect(status_effect)
         {
-            return Ok(super::status_effect::to_wasm_status_effect_instance(&eff));
+            return Ok(Some(super::status_effect::to_wit_status_effect_instance(
+                &eff,
+            )));
         }
         Ok(None)
     }
@@ -508,13 +532,10 @@ impl HostLivingEntity for PluginHostState {
             return Ok(Vec::new());
         };
         let effects = living.active_effects.lock_ignore_poison();
-        let mut list = Vec::with_capacity(effects.len());
-        for eff in effects.values() {
-            if let Some(instance) = super::status_effect::to_wasm_status_effect_instance(eff) {
-                list.push(instance);
-            }
-        }
-        Ok(list)
+        let effects = effects.values();
+        Ok(effects
+            .map(super::status_effect::to_wit_status_effect_instance)
+            .collect())
     }
 
     fn is_climbing(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<bool> {
@@ -571,11 +592,14 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         let entity = accessor.get_res(&this)?;
         if let Some(living) = entity.get_living_entity() {
+            let main_hand = matches!(slot, WitEquipmentSlot::MainHand);
             let slot = from_wit_equipment_slot(slot);
-            {
+            if main_hand && let Some(player) = entity.get_player() {
+                player.inventory().set_held_item(item_stack.clone());
+            } else {
                 let mut equipment = living.entity_equipment.lock_ignore_poison();
                 equipment.put(&slot, item_stack.clone());
-            };
+            }
 
             living.send_equipment_changes(&[(slot, item_stack)]);
         }
@@ -618,16 +642,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         effect: WitStatusEffectInstance,
     ) -> wasmtime::Result<()> {
         let entity = accessor.get_res(&this)?;
-        let status_effect = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
-        let effect = pumpkin_data::potion::Effect {
-            effect_type: status_effect,
-            duration: effect.duration as i32,
-            amplifier: effect.amplifier,
-            ambient: effect.ambient,
-            show_particles: effect.show_particles,
-            show_icon: effect.show_icon,
-            blend: false,
-        };
+        let effect = super::status_effect::from_wit_status_effect_instance(effect);
         if let Some(living) = entity.get_living_entity() {
             living.add_effect(effect);
         }

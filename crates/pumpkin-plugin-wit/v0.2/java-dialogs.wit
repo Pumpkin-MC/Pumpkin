@@ -1,23 +1,51 @@
 /// Provides types and utilities for displaying rich dialogs to Java Edition players.
-/// These dialogs support various layouts, body elements (text and items), 
+/// These dialogs support various layouts, body elements (text and items),
 /// and interactive inputs (checkboxes, text fields, sliders).
 @since(version = 0.1.0)
 interface java-dialogs {
+    use common.{nbt-tree};
     use text.{text-component};
     use item-stack.{item-stack};
 
     /// Represents the layout and button configuration of a dialog.
-    enum dialog-type {
-        /// A simple dialog with a single "OK" button.
-        notice,
-        /// A dialog with "Yes" and "No" buttons.
-        confirmation,
-        /// A scrollable list of custom buttons.
-        multi-action,
+    variant dialog-layout {
+        /// A dialog with a single button. Without one, the client shows an "OK" button.
+        notice(option<action-button>),
+        /// A dialog with two buttons.
+        confirmation(confirmation-buttons),
+        /// A scrollable list of custom buttons. There has to be at least one.
+        multi-action(multi-action-layout),
         /// A list of buttons that open other registered dialogs.
-        dialog-list,
-        /// A dedicated menu for displaying server-related links.
-        server-links,
+        dialog-list(dialog-list-layout),
+        /// The links that the server sent to the client.
+        server-links(button-list),
+    }
+
+    record confirmation-buttons {
+        yes: action-button,
+        no: action-button,
+    }
+
+    record multi-action-layout {
+        actions: list<action-button>,
+        /// The button width does not apply, the actions have their own.
+        %list: button-list,
+    }
+
+    record dialog-list-layout {
+        /// The ids of the dialogs, like `minecraft:server_links`.
+        dialogs: list<string>,
+        %list: button-list,
+    }
+
+    /// Common settings of the layouts with a list of buttons.
+    record button-list {
+        /// The button below the list.
+        exit-action: option<action-button>,
+        /// The client uses 2 by default.
+        columns: option<u32>,
+        /// The client uses 150 by default.
+        button-width: option<u32>,
     }
 
     /// Represents an element in the main content area of a dialog.
@@ -29,128 +57,115 @@ interface java-dialogs {
     }
 
     /// Represents an interactive input control in a dialog.
-    variant dialog-input {
-        /// A checkbox for true/false states.
-        %bool(dialog-input-bool),
-        /// A simple string input field.
+    record dialog-input {
+        /// The name of the value in the actions that contain the inputs.
+        /// Only letters, digits and underscores.
+        key: string,
+        label: text-component,
+        control: dialog-input-control,
+    }
+
+    variant dialog-input-control {
+        /// A checkbox. The value is whether it is checked at first.
+        %bool(bool),
+        /// A text field.
         %text(dialog-input-text),
         /// A slider for numerical input within a range.
         number-range(dialog-input-number-range),
-        /// A multiple-choice selection button.
+        /// A button that cycles through options.
         single-option(dialog-input-single-option),
     }
 
-    /// A checkbox input control.
-    record dialog-input-bool {
-        label: text-component,
-        default-value: bool,
-    }
-
-    /// A text field input control.
     record dialog-input-text {
-        label: text-component,
-        placeholder: text-component,
-        default-value: string,
+        initial: string,
+        /// The client uses 32 by default.
+        max-length: option<u32>,
     }
 
-    /// A numerical range slider input control.
     record dialog-input-number-range {
-        label: text-component,
-        min-value: f32,
-        max-value: f32,
-        initial-value: f32,
-        step: f32,
+        %start: f32,
+        end: f32,
+        /// The client uses the middle by default.
+        initial: option<f32>,
+        step: option<f32>,
+        /// A translation key with the label and the value as arguments.
         label-format: option<string>,
     }
 
-    /// A multiple-choice selection input control.
     record dialog-input-single-option {
-        label: text-component,
-        options: list<text-component>,
-        initial-index: u32,
+        options: list<dialog-option>,
+        /// The index of the option that is selected at first.
+        initial: option<u32>,
     }
 
-    /// Defines what happens after a dialog is closed.
+    record dialog-option {
+        /// The value of the input.
+        id: string,
+        /// The text on the button, the id by default.
+        display: option<text-component>,
+    }
+
+    /// Defines what happens after a button of the dialog was clicked.
     enum after-action {
-        /// Returns the player to the previous screen (e.g., keeping an inventory open).
-        peek,
-        /// Closes all open screens.
-        pop,
+        /// Closes the dialog and returns to the previous screen.
+        close,
+        /// Keeps the dialog open.
+        none,
+        /// Shows a waiting screen until the server sends another dialog or closes it.
+        wait-for-response,
     }
 
     /// Represents a clickable button in a dialog.
     record action-button {
-        text: text-component,
+        label: text-component,
         tooltip: option<text-component>,
+        /// The client uses 150 by default.
         width: option<u32>,
-        action: action,
+        action: option<action>,
     }
 
     /// Represents an action triggered by a button click.
     variant action {
         /// Opens an external URL.
         open-url(string),
-        /// Triggers a custom server-side callback with an ID and optional payload.
+        /// Runs a command as the player.
+        run-command(string),
+        /// Puts a command into the chat.
+        suggest-command(string),
+        copy-to-clipboard(string),
+        /// Fires `dialog-click-action-event`.
         custom-click(custom-click-action),
+        /// Runs a command in which `$(key)` is replaced by the inputs.
+        run-command-template(string),
+        /// Fires `dialog-click-action-event`. The payload is a compound with the inputs and the
+        /// given entries, so it has to be a compound too.
+        custom-click-with-inputs(custom-click-action),
     }
 
     /// Represents a custom server-side action.
     record custom-click-action {
-        /// A unique identifier for the action (sent back to the server).
+        /// The namespaced id of the action (sent back to the server).
         id: string,
-        /// Optional binary data to send with the action.
-        payload: option<list<u8>>,
-    }
-
-    /// Represents a link displayed in a Java Edition dialog.
-    record link {
-        /// The label to display for the link.
-        label: link-label,
-        /// The URL the link points to.
-        url: string,
-    }
-
-    /// The label for a link, which can be a built-in type or custom text.
-    variant link-label {
-        /// A built-in link type with a predefined icon/label.
-        built-in(link-type),
-        /// A custom text component label.
-        custom(text-component),
-    }
-
-    /// Built-in link types recognized by the Java Edition client.
-    enum link-type {
-        bug-report,
-        community-guidelines,
-        support,
-        status,
-        feedback,
-        community,
-        website,
-        forums,
-        news,
-        announcements,
+        /// Optional data to send with the action.
+        payload: option<nbt-tree>,
     }
 
     /// Represents a dialog shown to a Java Edition player.
     record dialog {
+        layout: dialog-layout,
         /// The main title of the dialog.
         title: text-component,
-        /// The layout type of the dialog.
-        %type: dialog-type,
+        /// The text shown on buttons that link to/open this dialog.
+        external-title: option<text-component>,
         /// A list of body elements to display in the main area.
         body: list<dialog-body>,
         /// A list of interactive input controls.
         inputs: list<dialog-input>,
-        /// A list of clickable buttons (for multi-action and other types).
-        buttons: list<action-button>,
-        /// A list of links (primarily for server-links type).
-        links: list<link>,
-        /// What to do after the dialog is closed.
-        after-action: option<after-action>,
+        /// What to do after a button was clicked.
+        after-action: after-action,
         /// Whether the player can exit the dialog using the Esc key.
         can-close-with-escape: bool,
-        /// The text shown on buttons that link to/open this dialog.
-        external-title: option<text-component>,
+        /// Whether the dialog pauses the game in singleplayer.
+        pause: bool,
     }
 }

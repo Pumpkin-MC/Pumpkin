@@ -1404,6 +1404,9 @@ impl TrackedEntity {
                 false,
                 CMobEffect::EVENT_ADD,
             );
+            let Some(packet) = packet else {
+                continue;
+            };
             if let Ok(data) = client.serialize_packet(&packet) {
                 self.enqueue_bedrock_update(
                     viewer,

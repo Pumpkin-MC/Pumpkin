@@ -42,7 +42,10 @@ impl PacketWrite for ItemStackResponseSlotInfo {
             self.item_stack_net_id.write(writer)?;
         }
         self.custom_name.write(writer)?;
-        self.filtered_custom_name.write(writer)?;
+        (!self.filtered_custom_name.is_empty()).write(writer)?;
+        if !self.filtered_custom_name.is_empty() {
+            self.filtered_custom_name.write(writer)?;
+        }
         self.durability_correction.write(writer)
     }
 }
@@ -120,5 +123,26 @@ mod tests {
             durability_correction: VarInt(32768),
         };
         assert!(slot.write(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn filtered_name_is_optional() {
+        let mut slot = ItemStackResponseSlotInfo {
+            requested_slot: 0,
+            slot: 0,
+            amount: 1,
+            item_stack_net_id: VarInt(0),
+            custom_name: "a".into(),
+            filtered_custom_name: String::new(),
+            durability_correction: VarInt(0),
+        };
+        let mut bytes = Vec::new();
+        slot.write(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 0, 1, 0, 1, b'a', 0, 0]);
+
+        slot.filtered_custom_name = "b".into();
+        bytes.clear();
+        slot.write(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 0, 1, 0, 1, b'a', 1, 1, b'b', 0]);
     }
 }

@@ -14,6 +14,7 @@ The root [AGENTS.md](../../AGENTS.md) applies here too. This tool turns the extr
 - `output.rs` formats and writes the files. `layout.rs` handles what rustfmt can't, and breaks long lists at places that depend on their content, so that a new value doesn't move everything after it. For a table with one row per line, use `layout::rows`.
 - Keep numbers that shift with every version out of tables where you can. Refer to a block by its name, and to a state by its position in the block.
 - Regenerate everything with `cargo run --locked -p pumpkin-codegen`, or a single output with `-- <output name>`. `-- wit` regenerates the WIT data and the host packet mappings for the plugin API.
+- Packets reach plugins through `ToWit` and `FromWit`. The generator writes them for the types of `pumpkin-protocol`. A type from another crate needs them in `crates/pumpkin-wasm-host/src/packet_convert.rs`, and its name in `Types::can_convert`. Packets without a conversion are `unknown` for plugins.
 - A codegen run can rewrite generated files you didn't mean to change. Keep only the files your change needs and revert the rest.
 - If generated data looks wrong at runtime, check the generator before blaming the JSON. Several older generators still replace a missing or unknown value with a default without any error. New code must fail instead.
 - If the value you need isn't in `assets/` at all, it belongs in the [Extractor](https://github.com/Pumpkin-MC/Extractor), not in a hand-written table here.

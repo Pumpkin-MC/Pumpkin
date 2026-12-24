@@ -22,6 +22,8 @@ struct Source {
     /// The connection state of the packets. Bedrock has none.
     state: &'static str,
     side: Side,
+    /// The types to take from a file with other content.
+    only: Option<&'static [&'static str]>,
 }
 
 pub struct Protocol {
@@ -33,12 +35,16 @@ pub struct Protocol {
 }
 
 const fn java(path: &'static str, state: &'static str, side: Side) -> Source {
-    Source { path, state, side }
+    Source {
+        path,
+        state,
+        side,
+        only: None,
+    }
 }
 
 const fn bedrock(path: &'static str, side: Side) -> Source {
-    let state = "";
-    Source { path, state, side }
+    java(path, "", side)
 }
 
 pub const JAVA: Protocol = Protocol {
@@ -54,6 +60,24 @@ pub const JAVA: Protocol = Protocol {
         java("client/login", "login", Side::Client),
         java("client/play", "play", Side::Client),
         java("client/status", "status", Side::Client),
+        Source {
+            path: "../lib.rs",
+            state: "",
+            side: Side::Client,
+            only: Some(&[
+                "KnownPack",
+                "Label",
+                "Link",
+                "LinkType",
+                "Players",
+                "PositionFlag",
+                "Property",
+                "Sample",
+                "SoundEvent",
+                "StatusResponse",
+                "Version",
+            ]),
+        },
     ],
 };
 
@@ -123,25 +147,41 @@ impl Protocol {
                 vec![path]
             };
             let protocol = format_ident!("{}", self.module);
-            let modules = source.path.split('/').map(|name| format_ident!("{name}"));
-            let module = if source.path.ends_with(".rs") {
+            let folder = if source.path == "../lib.rs" {
+                quote! { pumpkin_protocol }
+            } else if source.path.ends_with(".rs") {
                 quote! { #protocol }
             } else {
+                let modules = source.path.split('/').map(|name| format_ident!("{name}"));
                 quote! { #protocol #(::#modules)* }
             };
+            // The files of Java are private modules, the folders export their items.
+            let has_public_files = self.module == "bedrock";
             for file in files {
                 let code = String::from_utf8(read_file(&file)).expect("source code is UTF-8");
+                let module = if has_public_files {
+                    let file = file.file_stem().expect("it is a file").to_string_lossy();
+                    let file = format_ident!("{file}");
+                    quote! { #folder::#file }
+                } else {
+                    folder.clone()
+                };
                 let code = syn::parse_file(&code)
                     .unwrap_or_else(|error| panic!("failed to parse {}: {error}", file.display()));
                 all.extend(code.items.into_iter().filter_map(|item| {
                     let (item, is_packet) = self.definition(item)?;
-                    Some(Definition {
+                    // The folders export every packet, but not every other type.
+                    let module = if is_packet { &folder } else { &module };
+                    let definition = Definition {
                         item,
                         is_packet,
                         state: source.state,
                         side: source.side,
                         module: module.clone(),
-                    })
+                    };
+                    let name = definition.ident().to_string();
+                    let is_wanted = source.only.is_none_or(|only| only.contains(&name.as_str()));
+                    is_wanted.then_some(definition)
                 }));
             }
         }
