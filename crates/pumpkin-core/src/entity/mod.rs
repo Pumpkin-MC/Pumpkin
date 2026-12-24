@@ -8232,6 +8232,7 @@ mod tests {
 #[cfg(test)]
 mod dimension_tests {
     use pumpkin_data::entity::{EntityPose, EntityType};
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector3::Vector3;
 
     use super::{Entity, EntityBase};
@@ -8382,6 +8383,30 @@ mod dimension_tests {
             player.supporting_block_pos.load(),
             Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn armor_stand_keeps_base_plate_when_reloaded() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let stand = ArmorStandEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::ARMOR_STAND,
+        ));
+
+        for hide in [false, true] {
+            stand.set_hide_base_plate(hide);
+            let mut nbt = NbtCompound::new();
+            stand.write_custom_nbt(&mut nbt);
+            stand.read_custom_nbt(&nbt);
+            assert_eq!(stand.should_show_base_plate(), !hide);
+        }
+        stand.read_custom_nbt(&NbtCompound::new());
+        assert!(stand.should_show_base_plate());
+
         world.level.shutdown().await;
         Ok(())
     }

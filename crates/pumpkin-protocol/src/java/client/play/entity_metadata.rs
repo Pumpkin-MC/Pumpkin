@@ -428,6 +428,18 @@ impl MetadataSerializer for pumpkin_util::math::vector3::Vector3<f32> {
     }
 }
 
+impl MetadataSerializer for pumpkin_util::math::euler_angle::EulerAngle {
+    fn write_metadata(
+        &self,
+        writer: &mut impl std::io::Write,
+        _version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        writer.write_f32(self.pitch)?;
+        writer.write_f32(self.yaw)?;
+        writer.write_f32(self.roll)
+    }
+}
+
 impl MetadataSerializer for [f32; 4] {
     fn write_metadata(
         &self,
