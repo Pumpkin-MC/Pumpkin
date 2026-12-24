@@ -1006,13 +1006,13 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
     world.finish_chunk_veins(&owner, |_| {
         // The last neighbor arrives while the first flow has north reserved.
         world.level.loaded_chunks.insert(loaded, outlet.clone());
-        world.finish_sculk_veins(&FxHashSet::from_iter([loaded]));
+        world.finish_generated_blocks(&FxHashSet::from_iter([loaded]));
         assert_eq!(
             world.get_block_state_id(&second.down()),
             Block::AIR.default_state.id
         );
     });
-    world.finish_sculk_veins(&FxHashSet::default());
+    world.finish_generated_blocks(&FxHashSet::default());
     let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
     assert_eq!(world.get_block_state_id(&second.down()), falling);
     assert!(
@@ -1023,7 +1023,7 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
             .get_long_array(VeinRules::PENDING_VEINS)
             .is_none()
     );
-    assert!(world.wet_vein_retries.is_empty());
+    assert!(world.generation_retries.is_empty());
     world.level.shutdown().await;
     Ok(())
 }
@@ -1087,7 +1087,7 @@ async fn generated_wet_vein_rechecks_discharged_water_after_reload()
     let saved = chunk.internal_to_pump_bytes()?;
     let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
     world.level.loaded_chunks.insert(owner, resumed.clone());
-    world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+    world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
     for (y, _, _, expected, outlet) in cases {
         let pos = BlockPos::new(8, y, 8);
         assert_eq!(world.get_block_state_id(&pos), expected);
@@ -1228,7 +1228,7 @@ async fn generated_wet_vein_handles_partial_face_removal_and_discharge()
             VeinRules::PENDING_VEINS,
             NbtTag::LongArray(vec![pos.as_long()]),
         );
-        world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+        world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
         assert_eq!(world.get_block_state_id(&pos.down()), falling);
         assert_eq!(world.get_block_state_id(&pos), expected);
     }
@@ -1409,7 +1409,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                 NbtTag::LongArray(vec![pos.as_long()]),
             );
             world.level.loaded_chunks.insert(owner, chunk.clone());
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             assert_eq!(world.get_block_state_id(&pos.east()), air);
 
@@ -1466,7 +1466,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                     .is_none()
             );
             resumed.set_block_absolute_y(8, 64, 0, initial);
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             world.forced_chunks.lock().unwrap().remove(&neighbor);
             world.update_active_chunks();
@@ -3397,6 +3397,182 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     for w in server.worlds.load().iter() {
         w.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_sulfur_rechecks_support_once_on_activation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::block_properties::{PotentSulfurLikeProperties, PotentSulfurState};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData};
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let pos = BlockPos::new(8, 64, 8);
+    let wet = PotentSulfurLikeProperties {
+        potent_sulfur_state: PotentSulfurState::Wet,
+    }
+    .to_state_id(&Block::POTENT_SULFUR);
+    chunk.set_block_absolute_y(8, 63, 8, Block::MAGMA_BLOCK.default_state.id);
+    chunk.set_block_absolute_y(8, 64, 8, wet);
+    chunk.set_block_absolute_y(8, 65, 8, Block::WATER.default_state.id);
+    chunk.custom_data.lock().unwrap().put(
+        ProtoChunk::POST_PROCESSING,
+        NbtTag::LongArray(vec![pos.as_long()]),
+    );
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), chunk.clone());
+    let loaded = std::iter::once(pos.chunk_position()).collect();
+    world.finish_generated_blocks(&loaded);
+    assert_eq!(world.get_block_state_id(&pos), wet);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if (x, z) != (0, 0) {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+            }
+        }
+    }
+    world.finish_generated_blocks(&std::iter::once(Vector2::new(1, 1)).collect());
+    let state = PotentSulfurLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    assert_eq!(state.potent_sulfur_state, PotentSulfurState::Dormant);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.finish_generated_blocks(&loaded);
+    assert_eq!(
+        world.get_block_state_id(&pos),
+        state.to_state_id(&Block::POTENT_SULFUR)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generated_shape_removal_respects_cancellation_and_retries_replacements()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::plugin::api::events::{EventPriority, block::block_destroy::BlockDestroyEvent};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData, world::BlockFlags};
+    use rustc_hash::FxHashSet;
+
+    struct Protect {
+        protected: BlockPos,
+        pending: BlockPos,
+    }
+    impl EventRwHandler<BlockDestroyEvent> for Protect {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockDestroyEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.block_pos == self.protected {
+                // A save during the first callback must retain the unvisited position.
+                let owner = self.protected.chunk_position();
+                let saved = event
+                    .world
+                    .level
+                    .read_chunk_sync(&owner, |chunk| chunk.internal_to_bytes())
+                    .unwrap()
+                    .unwrap();
+                let restored = ChunkData::internal_from_bytes(&saved, owner).unwrap();
+                assert!(
+                    restored
+                        .custom_data
+                        .lock()
+                        .unwrap()
+                        .get_long_array(ProtoChunk::POST_PROCESSING)
+                        .is_some_and(|positions| positions.contains(&self.pending.as_long()))
+                );
+                event.cancelled = true;
+            } else {
+                event.world.set_block_state(
+                    &event.block_pos,
+                    Block::STONE.default_state.id,
+                    BlockFlags::UPDATE_KNOWN_SHAPE,
+                );
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server
+        .worlds
+        .load()
+        .first()
+        .cloned()
+        .ok_or("missing overworld")?;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+    }
+    let protected = BlockPos::new(4, 64, 4);
+    let replaced = BlockPos::new(8, 64, 8);
+    let owner = protected.chunk_position();
+    let chunk = world
+        .level
+        .loaded_chunks
+        .get(&owner)
+        .ok_or("missing chunk")?
+        .clone();
+    for pos in [protected, replaced] {
+        chunk.set_block_absolute_y(
+            pos.0.x as usize,
+            64,
+            pos.0.z as usize,
+            Block::TORCH.default_state.id,
+        );
+    }
+    chunk.custom_data.lock().unwrap().put(
+        ProtoChunk::POST_PROCESSING,
+        NbtTag::LongArray(vec![protected.as_long(), replaced.as_long()]),
+    );
+    server.plugin_manager.register_blocking(
+        Arc::new(Protect {
+            protected,
+            pending: replaced,
+        }),
+        EventPriority::Normal,
+        None,
+    );
+    world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
+    assert_eq!(
+        world.get_block_state_id(&protected),
+        Block::TORCH.default_state.id
+    );
+    assert_eq!(
+        world.get_block_state_id(&replaced),
+        Block::STONE.default_state.id
+    );
+    assert_eq!(
+        chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .child_tags
+            .get(ProtoChunk::POST_PROCESSING),
+        Some(&NbtTag::LongArray(vec![replaced.as_long()]))
+    );
+    world.finish_generated_blocks(&FxHashSet::default());
+    assert!(
+        !chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .child_tags
+            .contains_key(ProtoChunk::POST_PROCESSING)
+    );
+    server.shutdown().await;
     Ok(())
 }
 

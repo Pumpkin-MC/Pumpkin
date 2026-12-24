@@ -3,6 +3,7 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
 use crate::net::chunk_sender::ChunkPacketCache;
 use crate::net::java::chunk_data::anti_xray::{AntiXray, AntiXraySettings, BlockFaces};
@@ -450,7 +451,7 @@ pub struct World {
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
-    wet_vein_retries: crossbeam::queue::SegQueue<ChunkPos>,
+    generation_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -666,7 +667,7 @@ impl World {
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
-            wet_vein_retries: crossbeam::queue::SegQueue::new(),
+            generation_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
             encoded_chunk_cache: ChunkPacketCache::default(),
@@ -674,8 +675,8 @@ impl World {
         }
     }
 
-    fn finish_sculk_veins(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
-        if loaded.is_empty() && self.wet_vein_retries.is_empty() {
+    fn finish_generated_blocks(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
+        if loaded.is_empty() && self.generation_retries.is_empty() {
             return;
         }
         let Some(water) = self.block_registry.get_pumpkin_fluid(Fluid::WATER.id) else {
@@ -683,7 +684,7 @@ impl World {
         };
         let mut owners = FxHashSet::default();
         // Drain before processing, so a competing writer costs at most one retry per tick.
-        while let Some(owner) = self.wet_vein_retries.pop() {
+        while let Some(owner) = self.generation_retries.pop() {
             owners.insert(owner);
         }
         for pos in loaded {
@@ -695,6 +696,7 @@ impl World {
         }
         for owner in owners {
             if let Some(chunk) = self.level.read_chunk_sync(&owner, Arc::clone) {
+                self.post_process_generation(&chunk);
                 self.finish_chunk_veins(&chunk, |pos| {
                     water.on_scheduled_tick(self, &Fluid::WATER, &pos);
                 });
@@ -718,7 +720,8 @@ impl World {
         }
         let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
             // Another flow may be using this owner as its outlet.
-            self.wet_vein_retries.push(ChunkPos::new(chunk.x, chunk.z));
+            self.generation_retries
+                .push(ChunkPos::new(chunk.x, chunk.z));
             return;
         };
         let (mut pending, mut ticked) = {
@@ -879,7 +882,7 @@ impl World {
             })
         };
         let Some(residual) = self.tick_vein_water(pos, initial, &region, ticked, tick_water) else {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         };
         if !still_loaded() {
@@ -927,7 +930,7 @@ impl World {
                 )
                 .is_none()
         {
-            self.wet_vein_retries.push(pos.chunk_position());
+            self.generation_retries.push(pos.chunk_position());
             return false;
         }
         if !still_loaded() {
@@ -1076,7 +1079,7 @@ impl World {
 
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
-        self.finish_sculk_veins(&loaded_for_poi);
+        self.finish_generated_blocks(&loaded_for_poi);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
@@ -1969,7 +1972,7 @@ impl World {
         if self.moving_blocks.is_empty() {
             ticking_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1980,7 +1983,7 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -1989,7 +1992,7 @@ impl World {
             self.moving_blocks.tick(self, moving_blocks);
         }
         for be in &ticking_block_entities {
-            if be.game_event_listener().is_some() {
+            if be.requires_serial_tick() {
                 be.tick(self);
             }
         }
@@ -6804,6 +6807,9 @@ impl World {
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
             existing.clone()
+        } else if let Some(sulfur) = existing.as_any().downcast_ref::<PotentSulfurBlockEntity>() {
+            sulfur.load_additional(&load_nbt);
+            existing.clone()
         } else if let Some(command) = existing.as_any().downcast_ref::<CommandBlockEntity>() {
             // A running command can edit its own block and still has to report its result.
             let was_auto = command.auto.load(Ordering::Relaxed);
@@ -8052,6 +8058,10 @@ impl World {
 }
 
 impl BlockAccessor for World {
+    fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        Self::moving_piston_collision_shapes(self, pos)
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state_id_if_loaded(position)
             .map_or(&Block::AIR, Block::from_state_id)
