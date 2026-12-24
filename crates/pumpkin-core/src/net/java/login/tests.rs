@@ -3,16 +3,33 @@ use std::{net::Ipv4Addr, time::Duration};
 use bytes::Bytes;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_protocol::{
-    ClientPacket, RawPacket, ServerPacket,
-    java::{client::login::CSetCompression, packet_decoder::TCPNetworkDecoder},
+    ClientPacket, RawPacket, ServerPacket, VarInt,
+    java::{
+        client::login::{CLoginPluginRequest, CSetCompression},
+        packet_decoder::TCPNetworkDecoder,
+        server::login::SOptionsApplied,
+    },
     packet::MultiVersionJavaPacket,
+    ser::NetworkReadExt,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
-use tokio::io::DuplexStream;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    net::TcpListener,
+};
 
 use super::*;
-use crate::{data::VanillaData, net::PacketRateLimiter};
+use crate::{
+    data::VanillaData,
+    net::PacketRateLimiter,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        api::events::player::player_authentication_failed::{
+            LoginDecision, PlayerAuthenticationFailedEvent,
+        },
+    },
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -22,6 +39,14 @@ const SECRET: [u8; 16] = [7; 16];
 async fn encrypting_server(
     folder: &tempfile::TempDir,
 ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+    login_server(folder, None).await
+}
+
+/// Authenticates against `session_server`, or is offline without one.
+async fn login_server(
+    folder: &tempfile::TempDir,
+    session_server: Option<String>,
+) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
     let basic = BasicConfiguration {
         default_level_name: folder.path().to_string_lossy().into_owned(),
         allow_nether: false,
@@ -29,7 +54,8 @@ async fn encrypting_server(
         ..Default::default()
     };
     let mut advanced = AdvancedConfiguration::default();
-    advanced.networking.java.online_mode = false;
+    advanced.networking.java.online_mode = session_server.is_some();
+    advanced.networking.java.authentication.url = session_server;
     advanced.networking.java.encryption = true;
     advanced.networking.bedrock.online_mode = false;
     Ok(Server::new(
@@ -207,6 +233,168 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     assert!(payload.is_empty());
     assert!(request.verify_token.is_empty());
     assert!(connection.session_key_exchange.is_some());
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+const QUERY_CHANNEL: &str = "test:key";
+const ACCEPTED_ID: Uuid = Uuid::from_u128(42);
+
+/// Accepts clients that echo the server hash back.
+struct AcceptEcho;
+
+impl EventRwHandler<PlayerAuthenticationFailedEvent> for AcceptEcho {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerAuthenticationFailedEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let hash = Bytes::from(event.server_hash.clone());
+            match &event.answer {
+                None => {
+                    event.decision = LoginDecision::Query {
+                        channel: QUERY_CHANNEL.to_string(),
+                        data: hash,
+                    };
+                }
+                Some(answer) if answer.data.as_ref() == Some(&hash) => {
+                    event.decision = LoginDecision::Accept {
+                        uuid: ACCEPTED_ID,
+                        name: "~Steve".to_string(),
+                    };
+                }
+                Some(_) => {}
+            }
+        })
+    }
+}
+
+fn register_accept_echo(server: &Server) {
+    server
+        .plugin_manager
+        .register_blocking::<PlayerAuthenticationFailedEvent, _>(
+            Arc::new(AcceptEcho),
+            EventPriority::Normal,
+            None,
+        );
+}
+
+/// The message id, channel and data of a login query.
+fn read_query(packet: &RawPacket) -> Result<(VarInt, String, Vec<u8>), Box<dyn std::error::Error>> {
+    assert_eq!(packet.id, CLoginPluginRequest::to_id(CURRENT_MC_VERSION));
+    let mut payload = &packet.payload[..];
+    let id = payload.get_var_int()?;
+    let channel = payload.get_str()?.into_string();
+    Ok((id, channel, payload.to_vec()))
+}
+
+/// A player the session server does not know joins once the plugin accepts its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_decides_on_unverified_logins() -> TestResult {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let session_server = format!("http://{}/", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 1024]).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+    });
+    let folder = tempfile::tempdir()?;
+    let server = login_server(&folder, Some(session_server)).await?;
+    register_accept_echo(&server);
+
+    for accepted in [true, false] {
+        let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+        let start = SLoginStart {
+            name: "Steve".into(),
+            uuid: Uuid::from_u128(1),
+        };
+        let start = serverbound(&start, CURRENT_MC_VERSION)?;
+        assert!(connection.handle_packet(&server, &start).await?.is_none());
+        let packet = receive(&mut client).await?;
+        let request =
+            CEncryptionRequest::read(&mut &packet.payload[..], &JavaMinecraftVersion::V_26_3)?;
+        let key = RsaPublicKey::from_public_key_der(request.public_key)?;
+        let encrypt = |data: &[u8]| key.encrypt(&mut rand::rng(), Pkcs1v15Encrypt, data);
+        let response = SEncryptionResponse::Rsa {
+            shared_secret: encrypt(&SECRET)?.into_boxed_slice(),
+            verify_token: encrypt(request.verify_token)?.into_boxed_slice(),
+        };
+        let response = serverbound(&response, JavaMinecraftVersion::V_26_3)?;
+        assert!(
+            connection
+                .handle_packet(&server, &response)
+                .await?
+                .is_none()
+        );
+        client.set_encryption(&SECRET, &SECRET)?;
+
+        let (message_id, channel, hash) = read_query(&receive(&mut client).await?)?;
+        assert_eq!(channel, QUERY_CHANNEL);
+        assert!(!connection.login_success_sent);
+        let answer = SLoginPluginResponse {
+            message_id,
+            data: accepted.then(|| hash.into_boxed_slice()),
+        };
+        let answer = serverbound(&answer, CURRENT_MC_VERSION)?;
+        let result = connection.handle_packet(&server, &answer).await?;
+        assert_eq!(result.is_none(), accepted);
+        assert_eq!(connection.login_success_sent, accepted);
+        if accepted {
+            let profile = connection.gameprofile.as_ref().ok_or("no profile")?;
+            assert_eq!((profile.id, profile.name.as_str()), (ACCEPTED_ID, "~Steve"));
+        }
+    }
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Acknowledging options that were never sent must not finish a login the plugin still decides on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undecided_logins_cannot_be_finished_by_the_client() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    register_accept_echo(&server);
+    let (mut connection, mut client) = login_connection(&server, CURRENT_MC_VERSION);
+
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    assert!(connection.handle_packet(&server, &start).await?.is_none());
+    receive(&mut client).await?;
+    assert!(
+        connection
+            .handle_authentication_failed(
+                &server,
+                StreamKeys::from_shared_secret(SECRET),
+                "hash".to_string(),
+                None,
+            )
+            .await
+            .is_none()
+    );
+    read_query(&receive(&mut client).await?)?;
+
+    let applied = RawPacket {
+        id: SOptionsApplied::to_id(CURRENT_MC_VERSION),
+        payload: Bytes::new(),
+    };
+    assert!(matches!(
+        connection.handle_packet(&server, &applied).await?,
+        Some(PacketHandlerResult::Stop)
+    ));
+    assert!(!connection.login_success_sent);
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;

@@ -61,6 +61,16 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
 /// on every packet, so a slow but progressing login is never cut off.
 const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A login a plugin decides on after the session server rejected it.
+pub struct PendingPluginLogin {
+    pub server_hash: String,
+    /// Not in `pending_stream_keys` until the plugin accepts, because
+    /// `SOptionsApplied` finishes the login once that is set.
+    pub stream_keys: StreamKeys,
+    pub message_id: i32,
+    pub channel: String,
+}
+
 pub struct PendingConnection {
     pub id: u64,
     pub address: SocketAddr,
@@ -78,6 +88,8 @@ pub struct PendingConnection {
     pub session_key_exchange: Option<SessionKeyExchange>,
     pub vine_challenge: Option<[u8; 16]>,
     pub velocity_message_id: Option<i32>,
+    /// A login a plugin took over, waiting for the answer to its query.
+    pub pending_plugin_login: Option<PendingPluginLogin>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
     /// would otherwise replace an already authenticated profile.
     pub login_started: bool,
@@ -152,6 +164,7 @@ impl PendingConnection {
             session_key_exchange: None,
             vine_challenge: None,
             velocity_message_id: None,
+            pending_plugin_login: None,
             server,
         }
     }
