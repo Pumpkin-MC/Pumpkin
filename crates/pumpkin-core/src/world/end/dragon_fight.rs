@@ -1686,11 +1686,10 @@ mod tests {
 
     #[tokio::test]
     async fn dragon_fight_first_beam_and_abort() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
+        use crate::test_support::TestWorld;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::chunk::ChunkData;
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_END.clone());
         let portal = BlockPos::new(8, 64, 8);
         world
             .level

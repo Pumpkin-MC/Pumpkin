@@ -426,6 +426,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:mining_snow_layers_drops_loot" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_snow_layers_drops_loot.json"
         )),
+        "pumpkin:mob_walks_through_open_door" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mob_walks_through_open_door.json"
+        )),
         "pumpkin:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/note_block_instrument_and_power.json"
         )),
@@ -749,6 +752,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scaffolding_distance_and_collapse.json"
+        )),
+        "pumpkin:scoreboard_automatic_criteria" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scoreboard_automatic_criteria.json"
         )),
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
@@ -1164,6 +1170,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:minecart_dismounts_beside_its_motion",
         "pumpkin:mining_infested_stone_releases_silverfish",
         "pumpkin:mining_snow_layers_drops_loot",
+        "pumpkin:mob_walks_through_open_door",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
         "pumpkin:note_block_instruments_clay_gold_wool_ice",
@@ -1272,6 +1279,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_wire_t_junction",
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
+        "pumpkin:scoreboard_automatic_criteria",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shears_wear_on_instant_breaks",
         "pumpkin:shelf_reconnects_on_waterlogging",

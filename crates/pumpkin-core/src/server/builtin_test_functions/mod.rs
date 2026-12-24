@@ -119,6 +119,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
         register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
         register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
+        register_test_function("pumpkin:mob_walks_through_open_door", vindicator::test_mob_walks_through_open_door);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);
@@ -129,6 +130,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:block_tuning_and_invert", block_tuning_and_invert::test_block_tuning_and_invert);
         register_test_function("pumpkin:commands_gamemode_give_setblock", commands_and_gamemode::test_commands_gamemode_give_setblock);
         register_test_function("pumpkin:team_join_moves_membership", commands_and_gamemode::test_team_join_moves_membership);
+        register_test_function("pumpkin:scoreboard_automatic_criteria", commands_and_gamemode::test_scoreboard_automatic_criteria);
         register_test_function("pumpkin:spreadplayers_lands_under_height_limit", commands_and_gamemode::test_spreadplayers_lands_under_height_limit);
         register_test_function("pumpkin:spreadplayers_respects_teams", commands_and_gamemode::test_spreadplayers_respects_teams);
         register_test_function("pumpkin:list_counts_visible_simulated_players", commands_and_gamemode::test_list_counts_visible_simulated_players);

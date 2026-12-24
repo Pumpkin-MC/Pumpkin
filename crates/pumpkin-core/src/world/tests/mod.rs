@@ -13,8 +13,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::Ordering;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let entry = BlockPos::new(2, 64, 2);
     let exit = entry.add(6, 0, 0);
@@ -119,6 +118,7 @@ fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
     assert_eq!(buffer.len(), 3);
 }
 
+use crate::test_support::TestServer;
 use pumpkin_data::{
     Block,
     block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
@@ -156,8 +156,7 @@ async fn java_login_skips_a_departed_player_from_its_snapshot()
         packet::MultiVersionJavaPacket,
     };
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (departing, _departing_peer) =
         test_support::java_sound_recipient(&server, &world, "Departing")?;
@@ -210,8 +209,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
     };
     use pumpkin_util::{GameMode, math::vector3::Vector3};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
     let java = viewer.client.java().ok_or("missing Java client")?;
@@ -255,7 +253,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};
     use crate::{
-        entity::{ai::test_support, player::Player},
+        entity::player::Player,
         net::{
             ClientPlatform, GameProfile, PlayerConfig,
             bedrock::nethernet::{test_client, test_packets},
@@ -265,8 +263,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
     use pumpkin_util::GameMode;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let mut players = Vec::new();
     for name in ["Departing", "Joining"] {
@@ -374,12 +371,13 @@ impl EventRwHandler<PacketSentEvent> for TogglePitches {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wind_burst_block_toggles_draw_from_the_world_random()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand};
     use crate::{
         entity::{EntityBase, ai::test_support},
         plugin::EventPriority,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::random::RandomImpl;
 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -2496,6 +2494,81 @@ async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::
 }
 
 #[tokio::test]
+async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::command::argument_types::entity_selector::EntitySelectorPredicate;
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, ScoreboardObjective, Team};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::client::play::RenderType;
+    use pumpkin_util::{
+        math::{bounds::IntBounds, vector3::Vector3},
+        text::{TextComponent, color::NamedColor},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    world.spawn_entity_non_save(cow.clone());
+    let name = cow.get_scoreboard_name();
+    let scoreboard = || {
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    scoreboard().add_team(
+        &*world,
+        Team {
+            name: "red".to_string(),
+            display_name: TextComponent::text("red"),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule: CollisionRule::Always,
+            color: Some(NamedColor::Red),
+            death_message_visibility: NameTagVisibility::Always,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players: vec![name.clone()],
+        },
+    );
+    scoreboard().add_objective(
+        &*world,
+        ScoreboardObjective::new(
+            "points",
+            TextComponent::text("points"),
+            RenderType::Integer,
+            None,
+            crate::world::scoreboard::ObjectiveCriterion::Dummy,
+        ),
+    );
+    scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+    let matches_score = |objective: &str, value| {
+        EntitySelectorPredicate::Scores(
+            [(objective.to_owned(), IntBounds::new(value, value))].into(),
+        )
+        .test(cow.as_ref())
+    };
+    assert!(matches_score("points", 3));
+    assert!(!matches_score("missing", 0));
+    assert!(EntitySelectorPredicate::Team("red".to_owned(), false).test(cow.as_ref()));
+    assert!(!EntitySelectorPredicate::Team(String::new(), false).test(cow.as_ref()));
+    let score_before = scoreboard().get_score_value(&name, "points");
+    world.remove_entity(cow.as_ref());
+    let in_team = scoreboard().get_entity_team(&name).is_some();
+    let score = scoreboard().get_score_value(&name, "points");
+    world.level.shutdown().await;
+    assert!(!in_team);
+    assert_eq!((score_before, score), (Some(3), None));
+    Ok(())
+}
+
+#[tokio::test]
 async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::entity::{
@@ -3160,12 +3233,11 @@ async fn chest_items_survive_chunk_unload_after_clean_save()
 #[tokio::test]
 async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
     use super::dragon_fight::SAVE_FILE;
-    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::test_support::TestWorld;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
 
-    let folder = tempfile::tempdir()?;
-    let world = world_in_dimension(&folder, Dimension::THE_END);
+    let world = TestWorld::in_dimension(Dimension::THE_END);
     world
         .dragon_fight
         .as_ref()
