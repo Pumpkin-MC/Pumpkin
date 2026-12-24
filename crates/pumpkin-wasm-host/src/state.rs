@@ -16,8 +16,6 @@ pub use pumpkin_plugin_host::scoreboard::ScoreboardProvider;
 
 pub use pumpkin_plugin_host::inventory::InventoryProvider;
 
-pub use pumpkin_plugin_host::world_chunks::ChunkBuffer;
-
 pub struct PluginHostState {
     pub wasi_ctx: WasiCtx,
     pub wasi_http_ctx: WasiHttpCtx,
