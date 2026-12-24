@@ -3,16 +3,17 @@ use std::sync::Arc;
 use pumpkin_data::{
     Block, BlockState, BlockStateId,
     biome::Biome,
+    block_properties::is_air,
     fluid::{Fluid, FluidState},
 };
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     HeightMap,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::{
     ProtoChunk,
-    chunk::ChunkHeightmapType,
+    chunk::{CHUNK_WIDTH, ChunkData, ChunkHeightmapType, io::Dirtiable},
     generation::{
         blender::blending_data::BlendingData, height_limit::HeightLimitView,
         proto_chunk::GenerationCache,
@@ -21,8 +22,100 @@ use pumpkin_world::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::block::entities::block_entity_from_nbt;
+use crate::block::{OnScheduledTickArgs, entities::block_entity_from_nbt};
 use crate::world::World;
+
+impl World {
+    pub(in crate::world) fn post_process_generation(self: &Arc<Self>, chunk: &Arc<ChunkData>) {
+        let data = || {
+            chunk
+                .custom_data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if !data().child_tags.contains_key(ProtoChunk::POST_PROCESSING) {
+            return;
+        }
+        // Neighbor load notices retry the owner. Never treat missing terrain as air.
+        let _hold = self.level.hold_unloads();
+        let chunk_pos = Vector2::new(chunk.x, chunk.z);
+        let (x, z) = (chunk.x << 4, chunk.z << 4);
+        if !self.has_chunks_at(x - 1, z - 1, x + CHUNK_WIDTH as i32, z + CHUNK_WIDTH as i32) {
+            return;
+        }
+        // Keep the queue visible to saves while only one caller runs the callbacks.
+        let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
+            self.generation_retries.push(chunk_pos);
+            return;
+        };
+        let Some(mut positions) = data()
+            .get_long_array(ProtoChunk::POST_PROCESSING)
+            .map(<[_]>::to_vec)
+        else {
+            return;
+        };
+        // LevelChunk visits sections from bottom to top, retaining insertion order within each.
+        positions.sort_by_key(|&packed| BlockPos::from_i64(packed).0.y >> 4);
+        positions.retain(|&packed| {
+            let pos = BlockPos::from_i64(packed);
+            pos.chunk_position() == chunk_pos
+                && self.is_in_build_limit(pos)
+                && !self.post_process_block(pos)
+        });
+        if positions.is_empty() {
+            data().child_tags.remove(ProtoChunk::POST_PROCESSING);
+        } else {
+            data().put(ProtoChunk::POST_PROCESSING, NbtTag::LongArray(positions));
+            self.generation_retries.push(chunk_pos);
+        }
+        chunk.mark_dirty(true);
+    }
+
+    /// Retry only when a competing write invalidated the shape decision.
+    fn post_process_block(self: &Arc<Self>, pos: BlockPos) -> bool {
+        let (block, state_id) = self.get_block_and_state_id(&pos);
+        let (fluid, state) = Fluid::fluid_state_of(state_id);
+        if !state.is_empty
+            && let Some(handler) = self.block_registry.get_pumpkin_fluid(fluid.id)
+        {
+            handler.on_scheduled_tick(self, fluid, &pos);
+        }
+        if !state.is_empty && Fluid::from_state_id(state_id).is_some() {
+            if let Some(handler) = self.block_registry.get_pumpkin_block(block.id) {
+                handler.on_scheduled_tick(OnScheduledTickArgs {
+                    world: self,
+                    block,
+                    state_id,
+                    position: &pos,
+                });
+            }
+        } else {
+            let updated = self.update_from_neighbor_shapes(state_id, &pos);
+            if updated == state_id {
+                return true;
+            }
+            let flags = BlockFlags::NOTIFY_LISTENERS
+                | BlockFlags::UPDATE_KNOWN_SHAPE
+                | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
+            if is_air(updated) {
+                // LevelChunk normally replaces the block without dropping items.
+                match self.shape_destroy_drops(&pos, block, false) {
+                    None => return true,
+                    Some(true) => {
+                        return self
+                            .break_block_if_state(&pos, state_id, flags, None)
+                            .is_some();
+                    }
+                    Some(false) => {}
+                }
+            }
+            return self
+                .set_block_state_if(&pos, updated, flags, |current| current == state_id)
+                .is_some();
+        }
+        true
+    }
+}
 
 pub struct WorldGenerationCache {
     world: Arc<World>,
@@ -80,6 +173,13 @@ impl WorldGenerationCache {
             }
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
+        }
+        for tick in self.center.block_ticks {
+            if !current() {
+                return;
+            }
+            self.world
+                .schedule_block_tick(tick.value, tick.position, 0, tick.priority);
         }
         for nbt in self.block_entities {
             if !current() {
@@ -161,6 +261,10 @@ impl GenerationCache for WorldGenerationCache {
         let position = BlockPos(*pos);
         self.overlay.insert(position, block_state.id);
         self.pending.push((position, block_state.id));
+    }
+
+    fn schedule_block_tick(&mut self, pos: BlockPos, block: &'static Block) {
+        self.center.schedule_block_tick(pos, block);
     }
 
     fn add_block_entity(&mut self, pos: &Vector3<i32>, mut nbt: NbtCompound) {

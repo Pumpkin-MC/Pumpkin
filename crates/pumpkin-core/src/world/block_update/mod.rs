@@ -219,30 +219,41 @@ impl World {
         if new_state_id != block_state_id {
             if is_air(new_state_id) {
                 let mut break_flags = flags | BlockFlags::NOTIFY_ALL;
-                if let Some(server) = self.server.upgrade() {
-                    let event = server.plugin_manager.fire_blocking(
-                        &server,
-                        crate::plugin::api::events::block::block_destroy::BlockDestroyEvent::new(
-                            self.clone(),
-                            block,
-                            *block_pos,
-                            !break_flags.contains(BlockFlags::SKIP_DROPS),
-                        ),
-                    );
-                    if event.cancelled {
-                        return;
-                    }
-                    if event.should_drop {
-                        break_flags.remove(BlockFlags::SKIP_DROPS);
-                    } else {
-                        break_flags.insert(BlockFlags::SKIP_DROPS);
-                    }
-                }
+                let Some(drop_items) = self.shape_destroy_drops(
+                    block_pos,
+                    block,
+                    !break_flags.contains(BlockFlags::SKIP_DROPS),
+                ) else {
+                    return;
+                };
+                break_flags.set(BlockFlags::SKIP_DROPS, !drop_items);
                 self.break_block_if_state(block_pos, block_state_id, break_flags, None);
             } else {
                 // Vanilla `Block.updateOrDestroy`: nested sets may drop items again.
                 self.set_block_state(block_pos, new_state_id, flags - BlockFlags::SKIP_DROPS);
             }
         }
+    }
+
+    /// A cancelled removal has no drop decision.
+    pub(super) fn shape_destroy_drops(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        block: &'static Block,
+        should_drop: bool,
+    ) -> Option<bool> {
+        let Some(server) = self.server.upgrade() else {
+            return Some(should_drop);
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::block::block_destroy::BlockDestroyEvent::new(
+                self.clone(),
+                block,
+                *pos,
+                should_drop,
+            ),
+        );
+        (!event.cancelled).then_some(event.should_drop)
     }
 }

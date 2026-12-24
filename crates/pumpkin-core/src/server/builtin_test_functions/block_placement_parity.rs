@@ -779,3 +779,59 @@ pub(super) async fn test_decorated_pot_contents(test: GameTestContext) -> GameTe
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_potent_sulfur(test: GameTestContext) -> GameTestResult<()> {
+    use crate::entity::EntityBase;
+    use pumpkin_data::block_properties::{PotentSulfurLikeProperties, PotentSulfurState};
+
+    test.set_dimensions(5, 6, 5).await?;
+    let pos = BlockPos::new(2, 1, 2);
+    test.set_block_default(&pos.down(), &Block::LAVA).await?;
+    test.set_block_default(&pos.up(), &Block::WATER).await?;
+    test.set_block_default(&pos, &Block::POTENT_SULFUR).await?;
+    // A horizontal shape update must correct a stale state, including its ticker.
+    test.set_block_default(&BlockPos::new(1, 1, 2), &Block::STONE)
+        .await?;
+    test.assert_block_state(
+        &pos,
+        PotentSulfurLikeProperties {
+            potent_sulfur_state: PotentSulfurState::Continuous,
+        }
+        .to_state_id(&Block::POTENT_SULFUR),
+    )
+    .await?;
+
+    let world = server_world(&test)?;
+    let sulfur = world
+        .get_block_entity(&test.absolute_pos(&pos))
+        .ok_or_else(|| test.fail("Missing potent sulfur"))?;
+    let placer = Placer::spawn(&test).await?;
+    placer
+        .simulated
+        .teleport_to(test.absolute_pos(&pos.up()).to_centered_f64())?;
+    let entity = placer.player.get_entity();
+    test.set_block_default(&pos.up_height(2), &Block::GLASS_PANE)
+        .await?;
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y == 0.0,
+        "Blocked geyser launched the player",
+    )?;
+    test.set_block_default(&pos.up_height(2), &Block::AIR)
+        .await?;
+    placer.player.set_flying(true);
+    entity.fall_distance.store(5.0);
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y == 0.0 && entity.fall_distance.load() <= 1.0,
+        "Flying must skip the launch but still limit fall distance",
+    )?;
+    placer.player.set_flying(false);
+    sulfur.tick(&world);
+    test.assert_true(
+        entity.velocity.load().y > 0.0,
+        "Open geyser did not launch the player",
+    )?;
+    test.succeed();
+    Ok(())
+}
