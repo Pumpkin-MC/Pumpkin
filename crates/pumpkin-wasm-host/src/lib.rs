@@ -613,33 +613,6 @@ impl Plugin {
             }
         }
     }
-
-    pub async fn call_handle_generate_phase(
-        &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
-        generator_id: u32,
-        phase: pumpkin::plugin::world::GenerationPhase,
-        buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
-    ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
-                    .call(
-                        plugin.func_handle_generate_phase(),
-                        (generator_id, phase, buffer),
-                    )
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_generate_phase(generator_id, phase, buffer)
-                    })
-                    .await
-            }
-        }
-    }
 }
 
 fn active_plugin(
@@ -711,22 +684,6 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
 
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
         self.with(|mut host| host.get().add(item))
-    }
-}
-
-/// Locking for a standard [`Mutex`](std::sync::Mutex) that ignores poisoning.
-///
-/// Returns the guard even after a panic has poisoned the mutex
-/// The protected data is left as the panicking thread left it, with no validation or repair
-pub(crate) trait LockIgnorePoison<T: ?Sized> {
-    /// Locks the mutex, taking the guard out of the poison error if it was poisoned.
-    fn lock_ignore_poison(&self) -> std::sync::MutexGuard<'_, T>;
-}
-
-impl<T: ?Sized> LockIgnorePoison<T> for std::sync::Mutex<T> {
-    fn lock_ignore_poison(&self) -> std::sync::MutexGuard<'_, T> {
-        self.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
