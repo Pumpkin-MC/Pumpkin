@@ -94,6 +94,26 @@ pub(crate) fn publish_loaded_chunk(
     }
 }
 
+/// Removes the published chunk at `pos` outside the unload gate and announces it through
+/// `changes`. Counted like a replacement in [`publish_loaded_chunk`], so tick collection drops
+/// the handles it cached. A regular unload is not counted: it waits for the gate instead.
+pub(crate) fn retire_loaded_chunk(
+    chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+    changes: &SegQueue<LoadedChunkChange>,
+    replacements: &AtomicU64,
+    pos: Vector2<i32>,
+) -> Option<SyncChunk> {
+    let Entry::Occupied(entry) = chunks.entry(pos) else {
+        return None;
+    };
+    replacements.fetch_add(1, Ordering::SeqCst);
+    // Still under the shard lock, so a republish cannot announce itself first.
+    changes.push(LoadedChunkChange::Unloaded(pos));
+    let retired = entry.remove();
+    replacements.fetch_add(1, Ordering::SeqCst);
+    Some(retired)
+}
+
 pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
@@ -125,9 +145,9 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
-    /// Counts published chunks replaced in place (regeneration, a late IO load), twice per
-    /// replacement (see `publish_loaded_chunk`). Tick snapshots compare it to know whether their
-    /// chunk handles are still current.
+    /// Counts published chunks replaced in place (regeneration, a late IO load) or retired
+    /// outside the unload gate, twice each (see `publish_loaded_chunk`, `retire_loaded_chunk`).
+    /// Tick snapshots compare it to know whether their chunk handles are still current.
     pub(crate) chunk_replacements: Arc<AtomicU64>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
@@ -2322,6 +2342,52 @@ mod tests {
         level.snapshot_scheduled_chunks(&mut ticks, &active);
         // The chunk system republishes one chunk after the snapshot looked it up.
         level.insert_loaded_chunk(replaced, ChunkData::empty_sync(replaced.x, replaced.y));
+        ticks.fluid_ticks.clear();
+        level.collect_due(
+            &mut ticks.chunks_waiting_for_entities,
+            &ticks.scheduled_chunks,
+            |chunk, _| &chunk.fluid_ticks,
+            &mut ticks.fluid_ticks,
+            &mut ticks.merge,
+            ticks.scheduled_revision,
+        );
+        let ran: Vec<_> = ticks.fluid_ticks.iter().map(|t| t.position).collect();
+        assert_eq!(ran, [stays], "the retired chunk's tick never reaches World");
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ticks_of_a_chunk_unpublished_during_collection_are_dropped() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let (kept, removed) = (Vector2::new(0, 0), Vector2::new(1, 0));
+        let level = tick_test_level(&folder, &[kept, removed]);
+        let active: FxHashSet<_> = [kept, removed].into_iter().collect();
+        let (stays, retired) = (BlockPos::new(1, 64, 1), BlockPos::new(17, 64, 1));
+        let mut ticks = TickData::default();
+        tick_level(&level, &mut ticks, &active);
+        level.schedule_fluid_tick(&Fluid::WATER, stays, 0, TickPriority::Normal);
+        level.schedule_fluid_tick(&Fluid::WATER, retired, 0, TickPriority::Normal);
+        while level.loaded_chunk_changes.pop().is_some() {}
+
+        level.snapshot_scheduled_chunks(&mut ticks, &active);
+        // The chunk system takes one chunk back for relighting after the snapshot looked it up.
+        let retire = || {
+            retire_loaded_chunk(
+                &level.loaded_chunks,
+                &level.loaded_chunk_changes,
+                &level.chunk_replacements,
+                removed,
+            )
+        };
+        assert!(retire().is_some());
+        assert!(retire().is_none(), "already retired");
+        assert_eq!(level.chunk_replacements.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            level.loaded_chunk_changes.pop(),
+            Some(LoadedChunkChange::Unloaded(removed))
+        );
+        assert!(level.loaded_chunk_changes.pop().is_none());
         ticks.fluid_ticks.clear();
         level.collect_due(
             &mut ticks.chunks_waiting_for_entities,

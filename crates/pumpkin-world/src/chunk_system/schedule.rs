@@ -118,6 +118,7 @@ impl GenerationSchedule {
         )
     }
 
+    /// For a regular unload, which holds the unload gate.
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
@@ -1258,8 +1259,7 @@ impl GenerationSchedule {
                     );
                 }
                 debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
-                // A public holder is `Full` and has no tasks left, so no read is sent for it. The
-                // unpublish below thus cannot bypass `Level::hold_unloads` during tick collection.
+                // A public holder is `Full` and has no tasks left, so no read is sent for it.
                 debug_assert!(
                     !holder.public,
                     "read a chunk that is still public at {pos:?}"
@@ -1295,7 +1295,13 @@ impl GenerationSchedule {
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
                                 pos
                             );
-                            self.unpublish_chunk(pos);
+                            // Bypasses the unload gate, so tick collection has to notice it.
+                            crate::level::retire_loaded_chunk(
+                                &self.public_chunk_map,
+                                &self.loaded_chunk_changes,
+                                &self.chunk_replacements,
+                                pos,
+                            );
                             holder.public = false;
                         }
                     }
