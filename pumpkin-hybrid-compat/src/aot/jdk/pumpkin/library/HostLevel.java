@@ -62,6 +62,10 @@ public final class HostLevel {
     /** A number of the player's open menu, as how long its fire burns. */
     public static native void menuData(int player, int index, int value);
 
-    /** What a table gives; with the slots already taken, one stack for each slot, empty where it puts none. */
-    public static native List<net.minecraft.world.item.ItemStack> loot(Object table, byte[] taken, long seed);
+    /** A registry's tag, or null when nothing has it. */
+    public static native Object tag(net.minecraft.core.Registry<?> registry, net.minecraft.tags.TagKey<?> tag);
+
+    /** What a table gives with its `LootParams`; with the slots already taken, one stack for each slot, empty where it puts none. */
+    public static native List<net.minecraft.world.item.ItemStack> loot(
+        Object table, Object params, byte[] taken, long seed);
 }

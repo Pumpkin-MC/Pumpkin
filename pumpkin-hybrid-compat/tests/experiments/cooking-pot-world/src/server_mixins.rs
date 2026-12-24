@@ -96,6 +96,7 @@ mod features;
 mod forge_config;
 mod items;
 mod level;
+pub(super) mod loot;
 pub(super) mod menus;
 mod bodies;
 pub(crate) mod living;
@@ -627,6 +628,15 @@ enum Object {
     DispenserBehaviors,
     /// A `CompletableFuture` of the module's (`futures`).
     ModFuture(Rc<RefCell<futures::Future>>),
+    /// A loot table, pool, entry or number under construction, as its JSON; `LootParams` and
+    /// one of `LootContextParams` by its field.
+    Loot(Rc<RefCell<serde_json::Value>>),
+    LootParams(Rc<RefCell<loot::Params>>),
+    LootParam(String),
+    /// Who runs a command the mod sends: a player or the server.
+    Runner(Option<Arc<Player>>),
+    /// The members of a registry's tag, as their holders.
+    Holders(Rc<Vec<Object>>),
     ModBlockEntity(usize),
     /// A `BlockItem` (or a mod's subclass) a `DeferredRegister` supplier made: its block and
     /// stack size.
@@ -1964,6 +1974,11 @@ pub(super) fn block_behaviours() -> Vec<(pumpkin_data::BlockId, Arc<dyn pumpkin_
     blocks::behaviours()
 }
 
+/// See [`blocks::settle`].
+pub(super) fn settle_blocks() -> std::collections::HashSet<pumpkin_data::RawBlockStateId> {
+    blocks::settle()
+}
+
 pub(super) use items::mod_entry_keys;
 
 /// How the engine makes the code mods' entities, once the module compiles Minecraft's own.
@@ -2043,6 +2058,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
         .set(module.clone())
         .map_err(|_| "ya hay un módulo de mixins del servidor")?;
     recipe_book::install();
+    loot::install();
     if let Some(injection) = find("net/minecraft/server/MinecraftServer", "saveAllChunks") {
         SAVE.set(injection.clone()).ok();
         SAVE_HOOKS
@@ -2741,6 +2757,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = blocks::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
+    if let Some(answer) = loot::serve(class, name, receiver, this.as_ref(), arguments) {
+        return answer;
+    }
     if let Some(answer) = level::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
@@ -3014,6 +3033,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
             add(Object::FluidState(fluid_of(world.get_block_state_id(&pos))))
         }
+        // shortcut: a flowing fluid counts as one step from its source; keep the block's state in
+        // `FluidState` when a mod tells them apart.
+        ("FluidState", "getAmount") => match this? {
+            Object::FluidState(fluid) if fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id => 0,
+            Object::FluidState(fluid) => 7 + i64::from([pumpkin_data::fluid::Fluid::WATER.id, pumpkin_data::fluid::Fluid::LAVA.id].contains(&fluid.id)),
+            _ => return None,
+        },
         ("FluidState", "isEmpty") => match this? {
             Object::FluidState(fluid) => (fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into(),
             _ => return None,
@@ -4511,6 +4537,22 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Power => (Block::from_state_id(state_id(this)?) == &Block::REDSTONE_WIRE).into(),
             _ => return None,
         },
+        ("BlockState" | "StateHolder", "getProperties") => {
+            // shortcut: a mod's block only; list the engine's own when a mod asks for theirs.
+            let info = Block::from_state_id(state_id(this)?).dynamic_info()?;
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for of in &info.registration.properties {
+                use pumpkin_data::block_registry::PropertyKind;
+                let values = match &of.kind {
+                    PropertyKind::Bool => vec!["true".to_owned(), "false".to_owned()],
+                    PropertyKind::Int { min, max } => (*min..=*max).map(|value| value.to_string()).collect(),
+                    PropertyKind::Enum(values) => values.clone(),
+                };
+                let property = add(Object::ModProperty(of.name.clone(), values, None));
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, property)?;
+            }
+            list
+        }
         ("BlockState" | "StateHolder", "getValue") => {
             let id = state_id(this)?;
             let redstone_power = || {

@@ -1,0 +1,45 @@
+Loot of mods: a chest minecart also takes the tables packs and mods give, and an entity predicate
+of a kind only a mod has is asked of the host.
+
+--- a/crates/pumpkin-core/src/entity/vehicle/minecart/container.rs
++++ b/crates/pumpkin-core/src/entity/vehicle/minecart/container.rs
+@@ -124,7 +124,10 @@
+         let Some((loot_table, seed)) = loot_table else {
+             return;
+         };
+-        let Some(table) = crate::world::loot::get_loot_table(&loot_table) else {
++        let Some(table) = params.world.map_or_else(
++            || crate::world::loot::get_loot_table(&loot_table),
++            |world| world.get_loot_table(&loot_table),
++        ) else {
+             *self
+                 .loot_table
+                 .lock()
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -363,7 +363,9 @@
+         "lightning" => obj
+             .get("blocks_set_on_fire")
+             .is_none_or(|b| integer_matches(0, b)),
+-        _ => true,
++        _ => super::TYPE_SPECIFIC_HOOK
++            .get()
++            .is_none_or(|matches| matches(kind, obj, entity, params)),
+     }
+ }
+ 
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -51,6 +51,12 @@
+     pub additional_trade_cost_allowed: bool,
+ }
+ 
++/// Optional hook for an entity predicate's `type_specific` of a kind only a mod has: whether the
++/// entity matches it.
++pub static TYPE_SPECIFIC_HOOK: std::sync::OnceLock<
++    fn(&str, &serde_json::Map<String, serde_json::Value>, &dyn EntityBase, &LootContextParameters<'_>) -> bool,
++> = std::sync::OnceLock::new();
++
+ /// Vanilla `EnvironmentAttributeCheck`: the attribute at the origin, or for the dimension
+ /// without one, equals the value. The parser only lets boolean attributes and a transparent
+ /// cloud color through.

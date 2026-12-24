@@ -342,7 +342,7 @@ pub(super) fn tagged(key: pumpkin_data::tag::RegistryKey, id: u16, tag: &str) ->
 }
 
 /// The entries of a tag: the server's own, then those a data pack adds.
-fn tag_members(key: pumpkin_data::tag::RegistryKey, tag: &str) -> Vec<u16> {
+pub(super) fn tag_members(key: pumpkin_data::tag::RegistryKey, tag: &str) -> Vec<u16> {
     let mut ids = pumpkin_data::tag::get_tag_ids(key, tag).unwrap_or_default().to_vec();
     ids.extend(pumpkin_data::dynamic_tag::with_ids(key, tag, <[u16]>::to_vec).unwrap_or_default());
     ids
@@ -733,6 +733,12 @@ pub(super) fn serve(
         {
             let Some(Object::ResourceKey(list) | Object::Identifier(list)) = first() else { return Some(None) };
             Some(super::features::processors(list))
+        }
+        ("Registry" | "DefaultedRegistry", "getHolder" | "get" | "getOptional")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/configured_feature"))) =>
+        {
+            let Some(Object::ResourceKey(id) | Object::Identifier(id)) = first() else { return Some(None) };
+            Some(super::features::configured(&id))
         }
         // A template pool, to whose list of buildings a mod adds its own as the server starts.
         ("Registry" | "DefaultedRegistry", "get" | "getValue")
@@ -1927,8 +1933,11 @@ pub(super) fn serve(
             with_stack(&argument(arguments[1])?, |stack| stack.get_enchantment_level(enchantment).into())
         }
         // shortcut: only the advancements that ask for the caught item, not for the rod or the hook.
-        ("CriteriaTriggers", "static.FISHING_ROD_HOOKED") => Some(add(Object::Inert)),
-        ("FishingRodHookedTrigger", "trigger") => Some(0),
+        // shortcut: the criteria a mod's code triggers advance nothing; give the engine's when a
+        // mod's advancement waits for one.
+        ("CriteriaTriggers", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        ("EnchantmentEffectComponents", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        (trigger, "trigger") if trigger.ends_with("Trigger") => Some(0),
         // A stack's components are read from the stack.
         ("ItemStack", "getComponents") => Some(add(this?)),
         ("DataComponentMap", "get" | "getOrDefault" | "has") if this.as_ref().is_some_and(|this| with_stack(this, |_| ()).is_some()) => {

@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 169] = [
+const MINECRAFT: [&str; 174] = [
     "net/minecraft/world/LockCode",
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
@@ -118,6 +118,11 @@ const MINECRAFT: [&str; 169] = [
     "net/minecraft/world/item/ItemUtils",
     "net/minecraft/world/item/UseAnim",
     "net/minecraft/world/level/gameevent/GameEvent$Context",
+    // The crops and saplings, whose growth and survival a mod's inherits.
+    "net/minecraft/world/level/block/BushBlock",
+    "net/minecraft/world/level/block/CropBlock",
+    "net/minecraft/world/level/block/SaplingBlock",
+    "net/minecraft/world/level/block/grower/TreeGrower",
     // A mod's block entities, and what places a block.
     "net/minecraft/world/level/block/entity/BlockEntity",
     "net/minecraft/world/level/block/entity/BlockEntityTicker",
@@ -155,6 +160,7 @@ const MINECRAFT: [&str; 169] = [
     "net/minecraft/world/inventory/Slot",
     "net/minecraft/world/inventory/StackedContentsCompatible",
     "net/minecraft/recipebook/",
+    "net/minecraft/world/level/storage/loot/BuiltInLootTables",
     "net/minecraft/world/entity/player/StackedContents",
     "net/minecraft/world/inventory/TransientCraftingContainer",
     "net/minecraft/world/item/crafting/CraftingInput",
@@ -238,13 +244,22 @@ fn selected(name: &str, among: &[&str]) -> bool {
     !excluded && among.iter().any(|one| named(one))
 }
 
-/// The version's own tags the server gives the mods, and its biomes (`worldgen::release_tags`).
-const TAGS: [&str; 5] = [
+/// The version's own tags the server gives the mods, its biomes and its loot (`worldgen::release_tags`).
+// shortcut: not what blocks and entities drop, which stays the engine's; take those when a
+// difference matters.
+const TAGS: [&str; 12] = [
     "data/minecraft/tags/block/",
     "data/minecraft/tags/item/",
     "data/minecraft/tags/entity_type/",
     "data/minecraft/tags/worldgen/biome/",
     "data/minecraft/worldgen/biome/",
+    "data/minecraft/loot_table/archaeology/",
+    "data/minecraft/loot_table/chests/",
+    "data/minecraft/loot_table/dispensers/",
+    "data/minecraft/loot_table/equipment/",
+    "data/minecraft/loot_table/gameplay/",
+    "data/minecraft/loot_table/pots/",
+    "data/minecraft/loot_table/spawners/",
 ];
 
 /// What `library_jar` takes, for the name of the file that keeps it.

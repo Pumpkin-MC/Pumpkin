@@ -2,7 +2,10 @@
 //! world, so what the older version lacks is left out, and its biomes get back the features
 //! and the spawns of its official server.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+};
 
 use pumpkin_data::{
     Block, BlockStateId,
@@ -113,6 +116,13 @@ fn item_substitutes() -> Result<Box<[Option<&'static Item>]>> {
     Ok(items.collect())
 }
 
+static CLIMATES: OnceLock<BTreeMap<u8, (f32, f32)>> = OnceLock::new();
+
+/// A biome's temperature and downfall in the instance's version.
+pub(super) fn climate(biome: u8) -> Option<(f32, f32)> {
+    CLIMATES.get()?.get(&biome).copied()
+}
+
 /// Installs the content of the version whose official biomes these are; none for 26.3.
 // shortcut: 1.21.1 only, like the launcher's `minecraft_library`.
 pub(super) fn install(biomes: &[(String, Value)]) -> Result<()> {
@@ -120,12 +130,16 @@ pub(super) fn install(biomes: &[(String, Value)]) -> Result<()> {
         return Ok(());
     }
     let mut version = BTreeMap::new();
+    let mut climates = BTreeMap::new();
     for (id, definition) in biomes {
         let name = id.strip_prefix("minecraft:").unwrap_or(id);
         let biome = Biome::from_name(name).ok_or_else(|| format!("bioma {id} desconocido"))?;
         let content = version_biome(definition).map_err(|error| format!("bioma {id}: {error}"))?;
         version.insert(biome.id, content);
+        let number = |field: &str| definition[field].as_f64().unwrap_or_default() as f32;
+        climates.insert(biome.id, (number("temperature"), number("downfall")));
     }
+    let _ = CLIMATES.set(climates);
     // They still count for the order of the features, where the older biomes' must fit.
     for (biome, _) in NEWER_BIOMES {
         version.insert(biome.id, VersionBiome { features: &[], spawns: SpawnRules::default() });

@@ -250,6 +250,10 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/wide-block-state-ids.p
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/version-content.patch"
 # The recipe book also of recipes whose types only a mod has, and of older clients.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-recipe-book.patch"
+# The loot tables of mods in every container, and their own predicates.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-loot.patch"
+# The shapes a mod's block class gives each of its states.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-block-shapes.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
 # constructor, a team's optional colour).
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"

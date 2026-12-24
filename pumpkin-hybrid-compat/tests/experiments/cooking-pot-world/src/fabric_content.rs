@@ -145,9 +145,9 @@ pub(super) fn register_block(
             sound_type: block.sound_type.to_ascii_lowercase(),
             luminance: block.luminance,
             can_occlude: block.can_occlude,
-            replaceable: false,
+            replaceable: block.replaceable,
             map_color: block.map_color,
-            collision_shape: ShapeDefinition::FullCube,
+            collision_shape: if block.has_collision { ShapeDefinition::FullCube } else { ShapeDefinition::Empty },
             selection_shape: ShapeDefinition::FullCube,
             connect_rules: Vec::new(),
             // Vanilla's default loot table of a block, filled by the JAR's data.

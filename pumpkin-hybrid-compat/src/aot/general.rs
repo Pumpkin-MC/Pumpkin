@@ -346,6 +346,8 @@ struct Plain {
     /// The instance methods hosted classes declare, which compile: a call naming the class
     /// that declares one runs it, as no other hosted class overrides it.
     hosted_methods: BTreeSet<Key>,
+    /// The static methods hosted classes declare.
+    hosted_statics: BTreeSet<Key>,
     /// Those a hosted class declares again over another's: the server, which knows an object's
     /// class, runs its own.
     redefined: BTreeSet<Key>,
@@ -1632,6 +1634,14 @@ fn plain_classes(
                 class.this_class.to_string(),
                 class.super_class.as_deref()?.to_owned(),
             ))
+        })
+        .collect();
+    plain.hosted_statics = parsed
+        .iter()
+        .filter(|class| plain.hosted.contains(&*class.this_class))
+        .flat_map(|class| {
+            let statics = class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC));
+            statics.map(|method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()))
         })
         .collect();
     plain.hosted_methods = parsed
@@ -7519,7 +7529,8 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 66] = [
+const CODEC_MODELS: [&[u8]; 67] = [
+    include_bytes!("jdk/codecs/HolderSet_Named.class"),
     include_bytes!("jdk/codecs/Ingredient.class"),
     include_bytes!("jdk/codecs/Inventory.class"),
     include_bytes!("jdk/codecs/Menus$1.class"),

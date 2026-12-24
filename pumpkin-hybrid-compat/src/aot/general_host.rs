@@ -245,6 +245,16 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         {
             (super::member_key(call), HostOp::Static)
         }
+        // A static method naming a JAR class that inherits it from its host class.
+        Opcode::Invokestatic(call)
+            if plain.hosted.contains(call.class_name.as_ref()) =>
+        {
+            let chain = std::iter::successors(Some(&*call.class_name), |class| plain.hosted_supers.get(*class).map(String::as_str));
+            let owner = chain
+                .take_while(|class| !plain.hosted_statics.contains(&(class.to_string(), name(call), descriptor(call))))
+                .find(|class| foreign.contains(*class))?;
+            ((owner.to_owned(), name(call), descriptor(call)), HostOp::Static)
+        }
         // The empty set Minecraft's `teleportTo` takes for its relative movements: the
         // server's, so a host class can receive it.
         Opcode::Invokestatic(call)

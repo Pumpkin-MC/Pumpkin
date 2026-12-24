@@ -4,7 +4,7 @@
 
 use super::{MODULE, Object, add, argument, items, living, texts, values};
 use pumpkin_core::entity::{EntityBase, living::LivingEntity, player::Player};
-use pumpkin_data::{HorizontalFacingExt, attributes::Attributes, effect::StatusEffect, fluid::Fluid, sound::SoundCategory};
+use pumpkin_data::{HorizontalFacingExt, attributes::Attributes, data_component_impl::EquipmentSlot, effect::StatusEffect, fluid::Fluid, sound::SoundCategory};
 use pumpkin_hybrid_compat::aot::general_runtime::{read_array, string};
 use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
 use std::cell::RefCell;
@@ -664,7 +664,30 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
             }
             _ => return Some(None),
         },
-        "updateTutorialInventoryAction" | "hasDisconnected" => 0,
+        "updateTutorialInventoryAction" | "hasDisconnected" | "isChangingDimension" => 0,
+        "createCommandSourceStack" => add(Object::Runner(Some(player.clone()))),
+        "canUseSlot" => 1,
+        "getEquipmentSlotForItem" => {
+            // A mod's item says it itself, as vanilla's `Equipable`.
+            match values::helper("wornIn", "(Ljava/lang/Object;)Ljava/lang/Object;", &[arguments[0]]) {
+                Some(slot) if slot != 0 => slot,
+                _ => {
+                    let slot = items::with_stack(&argument(arguments[0])?, pumpkin_core::entity::mob::equipment::get_equipment_slot_for_item)?;
+                    add(Object::Equipment(SLOTS.iter().find(|(_, of)| *of == slot)?.0))
+                }
+            }
+        }
+        "setItemSlot" => {
+            let Some(Object::Equipment(slot)) = argument(arguments[0]) else { return Some(None) };
+            let stack = items::with_stack(&argument(arguments[1])?, Clone::clone)?;
+            let inventory = player.inventory();
+            let index = match slot {
+                "MAINHAND" => inventory.get_selected_slot().into(),
+                _ => inventory.equipment_slot_index(&SLOTS.iter().find(|(name, _)| *name == slot)?.1)?,
+            };
+            inventory.set_slot(index, stack);
+            0
+        }
         "getMainArm" => return Some(values::helper("direction", "(II)Ljava/lang/Object;", &[5, 1])),
         "teleportTo" if descriptor.starts_with("(DDD)") => {
             let at = Vector3::new(double(arguments[0]), double(arguments[1]), double(arguments[2]));
@@ -675,6 +698,16 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
         _ => return None,
     }))
 }
+
+/// `EquipmentSlot` by vanilla's names.
+const SLOTS: [(&str, EquipmentSlot); 6] = [
+    ("MAINHAND", EquipmentSlot::MAIN_HAND),
+    ("OFFHAND", EquipmentSlot::OFF_HAND),
+    ("FEET", EquipmentSlot::FEET),
+    ("LEGS", EquipmentSlot::LEGS),
+    ("CHEST", EquipmentSlot::CHEST),
+    ("HEAD", EquipmentSlot::HEAD),
+];
 
 fn player_part(part: &str, player: &Arc<Player>, name: &str, arguments: &[i64]) -> Option<i64> {
     let food = &player.hunger_manager;

@@ -73,6 +73,12 @@ fn data_index() -> Option<&'static DataIndex> {
     Some(DATA_INDEX.get_or_init(|| DataIndex { stacks }))
 }
 
+/// The data file of that path the last JAR has.
+pub(super) fn data(namespace: &str, path: &str) -> Option<Vec<u8>> {
+    let (jar, entry) = data_index()?.stacks.get(&(namespace.to_owned(), path.to_owned()))?.last()?;
+    read_jar_entry(jar, entry)
+}
+
 fn read_jar_entry(jar: &Path, entry_name: &str) -> Option<Vec<u8>> {
     CACHED_ARCHIVE.with(|cache| {
         let mut cache = cache.borrow_mut();

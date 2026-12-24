@@ -83,10 +83,11 @@ struct OreGrowth {
 static ORE_GROWTH: OnceLock<OreGrowth> = OnceLock::new();
 
 /// Finds the pinned JARs in `mods/` and installs Ore Growth: `None` without them.
-pub(super) fn install_from_mods() -> Result<Vec<(BlockId, Arc<dyn BlockBehaviour>)>> {
+/// The states it makes tick at random come last.
+pub(super) fn install_from_mods() -> Result<(Vec<(BlockId, Arc<dyn BlockBehaviour>)>, HashSet<pumpkin_data::RawBlockStateId>)> {
     let folder = std::env::current_dir()?.join("mods");
     let Ok(entries) = fs::read_dir(&folder) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let mut pinned: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
     for entry in entries {
@@ -105,7 +106,7 @@ pub(super) fn install_from_mods() -> Result<Vec<(BlockId, Arc<dyn BlockBehaviour
         }
     }
     let Some(jar) = pinned.get("oregrowth") else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let config_lib = pinned
         .get("supermartijn642configlib")
@@ -120,7 +121,7 @@ fn install(
     jar: &Path,
     config_lib: &Path,
     mods: &Path,
-) -> Result<Vec<(BlockId, Arc<dyn BlockBehaviour>)>> {
+) -> Result<(Vec<(BlockId, Arc<dyn BlockBehaviour>)>, HashSet<pumpkin_data::RawBlockStateId>)> {
     let config = config_lib::read(jar, "com/supermartijn642/oregrowth/OreGrowthConfig")?;
     let hints = config_lib::hints(config_lib)?;
     let values = load_config(&config, &hints)?;
@@ -152,9 +153,6 @@ fn install(
             complete,
         })
         .map_err(|_| "Ore Growth ya está instalado")?;
-    pumpkin_data::block_properties::EXTRA_RANDOM_TICKS
-        .set(ticking)
-        .map_err(|_| "ya hay estados con ticks aleatorios añadidos")?;
     RANDOM_TICK_HOOK
         .set(Box::new(random_tick))
         .map_err(|_| "ya hay un gancho de ticks aleatorios")?;
@@ -181,10 +179,11 @@ fn install(
             .len()),
         ORE_GROWTH.get().map_or(0, |state| state.recipes.len())
     );
-    Ok(vec![
+    let behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)> = vec![
         (crystal.id, Arc::new(Crystal { complete: false })),
         (complete.id, Arc::new(Crystal { complete: true })),
-    ])
+    ];
+    Ok((behaviours, ticking))
 }
 
 fn register_block(key: &str) -> Result<&'static Block> {

@@ -236,14 +236,37 @@ impl GeneralModule {
                 );
             }
         }
+        // A module from before `hosted.tsv` has no file: no hosted class implements anything.
+        let hosted_interfaces: HashMap<String, (String, Vec<String>)> = tsv(&directory.join("hosted.tsv"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| Some((row.first()?.clone(), (row.get(1)?.clone(), row[2..].to_vec()))))
+            .collect();
+        // Whether one of the mods' classes related to `class` compiles the method, which keeps its name.
+        let mut compiled: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+        for (class, name, descriptor) in exports.keys() {
+            if hosted_interfaces.contains_key(class) {
+                compiled.entry((name, descriptor)).or_default().push(class);
+            }
+        }
+        let extends = |class: &str, of: &str| {
+            std::iter::successors(Some(class), |class| hosted_interfaces.get(*class).map(|(parent, _)| parent.as_str()))
+                .any(|class| class == of)
+        };
+        let own = |class: &str, name: &str, descriptor: &str| {
+            hosted_interfaces.contains_key(class)
+                && compiled
+                    .get(&(name, descriptor))
+                    .is_some_and(|all| all.iter().any(|other| extends(other, class) || extends(class, other)))
+        };
         let mut slots = Vec::new();
         let bridge = api_bridge()?;
         for row in tsv(&directory.join("host.tsv"))? {
             if let [_, class, name, descriptor] = row.as_slice() {
                 // A slot of an older version's code is served by the host's name for it.
                 let (class, name, descriptor) = match &bridge {
-                    Some(bridge) => bridge.slot(class, name, descriptor),
-                    None => (class.clone(), name.clone(), descriptor.clone()),
+                    Some(bridge) if !own(class, name, descriptor) => bridge.slot(class, name, descriptor),
+                    _ => (class.clone(), name.clone(), descriptor.clone()),
                 };
                 slots.push(HostSlot {
                     class,
@@ -348,12 +371,6 @@ impl GeneralModule {
                 [id, name] => Some((id.parse().ok()?, name.clone())),
                 _ => None,
             })
-            .collect();
-        // A module from before `hosted.tsv` has no file: no hosted class implements anything.
-        let hosted_interfaces = tsv(&directory.join("hosted.tsv"))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| Some((row.first()?.clone(), (row.get(1)?.clone(), row[2..].to_vec()))))
             .collect();
         let layouts = tsv(&directory.join("layouts.tsv"))?
             .into_iter()

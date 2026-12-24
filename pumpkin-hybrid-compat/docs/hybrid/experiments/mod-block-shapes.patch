@@ -1,0 +1,158 @@
+--- a/crates/pumpkin-data/src/block_registry.rs
++++ b/crates/pumpkin-data/src/block_registry.rs
+@@ -1214,9 +1214,16 @@
+     result
+ }
+ 
+-/// The `state_flags`, `side_flags` and `opacity` that every state of a block shares.
+-fn derive_state_data(reg: &BlockRegistration) -> (u16, u8, u8) {
+-    let collision = shape_boxes(&reg.collision_shape);
++/// What one state of a block collides with, and what a player aims at.
++#[derive(Debug, Clone, PartialEq)]
++pub struct StateShapes {
++    pub collision: ShapeDefinition,
++    pub selection: ShapeDefinition,
++}
++
++/// The `state_flags`, `side_flags` and `opacity` of a state that collides as `collision`.
++fn derive_state_data(reg: &BlockRegistration, collision: &ShapeDefinition) -> (u16, u8, u8) {
++    let collision = shape_boxes(collision);
+     let has_collision = !collision.is_empty();
+     let full_cube = is_full_cube(&collision);
+     let solid_render = reg.can_occlude && full_cube;
+@@ -1323,13 +1330,13 @@
+     fn build_states(
+         &mut self,
+         info: &DynamicBlockInfo,
+-    ) -> Result<&'static [BlockState], BlockRegistrationError> {
++    ) -> Result<Vec<BlockState>, BlockRegistrationError> {
+         let reg = &info.registration;
+-        let (state_flags, side_flags, opacity) = derive_state_data(reg);
++        let (state_flags, side_flags, opacity) = derive_state_data(reg, &reg.collision_shape);
+         let collision_shapes = self.shape_indices(&reg.collision_shape)?;
+         let outline_shapes = self.shape_indices(&reg.selection_shape)?;
+ 
+-        let states: Vec<BlockState> = (0..info.state_count)
++        Ok((0..info.state_count)
+             .map(|index| BlockState {
+                 id: BlockStateId::from_dynamic_raw(
+                     info.base_state_id + RawBlockStateId::from(index),
+@@ -1353,8 +1360,7 @@
+                 opacity,
+                 block_entity_type: u16::MAX,
+             })
+-            .collect();
+-        Ok(Box::leak(states.into_boxed_slice()))
++            .collect())
+     }
+ 
+     /// Adds a block. Registering the same definition again returns the existing block, even once
+@@ -1404,7 +1410,7 @@
+             ));
+         }
+ 
+-        let states = self.build_states(&info)?;
++        let states: &'static [BlockState] = Box::leak(self.build_states(&info)?.into_boxed_slice());
+         let default_state: &'static BlockState = &states[usize::from(info.default_index)];
+         let block: &'static Block = Box::leak(Box::new(Block {
+             id: info.id,
+@@ -1513,6 +1519,51 @@
+         Ok(updated)
+     }
+ 
++    /// Gives each state of `block_key` its own shapes, in the order of its states.
++    pub fn set_shapes(
++        &mut self,
++        block_key: &str,
++        shapes: &[StateShapes],
++    ) -> Result<&'static Block, BlockRegistrationError> {
++        let index = *self
++            .by_key
++            .get(block_key)
++            .ok_or_else(|| BlockRegistrationError::UnknownBlock(block_key.to_string()))?;
++        if self.frozen {
++            return Err(BlockRegistrationError::Frozen);
++        }
++        let (current, info) = (self.blocks[index], self.infos[index]);
++        if shapes.len() != current.states.len() {
++            return Err(BlockRegistrationError::Invalid(format!(
++                "block '{block_key}' has {} states, not {}",
++                current.states.len(),
++                shapes.len()
++            )));
++        }
++        let mut states = self.build_states(info)?;
++        for (state, shapes) in states.iter_mut().zip(shapes) {
++            let waterlogged = state.state_flags & flags::IS_WATERLOGGED;
++            let (state_flags, side_flags, opacity) =
++                derive_state_data(&info.registration, &shapes.collision);
++            state.state_flags = state_flags | waterlogged;
++            state.side_flags = side_flags;
++            state.opacity = opacity;
++            state.collision_shapes = self.shape_indices(&shapes.collision)?;
++            state.outline_shapes = self.shape_indices(&shapes.selection)?;
++        }
++        let states: &'static [BlockState] = Box::leak(states.into_boxed_slice());
++        let mut updated = Block::clone(current);
++        updated.states = states;
++        updated.default_state = &states[usize::from(info.default_index)];
++        let updated: &'static Block = Box::leak(Box::new(updated));
++        self.blocks[index] = updated;
++        let base = (info.base_state_id - RawBlockStateId::from(BlockStateId::STATE_COUNT)) as usize;
++        for (at, state) in states.iter().enumerate() {
++            self.states[base + at] = state;
++        }
++        Ok(updated)
++    }
++
+     /// Sets how placing `block_key` chooses its property values. Repeating the same rules is fine,
+     /// other rules are [`BlockRegistrationError::PlacementRulesChanged`].
+     pub fn set_placement_rules(
+@@ -1741,6 +1792,14 @@
+         write_registry().set_flammable(block_key, spread_chance, burn_chance)
+     }
+ 
++    /// Sets the shapes of a registered block's states, see [`DynamicBlockRegistry::set_shapes`].
++    pub fn set_dynamic_shapes(
++        block_key: &str,
++        shapes: &[StateShapes],
++    ) -> Result<&'static Self, BlockRegistrationError> {
++        write_registry().set_shapes(block_key, shapes)
++    }
++
+     /// Sets the placement rules of a registered block, see
+     /// [`DynamicBlockRegistry::set_placement_rules`].
+     pub fn set_dynamic_placement_rules(
+@@ -2494,6 +2553,32 @@
+     }
+ 
+     #[test]
++    fn each_state_can_have_its_own_shapes() {
++        let mut registry = DynamicBlockRegistry::new();
++        let block = registry
++            .register(BlockRegistration {
++                key: "test_shapes:crop".into(),
++                properties: vec![PropertyDefinition { name: "tall".into(), kind: PropertyKind::Bool }],
++                collision_shape: ShapeDefinition::FullCube,
++                ..registration("test_shapes:crop")
++            })
++            .unwrap();
++        assert!(block.default_state.is_solid());
++        let low = StateShapes {
++            collision: ShapeDefinition::Empty,
++            selection: ShapeDefinition::Boxes(vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]),
++        };
++        let full = StateShapes { collision: ShapeDefinition::FullCube, selection: ShapeDefinition::FullCube };
++        assert!(registry.set_shapes("test_shapes:crop", std::slice::from_ref(&low)).is_err());
++        let block = registry.set_shapes("test_shapes:crop", &[full, low]).unwrap();
++        assert!(block.states[0].is_solid() && block.states[0].is_full_cube());
++        assert!(!block.states[1].is_solid() && block.states[1].collision_shapes.is_empty());
++        assert_eq!(registry.get_by_key("test_shapes:crop").unwrap().states[1].side_flags, 0);
++        registry.freeze();
++        assert!(registry.set_shapes("test_shapes:crop", &[]).is_err());
++    }
++
++    #[test]
+     fn placement_rules_choose_property_values() {
+         let mut registry = DynamicBlockRegistry::new();
+         let mut reg = registration("test_place:block");

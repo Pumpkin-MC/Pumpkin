@@ -18,6 +18,8 @@ pub(super) enum Part {
     Normal([f32; 2], [i32; 2]),
     /// A `SimpleStateProvider`, or a `RandomizedIntStateProvider` over one.
     Provider(BlockStateId, Option<(String, [f32; 2], [i32; 2])>),
+    /// A `ConfiguredFeature` of a mod's data and its holder, by its type and its configuration.
+    Configured(String, String),
     /// `Feature.SIMPLE_BLOCK`.
     SimpleBlock,
     /// `BlockPredicate.matchesTag(offset, tag)` and the `BlockPredicateFilter` of it.
@@ -50,6 +52,17 @@ pub(super) fn building(arguments: &[i64]) -> Option<i64> {
         processors: list.clone(),
         rigid: projection == "RIGID",
     })))
+}
+
+/// The configured feature of that id in the mods' data, or null.
+pub(super) fn configured(id: &str) -> i64 {
+    let read = || {
+        let (namespace, path) = id.split_once(':')?;
+        let bytes = super::resources::data(namespace, &format!("worldgen/configured_feature/{path}.json"))?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        Some(part(Part::Configured(json.get("type")?.as_str()?.to_owned(), json.get("config")?.to_string())))
+    };
+    read().unwrap_or(0)
 }
 
 /// A template pool the server has, or null.
@@ -104,52 +117,67 @@ pub(super) fn place(
     origin: BlockPos,
 ) -> Option<bool> {
     let module = MODULE.get()?;
-    let feature = items::lookup_mod_entry("minecraft:worldgen/feature", id)?;
-    let Some(Object::Hosted(index)) = argument(feature) else { return None };
-    let class = super::hosted_objects::class_of(index)?;
-    let descriptor = format!("({CONTEXT})Z");
-    let owner = std::iter::successors(Some(class.as_str()), |class| module.hosted_super(class))
-        .find(|class| module.has(class, "place", &descriptor))?;
+    placer(id)?;
     // A generation worker's: of low priority, so the server's tick goes on during it.
-    let placed = low_priority(|| {
-        let Some(config) = config(id, index, json) else {
-            warn(&format!("feature {id}: configuración que su códec no lee: {json}"));
-            return false;
-        };
-        let ran = reclaimable(module, || {
-            together(|| {
-                let words = [
+    let ran = low_priority(|| {
+        reclaimable(module, || {
+            place_with(id, json, || {
+                [
                     add(Object::GenLevel(world)),
                     // The chunk generator: the features only pass it on.
                     add(Object::Inert),
                     add(Object::Random(random)),
                     add(Object::Pos(origin.0.x, origin.0.y, origin.0.z)),
-                    config,
-                ];
-                let context = helper(
-                    "featureContext",
-                    "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;Ljava/lang/Object;)Ljava/lang/Object;",
-                    &words,
-                )
-                .or_else(|| {
-                    warn(&format!("feature {id}: configuración {config:x} de clase {:?}: {json}", module.class_of(config)));
-                    None
-                })?;
-                match module.call(owner, "place", &descriptor, &[feature, context]) {
-                    Ok((0, placed)) => {
-                        Some(placed != 0)
-                    }
-                    other => {
-                        warn(&format!("feature {id}: {:?}", other.map(|(status, _)| status)));
-                        super::trace_last_calls();
-                        None
-                    }
-                }
+                ]
             })
-        });
-        ran.ok().flatten().unwrap_or(false)
+        })
     });
-    Some(placed)
+    Some(ran.ok().flatten().unwrap_or(false))
+}
+
+/// The object of the mod's feature `id`, its index and the class that declares its `place`.
+fn placer(id: &str) -> Option<(i64, usize, String)> {
+    let module = MODULE.get()?;
+    let feature = items::lookup_mod_entry("minecraft:worldgen/feature", id)?;
+    let Some(Object::Hosted(index)) = argument(feature) else { return None };
+    let class = super::hosted_objects::class_of(index)?;
+    let owner = std::iter::successors(Some(class.as_str()), |class| module.hosted_super(class))
+        .find(|class| module.has(class, "place", &format!("({CONTEXT})Z")))?;
+    Some((feature, index, owner.to_owned()))
+}
+
+/// `Feature.place` of the mod's feature `id` with the level, the chunk generator, the random and
+/// the position that `made` gives; `None` when it is not a mod's or fails.
+fn place_with(id: &str, json: &str, made: impl FnOnce() -> [i64; 4]) -> Option<bool> {
+    let module = MODULE.get()?;
+    let (feature, index, owner) = placer(id)?;
+    let Some(config) = config(id, index, json) else {
+        warn(&format!("feature {id}: configuración que su códec no lee: {json}"));
+        return None;
+    };
+    together(|| {
+        let [level, generator, random, origin] = made();
+        let words = [level, generator, random, origin, config];
+        let context = helper(
+            "featureContext",
+            "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;Ljava/lang/Object;)Ljava/lang/Object;",
+            &words,
+        )
+        .or_else(|| {
+            warn(&format!("feature {id}: configuración {config:x} de clase {:?}: {json}", module.class_of(config)));
+            None
+        })?;
+        match module.call(&owner, "place", &format!("({CONTEXT})Z"), &[feature, context]) {
+            Ok((0, placed)) => {
+                Some(placed != 0)
+            }
+            other => {
+                warn(&format!("feature {id}: {:?}", other.map(|(status, _)| status)));
+                super::trace_last_calls();
+                None
+            }
+        }
+    })
 }
 
 /// A block state as `BlockState.CODEC` reads it.
@@ -292,6 +320,15 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("BlockPredicateFilter", "forPredicate", _) => {
             read_part(arguments[0]).filter(|part| matches!(**part, Part::TagAt(..))).map(|_| arguments[0])
         }
+        ("Holder" | "Holder$Reference", "value", Some(Part::Configured(..))) => Some(add(this?.clone())),
+        // shortcut: a sapling of a mod's that grows Minecraft's own trees is refused; place the
+        // engine's when a mod has one.
+        ("TreeFeatures", field, _) if field.starts_with("static.") => {
+            Some(add(Object::ResourceKey(format!("minecraft:{}", field[7..].to_ascii_lowercase()))))
+        }
+        ("ConfiguredFeature", "place", Some(Part::Configured(id, json))) => {
+            place_with(id, json, || [arguments[0], arguments[1], arguments[2], arguments[3]]).map(i64::from)
+        }
         ("PlacedFeature", "place", Some(Part::Placed(provider, filters))) => (|| {
             let (Object::GenLevel(region), Object::Random(random)) = (argument(arguments[0])?, argument(arguments[2])?) else {
                 return None;
@@ -401,6 +438,7 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 Part::Template(_) => class == "StructureTemplate",
                 Part::Settings(_) => class == "StructurePlaceSettings",
                 Part::Processors(_) => matches!(class, "StructureProcessorList" | "StructureProcessor" | "Holder" | "Holder$Reference"),
+                Part::Configured(..) => matches!(class, "ConfiguredFeature" | "Holder" | "Holder$Reference"),
                 Part::Pool(..) => matches!(class, "StructureTemplatePool" | "StructurePoolAccessor"),
                 Part::Building(..) => matches!(class, "SinglePoolElement" | "LegacySinglePoolElement" | "StructurePoolElement"),
             }

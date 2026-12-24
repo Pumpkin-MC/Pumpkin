@@ -168,7 +168,7 @@ fn vanilla_enum_property(field: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-fn is_a(class: &str, of: &str) -> bool {
+pub(super) fn is_a(class: &str, of: &str) -> bool {
     pumpkin_hybrid_compat::aot::general_runtime::server_is_a(class, of)
 }
 
@@ -228,6 +228,8 @@ pub(super) struct Properties {
     instrument: String,
     luminance: Option<i64>,
     can_occlude: bool,
+    has_collision: bool,
+    replaceable: bool,
     random_ticks: bool,
     speed_factor: f32,
     jump_factor: f32,
@@ -250,6 +252,8 @@ impl Default for Properties {
             instrument: "HARP".into(),
             luminance: None,
             can_occlude: true,
+            has_collision: true,
+            replaceable: false,
             random_ticks: false,
             speed_factor: 1.0,
             jump_factor: 1.0,
@@ -273,7 +277,9 @@ impl Properties {
             instrument: format!("{:?}", state.instrument).to_ascii_uppercase(),
             luminance: None,
             can_occlude: state.opacity > 0 || state.is_full_cube(),
-            random_ticks: false,
+            has_collision: block.states.iter().any(|state| state.get_block_collision_shapes().next().is_some()),
+            replaceable: state.replaceable(),
+            random_ticks: block.states.iter().any(|state| pumpkin_data::block_properties::has_random_ticks(state.id)),
             speed_factor: block.velocity_multiplier,
             jump_factor: block.jump_velocity_multiplier,
             friction: block.slipperiness,
@@ -514,6 +520,24 @@ pub(super) fn registered_block(index: usize) -> Option<&'static Block> {
 pub(super) fn registered_blocks() -> Vec<(usize, String, &'static Block)> {
     let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     blocks.iter().enumerate().filter_map(|(index, block)| Some((index, block.class.clone(), block.registered?))).collect()
+}
+
+pub(super) fn class_of(index: usize) -> Option<String> {
+    Some(BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.class.clone())
+}
+
+/// Whether a mod's block collides and whether its states tick at random, as its properties say.
+pub(super) fn block_traits(index: usize) -> Option<(bool, bool)> {
+    let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let properties = &blocks.get(index)?.properties;
+    Some((properties.has_collision, properties.random_ticks))
+}
+
+/// The block Pumpkin has for a mod's one now, after a change to its states.
+pub(super) fn set_registered(index: usize, block: &'static Block) {
+    if let Some(known) = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index) {
+        known.registered = Some(block);
+    }
 }
 
 /// The mod's block a registered one is.
@@ -759,6 +783,11 @@ pub(super) fn serve(
                 }
                 ("requiresCorrectToolForDrops", _) => properties.requires_correct_tool = true,
                 ("noOcclusion", _) => properties.can_occlude = false,
+                ("noCollision" | "noCollission", _) => {
+                    properties.can_occlude = false;
+                    properties.has_collision = false;
+                }
+                ("replaceable", _) => properties.replaceable = true,
                 ("randomTicks", _) => properties.random_ticks = true,
                 ("mapColor", _) => match argument(arguments[0]) {
                     Some(Object::MapColor(id)) => properties.map_color = id,
@@ -785,9 +814,9 @@ pub(super) fn serve(
                 ("setId" | "overrideLootTable" | "overrideDescription" | "noLootTable" | "pushReaction"
                 | "isValidSpawn" | "isRedstoneConductor" | "isSuffocating" | "isViewBlocking"
                 | "emissiveRendering" | "dynamicShape" | "forceSolidOn" | "forceSolidOff" | "noTerrainParticles"
-                | "ignitedByLava" | "replaceable" | "noCollision" | "liquid" | "air"
+                | "ignitedByLava" | "liquid" | "air"
                 // Minecraft's own spelling, and what a note block plays and how a plant sits.
-                | "noCollission" | "instrument" | "offsetType", _) => {}
+                | "instrument" | "offsetType", _) => {}
                 _ => return Some(None),
             }
             drop(all);
@@ -1520,6 +1549,8 @@ impl ModBlock {
             instrument: properties.instrument,
             random_ticks: properties.random_ticks,
             can_occlude: properties.can_occlude,
+            has_collision: properties.has_collision,
+            replaceable: properties.replaceable,
             experience: None,
             // shortcut: a mod's own block class runs as vanilla's `Block`; compile its methods
             // as Fabric's blocks do when a NeoForge mod needs one.

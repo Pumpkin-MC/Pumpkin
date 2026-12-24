@@ -9,19 +9,26 @@ use super::{MODULE, Object, add, argument, constant, deferred, living, position,
 use crate::formations_processors::pairs;
 use pumpkin_core::{
     block::{
-        BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
+        BlockBehaviour, BonemealArgs, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
         OnScheduledTickArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs, RandomTickArgs, UseWithItemArgs,
         blocks::{dynamic::DynamicBlock, redstone::block_receives_redstone_power}, entities::{BlockEntity, create_block_entity_for_state}, registry::{BlockActionResult, BlockRegistry, default_registry},
     },
     entity::{EntityBase, player::Player},
     world::World,
 };
-use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, fluid::Fluid, item_stack::ItemStack};
+use pumpkin_data::{
+    Block, BlockDirection, BlockId, BlockState, BlockStateId, RawBlockStateId,
+    block_properties::has_random_ticks,
+    block_registry::{ShapeDefinition, StateShapes},
+    fluid::Fluid,
+    item_stack::ItemStack,
+};
 use pumpkin_hybrid_compat::aot::general_runtime::retain;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::{Hand, math::{position::BlockPos, vector3::Vector3}};
+use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     rc::Rc,
     sync::{Arc, Mutex, PoisonError, Weak},
 };
@@ -77,6 +84,87 @@ pub(super) fn behaviours() -> Vec<(BlockId, Arc<dyn BlockBehaviour>)> {
         .collect()
 }
 
+const FULL: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+fn corners(one: BoundingBox) -> [f64; 6] {
+    [one.min.x, one.min.y, one.min.z, one.max.x, one.max.y, one.max.z]
+}
+
+fn definition(boxes: &[[f64; 6]]) -> ShapeDefinition {
+    if boxes.is_empty() { ShapeDefinition::Empty } else { ShapeDefinition::Boxes(boxes.to_vec()) }
+}
+
+/// The boxes of a block's state, as vanilla's block of the same class has them.
+fn model_shapes(state: &BlockState) -> StateShapes {
+    let boxes = |all: &mut dyn Iterator<Item = BoundingBox>| -> Vec<[f64; 6]> { all.map(corners).collect() };
+    let mut selection = boxes(&mut state.get_block_outline_shapes());
+    // The engine adds the water to the outline of any waterlogged state.
+    if state.is_waterlogged() {
+        selection.pop();
+    }
+    StateShapes { collision: definition(&boxes(&mut state.get_block_collision_shapes())), selection: definition(&selection) }
+}
+
+/// Gives the mods' blocks what their classes say of each state: its shapes, for the engine's
+/// registry, and whether it ticks at random. Returns the states that do. Before the world.
+pub(super) fn settle() -> HashSet<RawBlockStateId> {
+    let mut ticking = HashSet::new();
+    if !compiled() {
+        return ticking;
+    }
+    for (index, class, block) in deferred::registered_blocks() {
+        let Some((collides, ticks)) = deferred::block_traits(index) else { continue };
+        let vanilla = ENGINE
+            .iter()
+            .map(|name| format!("net/minecraft/world/level/block/{name}"))
+            .find(|of| *of == class || deferred::is_a(&class, of));
+        let model = vanilla.and_then(|class| deferred::model_of(&class)).filter(|model| {
+            block.states.len() == model.states.len() && block.states.iter().zip(model.states).all(|(own, model)| pairs(own) == pairs(model))
+        });
+        let code = CodeBlock { index, class };
+        let shaped = |name: &str, id: BlockStateId| {
+            // shortcut: the level is nobody's, so a shape that asks it for a neighbour or a block
+            // entity is the block's default; ask again in play when a mod's `dynamicShape` matters.
+            code.run(name, SHAPE, || {
+                let nothing = constant(Object::Inert, |known| matches!(known, Object::Inert));
+                Some(vec![state_word(id), nothing, pos_word(&BlockPos::new(0, 0, 0)), nothing])
+            }, |word| match argument(word)? {
+                Object::Shape(boxes) => Some(definition(&boxes)),
+                Object::FullShape => Some(ShapeDefinition::FullCube),
+                _ => None,
+            })
+        };
+        let mut shapes = Vec::with_capacity(block.states.len());
+        for (at, state) in block.states.iter().enumerate() {
+            let model = model.map(|model| &model.states[at]);
+            let ticks = code
+                .run("isRandomlyTicking", &format!("({STATE})Z"), || Some(vec![state_word(state.id)]), |word| Some(word != 0))
+                .unwrap_or(ticks && model.is_none_or(|model| has_random_ticks(model.id)));
+            if ticks {
+                ticking.insert(state.id.as_raw());
+            }
+            let model = model.map(model_shapes);
+            let own = shaped("getShape", state.id);
+            let selection = own.clone().or_else(|| Some(model.as_ref()?.selection.clone())).unwrap_or(ShapeDefinition::FullCube);
+            let collision = if collides {
+                shaped("getCollisionShape", state.id)
+                    .or(own)
+                    .or_else(|| Some(model?.collision))
+                    .unwrap_or(ShapeDefinition::FullCube)
+            } else {
+                ShapeDefinition::Empty
+            };
+            shapes.push(StateShapes { collision, selection });
+        }
+        match Block::set_dynamic_shapes(block.name, &shapes) {
+            Ok(block) => deferred::set_registered(index, block),
+            Err(error) => warn(&format!("{}: sus formas: {error}", block.name)),
+        }
+    }
+    println!("Estados de los mods con ticks aleatorios: {}", ticking.len());
+    ticking
+}
+
 /// The world's own handle.
 fn shared(world: &World) -> Option<Arc<World>> {
     let server = super::SERVER.get().and_then(Weak::upgrade)?;
@@ -94,6 +182,14 @@ fn level_word(world: &Arc<World>) -> i64 {
 fn state_word(id: BlockStateId) -> i64 {
     state(id.as_raw())
 }
+
+const RANDOM: &str = "Lnet/minecraft/util/RandomSource;";
+
+fn bonemeal(args: &BonemealArgs<'_>) -> Option<Vec<i64>> {
+    Some(vec![level_word(args.world), add(Object::LevelRandom), pos_word(args.position), state_word(args.state_id)])
+}
+
+const SHAPE: &str = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;";
 
 /// A mod's block of a class of its own, by its index in `deferred`.
 struct CodeBlock {
@@ -286,6 +382,20 @@ impl BlockBehaviour for CodeBlock {
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         self.tick("randomTick", args.world, args.position);
+    }
+
+    fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
+        let words = || Some(vec![level_word(args.world), pos_word(args.position), state_word(args.state_id)]);
+        self.run("isValidBonemealTarget", &format!("(Lnet/minecraft/world/level/LevelReader;{POS}{STATE})Z"), words, |word| Some(word != 0))
+            .unwrap_or(false)
+    }
+
+    fn is_bonemeal_success(&self, args: BonemealArgs<'_>) -> bool {
+        self.run("isBonemealSuccess", &format!("({LEVEL}{RANDOM}{POS}{STATE})Z"), || bonemeal(&args), |word| Some(word != 0)).unwrap_or(false)
+    }
+
+    fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
+        self.run("performBonemeal", &format!("(Lnet/minecraft/server/level/ServerLevel;{RANDOM}{POS}{STATE})V"), || bonemeal(&args), Some);
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
@@ -689,6 +799,18 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             "useWithoutItem" | "useItemOn" => {
                 helper("pass", "(Z)Ljava/lang/Object;", &[(method == "useItemOn").into()])?
             }
+            "getShape" => super::values::shape(&[FULL])?,
+            // `hasCollision ? state.getShape(level, pos) : Shapes.empty()`.
+            "getCollisionShape" => {
+                let code = CodeBlock { index: *index, class: deferred::class_of(*index)? };
+                match deferred::block_traits(*index)?.0 {
+                    false => super::values::shape(&[])?,
+                    true => match code.declaring("getShape", SHAPE) {
+                        Some(class) => code.call(class, "getShape", SHAPE, arguments.to_vec())?,
+                        None => super::values::shape(&[FULL])?,
+                    },
+                }
+            }
             // shortcut: what a vanilla subclass does here (leaves decaying, a crop growing) is
             // not run; compile those classes with the module when a mod's block needs it.
             _ if descriptor.ends_with(")V") => 0,
@@ -707,6 +829,18 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 _ => None,
             };
             Some(if kind(arguments[0]).is_some() && kind(arguments[0]) == kind(arguments[1]) { arguments[2] } else { 0 })
+        }
+        ("LecternBlock", field) if field.starts_with("static.SHAPE_") => {
+            let facing = field["static.SHAPE_".len()..].to_ascii_lowercase();
+            let state = match facing.as_str() {
+                "north" | "south" | "west" | "east" => super::with_property(Block::LECTERN.default_state.id, "facing", &facing)?.to_state(),
+                _ => Block::LECTERN.default_state,
+            };
+            let boxes = |all: &mut dyn Iterator<Item = BoundingBox>| -> Vec<[f64; 6]> { all.map(corners).collect() };
+            Some(super::values::shape(&match facing.as_str() {
+                "collision" => boxes(&mut state.get_block_collision_shapes()),
+                _ => boxes(&mut state.get_block_outline_shapes()),
+            })?)
         }
         ("BlockEntityType", "isValid") => Some(1),
         ("BlockEntityType", "getKey") => {
@@ -745,11 +879,8 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             world.update_neighbour_for_output_signal(&at, world.get_block_state_id(&at).to_block());
             Some(0)
         }
-        // A table is its key, which `HostLevel.loot` rolls; its parameters stay unread.
+        // A table is its key, which `HostLevel.loot` rolls.
         ("ReloadableServerRegistries$Holder", "getLootTable") => Some(arguments[0]),
-        ("LootParams$Builder" | "LootContextParams" | "LootContextParamSets", _) => {
-            Some(constant(Object::Inert, |known| matches!(known, Object::Inert)))
-        }
         ("Containers", "dropItemStack") => {
             let Object::Stack(stack) = argument(arguments[4])? else { return None };
             // Vanilla splits it until nothing is left.

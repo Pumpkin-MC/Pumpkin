@@ -37,6 +37,9 @@ pub struct ContentBlock {
     pub random_ticks: bool,
     /// Vanilla `canOcclude`, false after `noOcclusion()`.
     pub can_occlude: bool,
+    /// False after `noCollision()`, whose block nothing bumps into.
+    pub has_collision: bool,
+    pub replaceable: bool,
     /// The experience a `DropExperienceBlock` drops, as an inclusive range.
     pub experience: Option<(i32, i32)>,
     /// The JAR's block class, whose `fallOn` and `useWithoutItem` the general frontend
@@ -209,6 +212,8 @@ fn default_block() -> ContentBlock {
         instrument: "HARP".into(),
         random_ticks: false,
         can_occlude: true,
+        has_collision: true,
+        replaceable: false,
         experience: None,
         class: None,
         speed_factor: 1.0,
@@ -838,6 +843,11 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                     ("requiresCorrectToolForDrops", _) => block.requires_correct_tool = true,
                     ("randomTicks", _) => block.random_ticks = true,
                     ("noOcclusion", _) => block.can_occlude = false,
+                    ("noCollision" | "noCollission", _) => {
+                        block.can_occlude = false;
+                        block.has_collision = false;
+                    }
+                    ("replaceable", _) => block.replaceable = true,
                     (
                         "strength",
                         "(FF)Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;",
@@ -1100,6 +1110,8 @@ mod tests {
                 instrument: "BASEDRUM".into(),
                 random_ticks: true,
                 can_occlude: true,
+                has_collision: true,
+                replaceable: false,
                 experience: Some((0, 2)),
                 class: None,
                 speed_factor: 1.0,

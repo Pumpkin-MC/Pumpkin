@@ -511,7 +511,7 @@ fn register_cooking(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     })
 }
 
-/// A recipe of 1.21.1 as the engine reads it: an ingredient listed alone is that ingredient,
+/// A recipe or a loot table of 1.21.1 as the engine reads it: an ingredient listed alone is that ingredient,
 /// and `minecraft:chain` is `minecraft:iron_chain`.
 fn current_recipe(value: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
@@ -705,6 +705,7 @@ async fn run() -> Result<()> {
     let mut item_tag_jars = Vec::new();
     let mut entity_type_tag_jars = Vec::new();
     let mut newer_structure_sets: &[&str] = &[];
+    let mut release_loot = None;
     if let Some(library) = std::env::var_os("PUMPKIN_HYBRID_LIBRARY").map(PathBuf::from) {
         let tags = pumpkin_hybrid_compat::worldgen::release_tags(&library)?;
         version_content::install(&tags.biome_definitions)?;
@@ -712,7 +713,8 @@ async fn run() -> Result<()> {
         biome_tag_jars.push((library.clone(), tags.biomes));
         block_tag_jars.push((library.clone(), tags.blocks));
         item_tag_jars.push((library.clone(), tags.items));
-        entity_type_tag_jars.push((library, tags.entity_types));
+        entity_type_tag_jars.push((library.clone(), tags.entity_types));
+        release_loot = Some((library, tags.loot_tables));
     }
     let mut structure_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
@@ -995,7 +997,7 @@ async fn run() -> Result<()> {
         block_uses.extend(mining_portals::register(jar)?);
     }
     block_uses.extend(fabric_content::register(&content_jars)?);
-    let mut behaviours = ore_growth::install_from_mods()?;
+    let (mut behaviours, mut ticking) = ore_growth::install_from_mods()?;
     server_mixins::install_collective()?;
     midnight::install_from_mods()?;
     if neoforge_jars.is_empty() {
@@ -1006,6 +1008,12 @@ async fn run() -> Result<()> {
         entities.extend(server_mixins::mod_block_entities());
     }
     behaviours.extend(server_mixins::block_behaviours());
+    ticking.extend(server_mixins::settle_blocks());
+    if !ticking.is_empty() {
+        pumpkin_data::block_properties::EXTRA_RANDOM_TICKS
+            .set(ticking)
+            .map_err(|_| "ya hay estados con ticks aleatorios añadidos")?;
+    }
     if !behaviours.is_empty() {
         pumpkin_core::block::registry::install_dynamic_behaviours(behaviours)?;
     }
@@ -1143,8 +1151,18 @@ async fn run() -> Result<()> {
     let enchantment_entries = enchantments::install(enchantment_jars)?;
     registry_tags::install_enchantments(enchantment_tag_jars)?;
     let mut skipped_code_loot = 0usize;
+    let release = release_loot.as_ref().map(|(library, _)| library.clone());
+    if let Some((library, mut tables)) = release_loot {
+        // A mod's table of the same name replaces the version's.
+        tables.retain(|id, _| loot_jars.iter().all(|(_, of_mod)| !of_mod.contains_key(id)));
+        loot_jars.push((library, tables));
+    }
     for (jar, tables) in loot_jars {
-        for (id, definition) in tables {
+        for (id, mut definition) in tables {
+            server_mixins::loot::modify(&id, &mut definition);
+            if release.is_some() {
+                definition = current_recipe(&definition);
+            }
             let Some(table) = parse_loot_table_checked(
                 &definition,
                 &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
@@ -1161,6 +1179,11 @@ async fn run() -> Result<()> {
                 },
                 pumpkin_core::world::loot::valid_component_edit,
             ) else {
+                if release.as_ref() == Some(&jar) {
+                    // shortcut: the engine's own one stays; teach its parser when one is told of.
+                    println!("Botín de la versión: {id} fuera del contrato");
+                    continue;
+                }
                 if is_code_jar(&jar) {
                     // shortcut: code-mod loot entries (`cobblemon:poke_bobber`) skip engine parsing until implemented.
                     skipped_code_loot += 1;

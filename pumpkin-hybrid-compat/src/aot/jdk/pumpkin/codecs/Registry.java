@@ -1,11 +1,20 @@
-/* A registry's `byNameCodec`, over what the host answers of it. See `HostCodec`. */
+/* A registry's `byNameCodec` and tags, over what the host answers of it. See `HostCodec`. */
 package pumpkin.codecs;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
+import java.util.Optional;
+import net.minecraft.core.HolderSet;
+import net.minecraft.tags.TagKey;
+import pumpkin.library.HostLevel;
 
 public final class Registry {
     private Registry() {}
+
+    @SuppressWarnings("unchecked")
+    public static <T> Optional<HolderSet.Named<T>> getTag(net.minecraft.core.Registry<T> registry, TagKey<T> tag) {
+        return Optional.ofNullable((HolderSet.Named<T>) HostLevel.tag(registry, tag));
+    }
 
     public static <T> Codec<T> byNameCodec(net.minecraft.core.Registry<T> registry) {
         return ResourceLocation.CODEC.flatXmap(

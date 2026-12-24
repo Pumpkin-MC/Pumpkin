@@ -244,6 +244,9 @@ Cómo encaja cada pieza:
 - **Soporte para pociones.** El motor ofrece dos ganchos (`mod-brewing.patch`): qué admite cada hueco y qué sale. Los atienden los mixins del mod.
 - **Recetas para clientes anteriores a 1.21.2.** Esos clientes reciben la lista entera (`UPDATE_RECIPES`); el motor solo escribe el paquete posterior. `server_mixins/recipe_sync.rs` la compone con las de Minecraft, las de los paquetes de datos y las de los mods, sin las que usan objetos que el cliente no tiene.
 - **Libro de recetas.** El motor lleva las recetas desbloqueadas; `mod-recipe-book.patch` le añade las de los mods y avisa de cada cambio. `server_mixins/recipe_book.rs` escribe los paquetes de 1.21.1 y los menús del mod colocan con su propio `RecipeBookMenu`.
+- **Botín.** Una instancia 1.21.1 usa las tablas de cofres, arqueología, pesca y vasijas de su JAR; las de bloques y criaturas siguen siendo las de 26.3. `server_mixins/loot.rs` pasa cada tabla como JSON por `LootTableEvents.MODIFY`, y Cobblemon añade sus grupos a 22. `mod-loot.patch` deja que el motor pregunte al mod por sus propias condiciones de entidad (`cobblemon:poke_bobber`) y que las vagonetas usen también las tablas de los mods.
+- **Formas y ticks aleatorios de los bloques.** Al terminar los mods, `server_mixins/blocks.rs::settle` pregunta a la clase de cada bloque la forma de cada estado (`getShape`, `getCollisionShape`) y si recibe ticks aleatorios (`isRandomlyTicking`). Donde la clase no lo dice valen sus propiedades (`noCollission`, `randomTicks`) o el bloque de Minecraft de la misma clase. `mod-block-shapes.patch` deja que el registro del motor lleve una forma por estado; antes todo bloque de mod era un cubo sólido y ninguno crecía.
+- **Cultivos y retoños.** `BushBlock`, `CropBlock`, `SaplingBlock` y `TreeGrower` de 1.21.1 se compilan con el mod, así que crecen, sobreviven y aceptan polvo de hueso con las reglas de su versión. El árbol lo coloca la `Feature` del propio mod sobre el mundo vivo (`features.rs::configured`). Un retoño de mod que haga crecer un árbol de Minecraft se rechaza: ningún mod del corpus lo hace.
 - **Mundo de 1.21.1.** El arrancador pasa al host los biomas del JAR oficial de la versión. `version-content.patch` permite que sustituyan a los del motor y que los estados de bloque posteriores no se coloquen; una pila de un objeto que la versión no tiene queda vacía.
 - **Componentes de objetos.** El traductor escribe comida, pociones, encantamientos, atributos, herramientas, adornos, discos y perfiles con los campos que leen los clientes anteriores a 1.21.5. Con los de 26.3, el cliente se desconecta.
 
@@ -264,10 +267,11 @@ Límites conocidos:
 - La comida de 1.21.1 llega siempre con 1,6 s, sin efectos ni recipiente. `can_break` y `can_place_on` no llegan al cliente.
 - `/gamerule` admite también los nombres de 26.3 en una instancia de 1.21.1. `spawnChunkRadius` no existe, porque Pumpkin no tiene chunks de aparición.
 - Libro de recetas: si está abierto y su filtro se olvidan al reiniciar el servidor.
-- Mundo de 1.21.1: los mapas de explorador siguen siendo los objetos de 26.3, los pesos del botín son los de 26.3 y faltan las algas de las cuevas.
-- Las tablas de botín con tipos propios del mod se omiten.
+- Mundo de 1.21.1: los mapas de explorador siguen siendo los objetos de 26.3 y faltan las algas de las cuevas.
+- El evento de botín solo existe para la API v2 de Fabric y cuando las tablas de la versión llegan como JSON (instancias 1.21.1).
+- Un bloque de mod cuya forma depende de sus vecinos o de su entidad de bloque (`dynamicShape`) usa en el servidor la forma que da sin nivel.
 - Hombro: no se guarda al cerrar el servidor; el Pokémon vuelve al equipo en el siguiente arranque (según el código del mod, sin probar).
-- Pesca: sin el logro por objeto pescado, sin las condiciones de tesoro del botín y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
+- Pesca: sin el logro por objeto pescado y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
 
 ### El fallo intermitente de los rasgos
 

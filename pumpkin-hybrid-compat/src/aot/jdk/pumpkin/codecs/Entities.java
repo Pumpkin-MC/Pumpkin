@@ -5,14 +5,20 @@
 package pumpkin.codecs;
 
 import com.google.common.collect.ImmutableList;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.MapCodec;
 import java.util.ArrayList;
 import java.util.UUID;
+import net.minecraft.advancements.critereon.EntitySubPredicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerEntity;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -93,6 +99,11 @@ public final class Entities {
 
     public static Object noShape() {
         return Shapes.empty();
+    }
+
+    /** Where a mod's item is worn, null when it does not say. */
+    public static Object wornIn(Object stack) {
+        return ((net.minecraft.world.item.ItemStack) stack).getItem() instanceof net.minecraft.world.item.Equipable worn ? worn.getEquipmentSlot() : null;
     }
 
     /** The shape's boxes, six corners each. */
@@ -277,6 +288,14 @@ public final class Entities {
 
     public static void load(Object loaded, CompoundTag from) {
         ((Entity) loaded).load(from);
+    }
+
+    /** A loot predicate of a mod's own type (`EntitySubPredicate`), given as its JSON. */
+    public static boolean matches(String type, String json, Entity entity, ServerLevel level, Vec3 at) {
+        MapCodec<? extends EntitySubPredicate> codec =
+            BuiltInRegistries.ENTITY_SUB_PREDICATE_TYPE.get(ResourceLocation.parse(type));
+        return codec != null
+            && codec.codec().parse(JsonOps.INSTANCE, JsonParser.parseString(json)).getOrThrow().matches(entity, level, at);
     }
 
     public static void remove(Object removed, int reason) {

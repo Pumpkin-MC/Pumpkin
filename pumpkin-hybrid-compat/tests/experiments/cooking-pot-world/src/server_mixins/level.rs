@@ -65,18 +65,17 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
         return super::menus::changed(name, arguments);
     }
     if name == "loot" {
-        // shortcut: no killer, tool or place, which no mod's table asks for yet; give them when
-        // one does.
         use pumpkin_core::world::loot;
         let Object::ResourceKey(table) = argument(arguments[0])? else { return None };
-        let Some(table) = loot::get_loot_table(&table) else {
+        let Some(table) = super::loot::table(&table) else {
             // Vanilla's `LootTable.EMPTY`.
             return list(std::iter::empty());
         };
-        let (mut stacks, mut random) = loot::roll_loot_from_handle(&table, arguments[2], &loot::LootContextParameters::default());
-        if arguments[1] != 0 {
+        let (mut stacks, mut random) =
+            super::loot::with_params(arguments[1], |params| loot::roll_loot_from_handle(&table, arguments[3], params));
+        if arguments[2] != 0 {
             use pumpkin_data::item_stack::ItemStack;
-            let taken = read_byte_array(arguments[1])?;
+            let taken = read_byte_array(arguments[2])?;
             let mut slots: Vec<ItemStack> = taken
                 .iter()
                 .map(|&taken| if taken == 0 { ItemStack::EMPTY.clone() } else { ItemStack::new(1, &pumpkin_data::item::Item::STONE) })
@@ -88,6 +87,20 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
             stacks = slots;
         }
         return list(stacks.into_iter().map(|stack| add(Object::Stack(std::rc::Rc::new(std::cell::RefCell::new(stack))))));
+    }
+    if name == "tag" {
+        let (Object::BuiltInRegistry(registry), Object::Tag(_, tag)) = (argument(arguments[0])?, argument(arguments[1])?) else { return None };
+        let holders: Vec<Object> = match registry {
+            "minecraft:item" => super::items::tag_members(pumpkin_data::tag::RegistryKey::Item, &tag)
+                .into_iter()
+                .filter_map(pumpkin_data::item::Item::from_id)
+                .map(|item| Object::ItemHolder(super::items::item_object(item)))
+                .collect(),
+            // No data gives these a tag.
+            "minecraft:memory_module_type" | "minecraft:activity" => Vec::new(),
+            _ => return None,
+        };
+        return Some(if holders.is_empty() { 0 } else { add(Object::Holders(std::rc::Rc::new(holders))) });
     }
     if name == "placedFeature" {
         return super::features::placed(arguments);
@@ -293,8 +306,26 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
         }),
         "canSeeSky" => at(0).map(|at| world.can_see_sky(&at).into()),
         "getRawBrightness" => at(0).map(|at| world.get_raw_brightness(&at, arguments[1].clamp(0, 15) as u8).into()),
+        "getMaxLocalRawBrightness" if arguments.len() == 1 => {
+            at(0).map(|at| world.get_max_local_raw_brightness(&at).into())
+        }
+        // The features only pass it on.
+        "getGenerator" => Some(add(Object::Inert)),
         // None: the nodes are computed from the blocks, as vanilla's are where a level has no cache.
         "getPathTypeCache" => Some(0),
+        // The scheduled ticks and the tick rate answer as the level, which has them.
+        "getBlockTicks" | "tickRateManager" => Some(level()),
+        "tickrate" => Some(single(world.server.upgrade()?.tick_rate_manager.tickrate())),
+        "hasScheduledTick" => {
+            let block = super::deferred::block_of(&argument(arguments[1])?)?;
+            at(0).map(|at| world.is_block_tick_scheduled(&at, block).into())
+        }
+        "globalLevelEvent" => {
+            for level in world.server.upgrade()?.worlds.load().iter() {
+                level.broadcast_packet_all(&pumpkin_protocol::java::client::play::CLevelEvent::new(arguments[0] as i32, at(1)?, arguments[2] as i32, true));
+            }
+            Some(0)
+        }
         "getLightEmission" => at(0).map(|at| world.get_block_state(&at).luminance.into()),
         // Vanilla's: how far a block's top is above the position below it, negative infinity for none.
         "getBlockFloorHeight" if arguments.len() == 1 => at(0).map(|at| {
@@ -490,8 +521,77 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             let Some(Object::State(id)) = argument(arguments[0]) else { return Some(None) };
             Some(Some((super::state_property(BlockStateId::from_raw(id)?, "berries").as_deref() == Some("true")).into()))
         }
+        // `BiomeAccessor.getClimateSettings`: the biome has them.
+        ("BiomeAccessor", "getClimateSettings", Some(Object::Biome(biome))) => Some(Some(add(Object::Biome(*biome)))),
+        ("Biome" | "Biome$ClimateSettings", "getBaseTemperature" | "temperature" | "downfall", Some(Object::Biome(biome))) => {
+            let (temperature, downfall) = crate::version_content::climate(*biome)?;
+            Some(Some(single(if name == "downfall" { downfall } else { temperature })))
+        }
+        // Statics a mod's blocks call through their own superclass.
+        (_, "getConnectedDirection", _) if arguments.len() == 1 => {
+            let state = super::state_id(argument(arguments[0]))?;
+            let side = match super::state_property(state, "face")? {
+                "ceiling" => BlockDirection::Down,
+                "floor" => BlockDirection::Up,
+                _ => match super::state_property(state, "facing")? {
+                    "north" => BlockDirection::North,
+                    "south" => BlockDirection::South,
+                    "west" => BlockDirection::West,
+                    _ => BlockDirection::East,
+                },
+            };
+            Some(Some(constant(Object::Direction(side), |known| matches!(known, Object::Direction(other) if *other == side))))
+        }
+        (_, "canSupportCenter", _) if arguments.len() == 3 => {
+            let (Some(world), Some(at), Some(Object::Direction(side))) =
+                (world(argument(arguments[0])), position(argument(arguments[1])), argument(arguments[2]))
+            else {
+                return Some(None);
+            };
+            Some(Some(pumpkin_core::block::can_support_center(world.as_ref(), &at, side).into()))
+        }
+        (_, "hasSufficientLight", _) if arguments.len() == 2 => {
+            let (Some(world), Some(at)) = (world(argument(arguments[0])), position(argument(arguments[1]))) else { return Some(None) };
+            Some(Some((world.get_raw_brightness(&at, 0) >= 8).into()))
+        }
+        ("MinecraftServer", "getTickCount", Some(Object::Server(server))) => {
+            Some(Some(server.tick_count.load(std::sync::atomic::Ordering::Relaxed).into()))
+        }
+        ("PrintStream", "println", _) => {
+            if let Some(text) = arguments.first().and_then(|&word| read_string(word)) {
+                println!("{text}");
+            }
+            Some(Some(0))
+        }
+        ("MinecraftServer", "getCommands", Some(server)) => Some(Some(add(server.clone()))),
+        ("MinecraftServer", "createCommandSourceStack", _) => Some(Some(add(Object::Runner(None)))),
+        // Run once the mod's call is over, as the engine queues them.
+        ("Commands", "performPrefixedCommand", Some(Object::Server(server))) => {
+            let (Some(Object::Runner(player)), Some(command)) = (argument(arguments[0]), read_string(arguments[1])) else {
+                return Some(None);
+            };
+            let source = match player {
+                Some(player) => player.get_command_source(server),
+                None => pumpkin_core::command::CommandSender::Console.into_source(server),
+            };
+            server.run_command(source, command.strip_prefix('/').unwrap_or(&command).to_owned());
+            Some(Some(0))
+        }
         ("Biome", "instanceof", object) => Some(Some(matches!(object, Some(Object::Biome(_))).into())),
         // shortcut: the game's own fluid tags; a tag only a data pack names is left out.
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size", Some(Object::Holders(all))) => Some(Some(all.len() as i64)),
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "get", Some(Object::Holders(all))) => {
+            Some(all.get(arguments[0] as usize).map(|one| add(one.clone())))
+        }
+        ("HolderSet" | "HolderSet$Named", "instanceof", Some(Object::Holders(_))) => Some(Some(1)),
+        ("FluidState", "createLegacyBlock", Some(Object::FluidState(fluid))) => {
+            let block = match fluid.name.trim_start_matches("minecraft:") {
+                "empty" => pumpkin_data::Block::AIR,
+                "lava" | "flowing_lava" => pumpkin_data::Block::LAVA,
+                _ => pumpkin_data::Block::WATER,
+            };
+            Some(Some(super::state(block.default_state.id.as_raw())))
+        }
         ("FluidState", "getTags", Some(Object::FluidState(fluid))) => {
             let key = pumpkin_data::tag::RegistryKey::Fluid;
             let tags: Vec<i64> = pumpkin_data::tag::get_latest_map(key)

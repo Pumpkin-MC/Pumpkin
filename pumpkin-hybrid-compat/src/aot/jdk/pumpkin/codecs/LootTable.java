@@ -19,13 +19,13 @@ public final class LootTable {
     public static ObjectArrayList<ItemStack> getRandomItems(
         net.minecraft.world.level.storage.loot.LootTable table, LootParams params) {
         ObjectArrayList<ItemStack> items = new ObjectArrayList<>();
-        items.addAll(HostLevel.loot(table, null, java.util.concurrent.ThreadLocalRandom.current().nextLong()));
+        items.addAll(HostLevel.loot(table, params, null, java.util.concurrent.ThreadLocalRandom.current().nextLong()));
         return items;
     }
 
     public static void getRandomItems(
         net.minecraft.world.level.storage.loot.LootTable table, LootParams params, long seed, Consumer out) {
-        for (ItemStack stack : HostLevel.loot(table, null, seed)) {
+        for (ItemStack stack : HostLevel.loot(table, params, null, seed)) {
             out.accept(stack);
         }
     }
@@ -36,7 +36,7 @@ public final class LootTable {
         for (int slot = 0; slot < taken.length; slot++) {
             taken[slot] = (byte) (container.getItem(slot).isEmpty() ? 0 : 1);
         }
-        List<ItemStack> placed = HostLevel.loot(table, taken, seed);
+        List<ItemStack> placed = HostLevel.loot(table, params, taken, seed);
         for (int slot = 0; slot < placed.size(); slot++) {
             if (!placed.get(slot).isEmpty()) {
                 container.setItem(slot, placed.get(slot));
