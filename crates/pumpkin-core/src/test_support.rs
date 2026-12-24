@@ -311,3 +311,107 @@ impl TestServer {
         close_worlds(worlds.iter().map(Arc::as_ref), events).await
     }
 }
+
+#[tokio::test]
+async fn server_drains_queued_generation_before_removing_the_world() {
+    use crossbeam::channel;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::{
+        chunk_system::{ChunkLoading, StagedChunkEnum},
+        generation::{
+            generator::{CustomChunkGenerator, WorldGenerator},
+            proto_chunk::ProtoChunk,
+        },
+    };
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    struct GatedGenerator {
+        dimension: Dimension,
+        directory: PathBuf,
+        ready: channel::Sender<()>,
+        release: channel::Receiver<()>,
+        finished: channel::Sender<bool>,
+    }
+
+    impl CustomChunkGenerator for GatedGenerator {
+        fn dimension(&self) -> &Dimension {
+            &self.dimension
+        }
+
+        fn seed(&self) -> u64 {
+            0
+        }
+
+        fn step_to_surface(&self, chunk: &mut ProtoChunk) {
+            chunk.stage = StagedChunkEnum::Surface;
+            let entered = AtomicUsize::new(0);
+            let directory = self.directory.clone();
+            let ready = self.ready.clone();
+            let release = self.release.clone();
+            let finished = self.finished.clone();
+            // The final worker queues one more job while every worker is occupied.
+            rayon::spawn_broadcast(move |worker| {
+                if entered.fetch_add(1, Ordering::Relaxed) + 1 == worker.num_threads() {
+                    let path = directory.clone();
+                    let done = finished.clone();
+                    rayon::spawn(move || {
+                        let _ = done.send(path.exists());
+                    });
+                    let _ = ready.send(());
+                }
+                let _ = release.recv();
+            });
+        }
+    }
+
+    let (release, gate) = channel::bounded(0);
+    let (ready, queued) = channel::unbounded();
+    let (finished, completed) = channel::unbounded();
+    let (started, closing) = oneshot::channel();
+    let mut teardown = tokio::task::spawn_blocking(move || {
+        let owner = TestServer::new();
+        let world = owner.get_loaded_world(&Dimension::OVERWORLD).unwrap();
+        let level = &world.level;
+        let directory = level.level_folder.root_folder.clone();
+        level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator {
+            dimension: world.dimension.clone(),
+            directory: directory.clone(),
+            ready,
+            release: gate,
+            finished,
+        }))));
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.add_ticket(Vector2::new(0, 0), ChunkLoading::MAX_LEVEL - 1);
+        loading.send_change();
+        drop(loading);
+        queued
+            .recv_timeout(Duration::from_secs(10))
+            .expect("generation job queued");
+
+        started
+            .send((directory, level.chunk_system_tasks.clone()))
+            .unwrap();
+        drop(owner);
+    });
+    let (directory, io) = tokio::time::timeout(Duration::from_secs(30), closing)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), io.wait())
+        .await
+        .expect("chunk I/O stopped");
+    let early = tokio::time::timeout(Duration::from_millis(250), &mut teardown).await;
+    drop(release);
+    assert!(
+        early.is_err(),
+        "fixture closed with generation still pending"
+    );
+    teardown.await.unwrap();
+    assert_eq!(completed.try_recv(), Ok(true));
+    assert!(!directory.exists());
+}
