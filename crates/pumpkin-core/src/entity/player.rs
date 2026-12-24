@@ -8907,7 +8907,13 @@ impl Player {
             let recipe = (!smithing.output_inventory.get_stack(0).is_empty())
                 .then(|| smithing.recipe_used())
                 .flatten();
-            if recipe != approved_smithing_recipe {
+            // Event callbacks saw the clicked stack. A reload may have replaced it since.
+            let output = smithing.output_inventory.get_stack(0);
+            if recipe != approved_smithing_recipe
+                || clicked_item
+                    .as_ref()
+                    .is_some_and(|clicked| !clicked.are_equal(&output))
+            {
                 screen_handler.cancel();
                 return;
             }
@@ -11166,7 +11172,7 @@ mod tests {
         };
         use pumpkin_protocol::{
             VarInt,
-            codec::item_stack_seralizer::OptionalItemStackHash,
+            codec::{item_stack_seralizer::OptionalItemStackHash, recipe::DynamicRecipe},
             java::server::play::{SClickSlot, SlotActionType},
         };
         use std::sync::Mutex;
@@ -11192,6 +11198,20 @@ mod tests {
                             0,
                             ItemStack::new(1, &Item::DUNE_ARMOR_TRIM_SMITHING_TEMPLATE),
                         );
+                    }
+                })
+            }
+        }
+        struct ReplaceResult(Mutex<Option<Vec<DynamicRecipe>>>);
+        impl EventRwHandler<SmithItemEvent> for ReplaceResult {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                _: &'a mut SmithItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if let Some(recipes) = self.0.lock().unwrap().take() {
+                        server.recipe_manager.set_recipes(recipes);
                     }
                 })
             }
@@ -11242,7 +11262,14 @@ mod tests {
             menu.update_output();
             let inputs = menu.input_inventory.clone();
             let menu: Arc<Mutex<dyn ScreenHandler>> = Arc::new(Mutex::new(menu));
-            *player.current_screen_handler.lock().unwrap() = menu;
+            *player.current_screen_handler.lock().unwrap() = menu.clone();
+            let refresh = || {
+                let menu = menu.lock().unwrap();
+                menu.as_any()
+                    .downcast_ref::<SmithingTableScreenHandler>()
+                    .unwrap()
+                    .update_output();
+            };
             let change = Arc::new(ChangeRecipe {
                 active: AtomicBool::new(true),
             });
@@ -11274,9 +11301,84 @@ mod tests {
                 0,
                 ItemStack::new(1, &Item::SENTRY_ARMOR_TRIM_SMITHING_TEMPLATE),
             );
+            refresh();
             player.on_slot_click(click(), &server);
             assert!(inputs.is_empty());
             assert!(advancement.0.load(Ordering::Relaxed));
+            server.stop();
+            server.shutdown().await;
+            Ok(())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn smithing_click_refuses_a_result_that_was_replaced()
+        -> Result<(), Box<dyn std::error::Error>> {
+            use pumpkin_protocol::codec::recipe::{
+                OwnedRecipeIngredient, OwnedSmithingTransformRecipe,
+            };
+
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let (player, _peer) = test_support::java_sound_recipient(&server, &world, "smithing")?;
+            let recipe = |result| {
+                DynamicRecipe::SmithingTransform(OwnedSmithingTransformRecipe {
+                    recipe_id: "test:upgrade".into(),
+                    template: None,
+                    base: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
+                    addition: None,
+                    result: ItemStack::new(1, result),
+                })
+            };
+            server
+                .recipe_manager
+                .set_recipes(vec![recipe(&Item::EMERALD)]);
+            let menu = SmithingTableScreenHandler::new(
+                1,
+                player.inventory(),
+                Some(server.recipe_manager.clone()),
+            );
+            menu.input_inventory
+                .set_stack(1, ItemStack::new(3, &Item::STICK));
+            menu.update_output();
+            let inputs = menu.input_inventory.clone();
+            let menu: Arc<Mutex<dyn ScreenHandler>> = Arc::new(Mutex::new(menu));
+            *player.current_screen_handler.lock().unwrap() = menu.clone();
+            server
+                .recipe_manager
+                .set_recipes(vec![recipe(&Item::DIAMOND)]);
+
+            let click = || SClickSlot {
+                sync_id: VarInt(1),
+                revision: VarInt(0),
+                slot: 3,
+                button: 0,
+                mode: SlotActionType::Pickup,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            let cursor = || {
+                let menu = menu.lock().unwrap();
+                menu.get_behaviour().cursor_stack.lock().unwrap().clone()
+            };
+            player.on_slot_click(click(), &server);
+            assert!(cursor().is_empty());
+            assert_eq!(inputs.get_stack(1).item_count, 3);
+
+            // A callback can replace the result after the click has started.
+            let replace = ReplaceResult(Mutex::new(Some(vec![recipe(&Item::EMERALD)])));
+            server
+                .plugin_manager
+                .register_blocking(Arc::new(replace), EventPriority::Normal, None);
+            player.on_slot_click(click(), &server);
+            assert!(cursor().is_empty());
+            assert_eq!(inputs.get_stack(1).item_count, 3);
+
+            // The refused click left the new result in the slot.
+            player.on_slot_click(click(), &server);
+            assert_eq!(cursor().item, &Item::EMERALD);
             server.stop();
             server.shutdown().await;
             Ok(())
