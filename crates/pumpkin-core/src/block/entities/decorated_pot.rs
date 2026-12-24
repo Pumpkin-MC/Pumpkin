@@ -3,7 +3,7 @@ use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_with_optional_seed};
 use pumpkin_data::data_component_impl::{
-    BlockEntityDataImpl, DataComponentImpl, PotDecorationsImpl,
+    BlockEntityDataImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::{Clearable, Inventory};
@@ -11,7 +11,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 pub struct DecoratedPotBlockEntity {
@@ -21,7 +21,7 @@ pub struct DecoratedPotBlockEntity {
     items: RwLock<[ItemStack; 1]>,
     pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: i64,
+    pub loot_table_seed: AtomicI64,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -56,7 +56,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             decorations: Mutex::new(decorations),
             items: RwLock::new([item.unwrap_or_else(|| ItemStack::EMPTY.clone())]),
             loot_table: Mutex::new(loot_table),
-            loot_table_seed,
+            loot_table_seed: AtomicI64::new(loot_table_seed),
             ..Self::new(position)
         }
     }
@@ -72,8 +72,9 @@ impl BlockEntity for DecoratedPotBlockEntity {
         }
         if let Some(key) = self.loot_table_key() {
             nbt.put_string("LootTable", key);
-            if self.loot_table_seed != 0 {
-                nbt.put_long("LootTableSeed", self.loot_table_seed);
+            let seed = self.loot_table_seed.load(Ordering::Relaxed);
+            if seed != 0 {
+                nbt.put_long("LootTableSeed", seed);
             }
         } else if let Some(item) =
             self.items.read().unwrap_or_else(PoisonError::into_inner)[0].to_nbt()
@@ -142,6 +143,14 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .get_data_component::<PotDecorationsImpl>()
             .cloned()
             .unwrap_or(PotDecorationsImpl::EMPTY);
+        if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
+            let mut table = self
+                .loot_table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
+            *table = Some(loot.loot_table.clone());
+        }
         let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
         items[0] = ItemStack::EMPTY.clone();
         super::apply_container_items_to_slice(stack, &mut *items);
@@ -213,7 +222,7 @@ impl DecoratedPotBlockEntity {
             world: OnceLock::new(),
             last_wobble: Mutex::new(None),
             loot_table: Mutex::new(None),
-            loot_table_seed: 0,
+            loot_table_seed: AtomicI64::new(0),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -275,7 +284,7 @@ impl DecoratedPotBlockEntity {
                 world,
                 &key,
                 &table,
-                self.loot_table_seed,
+                self.loot_table_seed.load(Ordering::Relaxed),
                 &params,
                 true,
             );
@@ -547,6 +556,96 @@ mod tests {
                 .get_data_component::<ContainerImpl>()
                 .is_none_or(|c| c.items.is_empty())
         );
+    }
+
+    #[test]
+    fn placed_pot_preserves_container_loot_and_seed() {
+        let mut stack = ItemStack::new(1, &Item::DECORATED_POT);
+        stack.set_data_component(ContainerLootImpl {
+            loot_table: "minecraft:pots/trial_chambers/corridor".into(),
+            seed: 123,
+        });
+        let pot = DecoratedPotBlockEntity::new(POS);
+        pot.apply_item_components(&stack);
+        let mut saved = NbtCompound::new();
+        pot.write_nbt(&mut saved);
+        assert_eq!(
+            saved.get_string("LootTable"),
+            Some("minecraft:pots/trial_chambers/corridor")
+        );
+        assert_eq!(saved.get_long("LootTableSeed"), Some(123));
+    }
+
+    struct ReplacePot;
+
+    impl EventRwHandler<BlockBreakEvent> for ReplacePot {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                for block in [&Block::AIR, &Block::DECORATED_POT] {
+                    event.world.set_block_state(
+                        &POS,
+                        block.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn projectile_drops_original_sherds_and_spares_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = place_pot(&server);
+        let mut sherds = NbtCompound::new();
+        sherds.put_string("front", "minecraft:flow_pottery_sherd".into());
+        let mut data = NbtCompound::new();
+        data.put_compound("sherds", sherds);
+        assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
+        let hit = POS.to_centered_f64();
+        let arrow = ArrowEntity::new_with_item(
+            Entity::new(world.clone(), hit, &EntityType::ARROW),
+            None,
+            &ItemStack::new(1, &Item::ARROW),
+            ArrowPickup::Disallowed,
+        );
+        let block = &Block::DECORATED_POT;
+        let shoot = || {
+            world.block_registry.on_projectile_hit(
+                block,
+                &world,
+                &arrow,
+                &POS,
+                block.default_state,
+                &hit,
+                &server,
+            )
+        };
+        shoot();
+        assert_eq!(world.get_block_state_id(&POS), Block::AIR.default_state.id);
+        assert!(world.get_nearby_entities(hit, 1.0).values().any(|entity| {
+            entity.get_item_entity().is_some_and(|item| {
+                item.get_item_stack().lock().unwrap().item.id == Item::FLOW_POTTERY_SHERD.id
+            })
+        }));
+
+        world.set_block_state(&POS, block.default_state.id, BlockFlags::NOTIFY_ALL);
+        let original = world.get_block_entity(&POS).ok_or("missing pot")?;
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(ReplacePot), EventPriority::Normal, None);
+        shoot();
+        assert_eq!(world.get_block_state_id(&POS), block.default_state.id);
+        assert!(!Arc::ptr_eq(
+            &original,
+            &world.get_block_entity(&POS).ok_or("missing replacement")?
+        ));
+        Ok(())
     }
 
     struct EmptyPot;

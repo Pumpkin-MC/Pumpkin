@@ -5386,9 +5386,21 @@ impl World {
         } else {
             None
         };
+        let guarded_pot = broken_block == &Block::DECORATED_POT && expected.is_some();
+        let original_pot = guarded_pot
+            .then(|| self.get_block_entity(position))
+            .flatten();
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
+        // A break listener can replace a pot without changing its state ID.
+        if let Some(original) = original_pot
+            && !self
+                .get_live_block_entity(position)
+                .is_some_and(|live| Arc::ptr_eq(&original, &live))
+        {
+            return None;
+        }
         let state = self.will_destroy(
             position,
             broken_block_state,
@@ -5414,7 +5426,7 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
+        let rolled = ((infested || guarded_pot) && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
         let block_entity = cause
             .filter(|player| !player.is_creative())
