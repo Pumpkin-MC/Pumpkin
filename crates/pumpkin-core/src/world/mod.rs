@@ -476,6 +476,7 @@ struct BlockChange {
 fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
     old == &Block::CREAKING_HEART
         || old == &Block::SCULK_SHRIEKER
+        || old == &Block::DECORATED_POT
         // A moving block must not be saved without its entity.
         || old == &Block::MOVING_PISTON
         || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)

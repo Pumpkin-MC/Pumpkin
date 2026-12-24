@@ -1,10 +1,10 @@
 use super::BlockEntity;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
-use crate::world::loot::{
-    LootContextParameters, generate_loot_with_optional_seed, unpack_loot_into_slots,
+use crate::world::loot::{LootContextParameters, generate_loot_with_optional_seed};
+use pumpkin_data::data_component_impl::{
+    BlockEntityDataImpl, DataComponentImpl, PotDecorationsImpl,
 };
-use pumpkin_data::data_component_impl::{DataComponentImpl, PotDecorationsImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
@@ -22,7 +22,6 @@ pub struct DecoratedPotBlockEntity {
     pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: i64,
-    removed: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -118,6 +117,14 @@ impl BlockEntity for DecoratedPotBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.collect_item_components(stack);
+        // Ctrl+Pick captures the NBT before collecting components. A roll can finish in between.
+        if stack
+            .get_data_component::<BlockEntityDataImpl>()
+            .is_some_and(|data| data.nbt.has("LootTable"))
+        {
+            stack.set_data_component(super::container_contents(&[]));
+            return;
+        }
         let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
         stack.set_data_component(super::container_contents(&*items));
     }
@@ -165,8 +172,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
-        self.unpack_loot_table();
-        self.removed.store(true, Ordering::Release);
+        self.unpack_loot_table_in(world);
         self.scatter_contents(world);
     }
 
@@ -208,7 +214,6 @@ impl DecoratedPotBlockEntity {
             last_wobble: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: 0,
-            removed: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -225,42 +230,69 @@ impl DecoratedPotBlockEntity {
         }
     }
 
+    fn is_live(&self, world: &World) -> bool {
+        world
+            .get_live_block_entity(&self.position)
+            .is_some_and(|live| {
+                live.as_any()
+                    .downcast_ref::<Self>()
+                    .is_some_and(|pot| std::ptr::eq(pot, self))
+            })
+    }
+
     pub(crate) fn unpack_loot_table(&self) -> bool {
-        if !self.has_loot_table() {
-            return false;
-        }
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return false;
         };
-        if unpack_loot_into_slots(
-            &self.loot_table,
-            self.loot_table_seed,
-            &self.items,
-            |key, seed| {
-                if world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone())) {
-                    return Vec::new();
-                }
-                let Some(table) = world.get_loot_table(&key) else {
-                    return Vec::new();
-                };
-                let params = LootContextParameters {
-                    world: Some(&world),
-                    position: Some(self.position.to_centered_f64()),
-                    ..Default::default()
-                };
-                generate_loot_with_optional_seed(&world, &key, &table, seed, &params, true)
-            },
-        )
-        .is_some()
-        {
-            // A loot listener can remove the pot before the roll reaches its slot.
-            if self.removed.load(Ordering::Acquire) {
-                self.scatter_contents(&world);
-            }
-            self.mark_dirty();
-            return true;
+        if !self.unpack_loot_table_in(&world) {
+            return false;
         }
-        false
+        // A listener can detach this inventory by removing the pot or reloading its NBT.
+        if !self.is_live(&world) {
+            self.scatter_contents(&world);
+        }
+        true
+    }
+
+    fn unpack_loot_table_in(&self, world: &Arc<World>) -> bool {
+        let Some(key) = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return false;
+        };
+        if !world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
+            && let Some(table) = world.get_loot_table(&key)
+        {
+            let params = LootContextParameters {
+                world: Some(world),
+                position: Some(self.position.to_centered_f64()),
+                ..Default::default()
+            };
+            let mut roll = generate_loot_with_optional_seed(
+                world,
+                &key,
+                &table,
+                self.loot_table_seed,
+                &params,
+                true,
+            );
+            if let Some(stack) = roll.pop() {
+                let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+                if items[0].is_empty() {
+                    items[0] = stack;
+                } else {
+                    // A loot listener can fill the only slot while the roll is in progress.
+                    drop(items);
+                    let pos = self.position.0.to_f64();
+                    world.scatter_stack(pos.x, pos.y, pos.z, stack);
+                }
+            }
+        }
+        self.mark_dirty();
+        true
     }
 
     pub fn get_decorations(&self) -> PotDecorationsImpl {
@@ -325,13 +357,7 @@ impl Inventory for DecoratedPotBlockEntity {
         self.unpack_loot_table();
         // A hopper may still hold this inventory after a loot handler replaced the pot.
         if let Some(world) = self.world.get().and_then(Weak::upgrade)
-            && !world
-                .get_live_block_entity(&self.position)
-                .is_some_and(|live| {
-                    live.as_any()
-                        .downcast_ref::<Self>()
-                        .is_some_and(|pot| std::ptr::eq(pot, self))
-                })
+            && !self.is_live(&world)
         {
             return false;
         }
@@ -418,50 +444,109 @@ mod tests {
         world.get_block_entity(&POS)?.get_inventory()
     }
 
-    struct RemovePot;
+    #[derive(Clone, Copy)]
+    enum DuringRoll {
+        Remove,
+        Reload,
+        Insert,
+        Replace,
+    }
 
-    impl EventRwHandler<LootGenerateEvent> for RemovePot {
+    impl EventRwHandler<LootGenerateEvent> for DuringRoll {
         fn handle<'a>(
             &'a self,
             server: &'a Arc<Server>,
             _: &'a mut LootGenerateEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                server
-                    .get_world_from_dimension(&Dimension::OVERWORLD)
-                    .set_block_state(&POS, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                let stack = ItemStack::new(1, &Item::DIAMOND);
+                match self {
+                    Self::Remove => {
+                        world.set_block_state(
+                            &POS,
+                            Block::AIR.default_state.id,
+                            BlockFlags::NOTIFY_ALL,
+                        );
+                    }
+                    Self::Insert => pot_inventory(&world).unwrap().set_stack(0, stack),
+                    Self::Reload | Self::Replace => {
+                        if matches!(self, Self::Replace) {
+                            world.set_block_state(
+                                &POS,
+                                Block::DECORATED_POT.default_state.id,
+                                BlockFlags::NOTIFY_ALL,
+                            );
+                        }
+                        let mut nbt = NbtCompound::new();
+                        nbt.put_compound("item", stack.to_nbt().unwrap());
+                        world.load_block_entity_nbt(POS, &nbt);
+                    }
+                }
             })
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn removal_during_loot_generation_scatters_once() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
-        let world = place_pot(&server);
-        let mut data = NbtCompound::new();
-        data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
-        data.put_long("LootTableSeed", 123);
-        assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
-        let pot = pot_inventory(&world).ok_or("missing pot")?;
-        server
-            .plugin_manager
-            .register_blocking(Arc::new(RemovePot), EventPriority::Normal, None);
-        assert!(pot.get_stack(0).is_empty());
-        let drops = world.get_nearby_entities(POS.to_centered_f64(), 1.0);
-        assert_eq!(drops.len(), 1);
-        let item = drops
-            .values()
-            .next()
-            .and_then(|e| e.get_item_entity())
-            .ok_or("missing drop")?;
-        let stack = item
-            .get_item_stack()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        assert_eq!((stack.item.id, stack.item_count), (Item::EMERALD.id, 3));
+    async fn loot_listeners_preserve_the_roll_and_the_live_inventory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for action in [
+            DuringRoll::Remove,
+            DuringRoll::Reload,
+            DuringRoll::Insert,
+            DuringRoll::Replace,
+        ] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server(&folder).await?;
+            let world = place_pot(&server);
+            let mut data = NbtCompound::new();
+            data.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+            data.put_long("LootTableSeed", 123);
+            assert_eq!(world.load_block_entity_nbt(POS, &data), Some(true));
+            let pot = pot_inventory(&world).ok_or("missing pot")?;
+            server
+                .plugin_manager
+                .register_blocking(Arc::new(action), EventPriority::Normal, None);
+            if matches!(action, DuringRoll::Replace) {
+                world.set_block_state(&POS, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+            } else {
+                let _ = pot.get_stack(0);
+            }
+            if !matches!(action, DuringRoll::Remove) {
+                let current = pot_inventory(&world).ok_or("replacement inventory lost")?;
+                assert_eq!(current.get_stack(0).item.id, Item::DIAMOND.id);
+            }
+            let drops = world.get_nearby_entities(POS.to_centered_f64(), 1.0);
+            assert_eq!(drops.len(), 1);
+            let item = drops
+                .values()
+                .next()
+                .and_then(|e| e.get_item_entity())
+                .ok_or("missing drop")?;
+            let stack = item
+                .get_item_stack()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            assert_eq!((stack.item.id, stack.item_count), (Item::EMERALD.id, 3));
+        }
         Ok(())
+    }
+
+    #[test]
+    fn pick_with_pending_loot_cannot_also_copy_the_roll() {
+        use pumpkin_data::data_component_impl::ContainerImpl;
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+        let mut picked = ItemStack::new(1, &Item::DECORATED_POT);
+        picked.set_data_component(BlockEntityDataImpl { nbt });
+        let pot = DecoratedPotBlockEntity::new(POS);
+        pot.set_stack(0, ItemStack::new(3, &Item::EMERALD));
+        pot.collect_pick_item_components(&mut picked);
+        assert!(
+            picked
+                .get_data_component::<ContainerImpl>()
+                .is_none_or(|c| c.items.is_empty())
+        );
     }
 
     struct EmptyPot;
