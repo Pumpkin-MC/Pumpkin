@@ -677,11 +677,10 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         &mut self,
         entity_type_name: String,
     ) -> wasmtime::Result<Option<i32>> {
-        let name = entity_type_name
-            .strip_prefix("minecraft:")
-            .unwrap_or(&entity_type_name);
-        Ok(pumpkin_data::entity::EntityType::from_name(name)
-            .map(|entity_type| i32::from(entity_type.id)))
+        Ok(
+            pumpkin_data::entity::EntityType::from_name(&entity_type_name)
+                .map(|entity_type| i32::from(entity_type.id)),
+        )
     }
 }
 impl pumpkin::plugin::particles::Host for PluginHostState {}
