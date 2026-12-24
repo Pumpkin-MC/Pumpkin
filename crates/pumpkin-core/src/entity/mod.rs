@@ -5222,7 +5222,7 @@ impl Entity {
 
     fn send_java_metadata_packet(&self, world: &World, packet: &CSetEntityMetadata) {
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
-            tracked.send_to_tracking_players(packet, world);
+            tracked.send_entity_data(packet, world);
             if let Some(player) = tracked.entity.get_player() {
                 player.try_send_client_packet(packet);
             } else if self.entity_type == &EntityType::PLAYER
@@ -5316,6 +5316,16 @@ impl Entity {
             self.send_java_metadata_packet(&world, &packet);
         }
         self.synched_data.clear_dirty();
+    }
+
+    /// Sends every non-default synced value of this entity to `viewer`.
+    pub fn send_synced_data_to(&self, viewer: &Player) {
+        if let Some(buf) = self
+            .synched_data
+            .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        {
+            viewer.try_send_client_packet(&CSetEntityMetadata::new(self.entity_id.into(), buf));
+        }
     }
 
     pub fn set_pose(&self, pose: EntityPose) {

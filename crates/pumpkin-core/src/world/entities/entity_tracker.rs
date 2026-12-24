@@ -285,6 +285,8 @@ pub struct TrackedEntity {
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
     bedrock_rot: AtomicCell<[u8; 3]>,
+    /// Java players a plugin stopped this entity's data updates for.
+    data_frozen_for: RwLock<FxHashSet<Uuid>>,
 }
 
 impl TrackedEntity {
@@ -329,6 +331,40 @@ impl TrackedEntity {
             was_riding: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
+            data_frozen_for: RwLock::default(),
+        }
+    }
+
+    /// Stops or resumes the entity's data updates to `player`. Resuming sends the current values.
+    pub fn set_data_frozen_for(&self, player: &Player, frozen: bool) {
+        let id = player.gameprofile.id;
+        let mut frozen_for = self
+            .data_frozen_for
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if frozen {
+            frozen_for.insert(id);
+            return;
+        }
+        let was_frozen = frozen_for.remove(&id);
+        drop(frozen_for);
+        if was_frozen && self.is_seen_by(&id) {
+            self.entity.get_entity().send_synced_data_to(player);
+        }
+    }
+
+    /// Sends the entity's data to every Java viewer it isn't frozen for.
+    pub fn send_entity_data(&self, packet: &CSetEntityMetadata, world: &World) {
+        let frozen_for = self
+            .data_frozen_for
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if frozen_for.is_empty() {
+            self.send_to_tracking_players(packet, world);
+        } else {
+            self.send_to_tracking_players_filtered(packet, world, |viewer| {
+                !frozen_for.contains(&viewer.gameprofile.id)
+            });
         }
     }
 

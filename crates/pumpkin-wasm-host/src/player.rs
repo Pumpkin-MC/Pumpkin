@@ -2241,6 +2241,25 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         Ok(player.can_see(&other.gameprofile.id))
     }
 
+    fn freeze_entity_data(
+        &mut self,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+        frozen: bool,
+    ) -> wasmtime::Result<()> {
+        let target = self.get(&target)?.get_entity();
+        let tracked = target
+            .world
+            .load()
+            .entity_tracker
+            .get_tracked_entity(target.entity_id);
+        let player = self.get(&player)?;
+        if let Some(tracked) = tracked {
+            tracked.set_data_frozen_for(player, frozen);
+        }
+        Ok(())
+    }
+
     fn set_tab_list_ping(
         &mut self,
         player: Resource<Player>,

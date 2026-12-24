@@ -1306,6 +1306,12 @@ interface player {
         can-see: func(other: player) -> bool;
         /// Checks if this player can see another specified player.
         can-see-player: func(other: player) -> bool;
+        /// Stops sending `target`'s entity data (pose, flags, name and so on) to this player while
+        /// `frozen`. Its movement still goes out, and the player sees the current data once when the
+        /// entity comes into range. Unfreezing sends the current data.
+        /// It lasts until `target` unloads or changes world. Bedrock players are left alone.
+        @since(version = 0.2.1)
+        freeze-entity-data: func(target: borrow<entity>, frozen: bool);
 
         /// Sets the tab list ping / latency indicator in milliseconds.
         set-tab-list-ping: func(latency-ms: s32);
