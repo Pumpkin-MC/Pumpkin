@@ -17,7 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -158,6 +158,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub(crate) tracked_criteria: Arc<TrackedCriteria>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -404,6 +405,10 @@ impl Server {
             (simulation, compute)
         };
 
+        let mut scoreboard =
+            Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
+        let tracked_criteria = scoreboard.track_criteria();
+
         let server = Self {
             basic_config,
             advanced_config,
@@ -430,7 +435,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
+            tracked_criteria,
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
@@ -1130,6 +1136,19 @@ impl Server {
             }
         }
 
+        let overworld = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        match tokio::task::spawn_blocking(move || overworld.save_scoreboard()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("Failed to save scoreboard: {err}");
+                result = result.and(Err(format!("Failed to save scoreboard: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join scoreboard save task: {err}");
+                result = result.and(Err(format!("Failed to join scoreboard save task: {err}")));
+            }
+        }
+
         if result.is_ok() {
             self.management_hub.broadcast_server_saved();
         }
@@ -1439,11 +1458,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
-            1,
-        );
         // TODO: Config if we want decrease online
         self.listing
             .lock()

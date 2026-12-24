@@ -47,8 +47,8 @@ use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{InventoryPlayer, ScreenHandler};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::java::client::play::{
-    CCommandSuggestions, CPingResponse, CPlayerInfoUpdate, CSetCamera, CSetSelectedSlot, InitChat,
-    PlayerAction, PlayerInfoFlags,
+    CCommandSuggestions, CPingResponse, CPlayerInfoUpdate, CSetCamera, CSetSelectedSlot,
+    CommandSuggestion, InitChat, PlayerAction, PlayerInfoFlags,
 };
 use pumpkin_protocol::java::server::play::{
     Action, ActionType, CommandBlockMode, FLAG_HORIZONTAL_COLLISION, FLAG_ON_GROUND, SAttack,
