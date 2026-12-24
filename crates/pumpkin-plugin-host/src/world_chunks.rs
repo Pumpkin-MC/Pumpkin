@@ -9,18 +9,14 @@ use pumpkin_data::{BlockId, BlockStateId};
 use pumpkin_macros::api;
 use pumpkin_util::math::{position::BlockPos as InternalBlockPos, vector2::Vector2};
 use pumpkin_world::{
-    ProtoChunk,
     chunk::{ChunkData, ChunkHeightmapType, io::Dirtiable},
-    generation::{
-        generator::{
-            GeneratorPhases as InternalGeneratorPhases, OverlayPhases as InternalOverlayPhases,
-            PhaseMode as InternalPhaseMode,
-        },
-        positions::chunk_pos,
+    generation::generator::{
+        GeneratorPhases as InternalGeneratorPhases, OverlayPhases as InternalOverlayPhases,
+        PhaseMode as InternalPhaseMode,
     },
 };
 use ref_cast::RefCast;
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use std::sync::{Arc, Weak, atomic::Ordering};
 
 pub const API_INTERFACE: &str = "world";
 
@@ -106,25 +102,6 @@ impl From<GeneratorPhases> for InternalGeneratorPhases {
             vanilla_structures: phases.vanilla_structures,
         }
     }
-}
-
-/// Generation phase for custom chunk generation.
-#[api]
-#[derive(Clone, Copy)]
-pub enum GenerationPhase {
-    Biomes,
-    Noise,
-    Surface,
-    Features,
-}
-
-#[derive(Clone)]
-pub struct ChunkBuffer {
-    pub x: i32,
-    pub z: i32,
-    pub min_y: i32,
-    pub height: u32,
-    pub proto_chunk: Arc<Mutex<ProtoChunk>>,
 }
 
 #[repr(transparent)]
@@ -713,187 +690,5 @@ impl WorldBorderHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .reset(&self.0);
-    }
-}
-
-#[repr(transparent)]
-#[derive(RefCast)]
-pub struct ChunkBufferHandle(pub ChunkBuffer);
-
-impl<'a> From<&'a ChunkBuffer> for &'a ChunkBufferHandle {
-    fn from(buffer: &'a ChunkBuffer) -> Self {
-        ChunkBufferHandle::ref_cast(buffer)
-    }
-}
-
-/// Mutable chunk buffer representing a 16x16 column during custom world generation.
-#[api(resource, name = "chunk-buffer", mapped)]
-impl ChunkBufferHandle {
-    /// Returns the chunk X coordinate.
-    #[must_use]
-    pub const fn get_x(&self) -> i32 {
-        self.0.x
-    }
-
-    /// Returns the chunk Z coordinate.
-    #[must_use]
-    pub const fn get_z(&self) -> i32 {
-        self.0.z
-    }
-
-    /// Returns the minimum Y coordinate for this world.
-    #[must_use]
-    pub const fn get_min_y(&self) -> i32 {
-        self.0.min_y
-    }
-
-    /// Returns the height of the chunk in blocks.
-    #[must_use]
-    pub const fn get_height(&self) -> u32 {
-        self.0.height
-    }
-
-    /// Sets the block state ID at local coordinates (0..16, y, 0..16).
-    pub fn set_block_state_id(&self, x: u8, y: i32, z: u8, state_id: u16) {
-        if x < 16 && z < 16 {
-            let world_x = chunk_pos::start_block_x(self.0.x) + i32::from(x);
-            let world_z = chunk_pos::start_block_z(self.0.z) + i32::from(z);
-            let mut proto = self
-                .0
-                .proto_chunk
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let block_state = pumpkin_data::BlockState::from_id(
-                BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
-            );
-            proto.set_block_state(world_x, y, world_z, block_state);
-        }
-    }
-
-    /// Gets the block state ID at local coordinates (0..16, y, 0..16).
-    #[must_use]
-    pub fn get_block_state_id(&self, x: u8, y: i32, z: u8) -> u16 {
-        if x < 16 && z < 16 {
-            let proto = self
-                .0
-                .proto_chunk
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let local_y = y - i32::from(proto.bottom_y());
-            if local_y >= 0 && local_y < i32::from(proto.height()) {
-                return proto
-                    .get_block_state_raw(i32::from(x), local_y, i32::from(z))
-                    .as_u16();
-            }
-        }
-        0
-    }
-
-    /// Fills an entire horizontal 16x16 layer at the given Y level with a block state ID.
-    pub fn fill_layer(&self, y: i32, state_id: u16) {
-        let start_x = chunk_pos::start_block_x(self.0.x);
-        let start_z = chunk_pos::start_block_z(self.0.z);
-        let block_state = pumpkin_data::BlockState::from_id(
-            BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
-        );
-        let mut proto = self
-            .0
-            .proto_chunk
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for x in 0..16 {
-            for z in 0..16 {
-                proto.set_block_state(start_x + x, y, start_z + z, block_state);
-            }
-        }
-    }
-
-    /// Fills a vertical column from min-y to max-y at local (x, z) with a block state ID.
-    pub fn fill_range(&self, x: u8, min_y: i32, max_y: i32, z: u8, state_id: u16) {
-        if x < 16 && z < 16 {
-            let world_x = chunk_pos::start_block_x(self.0.x) + i32::from(x);
-            let world_z = chunk_pos::start_block_z(self.0.z) + i32::from(z);
-            let block_state = pumpkin_data::BlockState::from_id(
-                BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
-            );
-            let mut proto = self
-                .0
-                .proto_chunk
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for y in min_y..=max_y {
-                proto.set_block_state(world_x, y, world_z, block_state);
-            }
-        }
-    }
-
-    /// Fills a 3D cuboid with a block state ID.
-    #[expect(clippy::too_many_arguments, reason = "matches WIT signature")]
-    pub fn fill_cuboid(
-        &self,
-        min_x: u8,
-        min_y: i32,
-        min_z: u8,
-        max_x: u8,
-        max_y: i32,
-        max_z: u8,
-        state_id: u16,
-    ) {
-        let start_x = chunk_pos::start_block_x(self.0.x);
-        let start_z = chunk_pos::start_block_z(self.0.z);
-        let block_state = pumpkin_data::BlockState::from_id(
-            BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
-        );
-        let mut proto = self
-            .0
-            .proto_chunk
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let max_x = max_x.min(15);
-        let max_z = max_z.min(15);
-        for x in min_x..=max_x {
-            for y in min_y..=max_y {
-                for z in min_z..=max_z {
-                    proto.set_block_state(
-                        start_x + i32::from(x),
-                        y,
-                        start_z + i32::from(z),
-                        block_state,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Sets the biome at local coordinates (0..16, y, 0..16).
-    pub fn set_biome(&self, x: u8, y: i32, z: u8, biome: Biome) {
-        if x < 16 && z < 16 {
-            let biome_id = biome.raw_index();
-            let mut proto = self
-                .0
-                .proto_chunk
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let biome_x = i32::from(x) / 4;
-            let biome_z = i32::from(z) / 4;
-            let biome_y = (y - i32::from(proto.bottom_y())) / 4;
-            if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
-                let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
-                if index < proto.flat_biome_map.len() {
-                    proto.flat_biome_map[index] = biome_id;
-                }
-            }
-        }
-    }
-
-    /// Fills the entire chunk with the given biome.
-    pub fn fill_biome(&self, biome: Biome) {
-        let biome_id = biome.raw_index();
-        let mut proto = self
-            .0
-            .proto_chunk
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        proto.flat_biome_map.fill(biome_id);
     }
 }

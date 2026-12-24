@@ -43,7 +43,6 @@ pub mod events;
 pub mod gametest;
 mod registry;
 pub mod scheduler;
-pub mod worldgen;
 
 /// The generated `pumpkin:plugin@0.3.0` guest bindings
 #[allow(
@@ -102,7 +101,6 @@ pub use events::{EventAccessError, EventHandler, EventKind, EventRef};
 pub use ext::player::{PlayerCooldownExt, PlayerEnderChestExt};
 pub use game_events_wit::GameEvent;
 pub use host::game_rules::{GameRule, GameRuleValue};
-pub use host::world::{ChunkBuffer, GenerationPhase};
 pub use inventory::{Inventory, PlayerInventory};
 pub use item::{IntoItemKey, ItemStackExt};
 pub use mobs::{
@@ -131,7 +129,6 @@ pub use wit::pumpkin::plugin::world::{
     Block, BlockDirection, BlockState, BlockStateInfo, Flammable, LivingEntity, Mob, PathNodeType,
     RayTraceBlockResult, RayTraceEntityResult, RaycastResult, World, WorldBorder,
 };
-pub use worldgen::{ChunkGenerator, GeneratorManager, register_chunk_generator};
 
 /// Advancement WIT API re-exports.
 pub mod advancement {
@@ -193,7 +190,7 @@ pub trait Plugin: Send + Sync + 'static {
     /// Called when the plugin is loaded
     ///
     /// This is where handlers are registered, through the [`Context`] for events, commands and
-    /// permissions and through the [`scheduler`], [`ai`] and [`worldgen`] modules for the rest
+    /// permissions and through the [`scheduler`] and [`ai`] modules for the rest
     ///
     /// # Errors
     ///
@@ -294,9 +291,9 @@ pub mod runtime {
             command::{
                 CommandError, CommandSender, CommandSuggestions, ConsumedArgs, SuggestionRequest,
             },
-            world::{ChunkBuffer, Entity, GenerationPhase},
+            world::Entity,
         },
-        scheduler, worldgen,
+        scheduler,
     };
 
     pub use crate::gametest::{
@@ -377,14 +374,6 @@ pub mod runtime {
 
     pub async fn handle_ai_goal_stop(goal_id: u32, server: Server, entity: Entity) {
         ai::stop(goal_id, server, entity).await;
-    }
-
-    pub async fn handle_generate_phase(
-        generator_id: u32,
-        phase: GenerationPhase,
-        chunk: ChunkBuffer,
-    ) {
-        worldgen::dispatch(generator_id, phase, chunk).await;
     }
 }
 
@@ -551,14 +540,6 @@ macro_rules! register_plugin {
                     entity: $crate::host::world::Entity,
                 ) {
                     $crate::runtime::handle_ai_goal_stop(goal_id, server, entity).await;
-                }
-
-                async fn handle_generate_phase(
-                    generator_id: u32,
-                    phase: $crate::host::world::GenerationPhase,
-                    chunk: $crate::host::world::ChunkBuffer,
-                ) {
-                    $crate::runtime::handle_generate_phase(generator_id, phase, chunk).await;
                 }
             }
 

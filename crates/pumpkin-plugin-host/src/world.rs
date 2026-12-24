@@ -13,7 +13,6 @@ use pumpkin_core::{
         mob::spawn::{EntitySpawnReason, finalize_spawn},
     },
     plugin::player::player_teleport::TeleportCause,
-    server::Server,
     world::{World as CoreWorld, explosion::ExplosionInteraction as InternalExplosionInteraction},
 };
 use pumpkin_data::{
@@ -171,15 +170,8 @@ impl TryFrom<EntityTypeIndex> for &'static InternalEntityType {
     }
 }
 
-/// Runtime callbacks for Wasm chunk generators and synchronous worldgen workers.
+/// Runtime backend for synchronous worldgen workers.
 pub trait GeneratorBackend: Send + Sync {
-    fn callback(
-        self: Arc<Self>,
-        world: &World,
-        server: Arc<Server>,
-        generator_id: u32,
-    ) -> Arc<dyn CustomChunkGenerator>;
-
     fn compile(
         &self,
         bytes: &[u8],
@@ -1954,20 +1946,6 @@ impl WorldHandle {
     /// Saves all chunk data, block entities, and entities for this world to disk.
     pub async fn save(&self) -> Result<(), String> {
         self.0.save().await
-    }
-
-    /// Sets a custom chunk generator for this world using a registered generator ID.
-    pub fn set_chunk_generator(&self, ctx: &HostContext<'_>, generator_id: u32) {
-        let Some(backend) = ctx.generators.as_ref().and_then(Weak::upgrade) else {
-            return;
-        };
-        let Some(server) = ctx.server.cloned() else {
-            return;
-        };
-        let generator = backend.callback(&self.0, server, generator_id);
-        self.0
-            .level
-            .set_world_gen(Arc::new(WorldGenerator::Custom(generator)));
     }
 
     /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.

@@ -1,14 +1,12 @@
-use crate::LockIgnorePoison;
 use crate::plugin::WasmPlugin;
 use crate::pumpkin;
 use crate::pumpkin::plugin::game_rules::{
     GameRule as WitGameRule, GameRuleValue as WitGameRuleValue,
 };
-use crate::state::ChunkBuffer;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
+use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend};
 use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 
 impl From<WitGameRule> for GameRule {
     fn from(rule: WitGameRule) -> Self {
@@ -83,157 +81,7 @@ impl From<BiomeIndex> for pumpkin::plugin::biomes::Biome {
     }
 }
 
-struct ProtoChunkRestore<'a> {
-    target: &'a mut pumpkin_world::ProtoChunk,
-    source: Arc<StdMutex<pumpkin_world::ProtoChunk>>,
-}
-
-impl Drop for ProtoChunkRestore<'_> {
-    fn drop(&mut self) {
-        let mut source = self.source.lock_ignore_poison();
-        std::mem::swap(self.target, &mut source);
-    }
-}
-
-#[derive(Clone)]
-pub struct WasmChunkGenerator {
-    pub generator_id: u32,
-    pub plugin: Arc<WasmPlugin>,
-    pub dimension: pumpkin_data::dimension::Dimension,
-    pub seed: u64,
-    pub server: Arc<pumpkin_core::server::Server>,
-}
-
-impl WasmChunkGenerator {
-    fn invoke_phase(
-        &self,
-        phase: pumpkin::plugin::world::GenerationPhase,
-        proto_chunk: &mut pumpkin_world::ProtoChunk,
-    ) {
-        let x = proto_chunk.x;
-        let z = proto_chunk.z;
-        let min_y = proto_chunk.bottom_y() as i32;
-        let height = proto_chunk.height() as u32;
-        let placeholder_generator =
-            pumpkin_world::generation::generator::WorldGenerator::Custom(Arc::new(self.clone()));
-        let placeholder = pumpkin_world::ProtoChunk::new(x, z, &placeholder_generator);
-        let owned_proto_chunk = std::mem::replace(proto_chunk, placeholder);
-        let shared_proto_chunk = Arc::new(StdMutex::new(owned_proto_chunk));
-        let _restore = ProtoChunkRestore {
-            target: proto_chunk,
-            source: Arc::clone(&shared_proto_chunk),
-        };
-        let chunk_buffer = ChunkBuffer {
-            x,
-            z,
-            min_y,
-            height,
-            proto_chunk: Arc::clone(&shared_proto_chunk),
-        };
-
-        let plugin = Arc::clone(&self.plugin);
-        let generator_id = self.generator_id;
-        let run = async {
-            let result = self
-                .plugin
-                .store
-                .call_guest(move |mut guest| {
-                    Box::pin(async move {
-                        let (buffer_resource, buffer_rep) = guest.with(|mut store| {
-                            let resource = store.data_mut().add(chunk_buffer)?;
-                            let rep = resource.rep();
-                            Ok::<_, wasmtime::Error>((resource, rep))
-                        })?;
-                        let result = plugin
-                            .instance::<crate::Plugin>()
-                            .call_handle_generate_phase(
-                                &mut guest,
-                                generator_id,
-                                phase,
-                                buffer_resource,
-                            )
-                            .await;
-                        guest.with(|mut store| {
-                            let _ = store.data_mut().resource_table.delete::<ChunkBuffer>(
-                                wasmtime::component::Resource::new_own(buffer_rep),
-                            );
-                        });
-                        result
-                    })
-                })
-                .await;
-            if let Err(error) = result {
-                panic!("Wasm chunk generation phase failed for generator {generator_id}: {error}");
-            }
-        };
-
-        // Tokio runtime probably won't be available since chunk gen happens on rayon
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| {
-                self.server.runtime.block_on(run);
-            });
-        } else {
-            self.server.runtime.block_on(run);
-        }
-    }
-}
-
-impl pumpkin_world::generation::generator::CustomChunkGenerator for WasmChunkGenerator {
-    fn dimension(&self) -> &pumpkin_data::dimension::Dimension {
-        &self.dimension
-    }
-
-    fn seed(&self) -> u64 {
-        self.seed
-    }
-
-    fn step_to_biomes(&self, chunk: &mut pumpkin_world::ProtoChunk) {
-        self.invoke_phase(pumpkin::plugin::world::GenerationPhase::Biomes, chunk);
-        chunk.stage = pumpkin_world::chunk_system::StagedChunkEnum::Biomes;
-    }
-
-    fn step_to_noise(&self, chunk: &mut pumpkin_world::ProtoChunk) {
-        self.invoke_phase(pumpkin::plugin::world::GenerationPhase::Noise, chunk);
-        chunk.stage = pumpkin_world::chunk_system::StagedChunkEnum::Noise;
-    }
-
-    fn step_to_surface(&self, chunk: &mut pumpkin_world::ProtoChunk) {
-        self.invoke_phase(pumpkin::plugin::world::GenerationPhase::Surface, chunk);
-        chunk.stage = pumpkin_world::chunk_system::StagedChunkEnum::Surface;
-    }
-
-    fn step_to_carvers(&self, chunk: &mut pumpkin_world::ProtoChunk) {
-        chunk.stage = pumpkin_world::chunk_system::StagedChunkEnum::Carvers;
-    }
-
-    fn step_to_features(
-        &self,
-        cache: &mut pumpkin_world::chunk_system::generation_cache::Cache,
-        _block_registry: &dyn pumpkin_world::world::WorldPortalExt,
-    ) {
-        let mid = ((cache.size * cache.size) >> 1) as usize;
-        let chunk = cache.chunks[mid].get_proto_chunk_mut();
-        self.invoke_phase(pumpkin::plugin::world::GenerationPhase::Features, chunk);
-        chunk.stage = pumpkin_world::chunk_system::StagedChunkEnum::Features;
-    }
-}
-
 impl GeneratorBackend for WasmPlugin {
-    fn callback(
-        self: Arc<Self>,
-        world: &World,
-        server: Arc<pumpkin_core::server::Server>,
-        generator_id: u32,
-    ) -> Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> {
-        Arc::new(WasmChunkGenerator {
-            generator_id,
-            plugin: self,
-            dimension: world.dimension.clone(),
-            seed: world.level.seed.0,
-            server,
-        })
-    }
-
     fn compile(
         &self,
         bytes: &[u8],

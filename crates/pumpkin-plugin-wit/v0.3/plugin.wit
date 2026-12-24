@@ -10,7 +10,7 @@ world plugin {
     use event.{event};
     use server.{server as server-instance};
     use command.{command-sender, consumed-args, command-error, command-suggestions, suggestion-request};
-    use %world.{entity, chunk-buffer, generation-phase};
+    use %world.{entity};
     use ipc.{plugin-id, ipc-message};
 
     // --- Host-provided imports ---
@@ -119,9 +119,6 @@ world plugin {
     export handle-ai-goal-tick: async func(goal-id: u32, server: server-instance, entity: entity);
     /// Stops an AI goal.
     export handle-ai-goal-stop: async func(goal-id: u32, server: server-instance, entity: entity);
-
-    /// Dispatches a chunk generation phase to the plugin.
-    export handle-generate-phase: async func(generator-id: u32, phase: generation-phase, chunk: chunk-buffer);
 
     /// Dispatches gametest callbacks to the plugin.
     export gametest-callbacks;

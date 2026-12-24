@@ -174,11 +174,11 @@ macro_rules! sdk_exports {
         HeightmapType, WorldSpawnLocation, BlockDirection, RaycastResult,
         RayTraceBlockResult, PistonBehavior, BlockFlags, Flammable, BoundingBox,
         NoteblockInstrument, BlockState, Block, BlockStateId, BlockStateInfo, PhaseMode,
-        OverlayPhases, GeneratorPhases, GenerationPhase, EquipmentSlot, BuiltinAiGoal,
-        PathNodeType, DyeColor, VillagerProfession, SheepData, WolfData, CatData,
-        VillagerData, CreeperData, SlimeData, EndermanData, IronGolemData, FoxData,
-        AgeableData, ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult,
-        World, ChunkBuffer, Chunk, WorldBorder, LivingEntity, Mob };
+        OverlayPhases, GeneratorPhases, EquipmentSlot, BuiltinAiGoal, PathNodeType,
+        DyeColor, VillagerProfession, SheepData, WolfData, CatData, VillagerData,
+        CreeperData, SlimeData, EndermanData, IronGolemData, FoxData, AgeableData,
+        ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult, World, Chunk,
+        WorldBorder, LivingEntity, Mob };
     };
     (world) => {
         sdk_exports!(types world); pub use $crate::host::world:: { resolve_block_state,
@@ -611,10 +611,7 @@ macro_rules! sdk_guest_bindings {
         arg2 : $crate::wit::Entity) { dispatch!(handle_ai_goal_tick(arg0, arg1, arg2)) .
         await } async fn handle_ai_goal_stop(arg0 : u32, arg1 :
         $crate::wit::ServerInstance, arg2 : $crate::wit::Entity) {
-        dispatch!(handle_ai_goal_stop(arg0, arg1, arg2)) . await } async fn
-        handle_generate_phase(arg0 : u32, arg1 : $crate::wit::GenerationPhase, arg2 :
-        $crate::wit::ChunkBuffer) { dispatch!(handle_generate_phase(arg0, arg1, arg2)) .
-        await } } impl < P : Plugin >
+        dispatch!(handle_ai_goal_stop(arg0, arg1, arg2)) . await } } impl < P : Plugin >
         $crate::wit::exports::pumpkin::plugin::metadata::Guest for Component < P > { fn
         get_metadata() -> $crate::wit::exports::pumpkin::plugin::metadata::PluginMetadata
         { dispatch!(metadata get_metadata()) } } impl < P : Plugin >
