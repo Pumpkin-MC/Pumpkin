@@ -997,7 +997,7 @@ impl HostChiseledBookshelfBlockEntity for PluginHostState {
         &mut self,
         res: Resource<ChiseledBookshelfBlockEntity>,
     ) -> wasmtime::Result<i8> {
-        Ok(self.get(&res)?.last_interacted_slot.load(Ordering::Relaxed))
+        Ok(self.get(&res)?.last_interacted_slot.load(Ordering::Relaxed) as i8)
     }
 
     fn drop(&mut self, rep: Resource<ChiseledBookshelfBlockEntity>) -> wasmtime::Result<()> {

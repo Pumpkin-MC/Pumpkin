@@ -813,7 +813,7 @@ pub struct Player {
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
-    pending_beacon_refunds: Mutex<Vec<ItemStack>>,
+    pending_item_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
@@ -1172,7 +1172,7 @@ impl Player {
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
-            pending_beacon_refunds: Mutex::default(),
+            pending_item_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
@@ -4056,7 +4056,7 @@ impl Player {
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             if !self.living_entity.is_dead_or_dying()
-                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+                && let Ok(mut pending) = self.pending_item_refunds.try_lock()
             {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
@@ -7534,10 +7534,10 @@ impl Player {
         ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
     }
 
-    fn refund_beacon_payment(&self, mut payment: ItemStack) {
-        let item = self.create_dropped_item(payment.clone());
+    pub(crate) fn drop_or_refund(&self, mut stack: ItemStack) {
+        let item = self.create_dropped_item(stack.clone());
         let world = self.world();
-        if world.fire_item_spawn_event(item.get_entity(), &payment)
+        if world.fire_item_spawn_event(item.get_entity(), &stack)
             && world.spawn_entity(Arc::new(item))
         {
             return;
@@ -7545,13 +7545,13 @@ impl Player {
 
         // Respawn can clear the inventory again before restoring health.
         if !self.living_entity.is_dead_or_dying() {
-            self.inventory.insert_stack_anywhere(&mut payment);
+            self.inventory.insert_stack_anywhere(&mut stack);
         }
-        if !payment.is_empty() {
-            self.pending_beacon_refunds
+        if !stack.is_empty() {
+            self.pending_item_refunds
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(payment);
+                .push(stack);
         }
     }
 
@@ -8266,7 +8266,7 @@ impl Player {
 
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
-            self.refund_beacon_payment(payment);
+            self.drop_or_refund(payment);
         }
     }
 
@@ -9699,11 +9699,12 @@ impl EntityBase for Player {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
         let refunds = self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.inventory.write_nbt(nbt);
         if !refunds.is_empty() {
+            // Keep the original key so existing beacon refunds survive upgrades.
             nbt.put(
                 "PumpkinBeaconRefunds",
                 NbtTag::List(
@@ -9840,7 +9841,7 @@ impl EntityBase for Player {
         self.read_shoulders(nbt);
         self.inventory.read_nbt_non_mut(nbt);
         *self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
             .get_list("PumpkinBeaconRefunds")

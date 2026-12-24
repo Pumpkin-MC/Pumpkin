@@ -96,6 +96,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:chain_command_block_three_stage_pipeline" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/chain_command_block_three_stage_pipeline.json"
         )),
+        "pumpkin:chiseled_bookshelf_contents" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/chiseled_bookshelf_contents.json"
+        )),
         "pumpkin:command_block_chain_execution" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/command_block_chain_execution.json"
         )),
@@ -1048,6 +1051,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:campfire_waterlogged_extinguishes_lit",
         "pumpkin:carpet_and_moss_carpet_break_without_support",
         "pumpkin:chain_command_block_three_stage_pipeline",
+        "pumpkin:chiseled_bookshelf_contents",
         "pumpkin:command_block_chain_execution",
         "pumpkin:commands_gamemode_give_setblock",
         "pumpkin:comparator_cake_bites_0_2_4_6",
