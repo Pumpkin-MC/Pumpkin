@@ -1179,9 +1179,6 @@ interface %world {
         /// Saves all chunk data, block entities, and entities for this world to disk.
         save: async func() -> result<_, string>;
 
-        /// Sets a custom chunk generator for this world using a registered generator ID.
-        set-chunk-generator: func(generator-id: u32);
-
         /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
         /// It replaces the world's base generator and keeps its overlays.
         /// Chunks that are already generated keep their terrain. Chunks still generating run their
@@ -1285,43 +1282,6 @@ interface %world {
         features: phase-mode,
         /// Whether vanilla structure placement runs for this world.
         vanilla-structures: bool,
-    }
-
-    /// Generation phase for custom chunk generation.
-    enum generation-phase {
-        biomes,
-        noise,
-        surface,
-        features,
-    }
-
-    /// Mutable chunk buffer representing a 16x16 column during custom world generation.
-    resource chunk-buffer {
-        /// Returns the chunk X coordinate.
-        get-x: func() -> s32;
-        /// Returns the chunk Z coordinate.
-        get-z: func() -> s32;
-        /// Returns the minimum Y coordinate for this world.
-        get-min-y: func() -> s32;
-        /// Returns the height of the chunk in blocks.
-        get-height: func() -> u32;
-
-        /// Sets the block state ID at local coordinates (0..16, y, 0..16).
-        set-block-state-id: func(x: u8, y: s32, z: u8, state-id: u16);
-        /// Gets the block state ID at local coordinates (0..16, y, 0..16).
-        get-block-state-id: func(x: u8, y: s32, z: u8) -> u16;
-
-        /// Fills an entire horizontal 16x16 layer at the given Y level with a block state ID.
-        fill-layer: func(y: s32, state-id: u16);
-        /// Fills a vertical column from min-y to max-y at local (x, z) with a block state ID.
-        fill-range: func(x: u8, min-y: s32, max-y: s32, z: u8, state-id: u16);
-        /// Fills a 3D cuboid with a block state ID.
-        fill-cuboid: func(min-x: u8, min-y: s32, min-z: u8, max-x: u8, max-y: s32, max-z: u8, state-id: u16);
-
-        /// Sets the biome at local coordinates (0..16, y, 0..16).
-        set-biome: func(x: u8, y: s32, z: u8, biome: biome);
-        /// Fills the entire chunk with the given biome.
-        fill-biome: func(biome: biome);
     }
 
     /// Resolves a block name and optional properties to a block state ID.

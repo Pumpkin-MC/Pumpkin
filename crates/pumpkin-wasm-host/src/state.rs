@@ -114,15 +114,6 @@ pub struct ContainerBlockEntity {
     pub inventory: Arc<dyn pumpkin_inventory::Inventory>,
 }
 
-#[derive(Clone)]
-pub struct ChunkBuffer {
-    pub x: i32,
-    pub z: i32,
-    pub min_y: i32,
-    pub height: u32,
-    pub proto_chunk: Arc<std::sync::Mutex<pumpkin_world::ProtoChunk>>,
-}
-
 pub struct PluginHostState {
     pub wasi_ctx: WasiCtx,
     pub wasi_http_ctx: WasiHttpCtx,

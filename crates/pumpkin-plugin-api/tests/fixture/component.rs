@@ -16,11 +16,10 @@ use pumpkin_plugin_api::{
             CommandSuggestions, ConsumedArgs, SuggestionRequest,
         },
         ipc, scheduler,
-        world::{ChunkBuffer, Entity},
+        world::Entity,
     },
     register_plugin,
     scheduler::{schedule_delayed_task, schedule_repeating_task},
-    worldgen::{ChunkGenerator, register_chunk_generator},
 };
 
 struct Fixture;
@@ -94,14 +93,6 @@ impl AiGoal for NotDisplay {
     }
 }
 
-struct Flat;
-
-impl ChunkGenerator for Flat {
-    async fn generate_surface(&self, chunk: ChunkBuffer) {
-        chunk.fill_layer(chunk.get_min_y(), 1);
-    }
-}
-
 impl Plugin for Fixture {
     fn new() -> Self {
         Self
@@ -158,7 +149,6 @@ impl Plugin for Fixture {
         tracing::info!("fixture loaded");
         register_ai_goal(NotDisplay);
         register_entity_predicate(Entity::is_on_ground);
-        register_chunk_generator(Flat);
         let done = register_void_callback(|| {});
         register_async_test(move |test| async move {
             let _ = test.succeed_when(done);

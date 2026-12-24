@@ -618,33 +618,6 @@ impl Plugin {
             }
         }
     }
-
-    pub async fn call_handle_generate_phase(
-        &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
-        generator_id: u32,
-        phase: pumpkin::plugin::world::GenerationPhase,
-        buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
-    ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
-                    .call(
-                        plugin.func_handle_generate_phase(),
-                        (generator_id, phase, buffer),
-                    )
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_generate_phase(generator_id, phase, buffer)
-                    })
-                    .await
-            }
-        }
-    }
 }
 
 fn active_plugin(
@@ -783,8 +756,7 @@ mod resource_with {
     use crate::{
         args::OwnedArg,
         state::{
-            ChunkBuffer, FromResource, InventoryProvider, ScoreboardProvider, WasmCommand,
-            WasmCommandNode,
+            FromResource, InventoryProvider, ScoreboardProvider, WasmCommand, WasmCommandNode,
         },
     };
     use pumpkin_core::{
@@ -1071,10 +1043,6 @@ mod resource_with {
     }
     impl FromResource for plugin::display::InteractionEntity {
         type Internal = Arc<pumpkin_core::entity::interaction::InteractionEntity>;
-    }
-
-    impl FromResource for plugin::world::ChunkBuffer {
-        type Internal = ChunkBuffer;
     }
 
     impl FromResource for plugin::event::Event {
