@@ -48,6 +48,8 @@ pub struct GlobalStructureCache {
     stronghold_job: Option<StrongholdJob>,
     stronghold_job_started: Once,
     stronghold_bounds: OnceLock<StrongholdRingBounds>,
+    /// See [`Self::preferred_biomes`].
+    preferred_biomes: OnceLock<Ids>,
     structure_starts: StructureStartCache,
 }
 
@@ -152,6 +154,7 @@ impl GlobalStructureCache {
             stronghold_job: None,
             stronghold_job_started: Once::new(),
             stronghold_bounds: OnceLock::new(),
+            preferred_biomes: OnceLock::new(),
             structure_starts: StructureStartCache::default(),
         }
     }
@@ -170,6 +173,7 @@ impl GlobalStructureCache {
                 placement,
                 multi_noise: multi_noise.clone(),
             }),
+            preferred_biomes: OnceLock::from(Self::load_preferred_biomes(placement)),
             ..Self::new()
         }
     }
@@ -183,10 +187,11 @@ impl GlobalStructureCache {
             let (seed, placement) = (job.seed, job.placement);
             let target = self.stronghold_chunks.clone();
             let router = job.multi_noise.clone();
+            let biomes = self.preferred_biomes(placement).clone();
             let spawned = std::thread::Builder::new()
                 .name("Stronghold-Rings".to_string())
                 .spawn(move || {
-                    let compute = || Self::calculate_strongholds(seed, placement, &router);
+                    let compute = || Self::calculate_strongholds(seed, placement, &router, &biomes);
                     // Global Rayon workers may block on this result, so the search must never
                     // run on that pool: use a private pool, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -195,7 +200,9 @@ impl GlobalStructureCache {
                             .build()
                             .map_or_else(
                                 |_| {
-                                    Self::calculate_strongholds_sequential(seed, placement, &router)
+                                    Self::calculate_strongholds_sequential(
+                                        seed, placement, &router, &biomes,
+                                    )
                                 },
                                 |pool| pool.install(compute),
                             )
@@ -215,6 +222,7 @@ impl GlobalStructureCache {
                         seed,
                         placement,
                         &job.multi_noise,
+                        self.preferred_biomes(placement),
                     )));
             }
         });
@@ -270,12 +278,12 @@ impl GlobalStructureCache {
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
         multi_noise: &ProtoMultiNoiseRouter,
+        preferred_biomes: &[u16],
     ) -> Vec<(i32, i32)> {
-        let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
-        tasks
+        Self::ring_tasks(seed, placement)
             .into_par_iter()
             .panic_fuse()
-            .map(|task| Self::search_ring(task, multi_noise, &preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
             .collect()
     }
 
@@ -284,30 +292,36 @@ impl GlobalStructureCache {
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
         multi_noise: &ProtoMultiNoiseRouter,
+        preferred_biomes: &[u16],
     ) -> Vec<(i32, i32)> {
-        let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
-        tasks
+        Self::ring_tasks(seed, placement)
             .into_iter()
-            .map(|task| Self::search_ring(task, multi_noise, &preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
             .collect()
     }
 
-    fn ring_tasks(
-        seed: i64,
-        placement: &ConcentricRingsStructurePlacement,
-    ) -> (Vec<RingTask>, Ids) {
-        let distance_param = f64::from(placement.distance);
-        let mut spread = placement.spread;
-        let count = placement.count;
+    /// The biomes strongholds move to. Kept from the first use on, so that a data pack reload
+    /// does not move the strongholds of a running world.
+    fn preferred_biomes(&self, placement: &ConcentricRingsStructurePlacement) -> &Ids {
+        self.preferred_biomes
+            .get_or_init(|| Self::load_preferred_biomes(placement))
+    }
 
-        let preferred_biomes = pumpkin_data::tag::get_tag_ids(
+    fn load_preferred_biomes(placement: &ConcentricRingsStructurePlacement) -> Ids {
+        pumpkin_data::tag::get_tag_ids(
             pumpkin_data::tag::RegistryKey::WorldgenBiome,
             placement
                 .preferred_biomes
                 .strip_prefix('#')
                 .unwrap_or(placement.preferred_biomes),
         )
-        .unwrap_or_default();
+        .unwrap_or_default()
+    }
+
+    fn ring_tasks(seed: i64, placement: &ConcentricRingsStructurePlacement) -> Vec<RingTask> {
+        let distance_param = f64::from(placement.distance);
+        let mut spread = placement.spread;
+        let count = placement.count;
 
         let mut random = LegacyRand::from_seed(seed as u64);
         let mut angle = random.next_f64() * PI * 2.0;
@@ -345,7 +359,7 @@ impl GlobalStructureCache {
             }
         }
 
-        (tasks, preferred_biomes)
+        tasks
     }
 
     fn search_ring(
@@ -385,7 +399,7 @@ impl GlobalStructureCache {
         placement: &ConcentricRingsStructurePlacement,
     ) -> &StrongholdRingBounds {
         self.stronghold_bounds.get_or_init(|| {
-            let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
+            let tasks = Self::ring_tasks(seed, placement);
             let min_radius_sq = tasks
                 .iter()
                 .map(|t| {
@@ -409,7 +423,7 @@ impl GlobalStructureCache {
                 min_radius_sq,
                 max_radius_sq,
                 tasks: tasks.into_boxed_slice(),
-                preferred_biomes,
+                preferred_biomes: self.preferred_biomes(placement).clone(),
                 resolved,
                 fallback_router: OnceLock::new(),
             }
@@ -573,14 +587,15 @@ impl GlobalStructureCache {
         }
         // A panic here leaves the cell empty, so the next caller retries instead of waiting.
         self.stronghold_chunks.get_or_init(|| {
+            let biomes = self.preferred_biomes(placement);
             Some(multi_noise.map_or_else(
                 || {
                     let random_config = crate::GlobalRandomConfig::new(seed as u64, false);
                     let base = pumpkin_data::noise_router::BaseNoiseRouters::from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
                     let base_router = crate::generation::noise::router::proto_noise_router::ProtoNoiseRouters::generate(base, &random_config);
-                    Self::calculate_strongholds(seed, placement, &base_router.multi_noise)
+                    Self::calculate_strongholds(seed, placement, &base_router.multi_noise, biomes)
                 },
-                |multi_noise| Self::calculate_strongholds(seed, placement, multi_noise),
+                |multi_noise| Self::calculate_strongholds(seed, placement, multi_noise, biomes),
             ))
         }).as_deref().unwrap_or_default()
     }

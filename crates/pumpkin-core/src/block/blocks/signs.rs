@@ -664,6 +664,15 @@ mod tests {
         HashMap::from([(tag::RegistryKey::Block, tags)])
     }
 
+    /// Puts the built-in tags back in use, also when a test fails.
+    struct BuiltInTagsOnDrop;
+
+    impl Drop for BuiltInTagsOnDrop {
+        fn drop(&mut self) {
+            pumpkin_data::loaded_tags::load(HashMap::new());
+        }
+    }
+
     /// Where a standing, a ceiling hanging and a wall sign hold on.
     fn support_directions() -> [Option<BlockDirection>; 3] {
         [
@@ -754,15 +763,18 @@ mod tests {
         assert_eq!(wall_facing(state), BlockDirection::East);
 
         // Emptying the sign tags changes no sign's class: it still hangs from its support.
+        // The tags are shared by the process. nextest runs each test in its own; elsewhere a
+        // server started by another test may put the built-in tags back early.
         set(&north, &Block::AIR);
         set(&pos, &Block::AIR);
         set(&pos.up(), &Block::STONE);
+        let built_in_tags = BuiltInTagsOnDrop;
         pumpkin_data::loaded_tags::load(sign_tags_emptied());
         let placed = place(pos.up(), BlockDirection::Down);
         set(&pos.up(), &Block::AIR);
         let left = world.get_block(&pos);
         let supports = support_directions();
-        pumpkin_data::loaded_tags::load(HashMap::new());
+        drop(built_in_tags);
         assert_eq!(
             placed.map(BlockStateId::to_block),
             Some(&Block::BAMBOO_HANGING_SIGN)

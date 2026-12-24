@@ -845,7 +845,8 @@ impl BedrockClient {
                                     .as_any_mut()
                                     .downcast_mut::<LoomScreenHandler>()
                             {
-                                // TODO: reject patterns that are not in `selectable_patterns`.
+                                // TODO: map Bedrock's short pattern codes (`bo`) to pattern names, and
+                                // reject patterns that are not in `selectable_patterns`.
                                 loom.select_pattern(&pattern_id);
                                 let result_stack = loom.output_inventory.get_stack(0);
                                 record_preview_update(
