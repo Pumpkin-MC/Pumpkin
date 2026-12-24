@@ -11,11 +11,13 @@
 use super::{MODULE, Object, add, argument, constant, warn};
 use pumpkin_core::block::entities::{BlockEntity, DynamicBlockEntityRegistration};
 use pumpkin_data::{Block, BlockStateId};
-use pumpkin_hybrid_compat::aot::general_runtime::read_string;
+use pumpkin_hybrid_compat::aot::general_runtime::{array_list, list_push, read_string};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use std::{
+    cell::RefCell,
     collections::HashMap,
+    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -346,12 +348,51 @@ fn encode(index: usize, value: &Object) -> Option<NbtTag> {
 
 /// The slots of block entity types, the mod's block entities, their `ValueInput` and
 /// `ValueOutput`, and the codecs.
+/// Whether a block entity of the engine's is of a class of Minecraft's, by its simple name.
+pub(super) fn is_a(entity: &Arc<dyn BlockEntity>, class: &str) -> bool {
+    let kind = entity.resource_location().trim_start_matches("minecraft:");
+    match class.strip_suffix("BlockEntity") {
+        Some("") => true,
+        Some("Chest") => matches!(kind, "chest" | "trapped_chest"),
+        Some("Sign") => matches!(kind, "sign" | "hanging_sign"),
+        Some("Spawner") => kind == "mob_spawner",
+        Some("AbstractFurnace") => matches!(kind, "furnace" | "smoker" | "blast_furnace"),
+        // `Container`, `MenuProvider`, `BaseContainerBlockEntity`…
+        None | Some("BaseContainer" | "RandomizableContainer") => entity.clone().get_inventory().is_some(),
+        Some(own) => own.to_ascii_lowercase() == kind.replace('_', ""),
+    }
+}
+
+/// What a mod asks of a block entity of the engine's.
+fn engine_block_entity(entity: &Arc<dyn BlockEntity>, name: &str) -> Option<i64> {
+    let kind = entity.resource_location().trim_start_matches("minecraft:");
+    Some(match name {
+        "getItems" if kind == "campfire" => {
+            let campfire = entity.as_any().downcast_ref::<pumpkin_core::block::entities::campfire::CampfireBlockEntity>()?;
+            let list = array_list()?;
+            for item in &campfire.items {
+                let stack = item.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                list_push(list, add(Object::Stack(Rc::new(RefCell::new(stack)))))?;
+            }
+            list
+        }
+        // The engine drops it when the block changes.
+        "setRemoved" => 0,
+        _ => return None,
+    })
+}
+
 pub(super) fn serve(
     (full, class, name, descriptor): (&str, &str, &str, &str),
     this: Option<Object>,
     arguments: &[i64],
 ) -> Option<Option<i64>> {
     let first = || argument(arguments.first().copied().unwrap_or(0));
+    if let Some(Object::EngineBlockEntity(entity)) = &this
+        && let Some(answer) = engine_block_entity(entity, name)
+    {
+        return Some(Some(answer));
+    }
     let answer = match (class, name) {
         // `new BlockEntityType(factory, blocks...)`, and 1.21.1's `BlockEntityType.Builder.of`
         // with the same, whose `build(null)` is the type.
@@ -374,7 +415,20 @@ pub(super) fn serve(
         {
             let blocks = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])?
                 .into_iter()
-                .map(|word| super::deferred::block_of(&argument(word)?))
+                .enumerate()
+                .map(|(at, word)| {
+                    let object = argument(word);
+                    let block = object.as_ref().and_then(super::deferred::block_of);
+                    if block.is_none() {
+                        let what = match &object {
+                            Some(Object::ModBlock(index)) => format!("{:?} sin registrar", super::deferred::block_class(*index)),
+                            Some(other) => format!("{:?}", std::mem::discriminant(other)),
+                            None => format!("palabra {word:x}, clase {:?}", MODULE.get().and_then(|module| module.class_of(word)).map(|(class, _)| class)),
+                        };
+                        super::warn(&format!("tipo de entidad de bloque: el bloque {at} no es del servidor: {what}"));
+                    }
+                    block
+                })
                 .collect::<Option<Vec<_>>>()?;
             // The factory lives with the type.
             pumpkin_hybrid_compat::aot::general_runtime::retain();

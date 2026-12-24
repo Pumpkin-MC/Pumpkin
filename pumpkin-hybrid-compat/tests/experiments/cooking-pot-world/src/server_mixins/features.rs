@@ -127,7 +127,11 @@ pub(super) fn place(
                     "featureContext",
                     "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;Ljava/lang/Object;)Ljava/lang/Object;",
                     &words,
-                )?;
+                )
+                .or_else(|| {
+                    warn(&format!("feature {id}: configuración {config:x} de clase {:?}: {json}", module.class_of(config)));
+                    None
+                })?;
                 match module.call(owner, "place", &descriptor, &[feature, context]) {
                     Ok((0, placed)) => {
                         Some(placed != 0)

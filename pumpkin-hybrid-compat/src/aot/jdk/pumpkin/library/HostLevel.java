@@ -55,4 +55,13 @@ public final class HostLevel {
 
     /** Sends a packet's bytes to who tracks the entity, and to itself when it is a player. */
     public static native void broadcast(int entity, boolean self, String packet, byte[] bytes);
+
+    /** What a slot of the player's open menu holds now, or its cursor for -1. */
+    public static native void menuSlot(int player, int slot, net.minecraft.world.item.ItemStack stack);
+
+    /** A number of the player's open menu, as how long its fire burns. */
+    public static native void menuData(int player, int index, int value);
+
+    /** What a table gives; with the slots already taken, one stack for each slot, empty where it puts none. */
+    public static native List<net.minecraft.world.item.ItemStack> loot(Object table, byte[] taken, long seed);
 }

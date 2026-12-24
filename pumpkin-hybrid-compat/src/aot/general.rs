@@ -1910,6 +1910,10 @@ pub(super) fn server_jdk_interfaces() -> &'static BTreeSet<String> {
             if parent == "java/lang/Enum" {
                 set.insert("java/lang/Comparable".to_owned());
             }
+            // An NBT list, which 1.21.1 makes an `AbstractList`.
+            if parent == "java/util/AbstractList" {
+                set.insert("java/util/Collection".to_owned());
+            }
             set.extend(interfaces.iter().filter(|name| name.starts_with("java/")).cloned());
         }
         set
@@ -3333,7 +3337,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     };
     // A server mixin's handler takes what the server has at its injection point: server
     // objects, or `null` for what Pumpkin has no counterpart of.
-    let handler = hosted && plain.server_mixins.contains(&candidate.class);
+    let handler = (hosted || is_static) && plain.server_mixins.contains(&candidate.class);
     // A static lambda body of a mod, which the server runs with the words the lambda captured
     // (the module's objects and arrays) and hands back what it makes, as a config's default;
     // also a method a reference names, as a codec's `WorldTargets::load`.
@@ -3934,11 +3938,13 @@ fn array_test(
         (1, FieldType::Object(name)) if name.to_string() == "java/lang/Object" => {
             Some(reference_tag)
         }
-        // An array of a server class holds the server's objects, which the module cannot tell
-        // apart: as `Object[]`, any array of references fits.
+        // An array of a server class, or of a mod's over one, holds the server's objects, which
+        // the module cannot tell apart: as `Object[]`, any array of references fits.
         // shortcut: such a cast never fails; check its elements on the server if a mod relies
         // on that `ClassCastException`.
-        (1, FieldType::Object(name)) if plain.host_classes.contains(&name.to_string()) => {
+        (1, FieldType::Object(name)) if plain.host_classes.contains(&name.to_string())
+            || plain.hosted.contains(&name.to_string()) =>
+        {
             Some(reference_tag)
         }
         _ => None,
@@ -7212,7 +7218,10 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 166] = [
+const LIBRARY_MODELS: [&[u8]; 170] = [
+    include_bytes!("jdk/library/IntList.class"),
+    include_bytes!("jdk/library/CharSet.class"),
+    include_bytes!("jdk/library/CharArraySet.class"),
     include_bytes!("jdk/library/IntSet.class"),
     include_bytes!("jdk/library/IntOpenHashSet.class"),
     include_bytes!("jdk/library/ImmutableStringReader.class"),
@@ -7277,6 +7286,7 @@ const LIBRARY_MODELS: [&[u8]; 166] = [
     include_bytes!("jdk/library/AtomicBoolean.class"),
     include_bytes!("jdk/library/OptionalInt.class"),
     include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
+    include_bytes!("jdk/library/ConcurrentLinkedQueue.class"),
     include_bytes!("jdk/library/ThreadLocalRandom.class"),
     include_bytes!("jdk/library/PriorityQueue$1.class"),
     include_bytes!("jdk/library/ArrayDeque.class"),
@@ -7421,7 +7431,12 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 57] = [
+const CODEC_MODELS: [&[u8]; 62] = [
+    include_bytes!("jdk/codecs/LootTable.class"),
+    include_bytes!("jdk/codecs/Containers.class"),
+    include_bytes!("jdk/codecs/Menus.class"),
+    include_bytes!("jdk/codecs/Menus$Told.class"),
+    include_bytes!("jdk/codecs/RecipeManager.class"),
     include_bytes!("jdk/codecs/SinglePoolElement.class"),
     include_bytes!("jdk/codecs/LegacySinglePoolElement.class"),
     include_bytes!("jdk/codecs/PlacementUtils.class"),
@@ -7559,7 +7574,7 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
 
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 35] = [
+const MINECRAFT_MODELS: [&[u8]; 36] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -7587,6 +7602,7 @@ const MINECRAFT_MODELS: [&[u8]; 35] = [
     include_bytes!("jdk/library/AtomicBoolean.class"),
     include_bytes!("jdk/library/OptionalInt.class"),
     include_bytes!("jdk/library/ConcurrentLinkedDeque.class"),
+    include_bytes!("jdk/library/ConcurrentLinkedQueue.class"),
     include_bytes!("jdk/library/ThreadLocalRandom.class"),
     include_bytes!("jdk/library/DecimalFormat.class"),
     include_bytes!("jdk/library/DecimalFormatSymbols.class"),
@@ -7862,6 +7878,18 @@ fn loaded_classes(
         .collect();
     drop(parsed);
     let with_minecraft = fml.is_none() && named.contains_key(CODEC_MARKER);
+    // Client code a class of the server is built on runs with it, as a chest's animation state.
+    let mut built_on = BTreeSet::new();
+    if with_minecraft {
+        let parents: HashMap<String, String> = classes
+            .iter()
+            .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
+            .filter_map(|class| Some((class.this_class.to_string(), class.super_class?.to_string())))
+            .collect();
+        for start in parents.keys().filter(|name| !name.contains("/client/")) {
+            built_on.extend(std::iter::successors(parents.get(start), |name| parents.get(*name)).filter(|name| name.contains("/client/")).cloned());
+        }
+    }
     let mut kept: BTreeMap<String, usize> = BTreeMap::new();
     let word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'/' | b'.');
     while let Some(name) = pending.pop() {
@@ -7871,11 +7899,12 @@ fn loaded_classes(
         if client_only(&classes[index]) {
             continue;
         }
+        let runs = built_on.contains(&name);
         if kept.insert(name, index).is_some() {
             continue;
         }
         // Client code the server can name but not run brings only what it is built on.
-        if with_minecraft && client_code(&classes[index]).is_some() {
+        if with_minecraft && !runs && client_code(&classes[index]).is_some() {
             let class = cafebabe::parse_class(&classes[index])?;
             pending.extend(class.super_class.iter().chain(&class.interfaces).map(ToString::to_string));
             continue;
@@ -8030,7 +8059,37 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 29] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 33] = [
+    // Brewing (see the patch `mod-brewing`): a wrapped call's handler gets its arguments, the
+    // operation and, as `@Local`, the ticking method's.
+    (
+        "net/minecraft/world/level/block/entity/BrewingStandBlockEntity",
+        "serverTick",
+        "WRAP net/minecraft/world/level/block/entity/BrewingStandBlockEntity.doBrew(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/NonNullList;)V",
+        "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/NonNullList;Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)V",
+        false,
+    ),
+    (
+        "net/minecraft/world/level/block/entity/BrewingStandBlockEntity",
+        "serverTick",
+        "WRAP net/minecraft/world/level/block/entity/BrewingStandBlockEntity.isBrewable(Lnet/minecraft/world/item/alchemy/PotionBrewing;Lnet/minecraft/core/NonNullList;)Z",
+        "Lnet/minecraft/world/item/alchemy/PotionBrewing;Lnet/minecraft/core/NonNullList;Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;Lnet/minecraft/world/level/Level;)Z",
+        false,
+    ),
+    (
+        "net/minecraft/world/inventory/BrewingStandMenu$IngredientsSlot",
+        "mayPlace",
+        "HEAD",
+        "Lnet/minecraft/world/item/ItemStack;",
+        true,
+    ),
+    (
+        "net/minecraft/world/inventory/BrewingStandMenu$PotionSlot",
+        "mayPlace",
+        "HEAD",
+        "Lnet/minecraft/world/item/ItemStack;",
+        true,
+    ),
     // Items, item entities, players, neighbor updates and chunk data (see the patch
     // `fabric-forgeendertech-hooks`): each handler runs where vanilla runs its target.
     ("net/minecraft/util/Util", "shutdownExecutors", "HEAD", "", false),
@@ -8244,7 +8303,7 @@ pub fn unhooked(injections: &[ServerInjection]) -> Vec<String> {
                 .iter()
                 .any(|&(target, method, point, parameters, returnable)| {
                     // A redirect's handler takes the call's arguments, with no callback.
-                    let callback = if point.starts_with("REDIRECT") {
+                    let callback = if point.starts_with("REDIRECT") || point.starts_with("WRAP") {
                         ""
                     } else if returnable {
                         RETURNABLE
@@ -10725,6 +10784,8 @@ public class PolyGsonTest {
         deque.clear();
         deque.addAll(seqList);
         if (deque.size() != 3 || !"FIRST".equals(deque.poll())) return 64;
+        java.util.Queue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<>(seqList);
+        if (queue.size() != 3 || !"FIRST".equals(queue.poll()) || !"inserted".equals(queue.peek())) return 64;
 
         Object newInst = PolySub.class.newInstance();
         if (!(newInst instanceof PolySub)) return 65;

@@ -177,6 +177,7 @@ pub(super) fn joined(server: &Arc<Server>, player: &Arc<Player>) {
     if !channels.is_empty() {
         player.try_send_client_packet(&CCustomPayload::new("minecraft:register", channels.join("\0").as_bytes()));
     }
+    super::recipe_sync::send(server, player);
     fire(Lifecycle::DataPackSync, &|| vec![add(Object::Player(player.clone())), 1]);
     fire(Lifecycle::ConnectionJoin, &|| {
         vec![

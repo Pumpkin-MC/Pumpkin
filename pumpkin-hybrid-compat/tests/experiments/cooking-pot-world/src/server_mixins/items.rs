@@ -20,6 +20,7 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_hybrid_compat::aot::general_runtime::{
+    read_list,
     double, integer, read_array, read_double, read_integer, read_string, string,
 };
 use pumpkin_inventory::anvil::AnvilResultChange;
@@ -959,7 +960,7 @@ pub(super) fn serve(
         }
         // Unmodelled registries (`minecraft:activity`, `memory_module_type`, `sensor_type`, ...):
         // return mod-registered objects by key, or vanilla constants by `minecraft:<path>`.
-        ("Registry" | "DefaultedRegistry", "get" | "getValue" | "getOptional" | "getKey")
+        ("Registry" | "DefaultedRegistry", "get" | "getValue" | "getOptional" | "getKey" | "containsKey")
             if matches!(this, Some(Object::BuiltInRegistry(registry)) if !matches!(
                 registry,
                 "minecraft:root"
@@ -994,6 +995,12 @@ pub(super) fn serve(
                 return Some(None);
             }
             let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            if name == "containsKey" {
+                // `own_entry` answers its default for an id it lacks.
+                let known = lookup_mod_entry(registry, &id).is_some()
+                    || own_entry(registry, &id).is_some() && lookup_mod_entry(registry, &id).is_some();
+                return Some(Some(known.into()));
+            }
             if let Some(word) = lookup_mod_entry(registry, &id).or_else(|| own_entry(registry, &id)) {
                 return Some(Some(word));
             }
@@ -1226,6 +1233,8 @@ pub(super) fn serve(
             Some(add(Object::ItemProperties(index)))
         }
         // Minecraft's own `Item.finishUsingItem`: the engine eats a food once the mod's returns.
+        // The engine puts the block, or does nothing, once the mod's returns.
+        ("Item" | "BlockItem", "super.useOn") => super::values::helper("pass", "(Z)Ljava/lang/Object;", &[0]),
         ("Item", "super.finishUsingItem") => {
             EATS.set(true);
             Some(arguments[0])
@@ -1463,6 +1472,14 @@ pub(super) fn serve(
         ("ItemStack", "save" | "saveOptional") if descriptor.starts_with("(Lnet/minecraft/core/HolderLookup$Provider;)") => {
             let saved = with_stack(&this?, |stack| (!stack.is_empty()).then(|| stack.to_nbt()))??;
             Some(super::codecs::new_compound(saved.unwrap_or_default()))
+        }
+        // Onto a tag that may have more, as `ContainerHelper` gives each slot's.
+        ("ItemStack", "save") if matches!(argument(arguments[1]), Some(Object::Compound(_))) => {
+            let saved = with_stack(&this?, ItemStack::to_nbt)??;
+            super::engine_hooks::compound(&argument(arguments[1])?, |tag| {
+                saved.child_tags.into_iter().for_each(|(key, value)| tag.put(&key, value));
+            })?;
+            Some(arguments[1])
         }
         ("ItemStack", "parseOptional") => {
             let saved = super::engine_hooks::compound(&argument(arguments[1])?, |tag| tag.clone())?;
@@ -1721,6 +1738,34 @@ pub(super) fn serve(
                 add(super::texts::text(name.unwrap_or_else(|| pumpkin_util::text::TextComponent::text(stack.get_hover_name()))))
             })
         }
+        ("ItemStack", "limitSize") => {
+            let limit = (arguments[0] as i32).clamp(0, 99) as u8;
+            change_stack(&this?, |stack| stack.item_count = stack.item_count.min(limit)).map(|()| 0)
+        }
+        ("ItemStack", "isStackable") => with_stack(&this?, |stack| {
+            (stack.get_max_stack_size() > 1 && !(stack.is_damageable() && stack.get_damage() > 0)).into()
+        }),
+        ("ItemStack", "isItemEnabled") => Some(1),
+        ("ItemStack", "listMatches") => {
+            let (one, other) = (read_list(arguments[0])?, read_list(arguments[1])?);
+            let same = |(one, other): (&i64, &i64)| {
+                with_stack(&argument(*one)?, |one| {
+                    with_stack(&argument(*other)?, |other| {
+                        one.is_empty() && other.is_empty()
+                            || one.item_count == other.item_count && one.are_items_and_components_equal(other)
+                    })
+                })?
+            };
+            Some((one.len() == other.len() && one.iter().zip(&other).all(|pair| same(pair) == Some(true))).into())
+        }
+        // Equal lists have equal items; their components are left to `listMatches`.
+        ("ItemStack", "hashStackList") => {
+            let ids = read_list(arguments[0])?.into_iter().map(|one| with_stack(&argument(one)?, |stack| i32::from(stack.item.id)));
+            Some(ids.collect::<Option<Vec<i32>>>()?.into_iter().fold(0i32, |hash, id| hash.wrapping_mul(31).wrapping_add(id)).into())
+        }
+        // shortcut: what an item does when another is put on it in a menu, as a bundle; ask the
+        // item's class when a mod's menu needs it.
+        ("ItemStack", "overrideStackedOnOther" | "overrideOtherStackedOnMe") => Some(0),
         ("ItemStack", "isEmpty") => with_stack(&this?, |stack| i64::from(stack.is_empty())),
         // A tool's wear, as vanilla's `ItemStack` reads and changes it.
         ("ItemStack", "isDamageableItem") => with_stack(&this?, |stack| i64::from(stack.is_damageable())),
@@ -1829,6 +1874,20 @@ pub(super) fn serve(
             Object::Block(block) => Some(item_object(Item::from_registry_key(block.name).unwrap_or(&Item::AIR))),
             _ => None,
         },
+        ("Item", "hasCraftingRemainingItem" | "getCraftingRemainingItem" | "getCraftingRemainder")
+            if !descriptor.ends_with("ItemStackTemplate;") =>
+        {
+            let found = Item::from_id(item_id(&this?)?)?;
+            Some(match (name, found.crafting_remainder) {
+                ("hasCraftingRemainingItem", left) => left.is_some().into(),
+                (_, Some(left)) => item_object(left),
+                (_, None) => 0,
+            })
+        }
+        ("Item", "toString") => {
+            let found = Item::from_id(item_id(&this?)?)?;
+            Some(string(&normalize_id(found.registry_key)))
+        }
         ("Item", "getDefaultInstance") => {
             let item = Item::from_id(item_id(&this?)?)?;
             Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, item))))))
@@ -1849,6 +1908,10 @@ pub(super) fn serve(
                 Some(value) => boxed(slot, value),
                 None => Some(0),
             }
+        }
+        ("ItemStack", "has") if matches!(first(), Some(Object::VanillaComponent(_))) => {
+            let Some(Object::VanillaComponent(slot)) = first() else { return Some(None) };
+            with_stack(&this?, |stack| i64::from(stack.has_data_component(slot)))
         }
         ("ItemStack", "has") => {
             let slot = super::components::slot(&first()?)?;
@@ -2268,7 +2331,8 @@ impl ItemBehaviour for CompiledItem {
                 &format!("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;Ljava/lang/Object;){CONTEXT}"),
                 &[add(Object::Player(player.clone())), super::level::hand(hand), super::blocks::hit(&location, face, &cursor)?],
             )?;
-            super::blocks::outcome(call_item(self.index, "useOn", &descriptor, &[context])?)
+            let used = call_item(self.index, "useOn", &descriptor, &[context])?;
+            super::blocks::outcome(used)
         }));
         // The engine writes back the stack it lent.
         *item = inventory.get_stack_in_hand(hand);

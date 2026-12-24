@@ -76,7 +76,7 @@ use pumpkin_core::data::datapack::{
     BuiltinDatapack, DatapackManager,
     recipe_loader::{
         parse_builtin_cooking_recipe, parse_builtin_crafting_recipe,
-        parse_builtin_smithing_trim_recipe, parse_builtin_stonecutting_recipe,
+        parse_builtin_smithing_trim_recipe, parse_builtin_stonecutting_recipe, parse_recipe,
     },
 };
 use pumpkin_core::server::Server;
@@ -508,6 +508,54 @@ fn register_cooking(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
             Arc::new(FixturePot::from_nbt(&data, position))
         },
     })
+}
+
+/// A recipe of 1.21.1 as the engine reads it: an ingredient listed alone is that ingredient,
+/// and `minecraft:chain` is `minecraft:iron_chain`.
+fn current_recipe(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let alone = |value: Value| match value {
+        Value::Array(mut all) if all.len() == 1 && all[0].as_object().is_some_and(|one| {
+            one.len() == 1 && (one.contains_key("tag") || one.contains_key("item"))
+        }) => all.remove(0),
+        other => other,
+    };
+    match value {
+        Value::String(name) if name == "minecraft:chain" => "minecraft:iron_chain".into(),
+        Value::Array(all) => all.iter().map(|one| alone(current_recipe(one))).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, one)| {
+                let one = current_recipe(one);
+                (key.clone(), if key == "ingredients" { one } else { alone(one) })
+            })
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn reads_the_ingredients_of_1_21_1_recipes() {
+    let old = serde_json::json!({
+        "ingredient": [{"tag": "c:plaques"}],
+        "ingredients": [{"item": "minecraft:chain"}],
+        "key": {"A": [{"item": "a:b"}], "B": [{"item": "a:b"}, {"item": "a:c"}]},
+        "pattern": ["AB"],
+    });
+    assert_eq!(current_recipe(&old), serde_json::json!({
+        "ingredient": {"tag": "c:plaques"},
+        "ingredients": [{"item": "minecraft:iron_chain"}],
+        "key": {"A": {"item": "a:b"}, "B": [{"item": "a:b"}, {"item": "a:c"}]},
+        "pattern": ["AB"],
+    }));
+}
+
+/// A smithing recipe that changes an item, as a pokérod's.
+fn smithing_transform(id: &str, definition: &serde_json::Value) -> Option<pumpkin_protocol::codec::recipe::DynamicRecipe> {
+    let kind = definition.get("type")?.as_str()?;
+    let (namespace, name) = id.split_once(':')?;
+    matches!(kind, "minecraft:smithing_transform" | "smithing_transform")
+        .then(|| parse_recipe(namespace, name, &definition.to_string()))?
 }
 
 fn main() -> Result<()> {
@@ -1030,6 +1078,7 @@ async fn run() -> Result<()> {
     }
     let is_code_jar = |jar: &PathBuf| code_jars.contains(jar) || neoforge_jars.contains(jar);
     let mut skipped_code_recipes = 0usize;
+    let mut code_recipes = 0usize;
     let mut builtin_recipes = Vec::new();
     for (id, (jar, definition)) in recipes {
         let with_pattern;
@@ -1056,15 +1105,20 @@ async fn run() -> Result<()> {
         } else {
             &definition
         };
-        if let Some(recipe) = parse_builtin_crafting_recipe(id.clone(), definition)
-            .or_else(|| parse_builtin_cooking_recipe(id.clone(), definition))
-            .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), definition))
-            .or_else(|| parse_builtin_smithing_trim_recipe(id.clone(), definition))
+        let current = current_recipe(definition);
+        if let Some(recipe) = parse_builtin_crafting_recipe(id.clone(), &current)
+            .or_else(|| parse_builtin_cooking_recipe(id.clone(), &current))
+            .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), &current))
+            .or_else(|| parse_builtin_smithing_trim_recipe(id.clone(), &current))
+            .or_else(|| smithing_transform(&id, &current))
         {
             builtin_recipes.push(recipe);
+        } else if is_code_jar(&jar) && server_mixins::menus::load_recipe(&id.to_string(), definition) {
+            code_recipes += 1;
         } else if is_code_jar(&jar) {
-            // shortcut: code-mod custom recipe types (`cobblemon:cooking_pot`, `cobblemon:brewing_stand`,
-            // `minecraft:smithing_transform`, or unloaded `#c:*` tags) stay unhandled until synced mod recipes arrive.
+            // shortcut: a recipe type of a mod that is not here (Create's, Farmer's Delight's), or an
+            // ingredient without items.
+            println!("Receta {id} omitida: {}", definition.get("type").unwrap_or(&serde_json::Value::Null));
             skipped_code_recipes += 1;
         } else {
             return Err(format!(
@@ -1076,7 +1130,7 @@ async fn run() -> Result<()> {
     }
     if !builtin_recipes.is_empty() || skipped_code_recipes > 0 {
         println!(
-            "Recetas Fabric: {} (+ {} de mod omitidas)",
+            "Recetas Fabric: {} (+ {code_recipes} de tipos de los mods, {} omitidas)",
             builtin_recipes.len(),
             skipped_code_recipes
         );

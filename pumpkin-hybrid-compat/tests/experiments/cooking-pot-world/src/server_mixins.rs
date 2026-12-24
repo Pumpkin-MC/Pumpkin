@@ -84,6 +84,7 @@ use std::{
 mod biome_modifications;
 mod adventure;
 mod polyglot;
+mod recipe_sync;
 pub(super) mod bukkit;
 mod collective;
 mod codecs;
@@ -94,6 +95,7 @@ mod features;
 mod forge_config;
 mod items;
 mod level;
+pub(super) mod menus;
 mod bodies;
 pub(crate) mod living;
 mod entities;
@@ -567,6 +569,8 @@ enum Object {
     StateBuilder(usize),
     /// A state of a mod's block before it is registered: its values.
     ModState(usize, Vec<(String, String)>),
+    /// A block entity of the engine's own, as a campfire's.
+    EngineBlockEntity(Arc<dyn pumpkin_core::block::entities::BlockEntity>),
     /// A mod's `BlockEntityType` and block entity, by their `deferred` indices.
     ModBlockEntityType(usize),
     /// A mod's `EntityType.Builder` and the `EntityType` it built, by their `entities` index.
@@ -1093,6 +1097,11 @@ fn add(object: Object) -> i64 {
                 let player = player.clone();
                 return constant(object, |known| matches!(known, Object::Player(other) if Arc::ptr_eq(other, &player)));
             }
+            // The slots of a menu keep it.
+            Object::Inventory(player) => {
+                let player = player.clone();
+                return constant(object, |known| matches!(known, Object::Inventory(other) if Arc::ptr_eq(other, &player)));
+            }
             // What a creature reads each tick, one object for each.
             &Object::FluidState(fluid) => {
                 return constant(object, |known| matches!(known, Object::FluidState(other) if other.id == fluid.id));
@@ -1153,6 +1162,7 @@ fn lasting(object: &Object) -> bool {
         Object::World(_)
             | Object::Server(_)
             | Object::Player(_)
+            | Object::Inventory(_)
             | Object::Entity(_)
             | Object::PlayerPart(..)
             | Object::Connection(_)
@@ -1725,6 +1735,7 @@ fn together<R>(calls: impl FnOnce() -> R) -> R {
                 depth.get() == 0
             });
             if outer {
+                menus::settle(true);
                 SCOPE.with(|scope| scope.borrow_mut().clear());
                 FIELDS.with(|fields| fields.borrow_mut().clear());
             }
@@ -2126,7 +2137,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
         .collect();
     DIMENSION_RANGES.set(ranges).ok();
     generation_hooks(&module, &find)?;
-    engine_hooks::install(&module, &find)?;
+    engine_hooks::install(&module, &injections, &find)?;
     println!(
         "Mixins del servidor: {} inyecciones de {}",
         injections.len(),
@@ -2496,6 +2507,9 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                 Object::BuiltInRegistry(_) => "net/minecraft/core/Registry".to_owned(),
                 Object::ItemSet(_) => "net/minecraft/core/HolderSet".to_owned(),
                 Object::ServerConstant(class, _) => class,
+                Object::ListTag(_) => {
+                    return Some(matches!(class, "List" | "Collection" | "Iterable").into());
+                }
                 _ => return None,
             };
             Some(i64::from(pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
@@ -2520,6 +2534,7 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
             let made = match get(receiver)? {
                 Object::ModBlock(index) => deferred::block_class(index)?,
                 Object::ModItem(index) => items::item_class(index)?,
+                Object::EngineBlockEntity(entity) => return Some(block_entities::is_a(&entity, class).into()),
                 _ => return None,
             };
             Some(i64::from(MODULE.get()?.hosted_is_a(&made, &slot.class)))
@@ -2711,6 +2726,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         return answer;
     }
     if let Some(answer) = texts::serve((&slot.class, class, name, &slot.descriptor), this.as_ref(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = menus::serve((class, name, &slot.descriptor), this.as_ref(), arguments) {
         return answer;
     }
     if let Some(answer) = items::serve(
@@ -2963,9 +2981,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             items::tagged(pumpkin_data::tag::RegistryKey::Fluid, fluid.id, &tag).into()
         }
         ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("block/Block;I)") => {
-            let (Some(world), Some(pos), Some(Object::Block(block))) =
-                (world(this), position(argument(arguments[0])), argument(arguments[1]))
-            else {
+            let (Some(world), Some(pos), Some(block)) = (
+                world(this),
+                position(argument(arguments[0])),
+                argument(arguments[1]).and_then(|block| deferred::block_of(&block)),
+            ) else {
                 return None;
             };
             let delay = u8::try_from(arguments[2].max(0)).unwrap_or(u8::MAX);
@@ -3109,32 +3129,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("InventoryMenu" | "AbstractContainerMenu", "sendAllDataToRemote") => match this? {
             Object::InventoryMenu(player) => {
                 player.sync_inventory_to_client();
-                0
-            }
-            _ => return None,
-        },
-        // `Inventory.getItem(slot)` and `setItem(slot, stack)`: vanilla's indices, the main
-        // slots, the armour and the off hand.
-        ("Inventory", "getItem") if slot.descriptor == "(I)Lnet/minecraft/world/item/ItemStack;" => match this? {
-            Object::Inventory(player) => {
-                let index = usize::try_from(arguments[0] as i32).ok()?;
-                add(Object::Stack(Rc::new(RefCell::new(player.inventory().get_slot(index)))))
-            }
-            _ => return None,
-        },
-        ("Inventory", "setItem") => match (this?, argument(arguments[1])?) {
-            (Object::Inventory(player), Object::Stack(stack)) => {
-                let index = usize::try_from(arguments[0] as i32).ok()?;
-                player.inventory().set_slot(index, stack.borrow().clone());
-                0
-            }
-            _ => return None,
-        },
-        ("Inventory", "clearContent") => match this? {
-            Object::Inventory(player) => {
-                for index in 0..=pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT {
-                    player.inventory().set_slot(index, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
-                }
                 0
             }
             _ => return None,
@@ -4480,7 +4474,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 Object::ModProperty(key, values, class) => {
                     // Vanilla throws for a property the state lacks: left unserved.
                     let value = state_property(id, &key)?;
-                    if key == "facing" {
+                    if key == "facing" || values.iter().all(|v| matches!(v.as_str(), "down" | "up" | "north" | "south" | "west" | "east")) {
                         facing_value(value)
                     } else if values == ["true", "false"] {
                         pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?
@@ -4884,7 +4878,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("ServerLevel" | "Level", "getBlockEntity") => {
             let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
-            block_entity(world.get_block_state_id(&pos))
+            match world.get_block_entity(&pos) {
+                Some(entity) => add(Object::EngineBlockEntity(entity)),
+                None => block_entity(world.get_block_state_id(&pos)),
+            }
         }
         ("ServerLevel" | "Level", "isEmptyBlock") => {
             let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
@@ -5303,6 +5300,7 @@ impl EventRwHandler<ServerTickStartEvent> for CodeEvents {
         _event: &'a mut ServerTickStartEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            menus::answer();
             fire(Lifecycle::ServerTickStart, &|| vec![add(Object::Server(server.clone()))]);
             for world in server.worlds.load().iter() {
                 fire(Lifecycle::LevelTickStart, &|| vec![add(Object::World(world.clone()))]);

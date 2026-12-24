@@ -17,11 +17,12 @@ public final class NonNullList {
     }
 
     public static net.minecraft.core.NonNullList of(Object fallback, Object[] elements) {
-        List<Object> list = new ArrayList<>();
+        // Of the host's making: no cast gives the module's list that class.
+        net.minecraft.core.NonNullList list = net.minecraft.core.NonNullList.create();
         for (Object element : elements) {
-            list.add(element);
+            of(list).add(element);
         }
-        return (net.minecraft.core.NonNullList) (Object) list;
+        return list;
     }
 
     public static Object get(net.minecraft.core.NonNullList list, int index) {
@@ -50,6 +51,10 @@ public final class NonNullList {
 
     public static List subList(net.minecraft.core.NonNullList list, int from, int to) {
         return of(list).subList(from, to);
+    }
+
+    public static boolean add(net.minecraft.core.NonNullList list, Object value) {
+        return of(list).add(java.util.Objects.requireNonNull(value));
     }
 
     public static boolean addAll(net.minecraft.core.NonNullList list, Collection added) {

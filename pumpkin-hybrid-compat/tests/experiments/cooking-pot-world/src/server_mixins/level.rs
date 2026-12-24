@@ -55,6 +55,34 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
         living::broadcast(arguments[0] as i32, arguments[1] != 0, &packet, &bytes);
         return Some(0);
     }
+    if matches!(name, "menuSlot" | "menuData") {
+        return super::menus::changed(name, arguments);
+    }
+    if name == "loot" {
+        // shortcut: no killer, tool or place, which no mod's table asks for yet; give them when
+        // one does.
+        use pumpkin_core::world::loot;
+        let Object::ResourceKey(table) = argument(arguments[0])? else { return None };
+        let Some(table) = loot::get_loot_table(&table) else {
+            // Vanilla's `LootTable.EMPTY`.
+            return list(std::iter::empty());
+        };
+        let (mut stacks, mut random) = loot::roll_loot_from_handle(&table, arguments[2], &loot::LootContextParameters::default());
+        if arguments[1] != 0 {
+            use pumpkin_data::item_stack::ItemStack;
+            let taken = read_byte_array(arguments[1])?;
+            let mut slots: Vec<ItemStack> = taken
+                .iter()
+                .map(|&taken| if taken == 0 { ItemStack::EMPTY.clone() } else { ItemStack::new(1, &pumpkin_data::item::Item::STONE) })
+                .collect();
+            loot::place_items_in_slots(&mut slots, stacks, &mut random);
+            for (slot, _) in slots.iter_mut().zip(&taken).filter(|(_, taken)| **taken != 0) {
+                *slot = ItemStack::EMPTY.clone();
+            }
+            stacks = slots;
+        }
+        return list(stacks.into_iter().map(|stack| add(Object::Stack(std::rc::Rc::new(std::cell::RefCell::new(stack))))));
+    }
     if name == "placedFeature" {
         return super::features::placed(arguments);
     }

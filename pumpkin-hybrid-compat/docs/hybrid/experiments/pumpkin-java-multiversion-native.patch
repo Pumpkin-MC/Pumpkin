@@ -676,6 +676,180 @@ index a32955af..f86ccd79 100644
  }
  
  fn write_item_id_to_current(
+diff --git a/src/translate/item.rs b/src/translate/item.rs
+index 8cdc97f6..77ecfda7 100644
+--- a/src/translate/item.rs
++++ b/src/translate/item.rs
+@@ -1,7 +1,10 @@
+ use pumpkin_data::{
++    attributes::Attributes,
+     data_component::DataComponent,
+     data_component_impl::{
+-        BundleContentsImpl, ContainerImpl, CustomModelDataImpl, DataComponentImpl,
++        AttributeModifiersImpl, BundleContentsImpl, ContainerImpl, CustomModelDataImpl,
++        DataComponentImpl, EnchantmentsImpl, PotionContentsImpl, ProfileImpl,
++        StoredEnchantmentsImpl, slot_to_id,
+     },
+     item_stack::ItemStack,
+ };
+@@ -13,7 +16,9 @@ use pumpkin_protocol::{
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
+ use crate::remap::{
++    attribute_id_remap::remap_attribute_id_for_version,
+     data_component_type_id_remap::remap_data_component_type_id_for_version,
++    enchantment_id_remap::remap_enchantment_id_for_version,
+     item_id_remap::remap_item_id_for_version,
+ };
+ 
+@@ -152,7 +157,7 @@ fn write_patch(
+ }
+ 
+ /// A component payload in the client's format, `false` when the client cannot hold it.
+-// TODO: only custom model data and nested items are converted, the rest keep the 26.3 format.
++// TODO: what neither this nor `write_older` converts keeps the 26.3 format.
+ fn write_component(
+     id: DataComponent,
+     data: &dyn DataComponentImpl,
+@@ -161,6 +166,9 @@ fn write_component(
+ ) -> Result<bool, WritingError> {
+     let nested = NestedItemFormat::of(version);
+     let any = data.as_any();
++    if let Some(kept) = write_older(id, data, version, write)? {
++        return Ok(kept);
++    }
+     if let Some(model) = any.downcast_ref::<CustomModelDataImpl>()
+         && CustomModelDataFormat::of(version) == CustomModelDataFormat::V1_20_5
+     {
+@@ -211,6 +219,128 @@ fn write_component(
+     Ok(true)
+ }
+ 
++/// The components whose fields changed after 1.20.5, `None` for those `version` has as 26.3.
++fn write_older(
++    id: DataComponent,
++    data: &dyn DataComponentImpl,
++    version: JavaMinecraftVersion,
++    write: &mut Vec<u8>,
++) -> Result<Option<bool>, WritingError> {
++    // Until 1.21.5 each component told itself whether the tooltip shows it.
++    let tooltip = version < JavaMinecraftVersion::V_1_21_5;
++    let any = data.as_any();
++    match id {
++        DataComponent::Food if version < JavaMinecraftVersion::V_1_21_2 => {
++            serialize(id, data, write)?;
++            // Seconds to eat, what it leaves (since 1.21) and its effects.
++            // shortcut: the usual ones; 26.3 has them in `consumable` and `use_remainder`.
++            write.write_f32(1.6)?;
++            if version >= JavaMinecraftVersion::V_1_21 {
++                write.write_bool(false)?;
++            }
++            write.write_var_int(&VarInt(0))?;
++        }
++        DataComponent::PotionContents if version < JavaMinecraftVersion::V_1_21_2 => {
++            let Some(potion) = any.downcast_ref::<PotionContentsImpl>() else {
++                return Ok(None);
++            };
++            let unnamed = PotionContentsImpl {
++                custom_name: None,
++                ..potion.clone()
++            };
++            serialize(id, &unnamed, write)?;
++            // The flag of the name it had no field for.
++            write.pop();
++        }
++        DataComponent::Profile if version < JavaMinecraftVersion::V_1_21_9 => {
++            let Some(profile) = any.downcast_ref::<ProfileImpl>() else {
++                return Ok(None);
++            };
++            let plain = ProfileImpl {
++                texture: None,
++                cape: None,
++                elytra: None,
++                model: None,
++                ..profile.clone()
++            };
++            let mut payload = Vec::new();
++            serialize(id, &plain, &mut payload)?;
++            // Without the kind of profile before it and the four empty skin overrides after it.
++            write.extend_from_slice(&payload[1..payload.len() - 4]);
++        }
++        DataComponent::AttributeModifiers if version < JavaMinecraftVersion::V_1_21_6 => {
++            let Some(modifiers) = any.downcast_ref::<AttributeModifiersImpl>() else {
++                return Ok(None);
++            };
++            let modifiers: Vec<_> = modifiers
++                .attribute_modifiers
++                .iter()
++                .filter_map(|modifier| {
++                    let id = u32::from(modifier.r#type.id);
++                    let mapped = remap_attribute_id_for_version(id, version);
++                    // Missing attributes map to 0, which is also armor
++                    (mapped != 0 || modifier.r#type.id == Attributes::ARMOR.id).then_some((mapped, modifier))
++                })
++                .collect();
++            write.write_var_int(&VarInt(modifiers.len() as i32))?;
++            for (attribute, modifier) in modifiers {
++                write.write_var_int(&VarInt(attribute as i32))?;
++                write.write_string(&modifier.id)?;
++                write.write_f64(modifier.amount)?;
++                write.write_var_int(&VarInt(modifier.operation as i32))?;
++                write.write_var_int(&VarInt(slot_to_id(&modifier.slot)))?;
++            }
++            if tooltip {
++                write.write_bool(true)?;
++            }
++        }
++        DataComponent::Enchantments | DataComponent::StoredEnchantments => {
++            let enchantments = if let Some(own) = any.downcast_ref::<EnchantmentsImpl>() {
++                &own.enchantment
++            } else if let Some(stored) = any.downcast_ref::<StoredEnchantmentsImpl>() {
++                &stored.enchantment
++            } else {
++                return Ok(None);
++            };
++            let enchantments: Vec<_> = enchantments
++                .iter()
++                .filter_map(|(enchantment, level)| {
++                    let id = u32::from(enchantment.id);
++                    let mapped = remap_enchantment_id_for_version(id, version);
++                    (mapped != 0 || id == 0).then_some((mapped, *level))
++                })
++                .collect();
++            write.write_var_int(&VarInt(enchantments.len() as i32))?;
++            for (enchantment, level) in enchantments {
++                write.write_var_int(&VarInt(enchantment as i32))?;
++                write.write_var_int(&VarInt::from(level))?;
++            }
++            if tooltip {
++                write.write_bool(true)?;
++            }
++        }
++        DataComponent::Unbreakable | DataComponent::DyedColor | DataComponent::Trim if tooltip => {
++            serialize(id, data, write)?;
++            write.write_bool(true)?;
++        }
++        DataComponent::JukeboxPlayable if tooltip => {
++            // A song of the registry, not only its key.
++            write.write_bool(true)?;
++            serialize(id, data, write)?;
++            write.write_bool(true)?;
++        }
++        DataComponent::Tool if tooltip => {
++            serialize(id, data, write)?;
++            // Whether it breaks blocks in creative.
++            write.pop();
++        }
++        // The predicates of 26.3 also have component matchers; only the tooltip needs them.
++        DataComponent::CanBreak | DataComponent::CanPlaceOn if tooltip => return Ok(Some(false)),
++        _ => return Ok(None),
++    }
++    Ok(Some(true))
++}
++
+ /// A non-empty stack inside a component.
+ fn write_nested_item(
+     stack: &ItemStack,
 diff --git a/src/translate/tags.rs b/src/translate/tags.rs
 index 93e84490..763eb3b8 100644
 --- a/src/translate/tags.rs

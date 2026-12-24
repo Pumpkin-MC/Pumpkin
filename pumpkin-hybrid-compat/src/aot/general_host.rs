@@ -327,8 +327,10 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
 
 /// Whether the server may pass its own objects as this class of Minecraft compiled with a mod.
 pub(super) fn shared_name(name: &str) -> bool {
-    name.strip_prefix("net/minecraft/world/entity/")
-        .is_some_and(|rest| !rest.starts_with("ai/") && !rest.contains('$'))
+    // A player's own inventory screen is the engine's; the menus a mod opens are the module's.
+    name == "net/minecraft/world/inventory/AbstractContainerMenu"
+        || name.strip_prefix("net/minecraft/world/entity/")
+            .is_some_and(|rest| !rest.starts_with("ai/") && !rest.contains('$'))
 }
 
 /// The slot that reads or writes a field of a `shared` class on a server object.
@@ -373,8 +375,11 @@ pub(super) fn unwire(b: &mut FunctionBuilder<'_>, wire: Wire, word: Value) -> Op
 /// `StringRepresentable`, or as Brigadier's argument types: the server says which of its objects
 /// are one.
 fn server_implements(class: &str, plain: &Plain) -> bool {
-    (matches!(class, "net/minecraft/util/StringRepresentable" | "com/mojang/brigadier/arguments/ArgumentType")
-        && plain.mixed.contains(class))
+    (matches!(
+        class,
+        // A player's inventory, among the menus' containers, is the server's.
+        "net/minecraft/util/StringRepresentable" | "com/mojang/brigadier/arguments/ArgumentType" | "net/minecraft/world/Container"
+    ) && plain.mixed.contains(class))
         || plain.shared.contains(class)
         || (plain.jar_interfaces.contains(class) && shared_name(class) && against_minecraft(&plain.host_classes))
         || (matches!(class, "java/lang/Enum" | "java/lang/Throwable") && against_minecraft(&plain.host_classes))

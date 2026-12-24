@@ -201,6 +201,7 @@ pub(super) fn entity_packet_id(name: &str, version: JavaMinecraftVersion) -> Opt
         "move_entity_pos" => play::MOVE_ENTITY_POS,
         "move_entity_pos_rot" => play::MOVE_ENTITY_POS_ROT,
         "move_entity_rot" => play::MOVE_ENTITY_ROT,
+        "open_screen" => play::OPEN_SCREEN,
         "projectile_power" => play::PROJECTILE_POWER,
         "remove_entities" => play::REMOVE_ENTITIES,
         "rotate_head" => play::ROTATE_HEAD,
@@ -211,6 +212,7 @@ pub(super) fn entity_packet_id(name: &str, version: JavaMinecraftVersion) -> Opt
         "set_passengers" => play::SET_PASSENGERS,
         "teleport_entity" => play::TELEPORT_ENTITY,
         "update_attributes" => play::UPDATE_ATTRIBUTES,
+        "update_recipes" => play::UPDATE_RECIPES,
         _ => return None,
     }
     .to_id(version);
@@ -500,6 +502,33 @@ impl EventRwHandler<PlayerLeaveEvent> for Translator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_components_have_their_fields_of_1_21_1() {
+        use pumpkin_data::{
+            Enchantment,
+            data_component_impl::{EnchantmentsImpl, FoodImpl, UnbreakableImpl},
+            item_stack::ItemStack,
+        };
+        let body = |stack: &ItemStack, component: u8| {
+            let mut out = Vec::new();
+            pumpkin_java_multiversion::translate::item::write_item_for_version(stack, JavaMinecraftVersion::V_1_21, &mut out).unwrap();
+            // One stone with one component more and none less.
+            assert_eq!(out[..5], [1, 1, 1, 0, component]);
+            out.split_off(5)
+        };
+        let mut food = ItemStack::new(1, &Item::STONE);
+        food.set_data_component(FoodImpl { nutrition: 4, saturation: 0.5, can_always_eat: true });
+        // Then the seconds to eat it; it leaves nothing and has no effects.
+        let expected = [&[4], &0.5f32.to_be_bytes()[..], &[1], &1.6f32.to_be_bytes(), &[0, 0]].concat();
+        assert_eq!(body(&food, 20), expected);
+        let mut sword = ItemStack::new(1, &Item::STONE);
+        sword.set_data_component(EnchantmentsImpl { enchantment: vec![(&Enchantment::AQUA_AFFINITY, 3)].into() });
+        assert_eq!(body(&sword, 9), [1, 0, 3, 1]);
+        let mut whole = ItemStack::new(1, &Item::STONE);
+        whole.set_data_component(UnbreakableImpl);
+        assert_eq!(body(&whole, 4), [1]);
+    }
 
     #[test]
     fn a_packet_starts_with_its_entity() {

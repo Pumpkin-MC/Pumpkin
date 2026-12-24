@@ -233,6 +233,11 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-empty-template
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-jigsaw-element-filter.patch"
 # A mod component of the mod's own codec, kept as the NBT it writes.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-data.patch"
+# And read back from the wire by the mod's stream codec, as for a client of another version.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-read.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-brewing.patch"
+# One block entity type for several blocks, as a mod's or NeoForge's register them.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/dynamic-block-entity-shared-type.patch"
 # Optional 32-bit BlockStateId storage gated by `pumpkin-data/wide-block-state-ids` (off by default);
 # updates block_state/block_registry/client_states/generated/block, chunk palette/format, protocol
 # block updates, and core world/player/entity raw state sites for upstream rebases.

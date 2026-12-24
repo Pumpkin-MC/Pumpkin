@@ -18,7 +18,8 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 133] = [
+const MINECRAFT: [&str; 165] = [
+    "net/minecraft/world/LockCode",
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
     "net/minecraft/util/ExtraCodecs",
@@ -127,6 +128,40 @@ const MINECRAFT: [&str; 133] = [
     "net/minecraft/world/level/block/state/properties/DoubleBlockHalf",
     "net/minecraft/world/item/context/",
     "net/minecraft/world/ContainerHelper",
+    // The menus a mod opens and the recipes they craft (`Menus` and `RecipeManager` in
+    // `pumpkin.codecs`): the engine only shows them.
+    "net/minecraft/world/Container",
+    "net/minecraft/world/ContainerListener",
+    "net/minecraft/world/MenuProvider",
+    "net/minecraft/world/RandomizableContainer",
+    "net/minecraft/world/SimpleContainer",
+    "net/minecraft/world/SimpleMenuProvider",
+    "net/minecraft/world/WorldlyContainer",
+    "net/minecraft/world/inventory/AbstractContainerMenu",
+    "net/minecraft/world/inventory/ChestMenu",
+    "net/minecraft/world/inventory/ClickAction",
+    "net/minecraft/world/inventory/ClickType",
+    "net/minecraft/world/inventory/ContainerData",
+    "net/minecraft/world/inventory/ContainerListener",
+    "net/minecraft/world/inventory/ContainerSynchronizer",
+    "net/minecraft/world/inventory/CraftingContainer",
+    "net/minecraft/world/inventory/DataSlot",
+    "net/minecraft/world/inventory/MenuConstructor",
+    "net/minecraft/world/inventory/RecipeBookMenu",
+    "net/minecraft/world/inventory/RecipeCraftingHolder",
+    "net/minecraft/world/inventory/ResultContainer",
+    "net/minecraft/world/inventory/SimpleContainerData",
+    "net/minecraft/world/inventory/Slot",
+    "net/minecraft/world/inventory/StackedContentsCompatible",
+    "net/minecraft/world/inventory/TransientCraftingContainer",
+    "net/minecraft/world/item/crafting/CraftingInput",
+    "net/minecraft/world/item/crafting/Recipe",
+    "net/minecraft/world/item/crafting/RecipeHolder",
+    "net/minecraft/world/item/crafting/RecipeInput",
+    "net/minecraft/world/item/crafting/RecipeManager$CachedCheck",
+    // Only so that `Recipe.CODEC` reaches the serializers of the mods.
+    "net/minecraft/world/item/crafting/RecipeSerializer",
+    "net/minecraft/world/item/crafting/ShapedRecipePattern",
     // What a mod's features are given.
     "net/minecraft/world/level/levelgen/feature/FeaturePlaceContext",
     "net/minecraft/world/level/levelgen/feature/configurations/FeatureConfiguration",

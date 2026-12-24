@@ -188,7 +188,7 @@ fn written(packet: i64) -> Option<(String, Vec<u8>)> {
     Some((name, read_byte_array(bytes)?))
 }
 
-fn send_raw(player: &Player, name: &str, bytes: &[u8]) -> Option<()> {
+pub(super) fn send_raw(player: &Player, name: &str, bytes: &[u8]) -> Option<()> {
     let client = player.client.java()?;
     let Some(id) = crate::multiversion::entity_packet_id(name, client.version.load()) else {
         warn(&format!("Entidad del mod: el paquete {name} no tiene id"));

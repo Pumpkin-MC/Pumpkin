@@ -1,0 +1,39 @@
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -17,6 +17,12 @@
+ use pumpkin_nbt::{serializer::NbtWriteHelperJava, tag::NbtTag};
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
++/// The data of the mod component in mod slot `index` that the mod's stream codec reads from
++/// `bytes`, `None` when they are not a whole value; the server installs it, as `WIRE`.
++pub type Unwire = Box<dyn Fn(usize, &[u8]) -> Option<NbtTag> + Send + Sync>;
++
++pub static UNWIRE: OnceLock<Unwire> = OnceLock::new();
++
+ const MAX_STATUS_EFFECTS: usize = 128;
+ const MAX_INITIAL_COLLECTION_SIZE: usize = 65536;
+ 
+@@ -1067,10 +1073,20 @@
+                 ModCodec::Int { .. } => ModValue::Int(seq.get_var_int()?.0),
+                 ModCodec::Double => ModValue::Double(seq.get_f64_be()?),
+                 ModCodec::Unit => ModValue::Unit,
+-                // shortcut: only the mod's stream codec knows where its data ends; read it
+-                // through the mod when a client sends such a stack.
++                // Only the mod's stream codec knows where its data ends: it gets one byte more
++                // until it reads a value, and the packet's end stops it.
+                 ModCodec::Data => {
+-                    return Err(ReadingError::Message("Mod component of the mod's own codec".into()));
++                    let index = id.mod_index().unwrap_or_default();
++                    let unwire = UNWIRE
++                        .get()
++                        .ok_or_else(|| ReadingError::Message("Mod component without a stream codec".into()))?;
++                    let mut bytes = Vec::new();
++                    loop {
++                        if let Some(tag) = unwire(index, &bytes) {
++                            break ModValue::Data(tag.into());
++                        }
++                        bytes.push(seq.get_u8()?);
++                    }
+                 }
+             };
+             Ok(ModComponentImpl { slot: id, value }.to_dyn())

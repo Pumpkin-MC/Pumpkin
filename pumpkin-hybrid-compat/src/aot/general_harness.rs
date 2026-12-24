@@ -412,6 +412,8 @@ mod tests {
             call("count", "h2"),
             (0, 0, "around#2()|iterator#102()|hasNext#202()".to_owned())
         );
+        // An array of a plugin's class over a server one, whose type the module does not record.
+        assert_eq!(call("copied", "3"), (0, 3, String::new()));
         // Crouching keeps the server's own `Block.fallOn`.
         assert_eq!(
             call("fallOn", &format!("h3,h1,h1,{five}")).2,

@@ -25,15 +25,21 @@ const CORNERS: [&str; 6] = ["minX", "minY", "minZ", "maxX", "maxY", "maxZ"];
 
 /// `pumpkin.codecs.Entities.<name>(…)`, `None` when it fails, which the log names.
 pub(super) fn helper(name: &str, descriptor: &str, arguments: &[i64]) -> Option<i64> {
-    match MODULE.get()?.call(HELPERS, name, descriptor, arguments) {
+    helper_of(HELPERS, name, descriptor, arguments)
+}
+
+/// The same of another class of `pumpkin.codecs`.
+pub(super) fn helper_of(class: &str, name: &str, descriptor: &str, arguments: &[i64]) -> Option<i64> {
+    let simple = class.rsplit('/').next().unwrap_or(class);
+    match MODULE.get()?.call(class, name, descriptor, arguments) {
         Ok((0, word)) => Some(word),
         Ok((status, _)) => {
-            super::warn(&format!("Entities.{name} terminó con el estado {status}"));
+            super::warn(&format!("{simple}.{name} terminó con el estado {status}"));
             super::trace_last_calls();
             None
         }
         Err(error) => {
-            super::warn(&format!("Entities.{name}: {error}"));
+            super::warn(&format!("{simple}.{name}: {error}"));
             None
         }
     }

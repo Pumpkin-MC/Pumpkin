@@ -1,0 +1,171 @@
+--- a/crates/pumpkin-inventory/src/brewing/brewing_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/brewing/brewing_screen_handler.rs
+@@ -34,6 +34,20 @@
+         || item.id == Item::GLASS_BOTTLE.id
+ }
+ 
++/// Whether a mod's recipes take a stack: as the ingredient (`true`) or in a bottle's place.
++pub type BrewingSlotHook = Box<dyn Fn(bool, &ItemStack) -> bool + Send + Sync>;
++
++/// The hook a host installs, asked before the server's own recipes.
++pub static BREWING_SLOT_HOOK: std::sync::OnceLock<BrewingSlotHook> = std::sync::OnceLock::new();
++
++#[must_use]
++pub fn mod_takes(ingredient: bool, stack: &ItemStack) -> bool {
++    !stack.is_empty()
++        && BREWING_SLOT_HOOK
++            .get()
++            .is_some_and(|hook| hook(ingredient, stack))
++}
++
+ pub struct BrewingScreenHandler {
+     pub inventory: Arc<dyn Inventory>,
+     pub behaviour: ScreenHandlerBehaviour,
+@@ -144,7 +158,7 @@
+             if slot_index >= 5 {
+                 if is_fuel(&clicked) {
+                     if self.insert_item(&mut stack, 4, 5, false)
+-                        || (is_ingredient(clicked.item)
++                        || ((is_ingredient(clicked.item) || mod_takes(true, &clicked))
+                             && !self.insert_item(&mut stack, 3, 4, false))
+                     {
+                         // Unlike the arms below this one returns after a successful
+@@ -156,11 +170,11 @@
+                         }
+                         return ItemStack::EMPTY.clone();
+                     }
+-                } else if is_ingredient(clicked.item) {
++                } else if is_ingredient(clicked.item) || mod_takes(true, &clicked) {
+                     if !self.insert_item(&mut stack, 3, 4, false) {
+                         return ItemStack::EMPTY.clone();
+                     }
+-                } else if is_potion_item(clicked.item) {
++                } else if is_potion_item(clicked.item) || mod_takes(false, &clicked) {
+                     if !self.insert_item(&mut stack, 0, 3, false) {
+                         return ItemStack::EMPTY.clone();
+                     }
+@@ -229,7 +243,7 @@
+     }
+ 
+     fn can_insert(&self, stack: &ItemStack) -> bool {
+-        is_potion_item(stack.item)
++        is_potion_item(stack.item) || mod_takes(false, stack)
+     }
+ 
+     fn get_max_item_count(&self) -> u8 {
+@@ -300,7 +314,7 @@
+     }
+ 
+     fn can_insert(&self, stack: &ItemStack) -> bool {
+-        is_ingredient(stack.item)
++        is_ingredient(stack.item) || mod_takes(true, stack)
+     }
+ 
+     fn get_stack(&self) -> ItemStack {
+--- a/crates/pumpkin-core/src/block/entities/brewing_stand.rs
++++ b/crates/pumpkin-core/src/block/entities/brewing_stand.rs
+@@ -18,6 +18,26 @@
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ 
++/// What a mod's recipes make of a stand's slots, asked before the server's own recipes.
++pub trait BrewingHooks: Send + Sync {
++    fn is_brewable(
++        &self,
++        world: &Arc<crate::world::World>,
++        items: &[ItemStack; BrewingStandBlockEntity::INVENTORY_SIZE],
++    ) -> bool;
++
++    /// The slots once brewed, or `None` when the server's own recipes brew them.
++    fn brew(
++        &self,
++        world: &Arc<crate::world::World>,
++        position: &BlockPos,
++        items: &[ItemStack; BrewingStandBlockEntity::INVENTORY_SIZE],
++    ) -> Option<[ItemStack; BrewingStandBlockEntity::INVENTORY_SIZE]>;
++}
++
++/// The hooks a host installs.
++pub static BREWING_HOOKS: std::sync::OnceLock<Box<dyn BrewingHooks>> = std::sync::OnceLock::new();
++
+ pub struct BrewingStandBlockEntity {
+     pub position: BlockPos,
+     world: std::sync::OnceLock<std::sync::Weak<crate::world::World>>,
+@@ -115,6 +135,15 @@
+             return false;
+         }
+ 
++        // A copy: the mod runs without the stand's lock.
++        if let Some(hooks) = BREWING_HOOKS.get()
++            && let Ok(items) = self.items.read().map(|items| items.clone())
++            && items[..3].iter().any(|bottle| !bottle.is_empty())
++            && hooks.is_brewable(world, &items)
++        {
++            return true;
++        }
++
+         let ingredient_id = ingredient.get_item().id;
+ 
+         // Check potion recipes (water bottle -> potions, potion upgrades, etc.)
+@@ -190,6 +219,20 @@
+             }
+         }
+ 
++        if let Some(hooks) = BREWING_HOOKS.get()
++            && let Ok(before) = self.items.read().map(|items| items.clone())
++            && let Some(after) = hooks.brew(world, &self.position, &before)
++        {
++            if let Ok(mut items) = self.items.write()
++                // Slots changed while the mod brewed: the next tick starts again.
++                && items.iter().zip(&before).all(|(now, then)| now.are_equal(then))
++            {
++                *items = after;
++            }
++            self.mark_dirty();
++            return;
++        }
++
+         // Brew potion slots
+         let mut ingredient_used = false;
+         let mut dropped_remainder = None;
+@@ -525,7 +568,8 @@
+                     ) || BREWING_RECIPES
+                         .iter()
+                         .any(|r| r.from_item().id == stack.get_item().id)
+-                        || self.is_dynamic_potion_input(stack))
++                        || self.is_dynamic_potion_input(stack)
++                        || pumpkin_inventory::brewing::brewing_screen_handler::mod_takes(false, stack))
+             }
+             // Slot 3: brewing reagent.
+             3 => {
+@@ -533,6 +577,7 @@
+                     .iter()
+                     .any(|r| r.ingredient().id == stack.get_item().id)
+                     || self.is_dynamic_reagent(stack)
++                    || pumpkin_inventory::brewing::brewing_screen_handler::mod_takes(true, stack)
+             }
+             // Slot 4: fuel (`minecraft:brewing_fuel` data component, 26.3+).
+             4 => stack.get_data_component::<BrewingFuelImpl>().is_some(),
+@@ -634,11 +679,7 @@
+         // Recompute last_potion_count so visuals are correct after load
+         let mut current: [bool; 3] = [false; 3];
+         for (i, slot) in items.iter().take(3).enumerate() {
+-            current[i] = !slot.is_empty()
+-                && (slot
+-                    .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+-                    .is_some()
+-                    || slot.get_item().id == pumpkin_data::item::Item::GLASS_BOTTLE.id);
++            current[i] = !slot.is_empty();
+         }
+ 
+         if let Some(item) = ingredient_item {
+@@ -831,8 +872,7 @@
+         let mut current: [bool; 3] = [false; 3];
+         if let Ok(items_guard) = self.items.try_read() {
+             for (i, slot) in items_guard.iter().take(3).enumerate() {
+-                // Consider a potion slot "present" when it has an item and a PotionContents component or is a glass bottle
+-                current[i] = !slot.is_empty() && (slot.get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>().is_some() || slot.get_item().id == Item::GLASS_BOTTLE.id);
++                current[i] = !slot.is_empty();
+             }
+         }
+ 

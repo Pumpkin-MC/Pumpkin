@@ -10,7 +10,7 @@ use crate::formations_processors::pairs;
 use pumpkin_core::{
     block::{
         BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs,
-        OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs, PlayerPlacedArgs, RandomTickArgs, UseWithItemArgs,
+        OnScheduledTickArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs, PlacedArgs, PlayerPlacedArgs, RandomTickArgs, UseWithItemArgs,
         blocks::{dynamic::DynamicBlock, redstone::block_receives_redstone_power}, entities::{BlockEntity, create_block_entity_for_state}, registry::{BlockActionResult, BlockRegistry, default_registry},
     },
     entity::{EntityBase, player::Player},
@@ -320,6 +320,13 @@ impl BlockBehaviour for CodeBlock {
             || Some(vec![level_word(args.world), pos_word(args.position), state_word(args.state.id), add(Object::Player(args.player.clone()))]),
             Some,
         );
+    }
+
+    /// Whether the clients hear of it: a container's viewers, which its lid follows.
+    // shortcut: vanilla asks the block entity's `triggerEvent`; ask it when a mod's does
+    // something on the server.
+    fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
+        args.r#type == 1
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
@@ -638,6 +645,11 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             world.update_neighbour_for_output_signal(&at, world.get_block_state_id(&at).to_block());
             Some(0)
         }
+        // A table is its key, which `HostLevel.loot` rolls; its parameters stay unread.
+        ("ReloadableServerRegistries$Holder", "getLootTable") => Some(arguments[0]),
+        ("LootParams$Builder" | "LootContextParams" | "LootContextParamSets", _) => {
+            Some(constant(Object::Inert, |known| matches!(known, Object::Inert)))
+        }
         ("Containers", "dropItemStack") => {
             let Object::Stack(stack) = argument(arguments[4])? else { return None };
             // Vanilla splits it until nothing is left.
@@ -655,6 +667,28 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("BlockState" | "BlockBehaviour$BlockStateBase", "canBeReplaced") if descriptor.starts_with("(Lnet/minecraft/world/item/context/") => {
             Some(state_id(this.cloned())?.to_state().replaceable().into())
         }
+        ("PiglinAi", "angerNearbyPiglins") => {
+            // shortcut: also the piglins that do not see the player; give the engine's the flag
+            // when it matters.
+            if let Some(Object::Player(player)) = argument(arguments[0]) {
+                pumpkin_core::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&player);
+            }
+            Some(0)
+        }
+        ("ServerLevel" | "Level", "blockEvent") => {
+            world(this.cloned())?.add_synced_block_event(position(argument(arguments[0]))?, arguments[2] as u8, arguments[3] as u8);
+            Some(0)
+        }
+        ("ServerLevel" | "Level", "updateNeighborsAt") if descriptor.starts_with("(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;)") => {
+            world(this.cloned())?.update_neighbors(&position(argument(arguments[0]))?, None);
+            Some(0)
+        }
+        ("ServerLevel" | "Level", "getChunkAt") => {
+            let at = position(argument(arguments[0]))?.chunk_position();
+            Some(add(Object::Chunk(world(this.cloned())?, at.x, at.y)))
+        }
+        // The engine saves the chunks its block entities say changed.
+        ("LevelChunk" | "ChunkAccess", "setUnsaved") => Some(0),
         // The engine tells the neighbours when it sets the block.
         ("ServerLevel" | "Level", "blockUpdated") if compiled() => Some(0),
         ("ServerLevel" | "Level", "removeBlockEntity") if compiled() => {

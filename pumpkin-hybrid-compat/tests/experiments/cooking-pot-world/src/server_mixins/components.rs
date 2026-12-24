@@ -11,7 +11,7 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::aot::general_runtime::{double, integer, read_byte_array, read_string, retain};
 use pumpkin_nbt::tag::NbtTag;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Mutex, PoisonError},
 };
 
@@ -109,8 +109,57 @@ pub(super) fn data(slot: DataComponent, value: i64) -> Option<NbtTag> {
     )?)
 }
 
+/// What `wire` wrote lately: what the server sends to a client of another version it reads
+/// again, for which the module need not run.
+static WIRED: Mutex<BTreeMap<(usize, Vec<u8>), NbtTag>> = Mutex::new(BTreeMap::new());
+
+/// What `bytes` are by those: their data, or no whole value as they only start one.
+fn wired(known: &BTreeMap<(usize, Vec<u8>), NbtTag>, index: usize, bytes: &[u8]) -> Option<Option<NbtTag>> {
+    let ((of, whole), data) = known.range((index, bytes.to_vec())..).next()?;
+    (*of == index && whole.starts_with(bytes)).then(|| (whole.len() == bytes.len()).then(|| data.clone()))
+}
+
+#[test]
+fn a_component_ends_where_its_codec_stops() {
+    let known = BTreeMap::from([((1, vec![2, 7, 7]), NbtTag::Int(7)), ((2, vec![]), NbtTag::Int(0))]);
+    assert_eq!(wired(&known, 1, &[]), Some(None));
+    assert_eq!(wired(&known, 1, &[2, 7]), Some(None));
+    assert_eq!(wired(&known, 1, &[2, 7, 7]), Some(Some(NbtTag::Int(7))));
+    assert_eq!(wired(&known, 1, &[2, 8]), None);
+    assert_eq!(wired(&known, 2, &[]), Some(Some(NbtTag::Int(0))));
+}
+
+/// `pumpkin_protocol`'s `UNWIRE`.
+fn unwire(index: usize, bytes: &[u8]) -> Option<NbtTag> {
+    if let Some(answer) = wired(&WIRED.lock().unwrap_or_else(PoisonError::into_inner), index, bytes) {
+        return answer;
+    }
+    let (codec, stream) = own(index)?;
+    let registries = constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess));
+    together(|| {
+        let bytes = pumpkin_hybrid_compat::aot::general_runtime::byte_array(bytes);
+        let read = MODULE.get()?.call(
+            PAYLOADS,
+            "data",
+            "(Lnet/minecraft/network/codec/StreamCodec;Lcom/mojang/serialization/Codec;[BLnet/minecraft/core/RegistryAccess;)Lnet/minecraft/nbt/Tag;",
+            &[stream?, codec, bytes, registries],
+        );
+        read.ok().filter(|(status, word)| *status == 0 && *word != 0).and_then(|(_, word)| tag_of(word))
+    })
+}
+
 /// The bytes of a component's data on the wire, as its stream codec writes them.
 fn wire(index: usize, data: &NbtTag) -> Option<Vec<u8>> {
+    let bytes = encode(index, data)?;
+    let mut known = WIRED.lock().unwrap_or_else(PoisonError::into_inner);
+    if known.len() >= 4096 {
+        known.clear();
+    }
+    known.insert((index, bytes.clone()), data.clone());
+    Some(bytes)
+}
+
+fn encode(index: usize, data: &NbtTag) -> Option<Vec<u8>> {
     let stream = own(index)?.1?;
     together(|| {
         let value = object(DataComponent::mod_slot(index)?, data)?;
@@ -376,6 +425,7 @@ pub(super) fn serve(
                     .get_or_insert_with(HashMap::new)
                     .insert(at, (codec, stream));
                 let _ = WIRE.set(Box::new(wire));
+                let _ = pumpkin_protocol::codec::data_component::UNWIRE.set(Box::new(unwire));
             }
             if let (Some(validator), Some(at)) = (built.validator, slot.mod_index()) {
                 pumpkin_hybrid_compat::aot::general_runtime::retain();

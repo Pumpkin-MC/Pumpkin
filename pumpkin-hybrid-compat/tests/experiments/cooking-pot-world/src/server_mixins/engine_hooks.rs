@@ -16,7 +16,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_hybrid_compat::aot::general::ServerInjection;
 use pumpkin_hybrid_compat::aot::general_runtime::{
-    GeneralModule, read_integer, read_string, string,
+    GeneralModule, read_array, read_integer, read_string, string,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -31,6 +31,7 @@ const ITEM_STACK: &str = "net/minecraft/world/item/ItemStack";
 const NEIGHBOR_UPDATER: &str = "net/minecraft/world/level/redstone/CollectingNeighborUpdater";
 const CHUNK_DATA: &str = "net/minecraft/world/level/chunk/storage/SerializableChunkData";
 const CHUNK_MAP: &str = "net/minecraft/server/level/ChunkMap";
+const BREWING_STAND: &str = "net/minecraft/world/level/block/entity/BrewingStandBlockEntity";
 const BRUSH: &str = "net/minecraft/world/item/BrushItem";
 
 /// `Util.shutdownExecutors`, which runs once the server stopped.
@@ -129,11 +130,93 @@ pub(super) fn players_ticked(server: &pumpkin_core::server::Server) {
     }
 }
 
+/// The mods' `@WrapOperation`s of what a brewing stand asks its recipes.
+struct Brewing {
+    module: Arc<GeneralModule>,
+    brewable: ServerInjection,
+    brew: ServerInjection,
+}
+
+const RECIPES: &str = "pumpkin/codecs/RecipeManager";
+type Slots = [ItemStack; pumpkin_core::block::entities::brewing_stand::BrewingStandBlockEntity::INVENTORY_SIZE];
+
+impl Brewing {
+    /// The slots, the server's own call and both together, as `RecipeManager.brewing` makes them.
+    fn slots(items: &Slots) -> Option<(i64, i64, i64)> {
+        const STACK: &str = "Lnet/minecraft/world/item/ItemStack;";
+        let made = super::values::helper_of(
+            RECIPES,
+            "brewing",
+            &format!("({})[Ljava/lang/Object;", STACK.repeat(items.len())),
+            &items.each_ref().map(stack),
+        )?;
+        let [slots, own, _] = read_array(made)?[..] else { return None };
+        Some((slots, own, made))
+    }
+
+    fn run<R>(&self, calls: impl FnOnce() -> Option<R>) -> Option<R> {
+        super::reclaimable(&self.module, || super::together(calls)).ok().flatten()
+    }
+}
+
+impl pumpkin_core::block::entities::brewing_stand::BrewingHooks for Brewing {
+    fn is_brewable(&self, world: &Arc<World>, items: &Slots) -> bool {
+        self.run(|| {
+            let (slots, own, _) = Self::slots(items)?;
+            run(&self.module, &self.brewable, &[add(Object::Inert), slots, own, add(Object::World(world.clone()))])
+        })
+        .is_some_and(|brewable| brewable != 0)
+    }
+
+    fn brew(&self, world: &Arc<World>, at: &pumpkin_util::math::position::BlockPos, items: &Slots) -> Option<Slots> {
+        self.run(|| {
+            let (slots, own, made) = Self::slots(items)?;
+            let at = add(Object::Pos(at.0.x, at.0.y, at.0.z));
+            run(&self.module, &self.brew, &[add(Object::World(world.clone())), at, slots, own])?;
+            let brewed = super::values::helper_of(RECIPES, "brewed", "([Ljava/lang/Object;)[Ljava/lang/Object;", &[made])?;
+            read_array(brewed)?
+                .into_iter()
+                .map(|word| super::items::with_stack(&argument(word)?, Clone::clone))
+                .collect::<Option<Vec<_>>>()?
+                .try_into()
+                .ok()
+        })
+    }
+}
+
 /// Installs the hooks the installed mods' injections need, once their initializers ran.
 pub(super) fn install(
     module: &Arc<GeneralModule>,
+    injections: &[ServerInjection],
     find: &dyn Fn(&str, &str) -> Option<ServerInjection>,
 ) -> pumpkin_hybrid_compat::Result<()> {
+    let wrapped = |call: &str| {
+        let point = format!("WRAP {BREWING_STAND}.{call}(");
+        injections.iter().find(|injection| injection.point.starts_with(&point)).cloned()
+    };
+    if let (Some(brewable), Some(brew)) = (wrapped("isBrewable"), wrapped("doBrew")) {
+        pumpkin_core::block::entities::brewing_stand::BREWING_HOOKS
+            .set(Box::new(Brewing { module: module.clone(), brewable, brew }))
+            .map_err(|_| "ya hay ganchos del soporte para pociones")?;
+    }
+    let slots = ["IngredientsSlot", "PotionSlot"]
+        .map(|slot| find(&format!("net/minecraft/world/inventory/BrewingStandMenu${slot}"), "mayPlace"));
+    if slots.iter().any(Option::is_some) {
+        let module = module.clone();
+        pumpkin_inventory::brewing::brewing_screen_handler::BREWING_SLOT_HOOK
+            .set(Box::new(move |ingredient, item| {
+                let Some(injection) = &slots[usize::from(!ingredient)] else { return false };
+                let mut answer = None;
+                hooked(&module, injection, || {
+                    let (word, state) = returnable(0);
+                    answer = Some(state);
+                    vec![add(Object::Inert), stack(item), word]
+                });
+                let Some((cancelled, value)) = answer.map(|state| *state.borrow()) else { return false };
+                cancelled && pumpkin_hybrid_compat::aot::general_runtime::boolean(true) == Some(value)
+            }))
+            .map_err(|_| "ya hay un gancho de las ranuras de pociones")?;
+    }
     if let Some(injection) = find(UTIL, "shutdownExecutors") {
         SHUTDOWN.set(injection).ok();
     }

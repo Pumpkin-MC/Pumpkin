@@ -27,7 +27,7 @@ const STEP: usize = 8;
 /// change, which the server's log names. Any other injection without a hook refuses its JAR.
 // shortcut: Cobblemon's changes to vanilla mobs, bees, brewing, riding and old saves are not made;
 // take a class out as `SERVER_HOOKS` gets its points.
-const WITHOUT_HOOK: [&str; 49] = [
+const WITHOUT_HOOK: [&str; 46] = [
     "com/cobblemon/mod/common/mixin/AbstractArrowMixin",
     "com/cobblemon/mod/common/mixin/BeeEntityMixin",
     "com/cobblemon/mod/common/mixin/BeehiveBlockEntityMixin",
@@ -63,14 +63,13 @@ const WITHOUT_HOOK: [&str; 49] = [
     "com/cobblemon/mod/common/mixin/StructureProcessorListMixin",
     "com/cobblemon/mod/common/mixin/SweetBerryBushBlockMixin",
     "com/cobblemon/mod/common/mixin/TargetingConditionsMixin",
-    "com/cobblemon/mod/common/mixin/brewing/BrewingStandBlockEntityMixin",
+    // Its slots read the level's recipes themselves.
     "com/cobblemon/mod/common/mixin/brewing/BrewingStandMenuMixin",
-    "com/cobblemon/mod/common/mixin/brewing/IngredientSlotMixin",
-    "com/cobblemon/mod/common/mixin/brewing/PotionSlotMixin",
     "com/cobblemon/mod/common/mixin/entity/EntityMixin",
     "com/cobblemon/mod/common/mixin/entity/TameableEntityMixin",
     "com/cobblemon/mod/common/mixin/pokeball/ThrownEntityMixin",
     "com/cobblemon/mod/fabric/mixin/EntityMixin",
+    // The engine's shift-click asks the slot.
     "com/cobblemon/mod/fabric/mixin/FabricBrewingStandMenuMixin",
     "com/cobblemon/mod/fabric/mixin/FabricSoundEngineMixin",
     "com/cobblemon/mod/fabric/mixin/ServerPlayerMixin",
@@ -80,7 +79,9 @@ const WITHOUT_HOOK: [&str; 49] = [
 ];
 
 /// The mixins of which the server runs only these injections; the rest of their handlers go.
-const PARTLY_HOOKED: [(&str, &[&str]); 2] = [
+const PARTLY_HOOKED: [(&str, &[&str]); 3] = [
+    // Its `canPlaceItem` says what the menu's slots do, which the engine asks for a hopper too.
+    ("com/cobblemon/mod/common/mixin/brewing/BrewingStandBlockEntityMixin", &["cobblemon$doBrew", "cobblemon$isBrewable"]),
     // shortcut: riding a Pokémon keeps vanilla's statistics, dismount and saved mount.
     ("com/cobblemon/mod/common/mixin/ServerPlayerMixin", &["cobblemon$tickSpawner"]),
     // shortcut: a Pokémon with Lightning Rod attracts no lightning.
@@ -5942,6 +5943,7 @@ pub(super) fn server_injections(
                         let (cancellable, kind) = match injection.action {
                             Action::Inject { cancellable } => (cancellable, "INVOKE"),
                             Action::Redirect => (false, "REDIRECT"),
+                            Action::WrapOperation => (false, "WRAP"),
                             _ => {
                                 return Err(format!("{name}.{}: inyector sin gancho", method.name));
                             }
@@ -7894,7 +7896,7 @@ pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, S
     }
     // What turns the mod's values into data with its codecs.
     // and what runs its entities.
-    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Packets" | "pumpkin/codecs/Entities")) {
+    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Packets" | "pumpkin/codecs/Entities" | "pumpkin/codecs/Menus" | "pumpkin/codecs/RecipeManager")) {
         exports.extend(class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC)).map(
             |method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()),
         ));

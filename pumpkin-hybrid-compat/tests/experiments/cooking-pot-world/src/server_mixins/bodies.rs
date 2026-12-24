@@ -130,6 +130,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 "instanceof" => i64::from(matches!(class, "Entity" | "LivingEntity" | "Player" | "ServerPlayer")),
                 "isAlive" => 0,
                 "isRemoved" | "isDeadOrDying" => 1,
+                "canBeSeenByAnyone" | "canBeSeenAsEnemy" => 0,
+                // Out of every range, so what looks at it stops.
+                "distanceToSqr" => bits(f64::MAX),
                 "getUUID" => return Some(uuid(*id)),
                 "getId" => (*number).into(),
                 "getType" => add(Object::EntityType(&pumpkin_data::entity::EntityType::PLAYER)),
@@ -234,6 +237,10 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
         "getPose" | "hasPose" => {
             let pose = values::helper("direction", "(II)Ljava/lang/Object;", &[4, pose(entity.pose.load())])?;
             if name == "getPose" { pose } else { (pose == arguments[0]).into() }
+        }
+        "distanceToSqr" | "distanceTo" if descriptor.starts_with("(Lnet/minecraft/world/entity/Entity;)") => {
+            let apart = from(other()?.get_entity().pos.load());
+            if name == "distanceTo" { single(apart.sqrt() as f32) } else { bits(apart) }
         }
         "distanceToSqr" => bits(from(point(arguments)?)),
         "distanceTo" => single(from(point(arguments)?).sqrt() as f32),
@@ -535,9 +542,26 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
         "getLuck" => single(player.living_entity.get_attribute_value(&Attributes::LUCK) as f32),
         "hasPermissions" => (i64::from(player.permission_lvl.load() as u8) >= arguments[0]).into(),
         "closeContainer" => {
-            player.close_handled_screen();
+            super::menus::ask_close(player);
             0
         }
+        "openMenu" => return Some(super::menus::ask(player, arguments[0])),
+        "get.containerMenu" => super::menus::current(player),
+        "drop" if descriptor.starts_with("(Lnet/minecraft/world/item/ItemStack;Z") => {
+            let dropped = items::with_stack(&argument(arguments[0])?, Clone::clone)?;
+            if !dropped.is_empty() {
+                player.drop_item(dropped);
+            }
+            // shortcut: the item's entity is not told; no menu asks for it.
+            0
+        }
+        "canInteractWithBlock" | "isWithinBlockInteractionRange" => match argument(arguments[0]) {
+            Some(Object::Pos(x, y, z)) => {
+                player.can_interact_with_block_at(&pumpkin_util::math::position::BlockPos::new(x, y, z), double(arguments[1])).into()
+            }
+            _ => return Some(None),
+        },
+        "updateTutorialInventoryAction" | "hasDisconnected" => 0,
         "getMainArm" => return Some(values::helper("direction", "(II)Ljava/lang/Object;", &[5, 1])),
         "teleportTo" if descriptor.starts_with("(DDD)") => {
             let at = Vector3::new(double(arguments[0]), double(arguments[1]), double(arguments[2]));

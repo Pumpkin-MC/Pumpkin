@@ -55,13 +55,18 @@ pub(super) fn serve((full, _class, name, descriptor): (&str, &str, &str, &str), 
             Some(i64::from(super::MODULE.get()?.hosted_is_a(&class, full)))
         }
         // `MenuType.register(name, supplier)`: the menu's type, by name.
-        // shortcut: the supplier is not kept; menus open with the screens stage.
+        // The supplier is only the client's: a menu opens through its provider.
         "register" if full == "net/minecraft/world/inventory/MenuType" => {
             let name = read_string(arguments[0])?;
             let key = if name.contains(':') { name.clone() } else { format!("minecraft:{name}") };
             let word = add(Object::ModMenuType(name));
             super::items::record_mod_entry("minecraft:menu", Some(key), word);
             Some(word)
+        }
+        // Vanilla's menus, as `ChestMenu`'s `GENERIC_9x3`.
+        field if full == "net/minecraft/world/inventory/MenuType" && field.starts_with("static.") => {
+            let name = format!("minecraft:{}", field["static.".len()..].to_ascii_lowercase());
+            Some(super::constant(Object::ModMenuType(name.clone()), |known| matches!(known, Object::ModMenuType(other) if *other == name)))
         }
         "instanceof" if full == "net/minecraft/world/inventory/MenuType" => Some(matches!(this, Some(Object::ModMenuType(_))).into()),
         "registerSerializer" if full == "net/minecraft/network/syncher/EntityDataSerializers" => {

@@ -49,6 +49,18 @@ public final class Util {
         return element -> indices.getOrDefault(element, -1).intValue();
     }
 
+    /** Whether every row of a grid reads the same from both sides. */
+    public static <T> boolean isSymmetrical(int width, int height, List<T> grid) {
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width / 2; x++) {
+                if (!grid.get(x + y * width).equals(grid.get(width - 1 - x + y * width))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public static <T extends Throwable> T pauseInIde(T error) {
         return error;
     }

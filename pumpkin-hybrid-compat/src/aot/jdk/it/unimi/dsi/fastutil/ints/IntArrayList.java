@@ -5,7 +5,7 @@
  */
 package it.unimi.dsi.fastutil.ints;
 
-public final class IntArrayList {
+public final class IntArrayList implements IntList {
     private int[] values = new int[10];
     private int size;
 
@@ -39,6 +39,12 @@ public final class IntArrayList {
             values[index + i] = added[i];
         }
         size += added.length;
+    }
+
+    public int set(int index, int value) {
+        int old = getInt(index);
+        values[index] = value;
+        return old;
     }
 
     public int getInt(int index) {

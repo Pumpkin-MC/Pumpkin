@@ -33,6 +33,15 @@ public final class Payloads {
         return codec.decode(new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(bytes), registries));
     }
 
+    /** The data of the value that `bytes` are, or null when they are not a whole one. */
+    public static Tag data(StreamCodec<ByteBuf, Object> stream, Codec<Object> codec, byte[] bytes, RegistryAccess registries) {
+        try {
+            return write(codec, decode(stream, bytes, registries), registries);
+        } catch (RuntimeException incomplete) {
+            return null;
+        }
+    }
+
     /** `value` as its codec's data, or null when it has none. */
     public static Tag write(Codec<Object> codec, Object value, RegistryAccess registries) {
         return codec.encodeStart(HolderLookup_Provider.createSerializationContext(registries, NbtOps.INSTANCE), value)

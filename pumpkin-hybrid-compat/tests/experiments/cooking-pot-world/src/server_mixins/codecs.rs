@@ -443,10 +443,100 @@ fn item_set(tag: &NbtTag) -> Option<ItemPredicateSpec> {
     Some(spec)
 }
 
+/// 1.21.1's ingredient: `{"item": id}`, `{"tag": id}` or a list of those.
+fn ingredient(tag: &NbtTag) -> Option<ItemPredicateSpec> {
+    let mut spec = ItemPredicateSpec::default();
+    let mut one = |tag: &NbtTag| {
+        let value = tag.extract_compound()?;
+        match value.get_string("item") {
+            Some(item) => {
+                let item = super::items::normalize_id(item);
+                Item::from_registry_key(&item)?;
+                spec.items.push(item);
+            }
+            None => spec.tags.push(super::items::normalize_id(value.get_string("tag")?)),
+        }
+        Some(())
+    };
+    match tag {
+        NbtTag::List(list) => list.iter().try_for_each(&mut one)?,
+        tag => one(tag)?,
+    }
+    Some(spec)
+}
+
+/// A stack as 1.21.1 writes it, in the server's form: its model's number and what its food
+/// leaves are elsewhere since 1.21.2.
+// shortcut: a food's `eat_seconds` and `effects` are dropped; give them to `consumable` when a
+// mod's data has them.
+fn current_stack(stack: &NbtCompound) -> NbtCompound {
+    let mut stack = stack.clone();
+    let Some(NbtTag::Compound(components)) = stack.child_tags.get_mut("components") else { return stack };
+    if let Some(model) = components.get_numeric_int("minecraft:custom_model_data") {
+        let mut data = NbtCompound::new();
+        data.put("floats", NbtTag::List(vec![NbtTag::Float(model as f32)]));
+        components.put("minecraft:custom_model_data", NbtTag::Compound(data));
+    }
+    if let Some(NbtTag::Compound(food)) = components.child_tags.get_mut("minecraft:food") {
+        // JSON's `0` is no float.
+        if let (Some(nutrition), Some(saturation)) = (food.get_numeric_int("nutrition"), food.get_numeric_float("saturation")) {
+            food.put_int("nutrition", nutrition);
+            food.put_float("saturation", saturation);
+        }
+        if let Some(left) = food.child_tags.remove("using_converts_to") {
+            components.put("minecraft:use_remainder", left);
+        }
+    }
+    // JSON's numbers are of the smallest type that holds them; the server reads an int.
+    if let Some(NbtTag::List(effects)) = components.child_tags.get_mut("minecraft:suspicious_stew_effects") {
+        for effect in effects {
+            if let NbtTag::Compound(effect) = effect
+                && let Some(duration) = effect.get_numeric_int("duration")
+            {
+                effect.put_int("duration", duration);
+            }
+        }
+    }
+    stack
+}
+
+#[test]
+fn reads_a_stack_of_1_21_1() {
+    let mut left = NbtCompound::new();
+    left.put("id", NbtTag::String("minecraft:bowl".into()));
+    let mut food = NbtCompound::new();
+    food.put("nutrition", NbtTag::Int(0));
+    food.put("saturation", NbtTag::Int(0));
+    food.put("using_converts_to", NbtTag::Compound(left.clone()));
+    let mut components = NbtCompound::new();
+    components.put("minecraft:custom_model_data", NbtTag::Int(3));
+    components.put("minecraft:food", NbtTag::Compound(food));
+    let mut effect = NbtCompound::new();
+    effect.put("duration", NbtTag::Byte(80));
+    components.put("minecraft:suspicious_stew_effects", NbtTag::List(vec![NbtTag::Compound(effect)]));
+    let mut stack = NbtCompound::new();
+    stack.put("id", NbtTag::String("minecraft:stick".into()));
+    stack.put("components", NbtTag::Compound(components));
+    let current = current_stack(&stack);
+    let components = current.get_compound("components").unwrap();
+    assert_eq!(components.child_tags.get("minecraft:use_remainder"), Some(&NbtTag::Compound(left)));
+    assert!(components.get_compound("minecraft:food").unwrap().child_tags.get("using_converts_to").is_none());
+    let Some(NbtTag::List(effects)) = components.child_tags.get("minecraft:suspicious_stew_effects") else { panic!() };
+    let NbtTag::Compound(effect) = &effects[0] else { panic!() };
+    assert_eq!(effect.get_int("duration"), Some(80));
+    assert!(ItemStack::read_item_stack(&current).is_some());
+    // What the server wrote stays.
+    assert_eq!(current_stack(&current), current);
+}
+
 fn decode(kind: &str, tag: &NbtTag) -> Option<Object> {
     match (kind, tag) {
         ("ItemStack.CODEC" | "ItemStack.STRICT_CODEC", NbtTag::Compound(tag)) => {
-            Some(Object::Stack(Rc::new(RefCell::new(ItemStack::read_item_stack(tag)?))))
+            Some(Object::Stack(Rc::new(RefCell::new(ItemStack::read_item_stack(&current_stack(tag))?))))
+        }
+        ("Ingredient.CODEC" | "Ingredient.CODEC_NONEMPTY", tag) => {
+            let spec = ingredient(tag)?;
+            (kind == "Ingredient.CODEC" || !spec.items.is_empty() || !spec.tags.is_empty()).then(|| Object::Ingredient(spec))
         }
         ("BlockState.CODEC", NbtTag::Compound(tag)) => Some(Object::State(super::features::read_state(tag)?.as_raw())),
         // shortcut: a list given inline is not read; no feature of a mod has one.
