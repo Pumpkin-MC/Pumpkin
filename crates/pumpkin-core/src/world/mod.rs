@@ -2885,6 +2885,11 @@ impl World {
             client.send_game_packet(data).await;
         }
 
+        // The client needs the trims before the recipes that use them.
+        if let Ok(data) = client.serialize_packet(&crate::net::bedrock::recipe::trim_data()) {
+            client.send_game_packet(data).await;
+        }
+
         let crafting_data = pumpkin_protocol::bedrock::packets::client::CCraftingData {
             recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
             clean_recipes: true,

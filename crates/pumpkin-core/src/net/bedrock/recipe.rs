@@ -1,7 +1,14 @@
-use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
+use pumpkin_data::{
+    item::{Item, JavaToBedrockItemMapping},
+    trim_material::TrimMaterial,
+    trim_pattern::TrimPattern,
+};
 use pumpkin_protocol::{
     bedrock::{
         network_item::NetworkItemDescriptor,
+        packets::client::{
+            CTrimData, TrimMaterial as BedrockTrimMaterial, TrimPattern as BedrockTrimPattern,
+        },
         types::{
             BedrockRecipe, BedrockShapedRecipe, BedrockShapelessRecipe, ItemDescriptorCount,
             RecipeUnlockRequirement,
@@ -69,6 +76,50 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
         }
     }
     recipes
+}
+
+/// The item and the text format code of a trim material.
+const fn trim_material_item(material: TrimMaterial) -> (&'static str, &'static str) {
+    match material {
+        TrimMaterial::Amethyst => ("minecraft:amethyst_shard", "\u{a7}u"),
+        TrimMaterial::Copper => ("minecraft:copper_ingot", "\u{a7}n"),
+        TrimMaterial::Diamond => ("minecraft:diamond", "\u{a7}s"),
+        TrimMaterial::Emerald => ("minecraft:emerald", "\u{a7}q"),
+        TrimMaterial::Gold => ("minecraft:gold_ingot", "\u{a7}p"),
+        TrimMaterial::Iron => ("minecraft:iron_ingot", "\u{a7}i"),
+        TrimMaterial::Lapis => ("minecraft:lapis_lazuli", "\u{a7}t"),
+        TrimMaterial::Netherite => ("minecraft:netherite_ingot", "\u{a7}j"),
+        TrimMaterial::Quartz => ("minecraft:quartz", "\u{a7}h"),
+        TrimMaterial::Redstone => ("minecraft:redstone", "\u{a7}m"),
+        TrimMaterial::Resin => ("minecraft:resin_brick", "\u{a7}v"),
+    }
+}
+
+/// The armor trims the smithing table of a Bedrock client can show.
+pub fn trim_data() -> CTrimData {
+    CTrimData {
+        patterns: TrimPattern::all()
+            .iter()
+            .map(|pattern| BedrockTrimPattern {
+                item_name: format!(
+                    "minecraft:{}_armor_trim_smithing_template",
+                    pattern.to_name()
+                ),
+                pattern_id: pattern.to_name().to_string(),
+            })
+            .collect(),
+        materials: TrimMaterial::all()
+            .iter()
+            .map(|material| {
+                let (item_name, color) = trim_material_item(*material);
+                BedrockTrimMaterial {
+                    material_id: material.to_name().to_string(),
+                    color: color.to_string(),
+                    item_name: item_name.to_string(),
+                }
+            })
+            .collect(),
+    }
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value)`.
@@ -352,11 +403,15 @@ fn append_dynamic_cooking_recipe(
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::{bedrock_recipe::STONECUTTER_RECIPES, recipes::RECIPES_STONECUTTING};
     use pumpkin_protocol::{
         bedrock::types::ItemDescriptorCount, codec::recipe::OwnedRecipeIngredient,
     };
 
-    use super::{ingredient_variants, owned_ingredient_options, stonecutter_output_for_recipe_id};
+    use super::{
+        Item, JavaToBedrockItemMapping, ingredient_variants, owned_ingredient_options,
+        stonecutter_output_for_recipe_id, trim_data,
+    };
 
     fn item(identifier: &str) -> ItemDescriptorCount {
         ItemDescriptorCount::item(identifier.to_string(), 0)
@@ -450,6 +505,40 @@ mod tests {
                     "missing combination of {log} with {planks}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn stonecutter_offers_exactly_the_java_recipes() {
+        let bedrock: Vec<_> = STONECUTTER_RECIPES
+            .iter()
+            .map(|recipe| (recipe.output_item_id, recipe.output_aux_value))
+            .collect();
+        let java: Vec<_> = RECIPES_STONECUTTING
+            .iter()
+            .map(|recipe| {
+                let key = recipe.result.id.trim_start_matches("minecraft:");
+                let item = Item::from_registry_key(key).unwrap();
+                let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id).unwrap();
+                (mapping.bedrock_item.id, mapping.bedrock_data)
+            })
+            .collect();
+        assert_eq!(bedrock, java);
+    }
+
+    #[test]
+    fn trim_data_names_existing_bedrock_items() {
+        let trims = trim_data();
+        let names = trims
+            .patterns
+            .iter()
+            .map(|pattern| &pattern.item_name)
+            .chain(trims.materials.iter().map(|material| &material.item_name));
+        for name in names {
+            let key = name.strip_prefix("minecraft:").unwrap();
+            let item = Item::from_registry_key(key).unwrap_or_else(|| panic!("{name}"));
+            let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id).unwrap();
+            assert_eq!(mapping.bedrock_item.registry_key, name.as_str());
         }
     }
 

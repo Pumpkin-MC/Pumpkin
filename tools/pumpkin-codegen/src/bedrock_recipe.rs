@@ -1,3 +1,4 @@
+use crate::bedrock_java_recipe::JavaRecipes;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -223,9 +224,9 @@ struct RecipesDocumentJson {
     container_mixes: Vec<ContainerMixJson>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type")]
-enum IngredientJson {
+pub enum IngredientJson {
     #[serde(rename = "default")]
     Default {
         count: i32,
@@ -245,49 +246,49 @@ enum IngredientJson {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OutputItemJson {
+pub struct OutputItemJson {
     #[serde(rename = "legacyId")]
-    legacy_id: i16,
-    id: String,
+    pub legacy_id: i16,
+    pub id: String,
     #[serde(default = "default_count")]
-    count: u16,
+    pub count: u16,
     #[serde(default)]
-    damage: u32,
-    nbt_b64: Option<String>,
+    pub damage: u32,
+    pub nbt_b64: Option<String>,
 }
 
-const fn default_count() -> u16 {
+pub const fn default_count() -> u16 {
     1
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ShapelessRecipeJson {
+pub struct ShapelessRecipeJson {
     #[serde(rename = "type")]
-    _recipe_type: u8,
-    id: String,
-    input: Vec<IngredientJson>,
-    output: Vec<OutputItemJson>,
-    block: String,
-    priority: i32,
+    pub _recipe_type: u8,
+    pub id: String,
+    pub input: Vec<IngredientJson>,
+    pub output: Vec<OutputItemJson>,
+    pub block: String,
+    pub priority: i32,
     #[serde(default)]
-    unlock_context: Option<String>,
+    pub unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ShapedRecipeJson {
+pub struct ShapedRecipeJson {
     #[serde(rename = "type")]
-    _recipe_type: u8,
-    id: String,
-    input: BTreeMap<String, IngredientJson>,
-    output: Vec<OutputItemJson>,
-    shape: Vec<String>,
-    block: String,
-    priority: i32,
-    assume_symmetry: bool,
+    pub _recipe_type: u8,
+    pub id: String,
+    pub input: BTreeMap<String, IngredientJson>,
+    pub output: Vec<OutputItemJson>,
+    pub shape: Vec<String>,
+    pub block: String,
+    pub priority: i32,
+    pub assume_symmetry: bool,
     #[serde(default)]
-    unlock_context: Option<String>,
+    pub unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -622,6 +623,29 @@ pub fn build() -> TokenStream {
             other => panic!("Unsupported Bedrock recipe type {other} in recipes.json.gz"),
         }
     }
+
+    // Java crafts these with special recipes, so they have no entry of their own there.
+    let is_special = |output: &[OutputItemJson]| {
+        output.iter().any(|item| match item.id.as_str() {
+            "minecraft:arrow" => item.damage > 0,
+            "minecraft:firework_rocket" | "minecraft:firework_star" => true,
+            _ => false,
+        })
+    };
+    let has_java_recipes = |block: &str| matches!(block, "crafting_table" | "stonecutter");
+    let java = JavaRecipes::load();
+    shaped_entries.retain(|recipe: &ShapedRecipeJson| {
+        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
+    });
+    shaped_entries.extend(java.shaped);
+    shapeless_entries.retain(|recipe: &ShapelessRecipeJson| {
+        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
+    });
+    shapeless_entries.extend(java.shapeless);
+    user_data_shapeless_entries.retain(|recipe: &ShapelessRecipeJson| {
+        !has_java_recipes(&recipe.block) || is_special(&recipe.output)
+    });
+    user_data_shapeless_entries.extend(java.user_data_shapeless);
 
     let mut next_net_id = 1u32;
 
