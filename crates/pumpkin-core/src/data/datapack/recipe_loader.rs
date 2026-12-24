@@ -16,7 +16,7 @@ use pumpkin_protocol::codec::recipe::{
     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
     OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
 };
-use pumpkin_util::identifier::Identifier;
+use pumpkin_util::{identifier::Identifier, text::color::ARGBColor};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -651,6 +651,57 @@ fn prepare_smithing_consumable(compound: &mut NbtCompound) -> Option<()> {
     Some(())
 }
 
+/// `ExtraCodecs.RGB_COLOR_CODEC`: a packed int or `[r, g, b]` floats.
+fn parse_smithing_rgb_color(color: &Value) -> Option<i32> {
+    let mut color = color.clone();
+    if let Value::Array(channels) = &mut color {
+        (channels.len() == 3).then_some(())?;
+        channels.push(1.0.into());
+    }
+    serde_json::from_value::<ARGBColor>(color)
+        .ok()
+        .map(|color| color.to_argb_int())
+}
+
+/// Rejects what vanilla rejects and the NBT reader would skip, shifting later indices.
+fn prepare_smithing_custom_model_data(value: &Value, data: &mut NbtCompound) -> Option<()> {
+    let list = |name| {
+        value
+            .get(name)
+            .map_or_else(|| Some(&[][..]), |list| list.as_array().map(Vec::as_slice))
+    };
+    for float in list("floats")? {
+        (float.as_f64()? as f32).is_finite().then_some(())?;
+    }
+    for flag in list("flags")? {
+        flag.as_bool()?;
+    }
+    for string in list("strings")? {
+        string.as_str()?;
+    }
+    if value.get("colors").is_some() {
+        let colors = list("colors")?
+            .iter()
+            .map(|color| parse_smithing_rgb_color(color).map(NbtTag::Int))
+            .collect::<Option<_>>()?;
+        data.put("colors", NbtTag::List(colors));
+    }
+    Some(())
+}
+
+fn smithing_component<'a>(result: &'a mut NbtTag, key: &str) -> Option<&'a mut NbtCompound> {
+    let NbtTag::Compound(result) = result else {
+        return None;
+    };
+    let NbtTag::Compound(components) = result.child_tags.get_mut("components")? else {
+        return None;
+    };
+    let NbtTag::Compound(component) = components.child_tags.get_mut(key)? else {
+        return None;
+    };
+    Some(component)
+}
+
 fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
     if let Some(count) = value.get("count") {
         let count = u8::try_from(count.as_u64()?).ok()?;
@@ -687,28 +738,11 @@ fn parse_smithing_result(value: &Value) -> Option<ItemStack> {
                 DataComponent::MaxDamage if value.as_u64()? == 0 => return None,
                 DataComponent::Damage if value.as_i64()? < 0 => return None,
                 DataComponent::Consumable => {
-                    let NbtTag::Compound(result) = &mut result_nbt else {
-                        return None;
-                    };
-                    let Some(NbtTag::Compound(components)) =
-                        result.child_tags.get_mut("components")
-                    else {
-                        return None;
-                    };
-                    let Some(NbtTag::Compound(consumable)) =
-                        components.child_tags.get_mut(key.as_str())
-                    else {
-                        return None;
-                    };
-                    prepare_smithing_consumable(consumable)?;
+                    prepare_smithing_consumable(smithing_component(&mut result_nbt, key)?)?;
                 }
                 DataComponent::CustomModelData => {
-                    // The reader skips entries it cannot use.
-                    if let Some(floats) = value.get("floats") {
-                        for float in floats.as_array()? {
-                            (float.as_f64()? as f32).is_finite().then_some(())?;
-                        }
-                    }
+                    let data = smithing_component(&mut result_nbt, key)?;
+                    prepare_smithing_custom_model_data(value, data)?;
                 }
                 _ => {}
             }
@@ -787,6 +821,33 @@ mod tests {
             .get_data_component::<CustomModelDataImpl>()
             .expect("custom model data");
         assert_eq!(model.floats, [1.5, 2.0]);
+    }
+
+    #[test]
+    fn smithing_reads_custom_model_data_like_vanilla() {
+        use pumpkin_data::data_component_impl::CustomModelDataImpl;
+
+        let parse = |data: serde_json::Value| {
+            parse_smithing_result(&serde_json::json!({
+                "id": "oak_planks",
+                "components": {"minecraft:custom_model_data": data}
+            }))
+        };
+        for data in [
+            serde_json::json!({"flags": [true, "x", false]}),
+            serde_json::json!({"flags": true}),
+            serde_json::json!({"strings": [1]}),
+            serde_json::json!({"colors": ["red"]}),
+            serde_json::json!({"colors": [[1.0, 0.0]]}),
+        ] {
+            assert!(parse(data.clone()).is_none(), "{data}");
+        }
+        let stack = parse(serde_json::json!({"colors": [[1.0, 0.0, 0.0], 5]}))
+            .expect("valid smithing output");
+        let model = stack
+            .get_data_component::<CustomModelDataImpl>()
+            .expect("custom model data");
+        assert_eq!(model.colors, [-65536, 5]);
     }
 
     #[test]
