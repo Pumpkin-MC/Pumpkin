@@ -101,18 +101,58 @@ pub(super) unsafe fn mark(
         }
     }
     let mut followed: HashSet<usize> = HashSet::new();
-    while let Some(at) = older.pop() {
-        if !followed.insert(at) {
-            continue;
-        }
-        let header = read(at);
-        let (bytes, references) = shapes.extent(header).ok_or(header)?;
-        if !references {
-            continue;
-        }
+    loop {
+        // The object at `at` with this header and size, whose references are read.
+        let (at, header, bytes) = if let Some(at) = older.pop() {
+            if !followed.insert(at) {
+                continue;
+            }
+            let header = read(at);
+            let (bytes, references) = shapes.extent(header).ok_or(header)?;
+            if !references {
+                continue;
+            }
+            (at, header, bytes)
+        } else {
+            let Some(word) = words.pop() else {
+                break;
+            };
+            let at = word as usize;
+            if at % 8 != 0 || at < 4096 || marked.contains(&at) {
+                continue;
+            }
+            if let Some((_, end)) = range(at) {
+                let header = read(at);
+                let (bytes, references) = shapes.extent(header).ok_or(header)?;
+                let to = at + bytes.next_multiple_of(8);
+                // A number that looks like an address: no object goes past what the run filled.
+                if to > end {
+                    continue;
+                }
+                marked.insert(at);
+                kept.objects.push((at, to));
+                if !references {
+                    continue;
+                }
+                (at, header, bytes)
+            } else {
+                if let Some(&index) = built.get(&at) {
+                    marked.insert(at);
+                    kept.built.insert(index);
+                    words.extend(made.built[index][1..].iter().map(|&word| word as i64));
+                } else if let Some(handle) = handle(at)
+                    && kept.handles.insert(handle)
+                {
+                    words.extend(held(handle));
+                }
+                continue;
+            }
+        };
         for word in (at + 8..at + bytes).step_by(8).map(read) {
             words.push(word);
             let to = word as usize;
+            // An older part of it may go on in the run's, also from a table the run made for a
+            // map that grew.
             if to % 8 == 0
                 && (made.arena.0..made.arena.1).contains(&to)
                 && range(to).is_none()
@@ -120,33 +160,6 @@ pub(super) unsafe fn mark(
             {
                 older.push(to);
             }
-        }
-    }
-    while let Some(word) = words.pop() {
-        let at = word as usize;
-        if at % 8 != 0 || at < 4096 || marked.contains(&at) {
-            continue;
-        }
-        if let Some((_, end)) = range(at) {
-            let (bytes, references) = shapes.extent(read(at)).ok_or(read(at))?;
-            let to = at + bytes.next_multiple_of(8);
-            // A number that looks like an address: no object goes past what the run filled.
-            if to > end {
-                continue;
-            }
-            marked.insert(at);
-            kept.objects.push((at, to));
-            if references {
-                words.extend((at + 8..at + bytes).step_by(8).map(read));
-            }
-        } else if let Some(&index) = built.get(&at) {
-            marked.insert(at);
-            kept.built.insert(index);
-            words.extend(made.built[index][1..].iter().map(|&word| word as i64));
-        } else if let Some(handle) = handle(at)
-            && kept.handles.insert(handle)
-        {
-            words.extend(held(handle));
         }
     }
     kept.objects.sort_unstable();
@@ -232,6 +245,12 @@ mod tests {
         assert_eq!(kept.handles, HashSet::from([77]));
         let free = gaps(&made.ranges, &kept.objects);
         assert_eq!(free.iter().map(word).collect::<Vec<_>>(), [(16, 20), (23, 30), (32, 33), (37, 40), (43, 48)]);
+        // The map grew in the run: its table is the run's, and the older node there goes on in
+        // the run's.
+        (memory[1], memory[44], memory[45], memory[46]) = (at(44), array(2, (1 << 16) + 3), 0, at(5));
+        // SAFETY: as above.
+        let kept = unsafe { mark(&shapes, &made, &[at(0)], &handle, &|_| Vec::new()) }.unwrap();
+        assert_eq!(kept.objects.iter().map(word).collect::<Vec<_>>(), [(20, 23), (30, 32), (44, 47)]);
         // An object of no known class: nothing is given back.
         memory[20] = 50;
         // SAFETY: as above.

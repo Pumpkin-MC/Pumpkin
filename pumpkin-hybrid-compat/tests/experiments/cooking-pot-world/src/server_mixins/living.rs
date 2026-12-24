@@ -33,6 +33,8 @@ pub(super) struct ModEntity {
     seen: Mutex<HashSet<uuid::Uuid>>,
     /// Whether its tick failed, which the log names once.
     failed: AtomicBool,
+    /// Its save, when the mod could not read it: it is written back as it came.
+    unread: Mutex<Option<NbtCompound>>,
 }
 
 impl Drop for ModEntity {
@@ -118,7 +120,7 @@ impl ModEntity {
         .unwrap_or(0);
         [word, tracker].into_iter().for_each(retain_word);
         IDS.write().unwrap_or_else(PoisonError::into_inner).insert(entity.entity_id);
-        let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false) });
+        let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false), unread: Mutex::default() });
         LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(word, Arc::downgrade(&made));
         Some(made)
     }
@@ -354,6 +356,10 @@ impl EntityBase for ModEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(unread) = &*self.unread.lock().unwrap_or_else(PoisonError::into_inner) {
+            *nbt = unread.clone();
+            return;
+        }
         self.entity.write_nbt(nbt);
         let saved = passing(|| {
             let tag = codecs::new_compound(NbtCompound::new());
@@ -369,7 +375,7 @@ impl EntityBase for ModEntity {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
-        passing(|| {
+        let read = passing(|| {
             let tag = codecs::new_compound(nbt.clone());
             helper("load", "(Ljava/lang/Object;Lnet/minecraft/nbt/CompoundTag;)V", &[self.word, tag])?;
             // The engine's id and UUID stay: it made the entity with those of the tag.
@@ -377,6 +383,10 @@ impl EntityBase for ModEntity {
             helper("identify", "(Ljava/lang/Object;ILjava/lang/String;)V", &[self.word, self.entity.entity_id.into(), id])?;
             self.follow()
         });
+        if read.is_none() {
+            warn(&format!("Entidad del mod: {} no se pudo leer; se guardará como estaba", self.entity.entity_type.resource_name));
+            *self.unread.lock().unwrap_or_else(PoisonError::into_inner) = Some(nbt.clone());
+        }
     }
 }
 

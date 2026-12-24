@@ -48,6 +48,11 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
         "java/lang/ClassNotFoundException",
         Some("java/lang/ReflectiveOperationException"),
     ),
+    // `Class.getConstructor`'s, which `class_casts` throws as it runs the constructor.
+    (
+        "java/lang/NoSuchMethodException",
+        Some("java/lang/ReflectiveOperationException"),
+    ),
     // A missing directory a mod lists: `FileSystemException(file)`'s message is the file, as
     // `Throwable(String)`'s.
     ("java/io/IOException", Some("java/lang/Exception")),

@@ -1495,6 +1495,11 @@ pub(super) fn serve(
             let stack = ItemStack::read_item_stack(&saved).unwrap_or(ItemStack::EMPTY.clone());
             Some(add(Object::Stack(Rc::new(RefCell::new(stack)))))
         }
+        // `None` where a bridge wraps the answer in an `Optional`.
+        ("ItemStack", "parse") => {
+            let saved = super::engine_hooks::compound(&argument(arguments[1])?, |tag| tag.clone())?;
+            Some(ItemStack::read_item_stack(&saved).map_or(0, |stack| add(Object::Stack(Rc::new(RefCell::new(stack))))))
+        }
         ("LivingEntity" | "Player" | "ServerPlayer", "getMainHandItem") => {
             Some(add(Object::HandStack(player(this)?, Hand::Right)))
         }

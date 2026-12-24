@@ -228,6 +228,7 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
 | Recetas en el cliente | Las 2 117 recetas del servidor, leídas hasta el último byte |
+| Persistencia | Tras cerrar y volver a abrir: equipo, PC, contenido de cofres y olla, y Pokémon del mundo |
 
 Cómo encaja cada pieza:
 
@@ -236,6 +237,18 @@ Cómo encaja cada pieza:
 - **Soporte para pociones.** El motor ofrece dos ganchos (`mod-brewing.patch`): qué admite cada hueco y qué sale. Los atienden los mixins del mod.
 - **Recetas para clientes anteriores a 1.21.2.** Esos clientes reciben la lista entera (`UPDATE_RECIPES`); el motor solo escribe el paquete posterior. `server_mixins/recipe_sync.rs` la compone con las de Minecraft, las de los paquetes de datos y las de los mods, sin las que usan objetos que el cliente no tiene.
 - **Componentes de objetos.** El traductor escribe comida, pociones, encantamientos, atributos, herramientas, adornos, discos y perfiles con los campos que leen los clientes anteriores a 1.21.5. Con los de 26.3, el cliente se desconecta.
+
+### Lo que vuelve del disco
+
+La prueba guarda seis Pokémon en el equipo, uno en el PC, un cofre dorado y una olla con objetos y un cofre de Minecraft; cierra, abre el mismo mundo y los lee otra vez. Especie, nivel, brillo, PS, naturaleza y habilidad coinciden, y los tres contenedores conservan lo suyo. Lo que hizo falta:
+
+- **Cargar antes de tener nivel.** Una entidad de bloque lee su NBT antes de `setLevel`, como en Minecraft. Con nivel, avisaba al mundo, que la volvía a crear sin fin.
+- **Marcar el chunk.** `blockEntityChanged` y `setUnsaved` lo marcan para el siguiente guardado.
+- **Datos completos al motor.** El motor guarda como contenido del bloque lo que se manda al cliente, así que recibe todo lo que el bloque guarda y no solo su `getUpdateTag`.
+- **El chunk del jugador que se va.** El motor lo descargaba sin copiar sus contenedores (`block-entities-of-leaving-player.patch`).
+- **`NonNullList.clear`.** Una lista de tamaño fijo vuelve a su valor inicial en vez de quedarse sin huecos.
+- **`getConstructor` sin constructor.** Lanza `NoSuchMethodException`, que es como el mod decide cómo crear cada almacén.
+- **Lo que no se puede leer se conserva.** Una entidad que el mod no consigue cargar se guarda tal como estaba y se avisa en el registro.
 
 Límites conocidos:
 

@@ -2683,6 +2683,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if name == "instanceof.hosted" && !slot.class.starts_with("java/") {
         return items::hosted_instance(&slot.class, &this?);
     }
+    // No entity of the server's is a `Collection`.
+    if name == "instanceof.hosted" && slot.class.starts_with("java/util/") && matches!(this, Some(Object::Entity(_) | Object::Player(_))) {
+        return Some(0);
+    }
     if slot.class.starts_with("org/graalvm/polyglot/") {
         return polyglot::serve(class, name, this.as_ref(), arguments);
     }
@@ -3529,14 +3533,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         // A directory's entries whose names match a glob of literals and `*`, as the file
         // system lists them (`DirectoryListing`).
         // `NonNullList.withSize(size, value)` and `create()` as the module's list, which its
-        // `List` calls read. shortcut: `NonNullList`'s own calls on it are unserved; serve them
-        // when a mod calls them.
+        // `List` calls read. Its own calls are the companion's.
         ("NonNullList", "withSize") => {
-            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
-            for _ in 0..(arguments[0] as i32).max(0) {
-                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, arguments[1])?;
-            }
-            list
+            pumpkin_hybrid_compat::aot::general_runtime::filled_list((arguments[0] as i32).max(0) as usize, arguments[1])?
         }
         ("NonNullList", "create") => pumpkin_hybrid_compat::aot::general_runtime::array_list()?,
         // The server's clock.

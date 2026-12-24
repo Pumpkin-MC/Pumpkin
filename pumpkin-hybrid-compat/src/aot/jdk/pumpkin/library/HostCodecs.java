@@ -26,4 +26,7 @@ public final class HostCodecs {
 
     /** How many bytes the last `fromBytes` read, or -1 when it could not. */
     public static native int bytesRead();
+
+    /** `NonNullList.clear`: one with a fixed size goes back to the value it was made of. */
+    public static native void clearList(Object list);
 }

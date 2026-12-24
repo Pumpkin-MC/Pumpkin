@@ -6,7 +6,8 @@ use super::{Object, add, argument, constant, living, position, world};
 use pumpkin_core::{entity::EntityBase, world::World};
 use pumpkin_data::{Block, BlockDirection, BlockStateId, fluid::Fluid, game_rules::{GameRule, GameRuleValue}};
 use pumpkin_hybrid_compat::aot::general_runtime::{array_list, double_array, list_push, object_array, read_array, read_byte_array, read_string, string};
-use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
+use pumpkin_world::chunk::io::Dirtiable;
+use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3}};
 use std::sync::{Arc, PoisonError};
 
 fn double(word: i64) -> f64 {
@@ -19,6 +20,11 @@ fn bits(value: f64) -> i64 {
 
 fn single(value: f32) -> i64 {
     value.to_bits().into()
+}
+
+/// The chunk goes to disk with the next save.
+pub(super) fn unsaved(world: &World, chunk: Vector2<i32>) {
+    world.level.read_chunk_sync(&chunk, |chunk| chunk.mark_dirty(true));
 }
 
 /// Six words as a box's corners.
@@ -331,8 +337,16 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
             }
             Some(0)
         }
-        // The engine tells the clients of a block when it changes it.
-        "sendBlockUpdated" | "blockEntityChanged" | "resetEmptyTime" => Some(0),
+        // Sent as the tick ends, with what the clients know of its block entity.
+        "sendBlockUpdated" => {
+            world.block_changed(&at(0)?);
+            Some(0)
+        }
+        "blockEntityChanged" => {
+            unsaved(world, at(0)?.chunk_position());
+            Some(0)
+        }
+        "resetEmptyTime" => Some(0),
         "destroyBlock" => {
             let at = at(0)?;
             let flags = if arguments[1] == 0 { super::BlockFlags::SKIP_DROPS } else { super::BlockFlags::empty() };
@@ -505,6 +519,11 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         }
         ("GameEvent", field, None) if field.starts_with("static.") => {
             Some(Some(named("net/minecraft/world/level/gameevent/GameEvent", &field[7..])))
+        }
+        // The owner of a save before 1.16 by name, or a UUID as text.
+        // shortcut: a name gives none; look it up when a world that old is loaded.
+        ("OldUsersConverter", "convertMobOwnerIfNecessary", _) => {
+            Some(Some(super::read_string(arguments[1]).and_then(|owner| uuid::Uuid::parse_str(&owner).ok()).map_or(0, |owner| super::bodies::uuid(owner).unwrap_or(0))))
         }
         // Vanilla's may be null too: the server keeps no cache of the profiles it saw.
         ("MinecraftServer", "getProfileCache", _) => Some(Some(0)),

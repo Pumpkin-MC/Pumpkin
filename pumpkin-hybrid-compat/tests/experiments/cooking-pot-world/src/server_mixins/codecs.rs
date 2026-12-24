@@ -221,10 +221,7 @@ fn compound_tag(name: &str, parameters: &str, returned: &str, this: Option<&Obje
             Some(NbtTag::String(text)) => string(&text),
             _ => string(""),
         },
-        "getCompound" if returned == "Lnet/minecraft/nbt/CompoundTag;" => match child()? {
-            Some(NbtTag::Compound(tag)) => new_compound(tag),
-            _ => new_compound(NbtCompound::new()),
-        },
+        "getCompound" if returned == "Lnet/minecraft/nbt/CompoundTag;" => compound_or_empty(child()?),
         "getList" if returned == "Lnet/minecraft/nbt/ListTag;" => {
             let list = match child()? {
                 Some(NbtTag::List(list)) => list,
@@ -275,6 +272,13 @@ fn compound_tag(name: &str, parameters: &str, returned: &str, this: Option<&Obje
     })
 }
 
+fn compound_or_empty(tag: Option<NbtTag>) -> i64 {
+    new_compound(match tag {
+        Some(NbtTag::Compound(tag)) => tag,
+        _ => NbtCompound::new(),
+    })
+}
+
 fn list_tag(name: &str, this: &Object, arguments: &[i64]) -> Option<i64> {
     let Object::ListTag(list) = this else {
         // The tag arrays, as the lists of their numbers.
@@ -292,7 +296,33 @@ fn list_tag(name: &str, this: &Object, arguments: &[i64]) -> Option<i64> {
         };
     };
     let list = list.borrow();
+    // An element by its index, and Java's default for another type or past the end.
+    let at = || list.get(usize::try_from(arguments[0] as i32).ok()?);
+    let number_at = |kind: u8, java: &str| at().filter(|tag| tag.get_type_id() == kind).and_then(|tag| number_word(tag, java)).unwrap_or(0);
     Some(match name {
+        "getShort" => number_at(2, "S"),
+        "getInt" => number_at(3, "I"),
+        "getFloat" => number_at(5, "F"),
+        "getDouble" => number_at(6, "D"),
+        "getCompound" => compound_or_empty(at().cloned()),
+        "getList" => match at() {
+            Some(tag @ NbtTag::List(_)) => object_of(tag)?,
+            _ => object_of(&NbtTag::List(Vec::new()))?,
+        },
+        "getIntArray" => match at() {
+            Some(NbtTag::IntArray(values)) => int_array(values),
+            _ => int_array(&[]),
+        },
+        "getLongArray" => match at() {
+            Some(NbtTag::LongArray(values)) => long_array(values),
+            _ => long_array(&[]),
+        },
+        // shortcut: another type is refused, not its SNBT, until a mod reads one so.
+        "getString" => match at() {
+            Some(NbtTag::String(text)) => string(text),
+            None => string(""),
+            Some(_) => return None,
+        },
         "getElementType" => list.first().map_or(0, NbtTag::get_type_id).into(),
         "isEmpty" => list.is_empty().into(),
         // shortcut: past the end is refused, not Java's `IndexOutOfBoundsException`.
@@ -309,6 +339,10 @@ fn list_tag(name: &str, this: &Object, arguments: &[i64]) -> Option<i64> {
 /// `pumpkin.library.HostCodecs`.
 fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
     Some(match name {
+        "clearList" => {
+            pumpkin_hybrid_compat::aot::general_runtime::clear_list(arguments[0])?;
+            0
+        }
         "keys" => {
             let mut keys: Vec<String> =
                 compound(&argument(arguments[0])?, |tag| tag.child_tags.keys().map(ToString::to_string).collect())?;
@@ -578,5 +612,22 @@ fn encode(kind: &str, value: &Object) -> Option<NbtTag> {
             unserved(kind);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn a_list_gives_numbers_of_its_type_and_zero_otherwise() {
+        let list = Object::ListTag(Rc::new(RefCell::new(vec![NbtTag::Double(1.5), NbtTag::Float(2.5), NbtTag::Int(7)])));
+        assert_eq!(list_tag("getDouble", &list, &[0]), Some(1.5f64.to_bits() as i64));
+        assert_eq!(list_tag("getFloat", &list, &[1]), Some(2.5f32.to_bits().into()));
+        assert_eq!(list_tag("getInt", &list, &[2]), Some(7));
+        assert_eq!(list_tag("getDouble", &list, &[1]), Some(0));
+        assert_eq!(list_tag("getInt", &list, &[3]), Some(0));
+        assert_eq!(list_tag("getInt", &list, &[-1]), Some(0));
     }
 }

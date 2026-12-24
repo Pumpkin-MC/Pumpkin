@@ -432,13 +432,14 @@ impl CodeBlockEntity {
         if word == 0 {
             return None;
         }
-        helper("blockEntered", &format!("(Ljava/lang/Object;{LEVEL}{STATE})V"), &[word, level_word(world), 0])?;
+        // Before it has a level, as vanilla: with one, it would tell the world it changed, which
+        // asks for the block entity being made.
         if !self.saved.child_tags.is_empty() {
             helper(
                 "blockRead",
                 &format!("(Ljava/lang/Object;Lnet/minecraft/nbt/CompoundTag;{PROVIDER})V"),
                 &[word, compound(self.saved.clone()), registries()],
-            );
+            )?;
         }
         Some(word)
     }
@@ -515,7 +516,13 @@ impl BlockEntity for CodeBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         // One never needed, or whose class failed, keeps what it came with.
         let saved = match self.made() {
-            Some(Some(_)) => self.tag("blockSaved"),
+            Some(Some(_)) => {
+                let saved = self.tag("blockSaved");
+                if saved.is_none() {
+                    warn(&format!("{} en {:?} no se pudo guardar: queda como estaba al cargarse", self.id, self.pos.0));
+                }
+                saved
+            }
             _ => None,
         };
         for (key, value) in saved.unwrap_or_else(|| self.saved.clone()).child_tags {
@@ -524,7 +531,11 @@ impl BlockEntity for CodeBlockEntity {
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        self.tag("blockUpdate")
+        // The engine keeps what this gives as the block's save until the next one, and lists the
+        // chunk's block entities by it: all it holds, as its own containers, and what it tells.
+        let mut all = self.tag("blockSaved")?;
+        all.child_tags.extend(self.tag("blockUpdate")?.child_tags);
+        Some(all)
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -687,8 +698,14 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             let at = position(argument(arguments[0]))?.chunk_position();
             Some(add(Object::Chunk(world(this.cloned())?, at.x, at.y)))
         }
-        // The engine saves the chunks its block entities say changed.
-        ("LevelChunk" | "ChunkAccess", "setUnsaved") => Some(0),
+        ("LevelChunk" | "ChunkAccess", "setUnsaved") => {
+            if arguments[0] != 0
+                && let Some(Object::Chunk(world, x, z)) = this
+            {
+                super::level::unsaved(world, pumpkin_util::math::vector2::Vector2::new(*x, *z));
+            }
+            Some(0)
+        }
         // The engine tells the neighbours when it sets the block.
         ("ServerLevel" | "Level", "blockUpdated") if compiled() => Some(0),
         ("ServerLevel" | "Level", "removeBlockEntity") if compiled() => {

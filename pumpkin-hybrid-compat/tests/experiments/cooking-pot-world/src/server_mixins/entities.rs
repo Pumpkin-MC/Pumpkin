@@ -176,6 +176,13 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             let supplier = TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(kind)?.supplier;
             Some(if name == "hasSupplier" { i64::from(supplier != 0) } else { supplier })
         }
+        // By the id an entity's save has, which a bridge wraps in an `Optional`.
+        ("Registry", "getHolder") if matches!(this, Some(Object::BuiltInRegistry("minecraft:attribute"))) => {
+            let Some(Object::ResourceKey(key) | Object::Identifier(key)) = argument(arguments[0]) else { return Some(None) };
+            let word = attribute(key.clone());
+            let known = super::items::lookup_mod_entry("minecraft:attribute", &key).is_some() || super::bodies::attribute(word).is_some();
+            Some(if known { word } else { 0 })
+        }
         ("Holder" | "Holder$Reference", _) if matches!(this, Some(Object::Attribute(_))) => {
             let Some(Object::Attribute(key)) = this else { return Some(None) };
             match name {

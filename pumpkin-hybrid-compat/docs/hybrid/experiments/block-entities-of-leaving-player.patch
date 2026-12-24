@@ -1,0 +1,21 @@
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6402,11 +6402,15 @@
+         &self,
+         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
+     ) {
+-        let chunks_set: FxHashSet<_> = chunks
++        let (retained, chunks_set): (FxHashSet<_>, FxHashSet<_>) = chunks
+             .into_iter()
+             .map(|c| *c.borrow())
+-            .filter(|pos| !self.level.is_chunk_retained(pos))
+-            .collect();
++            .partition(|pos| self.level.is_chunk_retained(pos));
++        // The ticket of a player who leaves still holds the chunk they stand in, which unloads
++        // as soon as it goes: what its block entities hold must be in its data by then.
++        for chunk_pos in retained {
++            self.save_block_entities(chunk_pos);
++        }
+         if chunks_set.is_empty() {
+             return;
+         }

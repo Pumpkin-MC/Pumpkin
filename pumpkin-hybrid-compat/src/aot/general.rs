@@ -10557,6 +10557,14 @@ public final class GsonBuilder {
                 "public class PolyRawBox<T> { public String label; public PolyRawBox(String label) { this.label = label; } }\n".to_owned(),
             ),
             (
+                "PolyOne.java",
+                "public class PolyOne { public final String tag; public PolyOne(String tag) { this.tag = tag; } }\n".to_owned(),
+            ),
+            (
+                "PolyTwo.java",
+                "public class PolyTwo { public final String tag; public PolyTwo(String a, String b) { this.tag = a + b; } }\n".to_owned(),
+            ),
+            (
                 "PolyHolder.java",
                 r#"import java.util.EnumSet;
 import java.util.HashMap;
@@ -10612,6 +10620,14 @@ public class PolyRegistry {
     public static Object makeWith(Class<?> c, String tag, java.util.UUID id) throws Exception {
         java.lang.reflect.Constructor<?> made = c.getConstructor(String.class, java.util.UUID.class);
         return made == null ? null : made.newInstance(tag, id);
+    }
+    // As Cobblemon opens a store: two parameters, or one.
+    public static Object makeEither(Class<?> c, String tag) throws Exception {
+        try {
+            return c.getConstructor(String.class, String.class).newInstance(tag, tag);
+        } catch (NoSuchMethodException missing) {
+            return c.getConstructor(String.class).newInstance(tag);
+        }
     }
 }
 "#,
@@ -10688,6 +10704,8 @@ public class PolyGsonTest {
         if (!(n2 instanceof PolyExtra69)) return 15;
         java.util.UUID made = new java.util.UUID(1L, 2L);
         if (!(PolyRegistry.makeWith(PolySub2.class, "with", made) instanceof PolySub2 w) || !"with".equals(w.tag) || !made.toString().equals(w.extra)) return 84;
+        if (!(PolyRegistry.makeEither(PolyOne.class, "one") instanceof PolyOne one) || !"one".equals(one.tag)) return 85;
+        if (!(PolyRegistry.makeEither(PolyTwo.class, "two") instanceof PolyTwo two) || !"twotwo".equals(two.tag)) return 86;
         String holderJson = "{\"nested\":{\"kind\":\"sub\",\"tag\":\"hn\",\"count\":3},"
             + "\"items\":[{\"kind\":\"sub2\",\"tag\":\"hi\",\"count\":4,\"extra\":\"item\"}],"
             + "\"scores\":{\"a\":5},"

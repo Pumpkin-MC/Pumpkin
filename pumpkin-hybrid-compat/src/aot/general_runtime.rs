@@ -1143,6 +1143,45 @@ pub fn list_push(word: i64, element: i64) -> Option<()> {
     Some(())
 }
 
+/// `NonNullList.withSize`: an `ArrayList` full of `value`, whose array has it once more past the
+/// end, where `clear_list` finds it.
+pub fn filled_list(size: usize, value: i64) -> Option<i64> {
+    let list = array_list()?;
+    let array = arena_allocate(8 + 8 * (size as i64 + 1))?;
+    // SAFETY: the array has room for its header and `size + 1` elements, and `list` is an
+    // `ArrayList` just made: its array and size are the words after its class.
+    unsafe {
+        *(array as *mut i32) = size as i32 + 1;
+        *((array + 4) as *mut i32) = super::general::reference_tag();
+        std::slice::from_raw_parts_mut((array + 8) as *mut i64, size + 1).fill(value);
+        *((list + 8) as *mut i64) = array;
+        *((list + 16) as *mut i64) = size as i64;
+    }
+    Some(list)
+}
+
+/// `NonNullList.clear`: one of `filled_list` goes back to its value, any other goes empty.
+pub fn clear_list(word: i64) -> Option<()> {
+    // SAFETY: only an `ArrayList`, whose layout `filled_list` tells.
+    unsafe {
+        if word == 0 || *(word as *const i64) != runtime()?.list_id {
+            return None;
+        }
+        let (array, size) = (*((word + 8) as *const i64), *((word + 16) as *const i64) as usize);
+        if array == 0 {
+            return Some(());
+        }
+        let elements = std::slice::from_raw_parts_mut((array + 8) as *mut i64, *(array as *const i32) as usize);
+        let value = elements.get(size).copied().unwrap_or(0);
+        elements[..size].fill(value);
+        if value == 0 {
+            *((word + 16) as *mut i64) = 0;
+        }
+        *((word + 24) as *mut i64) += 1;
+    }
+    Some(())
+}
+
 /// Keeps a block the server built in the module's layout until the outer call ends, or for
 /// good in the permanent arena, whose objects may keep it.
 fn built(words: Vec<u64>) -> i64 {

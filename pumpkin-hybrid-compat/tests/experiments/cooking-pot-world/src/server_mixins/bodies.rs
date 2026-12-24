@@ -72,7 +72,7 @@ fn effect(word: i64) -> Option<&'static StatusEffect> {
 }
 
 /// An attribute by its id, which 1.21.1 prefixed (`generic.movement_speed`).
-fn attribute(word: i64) -> Option<&'static Attributes> {
+pub(super) fn attribute(word: i64) -> Option<&'static Attributes> {
     let Some(Object::Attribute(key)) = argument(word) else { return None };
     let key = key.strip_prefix("minecraft:").unwrap_or(&key);
     let key = key.rsplit('.').next().unwrap_or(key);
@@ -92,7 +92,7 @@ fn entity_word(entity: Option<Arc<dyn EntityBase>>) -> i64 {
 }
 
 /// A `java.util.UUID` of the module.
-fn uuid(id: uuid::Uuid) -> Option<i64> {
+pub(super) fn uuid(id: uuid::Uuid) -> Option<i64> {
     let (most, least) = id.as_u64_pair();
     MODULE.get()?.make("java/util/UUID", &[("mostSigBits", most as i64), ("leastSigBits", least as i64)])
 }
@@ -134,7 +134,7 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 // Out of every range, so what looks at it stops.
                 "distanceToSqr" => bits(f64::MAX),
                 "getUUID" => return Some(uuid(*id)),
-                "getId" => (*number).into(),
+                "getId" | "get.id" => (*number).into(),
                 "getType" => add(Object::EntityType(&pumpkin_data::entity::EntityType::PLAYER)),
                 _ => return None,
             }));

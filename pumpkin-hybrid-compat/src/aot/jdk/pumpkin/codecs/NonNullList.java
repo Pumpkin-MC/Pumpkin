@@ -68,9 +68,7 @@ public final class NonNullList {
         }
     }
 
-    // shortcut: a list with a fixed size goes empty instead of back to its default; keep the
-    // default when a mod clears one of its own containers.
     public static void clear(net.minecraft.core.NonNullList list) {
-        of(list).clear();
+        pumpkin.library.HostCodecs.clearList(list);
     }
 }

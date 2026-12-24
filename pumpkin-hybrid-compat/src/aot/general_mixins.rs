@@ -3203,6 +3203,21 @@ pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>)
             }
             ops.extend([Opcode::Invokespecial(member_ref(class, "<init>", signature)), Opcode::Areturn]);
         }
+        // One that another parameter list makes has no such constructor, which the mod catches.
+        const MISSING: &str = "java/lang/NoSuchMethodException";
+        for class in literals.iter().filter(|name| {
+            !is_plain_concrete(name, signature) && signatures.iter().any(|other| is_plain_concrete(name, other))
+        }) {
+            ops.extend([
+                Opcode::Aload(0),
+                Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(class.clone()))),
+                Opcode::IfAcmpne((5 * STEP) as i32),
+                Opcode::New(Cow::Borrowed(MISSING)),
+                Opcode::Dup,
+                Opcode::Invokespecial(member_ref(MISSING, "<init>", "()V")),
+                Opcode::Athrow,
+            ]);
+        }
         ops.extend([
             Opcode::Aload(0),
             Opcode::Invokestatic(member_ref(CLASSES, "unknownNew", NEW_DESC)),
