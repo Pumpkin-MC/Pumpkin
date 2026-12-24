@@ -4893,6 +4893,8 @@ impl World {
                 .init_client(client);
         }
 
+        player.send_time(self);
+
         // TODO: World spawn (compass stuff)
 
         if let ClientPlatform::Java(client) = player.client.as_ref()

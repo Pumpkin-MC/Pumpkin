@@ -13,8 +13,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::Ordering;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let entry = BlockPos::new(2, 64, 2);
     let exit = entry.add(6, 0, 0);
@@ -119,6 +118,7 @@ fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
     assert_eq!(buffer.len(), 3);
 }
 
+use crate::test_support::TestServer;
 use pumpkin_data::{
     Block,
     block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
@@ -156,8 +156,7 @@ async fn java_login_skips_a_departed_player_from_its_snapshot()
         packet::MultiVersionJavaPacket,
     };
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (departing, _departing_peer) =
         test_support::java_sound_recipient(&server, &world, "Departing")?;
@@ -210,8 +209,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
     };
     use pumpkin_util::{GameMode, math::vector3::Vector3};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
     let java = viewer.client.java().ok_or("missing Java client")?;
@@ -255,7 +253,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};
     use crate::{
-        entity::{ai::test_support, player::Player},
+        entity::player::Player,
         net::{
             ClientPlatform, GameProfile, PlayerConfig,
             bedrock::nethernet::{test_client, test_packets},
@@ -265,8 +263,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
     use pumpkin_util::GameMode;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let mut players = Vec::new();
     for name in ["Departing", "Joining"] {
@@ -3235,12 +3232,11 @@ async fn chest_items_survive_chunk_unload_after_clean_save()
 #[tokio::test]
 async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
     use super::dragon_fight::SAVE_FILE;
-    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::test_support::TestWorld;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
 
-    let folder = tempfile::tempdir()?;
-    let world = world_in_dimension(&folder, Dimension::THE_END);
+    let world = TestWorld::in_dimension(Dimension::THE_END);
     world
         .dragon_fight
         .as_ref()
