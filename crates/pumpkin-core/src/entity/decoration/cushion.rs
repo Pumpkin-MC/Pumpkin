@@ -214,6 +214,13 @@ impl EntityBase for CushionEntity {
         }
     }
 
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {
+        // Passengers ejected because the cushion is being removed stay silent.
+        if !self.entity.is_removed() && !self.entity.is_silent() {
+            self.entity.play_sound(Sound::EntityCushionGetUp);
+        }
+    }
+
     fn can_hit(&self) -> bool {
         self.entity.is_alive()
     }
@@ -291,8 +298,13 @@ impl EntityBase for CushionEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::{
+        java_sound_recipient, read_java_packets_through_marker, server,
+    };
+    use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::SOUND};
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_util::GameMode;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
@@ -474,6 +486,61 @@ mod tests {
             "Cushion should be destroyed when its bounding box overlaps fire by 5e-10"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn get_up_sound_plays_on_dismount_but_not_when_removed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "CushionSitter")?;
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        // Registry sound holders use the sound ID plus one on the wire.
+        let get_up_id = i32::from(Sound::EntityCushionGetUp as u16) + 1;
+
+        // Player stands up from a cushion that stays in the world, then sits on one that breaks.
+        for (marker, break_cushion, expected) in [(1, false, 1), (2, true, 0)] {
+            let pos = Vector3::new(0.5, 64.0, 0.5);
+            player.get_entity().set_pos(pos);
+            let cushion = Arc::new(CushionEntity::new(
+                Entity::new(world.clone(), pos, &EntityType::CUSHION),
+                0,
+            ));
+            assert!(world.spawn_entity(cushion.clone()));
+            assert!(
+                cushion
+                    .entity
+                    .add_passenger(cushion.clone(), player.clone() as Arc<dyn EntityBase>)
+            );
+
+            if break_cushion {
+                cushion.entity.remove();
+            } else {
+                assert!(cushion.entity.remove_passenger(player.entity_id()));
+            }
+            assert!(!player.get_entity().has_vehicle());
+
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            let get_up_sounds = packets
+                .iter()
+                .filter(|packet| packet.id == SOUND.0)
+                .filter(|packet| {
+                    packet
+                        .payload
+                        .as_ref()
+                        .get_var_int()
+                        .is_ok_and(|id| id.0 == get_up_id)
+                })
+                .count();
+            assert_eq!(get_up_sounds, expected, "break_cushion: {break_cushion}");
+        }
+
+        server.shutdown().await;
         Ok(())
     }
 }
