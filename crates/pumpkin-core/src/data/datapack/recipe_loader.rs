@@ -653,6 +653,10 @@ fn prepare_smithing_consumable(compound: &mut NbtCompound) -> Option<()> {
 
 /// `ExtraCodecs.RGB_COLOR_CODEC`: a packed int or `[r, g, b]` floats.
 fn parse_smithing_rgb_color(color: &Value) -> Option<i32> {
+    // `Codec.INT` also takes a float, through `Number.intValue`.
+    if color.is_f64() {
+        return color.as_f64().map(|color| color as i64 as i32);
+    }
     let mut color = color.clone();
     if let Value::Array(channels) = &mut color {
         (channels.len() == 3).then_some(())?;
@@ -842,12 +846,12 @@ mod tests {
         ] {
             assert!(parse(data.clone()).is_none(), "{data}");
         }
-        let stack = parse(serde_json::json!({"colors": [[1.0, 0.0, 0.0], 5]}))
+        let stack = parse(serde_json::json!({"colors": [[1.0, 0.0, 0.0], 5, 7.0]}))
             .expect("valid smithing output");
         let model = stack
             .get_data_component::<CustomModelDataImpl>()
             .expect("custom model data");
-        assert_eq!(model.colors, [-65536, 5]);
+        assert_eq!(model.colors, [-65536, 5, 7]);
     }
 
     #[test]
