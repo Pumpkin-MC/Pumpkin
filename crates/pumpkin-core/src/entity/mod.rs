@@ -4642,6 +4642,8 @@ impl Entity {
         }
 
         // Vanilla parity: full-freeze damage is tick-phase based.
+        // TODO: read the frozen ticks again here like vanilla `isFullyFrozen`; a plugin that
+        // defrosts the entity in the `Freeze` attribute event above still gets it damaged.
         if can_freeze
             && new_frozen_ticks >= Self::MAX_FROZEN_TICKS
             && self.tick_count.load(Ordering::Relaxed) % Self::FREEZE_DAMAGE_INTERVAL == 0
