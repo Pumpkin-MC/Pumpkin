@@ -425,7 +425,9 @@ interface %world {
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
         /// Moves the entity by `delta` the way its own movement does, stopping at blocks.
+        /// Entities without physics, such as displays, pass through blocks.
         /// Players are moved by their client, so this does nothing for them.
+        /// A delta that is not finite is ignored.
         @since(version = 0.2.1)
         move-by: async func(delta: position);
 

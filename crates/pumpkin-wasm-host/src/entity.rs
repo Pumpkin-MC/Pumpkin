@@ -926,9 +926,15 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         entity: Resource<Entity>,
         delta: Position,
     ) -> wasmtime::Result<()> {
+        let motion = Vector3::new(delta.0, delta.1, delta.2);
+        if ![motion.x, motion.y, motion.z]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Ok(());
+        }
         let entity = accessor.get_res(&entity)?;
         run_blocking(accessor, move || {
-            let motion = Vector3::new(delta.0, delta.1, delta.2);
             entity.move_entity(&*entity, motion);
         })
         .await
