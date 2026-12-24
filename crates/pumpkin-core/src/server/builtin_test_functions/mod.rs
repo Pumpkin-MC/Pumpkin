@@ -119,6 +119,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
         register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
         register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
+        register_test_function("pumpkin:mob_walks_through_open_door", vindicator::test_mob_walks_through_open_door);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);
@@ -336,6 +337,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
 
         // block_placement_parity
+        register_test_function("pumpkin:chiseled_bookshelf_contents", block_placement_parity::test_chiseled_bookshelf_contents);
         register_test_function("pumpkin:banner_placement_and_drops", block_placement_parity::test_banner_placement_and_drops);
         register_test_function("pumpkin:end_portal_frame_ring", block_placement_parity::test_end_portal_frame_ring);
         register_test_function("pumpkin:skull_placement_and_power", block_placement_parity::test_skull_placement_and_power);
