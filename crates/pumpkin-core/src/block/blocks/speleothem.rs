@@ -591,7 +591,7 @@ impl BlockBehaviour for SpeleothemBlock {
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let projectile = args.projectile.get_entity();
         if may_interact(args.projectile, args.world, args.position)
-            && may_break(args.projectile, args.world)
+            && may_break(args.projectile, args.world, args.position)
             && projectile.entity_type == &EntityType::TRIDENT
             && projectile.velocity.load().length() > MIN_TRIDENT_VELOCITY_TO_BREAK_SPELEOTHEM
         {
