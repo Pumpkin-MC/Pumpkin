@@ -281,12 +281,12 @@ impl BedrockClient {
                     } else {
                         let mut stack = held_item;
                         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-                        if !stack.is_empty() {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                stack.item.id as i32,
-                                1,
-                            );
+                        if !stack.is_empty()
+                            && server
+                                .item_registry
+                                .should_record_use_on(stack.item, || block)
+                        {
+                            crate::item::record_item_use(player, stack.item);
                             stack = player.inventory().held_item();
                         }
                         // A statistic handler may have moved the player to another world.
@@ -379,11 +379,7 @@ impl BedrockClient {
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        player.increment_stat(
-                            pumpkin_data::statistic::StatisticCategory::Used,
-                            held.item.id as i32,
-                            1,
-                        );
+                        crate::item::record_item_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(

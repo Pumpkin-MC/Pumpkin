@@ -203,7 +203,11 @@ impl FallingEntity {
                 center_pos,
                 i32::from(self.block_state_id.load().as_u16()),
             );
-            world.emit_game_event(GameEvent::BlockDestroy.name(), center);
+            world.emit_game_event_with_context(
+                GameEvent::BlockDestroy.name(),
+                center,
+                &crate::world::game_event::GameEventContext::new(Some(self), None),
+            );
         } else if let Some(event) = speleothem::stalactite_landing_sound(block)
             && !silent
         {

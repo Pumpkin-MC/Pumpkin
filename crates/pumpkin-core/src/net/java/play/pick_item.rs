@@ -12,10 +12,10 @@ impl JavaClient {
         }
 
         let world = player.world();
-        let Some(id) = world.inspect_block_state(self, pick_item.pos) else {
+        let Some(state_id) = world.inspect_block_state(self, pick_item.pos) else {
             return;
         };
-        let block = id.to_block();
+        let block = state_id.to_block();
 
         if block.item_id == 0 {
             // Invalid block id (blocks such as tall seagrass)
@@ -26,20 +26,29 @@ impl JavaClient {
             return;
         };
         let mut stack = ItemStack::new(1, item);
-        if player.gamemode.load() == GameMode::Creative
-            && pick_item.include_data
-            && let Some(block_entity) = world.get_block_entity(&pick_item.pos)
-            && world.can_send_block_entity(pick_item.pos, block_entity.as_ref())
-        {
-            let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-            block_entity.write_nbt(&mut nbt);
-            if !nbt.is_empty() {
-                nbt.put_string("id", block_entity.resource_location().to_string());
-                stack.set_data_component(pumpkin_data::data_component_impl::BlockEntityDataImpl {
-                    nbt,
-                });
+        if player.gamemode.load() == GameMode::Creative && pick_item.include_data {
+            if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
+                pumpkin_block.collect_pick_item_components(state_id, &mut stack);
             }
-            block_entity.collect_pick_item_components(&mut stack);
+            if let Some(block_entity) = world.get_block_entity(&pick_item.pos)
+                && world.can_send_block_entity(pick_item.pos, block_entity.as_ref())
+            {
+                let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                block_entity.write_nbt(&mut nbt);
+                block_entity.remove_components_from_tag(&mut nbt);
+                if !nbt.is_empty() {
+                    nbt.put_string("id", block_entity.resource_location().to_string());
+                    stack.set_data_component(
+                        pumpkin_data::data_component_impl::BlockEntityDataImpl { nbt },
+                    );
+                }
+                block_entity.collect_pick_item_components(&mut stack);
+            }
+        } else if block.has_block_entity()
+            && let Some(entity) = world.get_block_entity(&pick_item.pos)
+            && world.can_send_block_entity(pick_item.pos, entity.as_ref())
+        {
+            entity.collect_clone_item_components(&mut stack);
         }
 
         let slot_with_stack = player.inventory().get_slot_with_stack(&stack);
