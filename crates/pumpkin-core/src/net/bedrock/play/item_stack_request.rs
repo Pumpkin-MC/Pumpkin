@@ -145,6 +145,7 @@ impl BedrockClient {
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
                 let mut updates = Vec::new();
+                let mut smithing_consumed = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
                 if request
@@ -535,8 +536,12 @@ impl BedrockClient {
                         // smithing take consumes them itself.
                         ItemStackRequestAction::CraftRecipe { .. }
                         | ItemStackRequestAction::CraftRecipeAuto { .. }
-                        | ItemStackRequestAction::Consume { .. }
                             if screen_handler.as_any().is::<SmithingTableScreenHandler>() => {}
+                        ItemStackRequestAction::Consume { source, .. }
+                            if screen_handler.as_any().is::<SmithingTableScreenHandler>() =>
+                        {
+                            smithing_consumed.push(source);
+                        }
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
                             if smithing_result_handler(&*screen_handler, &source).is_some() {
@@ -986,6 +991,11 @@ impl BedrockClient {
                 }
 
                 if result == 0 {
+                    // The client expects these under the slot numbers it consumed from.
+                    for source in smithing_consumed {
+                        let stack = get_slot_stack(&*screen_handler, &source, None);
+                        record_update(&mut updates, source.container_name, source.slot_id, &stack);
+                    }
                     refresh_specialized_screen_results(
                         player.as_ref(),
                         &mut *screen_handler,
@@ -2100,6 +2110,27 @@ mod tests {
         Ok(())
     }
 
+    fn acknowledges_empty_slot(sent: &[bytes::Bytes], slot: u8) -> std::io::Result<bool> {
+        use pumpkin_protocol::{
+            bedrock::client::item_stack_response::ItemStackResponseSlotInfo, serial::PacketWrite,
+        };
+
+        let mut info = Vec::new();
+        ItemStackResponseSlotInfo {
+            requested_slot: slot,
+            slot,
+            amount: 0,
+            item_stack_net_id: VarInt(0),
+            custom_name: String::new(),
+            filtered_custom_name: String::new(),
+            durability_correction: VarInt(0),
+        }
+        .write(&mut info)?;
+        Ok(sent
+            .iter()
+            .any(|packet| packet.windows(info.len()).any(|bytes| bytes == info)))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn smithing_request_consumes_inputs_once() -> Result<(), Box<dyn std::error::Error>> {
         use crate::{
@@ -2188,6 +2219,12 @@ mod tests {
             .clone();
         assert!(inputs.is_empty());
         assert_eq!(cursor.item, &Item::NETHERITE_SWORD);
+
+        // The emptied inputs are acknowledged under the slot numbers Bedrock consumed from.
+        let sent = crate::net::bedrock::nethernet::test_packets(&client).await;
+        for slot in [51, 52, 53] {
+            assert!(acknowledges_empty_slot(&sent, slot)?, "slot {slot}");
+        }
         server.stop();
         server.shutdown().await;
         Ok(())
