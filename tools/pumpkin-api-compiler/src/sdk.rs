@@ -46,7 +46,7 @@ pub(crate) fn generate(
                     FunctionKind::Freestanding | FunctionKind::AsyncFreestanding
                 )
             })
-            .map(|f| format_ident!("{}", f.name.to_snake_case()));
+            .map(|f| crate::operations::wire_field(&f.name));
         let types = types.collect::<Vec<_>>();
         imports
             .extend(quote!((types #module) => { pub use $crate::host::#module::{#(#types),*}; };));
@@ -405,6 +405,23 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         inherent_methods(&package, &[module])
+    }
+
+    #[test]
+    fn freestanding_keyword_reexports_use_the_bindgen_name() -> Result<(), String> {
+        let module = crate::api::discover("actions", "#[api] pub fn r#move() {}")?;
+        let wit = crate::operations::wit(&module);
+        let mut package = Resolve::default();
+        package
+            .push_str(
+                "sdk.wit",
+                &format!("package fixture:sdk; {wit} world plugin {{ import actions; }}"),
+            )
+            .map_err(|e| e.to_string())?;
+        let sdk = generate(&package, &[module])?;
+        let expected = quote!(pub use $crate::host::actions::{move_};);
+        assert!(sdk.to_string().contains(&expected.to_string()), "{sdk}");
+        Ok(())
     }
 
     #[test]
