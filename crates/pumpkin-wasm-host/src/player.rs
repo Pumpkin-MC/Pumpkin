@@ -1840,12 +1840,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        if let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        {
-            player.remove_effect(status_effect);
-        }
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        player.remove_effect(status_effect);
         Ok(())
     }
 
@@ -1861,11 +1857,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        Ok(
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-                .is_some_and(|status_effect| player.has_effect(status_effect)),
-        )
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        Ok(player.has_effect(status_effect))
     }
 
     fn get_effect(
@@ -1874,11 +1867,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<Option<pumpkin::plugin::status_effect::StatusEffectInstance>> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        if let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-            && let Some(eff) = player.get_effect(status_effect)
-        {
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
+        if let Some(eff) = player.get_effect(status_effect) {
             return Ok(super::status_effect::to_wasm_status_effect_instance(&eff));
         }
         Ok(None)
@@ -3557,12 +3547,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         effect: pumpkin::plugin::status_effect::StatusEffectInstance,
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(());
-        };
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
         let effect = pumpkin_data::potion::Effect {
             effect_type: status_effect,
             duration: effect.duration as i32,

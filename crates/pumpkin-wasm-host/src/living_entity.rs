@@ -466,12 +466,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(false);
-        };
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
         Ok(entity
             .get_living_entity()
             .is_some_and(|living| living.remove_effect(status_effect)))
@@ -483,12 +478,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(false);
-        };
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
         Ok(entity
             .get_living_entity()
             .is_some_and(|living| living.has_effect(status_effect)))
@@ -500,12 +490,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<Option<WitStatusEffectInstance>> {
         let entity = self.get(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(None);
-        };
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect);
         if let Some(living) = entity.get_living_entity()
             && let Some(eff) = living.get_effect(status_effect)
         {
@@ -633,12 +618,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         effect: WitStatusEffectInstance,
     ) -> wasmtime::Result<()> {
         let entity = accessor.get_res(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(());
-        };
+        let status_effect = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
         let effect = pumpkin_data::potion::Effect {
             effect_type: status_effect,
             duration: effect.duration as i32,
