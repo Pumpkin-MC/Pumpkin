@@ -7,7 +7,7 @@ use pumpkin_util::random::xoroshiro128::Xoroshiro;
 
 /// A single random sequence wrapper.
 pub struct RandomSequence {
-    rng: Xoroshiro,
+    pub(super) rng: Xoroshiro,
 }
 
 impl RandomSequence {
