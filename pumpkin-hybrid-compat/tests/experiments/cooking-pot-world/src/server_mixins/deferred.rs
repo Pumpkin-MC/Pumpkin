@@ -58,7 +58,7 @@ pub(super) const DYE_COLORS: [&str; 16] = [
     "purple", "blue", "brown", "green", "red", "black",
 ];
 
-fn dye(ordinal: u8) -> i64 {
+pub(super) fn dye(ordinal: u8) -> i64 {
     constant(Object::DyeColor(ordinal), |known| matches!(known, Object::DyeColor(other) if *other == ordinal))
 }
 

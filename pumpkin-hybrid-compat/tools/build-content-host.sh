@@ -236,6 +236,8 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-data.pat
 # And read back from the wire by the mod's stream codec, as for a client of another version.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-component-read.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-brewing.patch"
+# A mod item another is put on in an inventory, as bait on a fishing rod.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-item-click.patch"
 # Containers in the chunk a player leaves from keep what changed since the last save.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/block-entities-of-leaving-player.patch"
 # One block entity type for several blocks, as a mod's or NeoForge's register them.

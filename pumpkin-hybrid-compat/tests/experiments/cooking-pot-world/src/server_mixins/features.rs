@@ -87,6 +87,9 @@ fn config(id: &str, feature: usize, json: &str) -> Option<i64> {
     let module = MODULE.get()?;
     let word = if in_permanent() { read() } else { module.in_permanent_arena(read).ok()? }?;
     retain_word(word);
+    if std::env::var_os("PUMPKIN_AOT_TRACE_ARENA").is_some() {
+        eprintln!("CONFIG {word:x} {id} permanente={} {:?} {json}", in_permanent(), module.class_of(word));
+    }
     CONFIGS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(key, word);
     Some(word)
 }

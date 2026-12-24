@@ -23,7 +23,7 @@ use pumpkin_hybrid_compat::aot::general_runtime::{
     read_list,
     double, integer, read_array, read_double, read_integer, read_string, string,
 };
-use pumpkin_inventory::anvil::AnvilResultChange;
+use pumpkin_inventory::{anvil::AnvilResultChange, inventory::Inventory as _, player::player_inventory::PlayerInventory, screen_handler::InventoryPlayer};
 use pumpkin_util::{Hand, math::{experience::points_in_level, position::BlockPos, vector3::Vector3}};
 use std::{
     cell::RefCell,
@@ -43,7 +43,7 @@ fn gets_values() -> bool {
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
         // A fluid, a level and a dimension type are their own holders.
-        Some(Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        Some(Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::ItemHolder(_) | Object::EnchantmentHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
         Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
         _ => false,
     }
@@ -366,11 +366,20 @@ fn item_id(object: &Object) -> Option<u16> {
     }
 }
 
+/// The stack in a player's hand.
+pub(super) fn in_hand(player: &Arc<Player>, hand: Hand) -> Object {
+    let slot = match hand {
+        Hand::Right => player.inventory().get_selected_slot().into(),
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+    };
+    Object::HandStack(player.clone(), slot)
+}
+
 /// What `f` reads of the stack an object stands for.
 pub(super) fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) -> Option<R> {
     match object {
         Object::Stack(stack) => Some(f(&stack.borrow())),
-        Object::HandStack(player, hand) => Some(f(&player.inventory().get_stack_in_hand(*hand))),
+        Object::HandStack(player, slot) => Some(f(&player.inventory().get_stack(*slot))),
         _ => None,
     }
 }
@@ -379,10 +388,10 @@ pub(super) fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) ->
 pub(super) fn change_stack<R>(object: &Object, f: impl FnOnce(&mut ItemStack) -> R) -> Option<R> {
     match object {
         Object::Stack(stack) => Some(f(&mut stack.borrow_mut())),
-        Object::HandStack(player, hand) => {
-            let mut stack = player.inventory().get_stack_in_hand(*hand);
+        Object::HandStack(player, slot) => {
+            let mut stack = player.inventory().get_stack(*slot);
             let result = f(&mut stack);
-            player.inventory().set_stack_in_hand(*hand, stack);
+            player.inventory().set_stack(*slot, stack);
             Some(result)
         }
         _ => None,
@@ -1477,7 +1486,7 @@ pub(super) fn serve(
         // What `use` reads and changes.
         ("Player", "getItemInHand") => match (this?, first()) {
             (Object::Player(player), Some(Object::Hand(hand))) => {
-                Some(add(Object::HandStack(player, hand)))
+                Some(add(in_hand(&player, hand)))
             }
             _ => None,
         },
@@ -1504,7 +1513,7 @@ pub(super) fn serve(
             Some(ItemStack::read_item_stack(&saved).map_or(0, |stack| add(Object::Stack(Rc::new(RefCell::new(stack))))))
         }
         ("LivingEntity" | "Player" | "ServerPlayer", "getMainHandItem") => {
-            Some(add(Object::HandStack(player(this)?, Hand::Right)))
+            Some(add(in_hand(&player(this)?, Hand::Right)))
         }
         ("Player" | "ServerPlayer" | "Entity", "isCrouching") => {
             Some(player(this)?.get_entity().is_sneaking().into())
@@ -1573,6 +1582,8 @@ pub(super) fn serve(
             let mut random = rand::rng();
             match (name, arguments.len()) {
                 ("instanceof", _) => Some(1),
+                // shortcut: the draws stay unseeded; seed them when a mod's server side must repeat them.
+                ("setSeed", _) => Some(0),
                 ("nextInt", 0) => Some(i64::from(random.random::<i32>())),
                 ("nextInt" | "nextIntBetweenInclusive", _) => {
                     let (from, to) = match arguments {
@@ -1652,6 +1663,21 @@ pub(super) fn serve(
             ))),
             _ => None,
         },
+        ("Entity" | "ExperienceOrb", "instanceof") if matches!(this, Some(Object::Orb(..))) => Some(1),
+        ("ExperienceOrb", "award") => {
+            let Some(Object::World(world)) = first() else { return None };
+            ExperienceOrbEntity::spawn(&world, super::bodies::point(&arguments[1..2])?, u32::try_from(arguments[2] as i32).unwrap_or(0));
+            Some(0)
+        }
+        // `Items.LIME_DYE` is of the colour `lime`.
+        ("DyeItem", "instanceof" | "getDyeColor") => {
+            let of = Item::from_id(item_id(&this?)?)?.registry_key.strip_suffix("_dye")
+                .and_then(|colour| super::deferred::DYE_COLORS.iter().position(|known| *known == colour));
+            if name == "instanceof" { Some(of.is_some().into()) } else { of.map(|ordinal| super::deferred::dye(ordinal as u8)) }
+        }
+        // shortcut: no flower gives a stew its effect, so a Mooshtank fed one gives none; serve
+        // the flowers' effects and the stew's component when they are asked for.
+        ("SuspiciousEffectHolder", "tryGet") => Some(0),
         // A dropped stack, which the level's `addFreshEntity` puts in the world.
         ("ItemEntity", "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/Level;DDDLnet/minecraft/world/item/ItemStack;") => {
             let Some(Object::World(world)) = first() else { return None };
@@ -1863,6 +1889,29 @@ pub(super) fn serve(
             Object::Equipment(slot) => Some(super::string_of(&slot.to_ascii_lowercase())),
             _ => None,
         },
+        ("Enchantments", field) if field.starts_with("static.") => {
+            Some(add(Object::ResourceKey(format!("minecraft:{}", field[7..].to_ascii_lowercase()))))
+        }
+        // shortcut: vanilla's enchantments only; a datapack's own one is not found.
+        ("Registry" | "DefaultedRegistry", "getHolder" | "getHolderOrThrow") if matches!(this, Some(Object::BuiltInRegistry("minecraft:enchantment"))) => {
+            let Some(Object::ResourceKey(key) | Object::Identifier(key)) = first() else { return Some(None) };
+            match pumpkin_data::Enchantment::from_name(&key) {
+                Some(found) => Some(add(Object::EnchantmentHolder(found))),
+                None => (name == "getHolder").then_some(0),
+            }
+        }
+        ("EnchantmentHelper", "getItemEnchantmentLevel") => {
+            let Some(Object::EnchantmentHolder(enchantment)) = first() else { return Some(None) };
+            with_stack(&argument(arguments[1])?, |stack| stack.get_enchantment_level(enchantment).into())
+        }
+        // shortcut: only the advancements that ask for the caught item, not for the rod or the hook.
+        ("CriteriaTriggers", "static.FISHING_ROD_HOOKED") => Some(add(Object::Inert)),
+        ("FishingRodHookedTrigger", "trigger") => Some(0),
+        // A stack's components are read from the stack.
+        ("ItemStack", "getComponents") => Some(add(this?)),
+        ("DataComponentMap", "get" | "getOrDefault" | "has") if this.as_ref().is_some_and(|this| with_stack(this, |_| ()).is_some()) => {
+            return serve(("net/minecraft/world/item/ItemStack", "ItemStack", name, descriptor), this, arguments);
+        }
         // shortcut: no enchantment is in a mod's tag (only datapacks would put one there).
         ("EnchantmentHelper", "hasTag") => Some(0),
         // Statistics Pumpkin does not keep for a mod: awarding one does nothing.
@@ -1944,6 +1993,9 @@ pub(super) fn serve(
         ("Item", "builtInRegistryHolder") => {
             let item = Item::from_id(item_id(&this?)?)?;
             Some(add(Object::ItemHolder(item_object(item))))
+        }
+        ("Item", "getPlayerPOVHitResult") => {
+            super::values::helper("seen", "(Lnet/minecraft/world/entity/player/Player;Ljava/lang/Object;)Ljava/lang/Object;", &arguments[1..])
         }
         ("Item", "getDefaultInstance") => {
             let item = Item::from_id(item_id(&this?)?)?;
@@ -2346,6 +2398,40 @@ fn call_item(index: usize, name: &str, descriptor: &str, words: &[i64]) -> Optio
     }
 }
 
+/// `Item.overrideOtherStackedOnMe`: what the item of a slot does when the player clicks on it
+/// with the cursor's stack. Whether the click is done.
+pub(super) fn clicked_on(player: &dyn InventoryPlayer, held: &mut ItemStack, carried: &mut ItemStack, secondary: bool, allowed: bool) -> bool {
+    const CLICKED: &str = "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z";
+    const MENUS: &str = "pumpkin/codecs/Menus";
+    let index = ITEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .position(|item| item.registered.is_some_and(|(id, _)| id == held.item.id));
+    let Some(index) = index.filter(|&index| method_of(index, "overrideOtherStackedOnMe", CLICKED).is_some()) else { return false };
+    let (Some(module), Some(player)) = (MODULE.get(), player.as_any().downcast_ref::<Player>()) else { return false };
+    let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) else { return false };
+    let left = super::reclaimable(module, || together(|| {
+        let [slot, cursor] = [&*held, &*carried].map(|stack| add(Object::Stack(Rc::new(RefCell::new(stack.clone())))));
+        let told = super::values::helper_of(
+            MENUS,
+            "clickedOn",
+            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;ZZ)[Ljava/lang/Object;",
+            &[slot, cursor, secondary.into(), allowed.into()],
+        )?;
+        let &[of, action, access, holder] = &*read_array(told)? else { return None };
+        if call_item(index, "overrideOtherStackedOnMe", CLICKED, &[slot, cursor, of, action, add(Object::Player(player.clone())), access])? == 0 {
+            return None;
+        }
+        let cursor = super::values::helper_of(MENUS, "cursor", "(Ljava/lang/Object;)Ljava/lang/Object;", &[holder])?;
+        Some((with_stack(&argument(slot)?, ItemStack::clone)?, with_stack(&argument(cursor)?, ItemStack::clone)?))
+    }));
+    let Some((slot, cursor)) = left.ok().flatten() else { return false };
+    *held = slot;
+    *carried = cursor;
+    true
+}
+
 /// How many ticks a player uses the stack for: what its class says, or its components.
 pub(super) fn use_duration(player: &Arc<Player>, hand: Hand, stack: &ItemStack) -> i32 {
     let index = ITEMS
@@ -2355,7 +2441,7 @@ pub(super) fn use_duration(player: &Arc<Player>, hand: Hand, stack: &ItemStack) 
         .position(|item| item.registered.is_some_and(|(id, _)| id == stack.item.id));
     index
         .and_then(|index| {
-            let words = [add(Object::HandStack(player.clone(), hand)), add(Object::Player(player.clone()))];
+            let words = [add(in_hand(player, hand)), add(Object::Player(player.clone()))];
             call_item(index, "getUseDuration", DURATION, &words)
         })
         .map_or_else(|| stack.get_max_use_time(), |ticks| ticks as i32)
@@ -2413,7 +2499,7 @@ impl ItemBehaviour for CompiledItem {
         let left = method_of(self.index, "finishUsingItem", FINISH).and_then(|_| {
             super::reclaimable(module, || together(|| {
                 let words = [
-                    add(Object::HandStack(player.clone(), hand)),
+                    add(in_hand(&player, hand)),
                     add(Object::World(player.world())),
                     add(Object::Player(player.clone())),
                 ];

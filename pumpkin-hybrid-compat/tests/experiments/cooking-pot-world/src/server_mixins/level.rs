@@ -155,8 +155,10 @@ fn host_level(name: &str, arguments: &[i64]) -> Option<i64> {
             })
         }
         "border" => {
-            let entity = living::base(&argument(arguments[1])?)?;
-            i64::from(!world.no_border_collision(entity.as_ref(), bounds(&arguments[2..])?))
+            // One that is not in the world yet meets no border.
+            let entity = argument(arguments[1]).and_then(|entity| living::base(&entity));
+            let area = bounds(&arguments[2..])?;
+            entity.is_some_and(|entity| !world.no_border_collision(entity.as_ref(), area)).into()
         }
         "sound" | "event" => {
             use pumpkin_protocol::java::client::play::{CLevelEvent, CSoundEffect};
@@ -305,6 +307,17 @@ fn level(world: &Arc<World>, name: &str, descriptor: &str, arguments: &[i64]) ->
             let below = if own.is_finite() { own } else { top(at.down()) };
             bits(if own.is_finite() { own } else if below >= 1.0 { below - 1.0 } else { f64::NEG_INFINITY })
         }),
+        "getBlockCollisions" => {
+            let entity = living::base(&argument(arguments[0])?)?;
+            let Some(Object::Aabb([x1, y1, z1, x2, y2, z2])) = argument(arguments[1]) else { return Some(None) };
+            let area = BoundingBox::new(Vector3::new(x1, y1, z1), Vector3::new(x2, y2, z2));
+            let (found, _) = world.get_block_collisions(area, entity.as_ref());
+            let shapes: Option<Vec<i64>> = found
+                .iter()
+                .map(|one| super::values::shape(&[[one.min.x, one.min.y, one.min.z, one.max.x, one.max.y, one.max.z]]))
+                .collect();
+            list(shapes?)
+        }
         "getMinBuildHeight" => Some(world.dimension.min_y.into()),
         "getMaxBuildHeight" => Some((world.dimension.min_y + world.dimension.height).into()),
         "getBiome" => {
@@ -657,13 +670,15 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("FluidState", "isSource", Some(Object::FluidState(fluid))) => {
             Some(Some((fluid.id == Fluid::WATER.id || fluid.id == Fluid::LAVA.id).into()))
         }
-        ("FluidState", "getHeight" | "getFlow", Some(Object::FluidState(fluid))) => {
+        ("FluidState", "getHeight" | "getFlow" | "getShape", Some(Object::FluidState(fluid))) => {
             let (Some(world), Some(at)) = (world(argument(arguments[0])), position(argument(arguments[1]))) else {
                 return Some(None);
             };
             let (_, state) = world.get_fluid_and_fluid_state(&at);
             Some(Some(if name == "getHeight" {
                 single(world.get_fluid_height(&at, fluid, &state))
+            } else if name == "getShape" {
+                return Some(super::values::shape(&[[0.0, 0.0, 0.0, 1.0, world.get_fluid_height(&at, fluid, &state).into(), 1.0]]));
             } else {
                 let flow = world.get_fluid_velocity(at, fluid, &state);
                 add(Object::Vec3(flow.x, flow.y, flow.z))

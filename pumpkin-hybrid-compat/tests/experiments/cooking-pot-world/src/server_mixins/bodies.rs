@@ -6,7 +6,7 @@ use super::{MODULE, Object, add, argument, items, living, texts, values};
 use pumpkin_core::entity::{EntityBase, living::LivingEntity, player::Player};
 use pumpkin_data::{HorizontalFacingExt, attributes::Attributes, effect::StatusEffect, fluid::Fluid, sound::SoundCategory};
 use pumpkin_hybrid_compat::aot::general_runtime::{read_array, string};
-use pumpkin_util::{Hand, math::{position::BlockPos, vector3::Vector3}};
+use pumpkin_util::{Hand, math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3}};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ fn view(pitch: f32, yaw: f32) -> i64 {
 }
 
 /// The point of some arguments: a `Vec3`, a `BlockPos`, an entity or three numbers.
-fn point(arguments: &[i64]) -> Option<Vector3<f64>> {
+pub(super) fn point(arguments: &[i64]) -> Option<Vector3<f64>> {
     if arguments.len() >= 3 {
         return Some(Vector3::new(double(arguments[0]), double(arguments[1]), double(arguments[2])));
     }
@@ -130,6 +130,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
                 "instanceof" => i64::from(matches!(class, "Entity" | "LivingEntity" | "Player" | "ServerPlayer")),
                 "isAlive" => 0,
                 "isRemoved" | "isDeadOrDying" => 1,
+                // A vehicle tells the rider it lost where it is now; nobody hears it.
+                "get.connection" => add(Object::Left(*id, *number)),
+                "getX" | "getY" | "getZ" | "getYRot" | "getXRot" | "teleport" => 0,
                 "canBeSeenByAnyone" | "canBeSeenAsEnemy" => 0,
                 // Out of every range, so what looks at it stops.
                 "distanceToSqr" => bits(f64::MAX),
@@ -140,6 +143,13 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             }));
         }
         _ => return None,
+    }
+    if name == "instanceof" && class == "Boat" {
+        let kind = living::base(this?)?.get_entity().entity_type.resource_name;
+        return Some(Some((kind.ends_with("boat") || kind.ends_with("raft")).into()));
+    }
+    if name == "instanceof" && class == "Animal" {
+        return Some(Some(living::base(this?)?.get_mob().is_some_and(|mob| mob.as_animal().is_some()).into()));
     }
     if name == "instanceof" || class == "UUID" {
         return None;
@@ -211,18 +221,34 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
             entity.yaw.store(float(arguments[0]));
             0
         }
+        "setYHeadRot" => {
+            entity.head_yaw.store(float(arguments[0]));
+            0
+        }
+        "setYBodyRot" => {
+            entity.body_yaw.store(float(arguments[0]));
+            0
+        }
+        // The turn before, which only a client draws from.
+        "set.yRotO" | "set.xRotO" => 0,
         "setXRot" => {
             entity.pitch.store(float(arguments[0]));
             0
         }
         "getEyeHeight" => single(entity.get_eye_height() as f32),
         "getEyeY" => bits(entity.get_eye_y()),
+        // `gameEvent(event)` and `gameEvent(event, who)`, where the entity is.
+        "gameEvent" => {
+            let Some(Object::ServerConstant(_, event)) = argument(arguments[0]) else { return Some(None) };
+            entity.world.load().emit_game_event(event.to_ascii_lowercase(), at);
+            0
+        }
         "getEyePosition" => vec3(entity.get_eye_pos()),
         "getLookAngle" | "getViewVector" | "getForward" => view(entity.pitch.load(), entity.yaw.load()),
         "calculateViewVector" => view(float(arguments[0]), float(arguments[1])),
         "getBbWidth" => single(entity.entity_dimension.load().width),
         "getBbHeight" => single(entity.entity_dimension.load().height),
-        "getBoundingBox" => {
+        "getBoundingBox" | "makeBoundingBox" => {
             let area = entity.bounding_box.load();
             add(Object::Aabb([area.min.x, area.min.y, area.min.z, area.max.x, area.max.y, area.max.z]))
         }
@@ -233,6 +259,29 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
                 "(FFFI)Ljava/lang/Object;",
                 &[single(size.width), single(size.height), single(entity.get_eye_height() as f32), 0],
             ));
+        }
+        "setBoundingBox" => {
+            let Some(Object::Aabb([x1, y1, z1, x2, y2, z2])) = argument(arguments[0]) else { return Some(None) };
+            entity.bounding_box.store(BoundingBox::new(Vector3::new(x1, y1, z1), Vector3::new(x2, y2, z2)));
+            0
+        }
+        // The box of a pose at the origin.
+        "getLocalBoundsForPose" => {
+            let size = entity.get_dimensions(pose_of(arguments[0])?);
+            let (half, height) = (f64::from(size.width) / 2.0, f64::from(size.height));
+            add(Object::Aabb([-half, 0.0, -half, half, height, half]))
+        }
+        "setPose" => {
+            entity.set_pose(pose_of(arguments[0])?);
+            0
+        }
+        "getDismountPoses" => return Some(values::helper("dismountPoses", "(Z)Ljava/lang/Object;", &[body.get_player().is_some().into()])),
+        // Straight up in every vanilla type, so the entity's turn does not move it.
+        "getVehicleAttachmentPoint" => {
+            let kind = entity.entity_type;
+            let sizes = kind.pose_dimensions(entity.pose.load(), entity.age.load(Relaxed) < 0);
+            let [x, y, z] = sizes.map_or(kind.attachments.vehicle, |sizes| sizes.attachments.vehicle);
+            vec3(Vector3::new(x, y, z) * f64::from(entity.scale.load()))
         }
         "getPose" | "hasPose" => {
             let pose = values::helper("direction", "(II)Ljava/lang/Object;", &[4, pose(entity.pose.load())])?;
@@ -256,6 +305,15 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
         }
         "push" => {
             body.push(other()?.as_ref());
+            0
+        }
+        // A vehicle seats its rider, which its client does too.
+        "setPosRaw" => {
+            entity.set_pos(point(arguments)?);
+            0
+        }
+        "setPos" if entity.has_vehicle() => {
+            entity.set_pos(point(arguments)?);
             0
         }
         "teleportTo" | "moveTo" | "setPos" | "dismountTo" if descriptor.starts_with("(DDD") || arguments.len() == 1 => {
@@ -299,6 +357,14 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
         "isNoGravity" => entity.has_no_gravity().into(),
         "isInvulnerable" => entity.invulnerable.load(Relaxed).into(),
         "isSprinting" => entity.is_sprinting().into(),
+        "setSprinting" => {
+            entity.set_sprinting(arguments[0] != 0);
+            0
+        }
+        "setShiftKeyDown" => {
+            entity.set_sneaking(arguments[0] != 0);
+            0
+        }
         "isSwimming" | "isVisuallySwimming" => entity.is_swimming().into(),
         "isDescending" | "isSteppingCarefully" | "isDiscrete" | "isSuppressingBounce" | "isShiftKeyDown" => entity.is_sneaking().into(),
         "isFallFlying" => entity.is_fall_flying().into(),
@@ -321,6 +387,20 @@ fn of_entity(body: &Arc<dyn EntityBase>, name: &str, descriptor: &str, arguments
         "hasControllingPassenger" => body.get_controlling_passenger().is_some().into(),
         "hasPassenger" => entity.has_passenger(other()?.get_entity().entity_id).into(),
         "isPassengerOfSameVehicle" => entity.is_passenger_of_same_vehicle(other()?.get_entity()).into(),
+        // `Entity.startRiding(vehicle, force)`, on an entity of the mod's or of the server's.
+        "startRiding" => {
+            let vehicle = living::of_word(arguments[0]).or_else(other)?;
+            let force = arguments.get(1).is_some_and(|&force| force != 0);
+            let willing = force || !entity.is_sneaking() && entity.riding_cooldown.load(Relaxed) <= 0;
+            (willing && vehicle.get_entity().add_passenger_with_force(vehicle.clone(), body.clone(), force)).into()
+        }
+        "get.boardingCooldown" => entity.riding_cooldown.load(Relaxed).into(),
+        "set.boardingCooldown" => {
+            entity.riding_cooldown.store(arguments[0] as i32, Relaxed);
+            0
+        }
+        // The server saves its own riders.
+        "saveAsPassenger" => 0,
         "stopRiding" | "removeVehicle" => {
             if let Some(vehicle) = entity.get_vehicle() {
                 vehicle.get_entity().remove_passenger(entity.entity_id);
@@ -452,6 +532,9 @@ fn of_living(body: &Arc<dyn EntityBase>, alive: &LivingEntity, name: &str, argum
 /// The fields a mod's mixins add to players, by player and field: they outlive a respawn.
 static MIXIN_FIELDS: Mutex<BTreeMap<(uuid::Uuid, String), i64>> = Mutex::new(BTreeMap::new());
 
+/// Each player's bobber, a mod's entity: one no longer in the world is none.
+static FISHING: Mutex<BTreeMap<uuid::Uuid, i64>> = Mutex::new(BTreeMap::new());
+
 /// What a mod's mixin adds to a player: its fields, and the interface that names its methods.
 fn of_mixin(player: &Arc<Player>, (class, name, descriptor): (&str, &str, &str), arguments: &[i64]) -> Option<i64> {
     if class == "PlayerSpawnerAccessor" {
@@ -483,8 +566,17 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
     let part = |part: &'static str| add(Object::PlayerPart(part, player.clone()));
     Some(Some(match name {
         "getServer" | "get.server" => add(Object::Server(player.world().server.upgrade()?)),
-        // shortcut: a player's bobber and seen credits are not told to the mod.
-        "get.fishing" | "get.seenCredits" => 0,
+        // shortcut: seen credits are not told to the mod, nor is a vanilla rod's bobber.
+        "get.seenCredits" => 0,
+        "get.fishing" => {
+            let fishing = FISHING.lock().unwrap_or_else(PoisonError::into_inner).get(&player.gameprofile.id).copied();
+            fishing.filter(|&bobber| super::living::of_word(bobber).is_some()).unwrap_or(0)
+        }
+        "set.fishing" => {
+            pumpkin_hybrid_compat::aot::general_runtime::retain_word(arguments[0]);
+            FISHING.lock().unwrap_or_else(PoisonError::into_inner).insert(player.gameprofile.id, arguments[0]);
+            0
+        }
         "getAbilities" => part("abilities"),
         "getFoodData" => part("food"),
         "getGameProfile" => part("profile"),
@@ -507,7 +599,7 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
             player.living_entity.clear_active_hand();
             0
         }
-        "getOffhandItem" => add(Object::HandStack(player.clone(), Hand::Left)),
+        "getOffhandItem" => add(super::items::in_hand(player, Hand::Left)),
         "setItemInHand" => {
             let Some(Object::Hand(hand)) = argument(arguments[0]) else { return Some(None) };
             let stack = items::with_stack(&argument(arguments[1])?, Clone::clone)?;
@@ -537,6 +629,10 @@ fn of_player(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
             0
         }
         // Vanilla's reach: its attributes, whose defaults these are.
+        "canInteractWithEntity" => {
+            let target = living::of_word(arguments[0]).or_else(|| living::base(&argument(arguments[0])?))?;
+            player.can_interact_with_entity(&*target, double(arguments[1])).into()
+        }
         "entityInteractionRange" => bits(player.living_entity.get_attribute_value(&Attributes::ENTITY_INTERACTION_RANGE)),
         "blockInteractionRange" => bits(player.living_entity.get_attribute_value(&Attributes::BLOCK_INTERACTION_RANGE)),
         "getLuck" => single(player.living_entity.get_attribute_value(&Attributes::LUCK) as f32),
@@ -654,6 +750,20 @@ fn entity_type(kind: &'static pumpkin_data::entity::EntityType, name: &str, argu
         }
         _ => return None,
     }))
+}
+
+/// The pose of a `Pose` of the module's.
+fn pose_of(word: i64) -> Option<pumpkin_data::entity::EntityPose> {
+    use pumpkin_data::entity::EntityPose::{
+        Croaking, Crouching, Digging, Dying, Emerging, FallFlying, Inhaling, LongJumping, Roaring, Shooting, Sitting, Sleeping, Sliding,
+        Sniffing, SpinAttack, Standing, Swimming, UsingTongue,
+    };
+    [
+        Standing, FallFlying, Sleeping, Swimming, SpinAttack, Crouching, LongJumping, Dying, Croaking, UsingTongue, Sitting, Roaring,
+        Sniffing, Emerging, Digging, Sliding, Shooting, Inhaling,
+    ]
+    .into_iter()
+    .find(|&known| values::helper("direction", "(II)Ljava/lang/Object;", &[4, pose(known)]) == Some(word))
 }
 
 /// A pose's place in 1.21.1's `Pose`.

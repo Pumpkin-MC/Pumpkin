@@ -148,7 +148,7 @@ impl CodeBlock {
             || {
                 let hand = if item.hand.0 == 1 { Hand::Left } else { Hand::Right };
                 let clicked = hit(&item.position, BlockDirection::try_from(item.face.0).ok()?, &item.cursor_pos)?;
-                let stack = add(Object::HandStack(player.clone(), hand));
+                let stack = add(super::items::in_hand(player, hand));
                 let words = [add(Object::Player(player.clone())), super::level::hand(hand), stack, clicked];
                 Some(vec![helper(
                     "placement",
@@ -211,7 +211,7 @@ impl BlockBehaviour for CodeBlock {
             &format!("({STACK}{STATE}{LEVEL}{POS}{PLAYER}Lnet/minecraft/world/InteractionHand;{HIT})Lnet/minecraft/world/ItemInteractionResult;"),
             || {
                 Some(vec![
-                    add(Object::HandStack(args.player.clone(), hand)),
+                    add(super::items::in_hand(args.player, hand)),
                     state_word(args.world.get_block_state_id(args.position)),
                     level_word(args.world),
                     pos_word(args.position),

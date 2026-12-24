@@ -1,0 +1,39 @@
+--- a/crates/pumpkin-inventory/src/screen_handler.rs
++++ b/crates/pumpkin-inventory/src/screen_handler.rs
+@@ -124,6 +124,16 @@
+     }
+ }
+ 
++/// What a mod's item does when a player clicks on it in a slot with the cursor's stack
++/// (`Item.overrideOtherStackedOnMe`): the player, both stacks, whether it is the secondary click
++/// and whether the slot may change. `true` when the click is done.
++pub type ItemClickHook = Box<
++    dyn Fn(&dyn InventoryPlayer, &mut ItemStack, &mut ItemStack, bool, bool) -> bool + Send + Sync,
++>;
++
++/// The hook a host installs, asked before the slot's own click.
++pub static ITEM_CLICK_HOOK: std::sync::OnceLock<ItemClickHook> = std::sync::OnceLock::new();
++
+ /// Interface for player interactions with containers.
+ ///
+ /// This trait abstracts the player's ability to:
+@@ -1110,6 +1120,19 @@
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+ 
++                if let Some(hook) = ITEM_CLICK_HOOK.get()
++                    && !slot_stack.is_empty()
++                {
++                    let mut clicked = slot_stack.clone();
++                    let secondary = click_type == MouseClick::Right;
++                    let allowed = can_put && can_grab && slot.allow_modification(player);
++                    if hook(player, &mut clicked, &mut cursor_stack, secondary, allowed) {
++                        slot.set_stack(clicked);
++                        slot.mark_dirty();
++                        return;
++                    }
++                }
++
+                 // 26.3 Bundle click overrides (`AbstractContainerMenu.tryItemClickBehaviourOverride`):
+                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)
+                 if cursor_stack

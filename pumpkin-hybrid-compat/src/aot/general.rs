@@ -3333,10 +3333,13 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     let hosted = !is_static && plain.hosted.contains(&candidate.class);
     // Minecraft's classes that compile with a mod and still cross in the overrides the server
     // calls on its blocks, items and features: who acts, where, and what came of it.
-    const CROSSING: [&str; 17] = [
+    const CROSSING: [&str; 20] = [
         "net/minecraft/world/entity/Entity",
         "net/minecraft/world/entity/LivingEntity",
         "net/minecraft/world/entity/player/Player",
+        "net/minecraft/world/entity/SlotAccess",
+        "net/minecraft/world/inventory/ClickAction",
+        "net/minecraft/world/inventory/Slot",
         "net/minecraft/world/phys/BlockHitResult",
         "net/minecraft/world/InteractionResult",
         "net/minecraft/world/InteractionResultHolder",
@@ -7463,7 +7466,9 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 62] = [
+const CODEC_MODELS: [&[u8]; 64] = [
+    include_bytes!("jdk/codecs/Menus$1.class"),
+    include_bytes!("jdk/codecs/Riders.class"),
     include_bytes!("jdk/codecs/LootTable.class"),
     include_bytes!("jdk/codecs/Containers.class"),
     include_bytes!("jdk/codecs/Menus.class"),

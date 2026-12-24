@@ -52,6 +52,38 @@ index 916a4a25..2ac851d0 100644
  
  /// The current version's folder name.
  const CURRENT: &str = "26_3";
+diff --git a/src/legacy/ids.rs b/src/legacy/ids.rs
+index 70194f0a..9742dcdf 100644
+--- a/src/legacy/ids.rs
++++ b/src/legacy/ids.rs
+@@ -75,6 +75,12 @@ pub fn serverbound_to_current(
+         client_id,
+         version,
+     )
++    .or_else(|| {
++        // PLAYER_INPUT was STEER_VEHICLE before 1.21.2, which the generated table doesn't join.
++        let steer = client_id == serverbound::play::STEER_VEHICLE.to_id(version);
++        (state == ConnectionState::Play && client_id != -1 && steer)
++            .then(|| serverbound::play::PLAYER_INPUT.current())
++    })
+ }
+ 
+ /// The client's id of the current packet `current_id`; `None` when the client has no such packet.
+@@ -119,6 +125,14 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn older_clients_steer_their_vehicles() {
++        assert_eq!(
++            serverbound_to_current(ConnectionState::Play, 38, JavaMinecraftVersion::V_1_21),
++            Some(serverbound::play::PLAYER_INPUT.current())
++        );
++    }
++
+     #[test]
+     fn missing_packets_have_no_client_id() {
+         let version = JavaMinecraftVersion::V_1_8;
 diff --git a/src/lib.rs b/src/lib.rs
 index 9082fd41..10a3a4b0 100644
 --- a/src/lib.rs

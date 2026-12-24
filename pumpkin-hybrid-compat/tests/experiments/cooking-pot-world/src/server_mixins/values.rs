@@ -115,7 +115,7 @@ fn direction(kind: u8, ordinal: u8) -> Option<i64> {
 
 /// The module's `VoxelShape` of some boxes. A block's is asked for each tick of each entity
 /// that touches it, so those that last are kept.
-fn shape(boxes: &[[f64; 6]]) -> Option<i64> {
+pub(super) fn shape(boxes: &[[f64; 6]]) -> Option<i64> {
     static KNOWN: LazyLock<Mutex<HashMap<Vec<u64>, i64>>> = LazyLock::new(Mutex::default);
     MODULE.get()?.compiles(SHAPE).then_some(())?;
     let lasts = in_permanent();

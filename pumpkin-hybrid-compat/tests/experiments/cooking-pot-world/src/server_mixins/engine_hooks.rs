@@ -217,6 +217,9 @@ pub(super) fn install(
             }))
             .map_err(|_| "ya hay un gancho de las ranuras de pociones")?;
     }
+    pumpkin_inventory::screen_handler::ITEM_CLICK_HOOK
+        .set(Box::new(super::items::clicked_on))
+        .map_err(|_| "ya hay un gancho de los clics en objetos")?;
     if let Some(injection) = find(UTIL, "shutdownExecutors") {
         SHUTDOWN.set(injection).ok();
     }

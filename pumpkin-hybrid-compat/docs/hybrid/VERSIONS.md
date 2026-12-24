@@ -227,6 +227,8 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Reglas de juego | Las del mod y las de 1.21.1 por su nombre en `/gamerule`: consultar y cambiar. Las del mod se guardan con el mundo |
 | Mundo | Rasgos por código y edificios de aldea |
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger; la de MT enseña el movimiento y gasta la MT. Pasto: dejar un Pokémon del PC suelto y recogerlo. Máquina de fósiles: montarla, llenarla, revivir a Kabuto y recogerlo con una Poké Ball (el reloj de 12 minutos, adelantado con `/data modify`) |
+| Pesca | Nueve lances con la Poké Caña: los nueve sacan un Pokémon salvaje y su experiencia. El cebo se pone con clic derecho sobre la caña en el inventario (sin comprobar que se gaste al pescar) |
+| Montar | Un Arcanine de nivel 50: subir, conducirlo y bajar a su lado. La barca de bonguri: colocarla, subir, remar y bajar agachándose |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
 | Recetas en el cliente | Las 2 117 recetas del servidor, leídas hasta el último byte |
 | Persistencia | Tras cerrar y volver a abrir: equipo, PC, contenido de cofres y olla, y Pokémon del mundo |
@@ -257,7 +259,9 @@ Límites conocidos:
 - `/gamerule` admite también los nombres de 26.3 en una instancia de 1.21.1. `spawnChunkRadius` no existe, porque Pumpkin no tiene chunks de aparición.
 - La lista de recetas no se reenvía con `/reload`.
 - Las tablas de botín con tipos propios del mod se omiten.
-- Faltan la colocación desde el libro de recetas, la pesca y los barcos.
+- Falta la colocación desde el libro de recetas.
+- Pesca: sin el logro por objeto pescado, sin las condiciones de tesoro del botín y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
+- Error abierto e intermitente: una vez, la configuración guardada de una característica (`cobblemon:apricorn_tree`) apareció ocupada por otro objeto del recolector y sus árboles dejaron de generarse en esa sesión. No se ha vuelto a reproducir; `PUMPKIN_AOT_TRACE_ARENA` anota cada configuración guardada.
 
 ### Los mods de 26.3, repasados
 

@@ -4,6 +4,7 @@
  */
 package pumpkin.codecs;
 
+import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
@@ -28,11 +29,14 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
@@ -42,6 +46,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import pumpkin.library.HostEntities;
 
 public final class Entities {
     private Entities() {}
@@ -125,6 +130,9 @@ public final class Entities {
     }
 
     private static void tickPassenger(Entity vehicle, Entity passenger) {
+        if (HostEntities.hosted(passenger)) {
+            return;
+        }
         if (passenger.isRemoved() || passenger.getVehicle() != vehicle) {
             passenger.stopRiding();
             return;
@@ -210,6 +218,40 @@ public final class Entities {
 
     public static void place(Object placed, double x, double y, double z, float yaw, float pitch) {
         ((Entity) placed).moveTo(x, y, z, yaw, pitch);
+    }
+
+    /** `Item.getPlayerPOVHitResult`. */
+    public static Object seen(Player player, Object fluid) {
+        Vec3 from = player.getEyePosition();
+        Vec3 to = from.add(player.calculateViewVector(player.getXRot(), player.getYRot()).scale(player.blockInteractionRange()));
+        return pumpkin.codecs.Level.clip(player.level(), new ClipContext(from, to, ClipContext.Block.OUTLINE, (ClipContext.Fluid) fluid, player));
+    }
+
+    /** Seats a rider where the vehicle has it. */
+    public static void seat(Object vehicle, Object passenger) {
+        ((Entity) vehicle).positionRider((Entity) passenger);
+    }
+
+    /** Who drives the vehicle, or null. */
+    public static Object driver(Object vehicle) {
+        return ((Entity) vehicle).getControllingPassenger();
+    }
+
+    /** Where a rider that leaves the vehicle stands. */
+    public static double[] dismount(Object vehicle, Object passenger) {
+        Vec3 at = ((Entity) vehicle).getDismountLocationForPassenger((LivingEntity) passenger);
+        return new double[] {at.x, at.y, at.z};
+    }
+
+    public static void paddle(Object vehicle, boolean left, boolean right) {
+        if (vehicle instanceof Boat boat) {
+            boat.setPaddleState(left, right);
+        }
+    }
+
+    /** `LivingEntity.getDismountPoses`, and `Player`'s. */
+    public static Object dismountPoses(boolean player) {
+        return player ? ImmutableList.of(Pose.STANDING, Pose.CROUCHING, Pose.SWIMMING) : ImmutableList.of(Pose.STANDING);
     }
 
     public static void push(Object pushed, double x, double y, double z) {

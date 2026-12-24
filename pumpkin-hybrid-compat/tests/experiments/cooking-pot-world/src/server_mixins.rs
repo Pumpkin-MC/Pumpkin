@@ -860,6 +860,8 @@ enum Object {
     BiomeHolder(u8),
     /// A damage type's holder, by its key.
     DamageHolder(String),
+    /// An enchantment's holder.
+    EnchantmentHolder(&'static pumpkin_data::Enchantment),
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
@@ -934,7 +936,9 @@ enum Object {
     /// An entity's `EntityType`.
     EntityType(&'static pumpkin_data::entity::EntityType),
     Hand(Hand),
-    HandStack(Arc<Player>, Hand),
+    /// What a player holds, by the inventory slot it was in: it stays itself across calls, and
+    /// another slot's is another stack.
+    HandStack(Arc<Player>, usize),
     Stack(Rc<RefCell<ItemStack>>),
     LevelRandom,
     Sound(Sound),
@@ -1173,6 +1177,7 @@ fn lasting(object: &Object) -> bool {
             | Object::PlayerList(_)
             | Object::BiomeHolder(_)
             | Object::DamageHolder(_)
+            | Object::EnchantmentHolder(_)
             | Object::UniformInt(..)
             | Object::NeoBus(_)
             | Object::NeoContainer(_)
@@ -2253,6 +2258,9 @@ fn value_text(object: &Object) -> Option<String> {
         Object::Text(text) => Some(format!("text {:?}", text.borrow().0)),
         Object::TextStyle(style) => Some(format!("style {style:?}")),
         Object::TextContents(contents) => Some(format!("contents {contents}")),
+        Object::HandStack(player, slot) => Some(format!("held {} {slot}", player.gameprofile.id)),
+        Object::Player(player) => Some(format!("entity {}", player.gameprofile.id)),
+        Object::Entity(entity) => Some(format!("entity {}", entity.get_entity().entity_uuid)),
         _ => None,
     }
 }
@@ -2336,9 +2344,13 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
             last.push_back(format!("{}.{} {arguments:x?} -> {answer:x?}", slot.class, slot.name));
         });
     }
-    static TRACE_CALLS: OnceLock<bool> = OnceLock::new();
-    if *TRACE_CALLS.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some()) {
-        eprintln!("CALL {}.{} -> {answer:?}", slot.class, slot.name);
+    // `PUMPKIN_AOT_TRACE_CALLS=1` names every call; any other value, those with one of its parts.
+    static TRACE_CALLS: OnceLock<Option<String>> = OnceLock::new();
+    if let Some(wanted) = TRACE_CALLS.get_or_init(|| std::env::var("PUMPKIN_AOT_TRACE_CALLS").ok()) {
+        let called = format!("{}.{}", slot.class, slot.name);
+        if wanted == "1" || wanted.split('|').any(|part| called.contains(part)) {
+            eprintln!("CALL {called} -> {answer:?}");
+        }
     }
     if answer.is_none() {
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3314,6 +3326,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             let id = living::uuid_of(arguments[0])?;
             server.get_player_by_uuid(id).map_or(0, |player| add(Object::Player(player)))
         }
+        ("PlayerList", "getPlayerByName") => {
+            let Object::PlayerList(server) = this? else { return None };
+            let asked = read_string(arguments[0])?;
+            let player = server.get_all_players().into_iter().find(|player| player.gameprofile.name.eq_ignore_ascii_case(&asked));
+            player.map_or(0, |player| add(Object::Player(player)))
+        }
         ("PlayerList", "getPlayerCount") => {
             let Object::PlayerList(server) = this? else { return None };
             server.get_all_players().len() as i64
@@ -3585,6 +3603,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             let (most, least) = uuid.as_u64_pair();
             (if name == "uuidMost" { most } else { least }) as i64
         }
+        ("HostEntities", "hosted") => matches!(argument(arguments[0]), Some(Object::Player(_) | Object::Entity(_))).into(),
         // `File.listFiles()`: in the order the directory lists them.
         ("HostFiles", "files") => match argument(arguments[0])? {
             Object::Path(directory) => match std::fs::read_dir(inside_server(directory)?) {

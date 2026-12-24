@@ -4,6 +4,7 @@
  */
 package pumpkin.codecs;
 
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.world.Container;
@@ -14,6 +15,13 @@ import pumpkin.library.HostLevel;
 @SuppressWarnings({"unchecked", "rawtypes"})
 public final class LootTable {
     private LootTable() {}
+
+    public static ObjectArrayList<ItemStack> getRandomItems(
+        net.minecraft.world.level.storage.loot.LootTable table, LootParams params) {
+        ObjectArrayList<ItemStack> items = new ObjectArrayList<>();
+        items.addAll(HostLevel.loot(table, null, java.util.concurrent.ThreadLocalRandom.current().nextLong()));
+        return items;
+    }
 
     public static void getRandomItems(
         net.minecraft.world.level.storage.loot.LootTable table, LootParams params, long seed, Consumer out) {

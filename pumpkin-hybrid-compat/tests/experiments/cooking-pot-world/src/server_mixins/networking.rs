@@ -146,6 +146,13 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                 "get.player" | "getPlayer" | "player" => Some(add(Object::Player(player))),
                 "get.connection" | "responseSender" => Some(add(Object::Connection(player))),
                 "server" => Some(add(Object::Server(player.world().server.upgrade()?))),
+                "teleport" if arguments.len() >= 5 => {
+                    let [x, y, z] = [0, 1, 2].map(|at| f64::from_bits(arguments[at] as u64));
+                    let [yaw, pitch] = [3, 4].map(|at| f32::from_bits(arguments[at] as u32));
+                    let world = player.world().clone();
+                    (player as Arc<dyn pumpkin_core::entity::EntityBase>).teleport(pumpkin_util::math::vector3::Vector3::new(x, y, z), Some(yaw), Some(pitch), world);
+                    Some(0)
+                }
                 // The client is always across a socket.
                 "isMemoryConnection" => Some(0),
                 "instanceof" => Some(1),

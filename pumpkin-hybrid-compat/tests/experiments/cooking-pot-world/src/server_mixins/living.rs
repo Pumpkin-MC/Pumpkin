@@ -5,7 +5,7 @@
 
 use super::{MODULE, Object, add, argument, codecs, constant, engine_hooks, networking, together, values::helper, warn};
 use pumpkin_core::{
-    entity::{Entity, EntityBase, living::LivingEntity, player::Player, r#type::DynamicEntityFactory},
+    entity::{Entity, EntityBase, dismount_helper, living::LivingEntity, player::Player, r#type::DynamicEntityFactory},
     net::java::JavaClient,
     server::Server,
     world::{World, entity_tracker::{JavaEntityProjection, TrackedEntity}},
@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak, atomic::{AtomicBool, Ordering::Relaxed}};
 
 const PACKETS: &str = "pumpkin/codecs/Packets";
+const RIDERS: &str = "net/minecraft/world/entity/Riders";
 const OBJECT_TO_VOID: &str = "(Ljava/lang/Object;)V";
 
 /// The module's object of each entity in a world.
@@ -35,6 +36,8 @@ pub(super) struct ModEntity {
     failed: AtomicBool,
     /// Its save, when the mod could not read it: it is written back as it came.
     unread: Mutex<Option<NbtCompound>>,
+    /// Where the module's object last was: anywhere else is where the engine put it since.
+    followed: Mutex<Option<(Vector3<f64>, f32, f32)>>,
 }
 
 impl Drop for ModEntity {
@@ -120,9 +123,32 @@ impl ModEntity {
         .unwrap_or(0);
         [word, tracker].into_iter().for_each(retain_word);
         IDS.write().unwrap_or_else(PoisonError::into_inner).insert(entity.entity_id);
-        let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false), unread: Mutex::default() });
+        let made = Arc::new(Self { entity, word, tracker, seen: Mutex::default(), failed: AtomicBool::new(false), unread: Mutex::default(), followed: Mutex::default() });
         LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(word, Arc::downgrade(&made));
         Some(made)
+    }
+
+    fn place(&self) -> (Vector3<f64>, f32, f32) {
+        (self.entity.pos.load(), self.entity.yaw.load(), self.entity.pitch.load())
+    }
+
+    /// The module's object where the engine put its entity: a driver's client moves its vehicle.
+    fn lead(&self) {
+        let place = self.place();
+        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
+        if followed.replace(place) == Some(place) {
+            return;
+        }
+        drop(followed);
+        let (at, yaw, pitch) = place;
+        let at = [at.x, at.y, at.z].map(|at| at.to_bits() as i64);
+        helper("place", "(Ljava/lang/Object;DDDFF)V", &[self.word, at[0], at[1], at[2], yaw.to_bits().into(), pitch.to_bits().into()]);
+    }
+
+    /// Calls one of `Riders`, on the vehicle and `passenger`.
+    fn rider(&self, name: &str, result: &str, passenger: &dyn EntityBase) -> Option<i64> {
+        let descriptor = format!("(Ljava/lang/Object;Ljava/lang/Object;){result}");
+        passing(|| super::values::helper_of(RIDERS, name, &descriptor, &[self.word, word(passenger)]))
     }
 
     /// The engine's entity where the module's now is.
@@ -136,10 +162,16 @@ impl ModEntity {
             entity.entity_dimension.store(size);
             entity.bounding_box.store(Entity::make_bounding_box(entity.entity_type, entity.pos.load(), &size));
         }
-        entity.set_pos(Vector3::new(x, y, z));
+        // One its driver's client moved meanwhile stays there, and the module's goes to it.
+        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !entity.has_passengers() || followed.is_none_or(|followed| followed == self.place()) {
+            entity.set_pos(Vector3::new(x, y, z));
+            entity.yaw.store(yaw as f32);
+            entity.pitch.store(pitch as f32);
+            *followed = Some(self.place());
+        }
+        drop(followed);
         entity.velocity.store(Vector3::new(dx, dy, dz));
-        entity.yaw.store(yaw as f32);
-        entity.pitch.store(pitch as f32);
         entity.head_yaw.store(head as f32);
         entity.body_yaw.store(body as f32);
         entity.on_ground.store(ground != 0.0, Relaxed);
@@ -294,6 +326,7 @@ impl EntityBase for ModEntity {
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         let Some(module) = MODULE.get() else { return };
         let ran = passing(|| {
+            self.lead();
             let ran = module.call(super::values::HELPERS, "tick", OBJECT_TO_VOID, &[self.word]);
             self.follow();
             Some(ran)
@@ -308,6 +341,67 @@ impl EntityBase for ModEntity {
             warn(&format!("El tick de {} {failure}", self.entity.entity_type.resource_name));
             super::trace_last_calls();
         }
+    }
+
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        self.rider("accepts", "Z", passenger).is_some_and(|accepts| accepts != 0)
+    }
+
+    /// As many as `can_add_passenger` takes.
+    fn max_passengers(&self) -> usize {
+        usize::MAX
+    }
+
+    fn on_passenger_added(&self, passenger: &dyn EntityBase, _is_first_passenger: bool) {
+        self.rider("add", "V", passenger);
+    }
+
+    fn on_passenger_removed(&self, passenger: &dyn EntityBase, _is_last_passenger: bool) {
+        self.rider("remove", "V", passenger);
+    }
+
+    /// On its top until `on_rider_positioned` seats it.
+    fn passenger_attachment_point(&self, _passenger: &dyn EntityBase, _index: usize) -> Option<Vector3<f64>> {
+        Some(Vector3::new(0.0, self.entity.entity_dimension.load().height.into(), 0.0))
+    }
+
+    fn on_rider_positioned(&self, passenger: &dyn EntityBase) {
+        passing(|| {
+            self.lead();
+            helper("seat", "(Ljava/lang/Object;Ljava/lang/Object;)V", &[self.word, word(passenger)])
+        });
+    }
+
+    fn get_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.entity.has_passengers() {
+            return None;
+        }
+        passing(|| {
+            let driver = helper("driver", "(Ljava/lang/Object;)Ljava/lang/Object;", &[self.word])?;
+            of_word(driver).or_else(|| base(&argument(driver)?))
+        })
+    }
+
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        let at = passing(|| {
+            self.lead();
+            read_array(helper("dismount", "(Ljava/lang/Object;Ljava/lang/Object;)[D", &[self.word, word(passenger)])?)
+        });
+        match at.as_deref() {
+            Some(&[x, y, z]) => Vector3::new(f64::from_bits(x as u64), f64::from_bits(y as u64), f64::from_bits(z as u64)),
+            _ => dismount_helper::vehicle_top(&self.entity),
+        }
+    }
+
+    fn check_fall_damage(&self, _caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
+        passing(|| {
+            self.lead();
+            super::values::helper_of(RIDERS, "moved", "(Ljava/lang/Object;DZ)V", &[self.word, y_motion.to_bits() as i64, on_ground.into()])
+        });
+    }
+
+    fn set_paddle_state(&self, left: bool, right: bool) {
+        passing(|| helper("paddle", "(Ljava/lang/Object;ZZ)V", &[self.word, left.into(), right.into()]));
     }
 
     fn teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>, world: Arc<World>) {

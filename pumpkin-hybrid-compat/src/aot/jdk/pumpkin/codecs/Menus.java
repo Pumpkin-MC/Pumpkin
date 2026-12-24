@@ -10,10 +10,14 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.core.NonNullList;
 import net.minecraft.world.MenuProvider;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickAction;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerSynchronizer;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import pumpkin.library.HostLevel;
 
@@ -83,6 +87,28 @@ public final class Menus {
         if (menu != null) {
             menu.removed(by);
         }
+    }
+
+    /**
+     * What an item is told of a click on it in a slot of the engine's: the slot, the click and the
+     * cursor, whose stack the last one keeps.
+     */
+    public static Object[] clickedOn(ItemStack held, ItemStack carried, boolean secondary, boolean allowed) {
+        SimpleContainer cursor = new SimpleContainer(1);
+        cursor.setItem(0, carried);
+        Slot slot = new Slot(new SimpleContainer(held), 0, 0, 0) {
+            @Override
+            public boolean allowModification(Player player) {
+                return allowed;
+            }
+        };
+        ClickAction action = secondary ? ClickAction.SECONDARY : ClickAction.PRIMARY;
+        return new Object[] {slot, action, SlotAccess.forContainer(cursor, 0), cursor};
+    }
+
+    /** The stack `clickedOn`'s cursor was left with. */
+    public static Object cursor(Object cursor) {
+        return ((SimpleContainer) cursor).getItem(0);
     }
 
     private static final class Told implements ContainerSynchronizer {

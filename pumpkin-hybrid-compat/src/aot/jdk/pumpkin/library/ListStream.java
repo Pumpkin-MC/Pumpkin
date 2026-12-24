@@ -354,6 +354,18 @@ public final class ListStream {
         return result;
     }
 
+    public Optional<Object> reduce(java.util.function.BinaryOperator<Object> accumulator) {
+        ArrayList<Object> elements = toArrayList();
+        if (elements.isEmpty()) {
+            return Optional.empty();
+        }
+        Object result = elements.get(0);
+        for (int i = 1; i < elements.size(); i++) {
+            result = accumulator.apply(result, elements.get(i));
+        }
+        return Optional.of(result);
+    }
+
     public long count() {
         run(COUNT, null);
         return counted;
