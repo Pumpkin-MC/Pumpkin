@@ -25,6 +25,7 @@ use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
 use crate::net::java::{Enqueued, JavaClient};
+use crate::world::World;
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -54,9 +55,11 @@ enum CachedChunk {
     Batch(Arc<ChunkEncoding>),
 }
 
+type EncodedChunkPayload = ((u64, u64), Bytes, ChunkEdges);
+
 struct ChunkEncoding {
     source: Weak<ChunkData>,
-    payload: OnceLock<Option<(Bytes, ChunkEdges)>>,
+    payload: OnceLock<Option<EncodedChunkPayload>>,
     frame: ChunkFrameSlot,
 }
 
@@ -173,12 +176,13 @@ impl DirectChunk {
                 rules,
                 Some(&slot),
             )
-            .map(|(payload, missing)| EncodedChunk {
+            .map(|(revision, payload, missing)| EncodedChunk {
                 position: pos,
                 payload,
                 missing,
                 chunk_ref: Arc::downgrade(&self.chunk),
                 slot: Some(slot),
+                revision,
             }),
         )
     }
@@ -191,16 +195,24 @@ fn encode_chunk(
     has_skylight: bool,
     anti_xray: Option<&AntiXray>,
     slot: Option<&ChunkEncoding>,
-) -> Option<(Bytes, ChunkEdges)> {
+) -> Option<EncodedChunkPayload> {
     let encode = || {
+        let revision = chunk.packet_revision();
         let biomes = CachedChunkBiomeResolver::new(chunk, loaded, biome_zoom_seed).fill_sections();
         CChunkData::new(chunk, &biomes, has_skylight)
             .encode(loaded, anti_xray)
             .inspect_err(|err| error!("Failed to write chunk data: {err:?}"))
             .ok()
+            .map(|(payload, missing)| (revision, payload, missing))
     };
     // Only Rayon workers enter the initializer, after releasing the cache shard.
-    slot.map_or_else(encode, |slot| slot.payload.get_or_init(encode).clone())
+    slot.map_or_else(encode, |slot| match slot.payload.get_or_init(encode) {
+        Some((revision, payload, missing)) if *revision == chunk.packet_revision() => {
+            Some((*revision, payload.clone(), missing.clone()))
+        }
+        Some(_) => encode(),
+        None => None,
+    })
 }
 
 impl PreparedChunk {
@@ -211,7 +223,7 @@ impl PreparedChunk {
         anti_xray: Option<&AntiXray>,
     ) -> Option<EncodedChunk> {
         let slot = raw_cache.map(|cache| cache.for_view(anti_xray).reserve(&self.chunk, true));
-        let (payload, missing) = encode_chunk(
+        let (revision, payload, missing) = encode_chunk(
             &self.chunk,
             &batch.loaded_chunks,
             batch.biome_zoom_seed,
@@ -225,6 +237,7 @@ impl PreparedChunk {
             missing,
             slot,
             chunk_ref: Arc::downgrade(&self.chunk),
+            revision,
         })
     }
 }
@@ -334,6 +347,7 @@ pub struct EncodedChunk {
     pub chunk_ref: Weak<ChunkData>,
     pub(super) missing: ChunkEdges,
     slot: Option<Arc<ChunkEncoding>>,
+    revision: (u64, u64),
 }
 
 impl EncodedChunk {
@@ -342,7 +356,7 @@ impl EncodedChunk {
             return None;
         }
         let slot = self.slot.as_ref()?;
-        let (source, _) = slot.payload.get()?.as_ref()?;
+        let (_, source, _) = slot.payload.get()?.as_ref()?;
         // The public payload may have been replaced between encoding and commit.
         std::ptr::eq(source.as_ref(), self.payload.as_ref()).then_some(&slot.frame)
     }
@@ -352,6 +366,13 @@ impl EncodedChunk {
         // The Weak keeps this allocation's address reserved even after unload.
         self.position == candidate.position
             && self.chunk_ref.as_ptr() == Arc::as_ptr(&candidate.chunk)
+            && self.revision == candidate.chunk.packet_revision()
+    }
+
+    pub(super) fn is_stale(&self) -> bool {
+        self.chunk_ref
+            .upgrade()
+            .is_none_or(|chunk| chunk.packet_revision() != self.revision)
     }
 }
 
@@ -981,6 +1002,7 @@ impl ChunkSender {
         &mut self,
         loaded: &LoadedChunks,
         client: &JavaClient,
+        world: &Arc<World>,
     ) -> Vec<(BlockPos, BlockStateId)> {
         let mut entities = Vec::new();
         if self.ready_faces.is_empty()
@@ -1038,9 +1060,14 @@ impl ChunkSender {
                 .iter()
                 .copied()
                 .filter(|(_, id)| has_reveals && id.to_block().has_block_entity());
-            match data.map_or(Enqueued::Dropped, |data| {
-                client.try_enqueue_packet_data_tracked(data, None, None)
-            }) {
+            let enqueued = data.map_or_else(
+                |_| Enqueued::Dropped,
+                |data| {
+                    let check = world.block_state_publication_check(Arc::from(section));
+                    client.try_enqueue_packet_data_tracked_guarded(data, None, None, check, None)
+                },
+            );
+            match enqueued {
                 Enqueued::Queued => entities.extend(revealed_entities),
                 Enqueued::Tracked(written) => self.update_writes.push(ChunkUpdateWrite {
                     chunk,
@@ -1322,16 +1349,20 @@ impl ChunkSender {
         };
 
         for chunk in encoded_chunks {
+            if chunk.is_stale() {
+                continue;
+            }
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
             }
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client.try_enqueue_packet_data_tracked(
-                    chunk.payload.clone(),
-                    batch_start.as_ref(),
-                    chunk.frame_slot(threshold),
-                ),
+                ClientPlatform::Java(java_client) => java_client
+                    .try_enqueue_chunk_packet_data_tracked(
+                        chunk.payload.clone(),
+                        batch_start.as_ref(),
+                        chunk.frame_slot(threshold),
+                    ),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued

@@ -29,6 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use super::PacketGuard;
 use super::chunk_frame::ChunkFrame;
 use crate::net::{MAX_PENDING_BYTES, decrement_pending_bytes};
 
@@ -163,6 +164,7 @@ pub(super) enum OutgoingPacket {
         group: PacketGroup,
         transform: Option<Transform>,
         completion: Option<Completion>,
+        guard: Option<PacketGuard>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -174,15 +176,23 @@ struct FramePacket {
     group: PacketGroup,
     transform: Option<Transform>,
     completion: Option<Completion>,
+    guard: Option<PacketGuard>,
 }
 
 impl FramePacket {
-    fn discard(self, ctx: &WriterCtx) {
-        if let PacketGroup::Chunk(Some(batch), _) = self.group {
+    fn discard_in_place(&mut self, ctx: &WriterCtx) {
+        if let PacketGroup::Chunk(Some(ref batch), _) = self.group {
             batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
         }
         decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
-        complete_dropped(self.completion);
+        complete_dropped(self.completion.take());
+        self.transform = None;
+        self.guard = None;
+        self.reserved = 0;
+    }
+
+    fn discard(mut self, ctx: &WriterCtx) {
+        self.discard_in_place(ctx);
     }
 }
 
@@ -194,6 +204,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: None,
+            guard: None,
         }
     }
 
@@ -204,6 +215,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Framed(completion)),
+            guard: None,
         }
     }
 
@@ -214,6 +226,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Flushed(completion)),
+            guard: None,
         }
     }
 
@@ -236,6 +249,14 @@ impl OutgoingPacket {
         self
     }
 
+    #[must_use]
+    pub fn with_guard(mut self, guard: Option<PacketGuard>) -> Self {
+        if let Self::Data { guard: slot, .. } = &mut self {
+            *slot = guard;
+        }
+        self
+    }
+
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
@@ -245,6 +266,7 @@ impl OutgoingPacket {
                 group,
                 transform,
                 completion,
+                guard,
             } => {
                 *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
                 packets.push_back(FramePacket {
@@ -253,6 +275,7 @@ impl OutgoingPacket {
                     group,
                     transform,
                     completion,
+                    guard,
                 });
             }
         }
@@ -350,6 +373,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             group: PacketGroup::Single,
             transform: None,
             completion: None,
+            guard: None,
         }));
         return Some(());
     }
@@ -384,6 +408,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             group: PacketGroup::Single,
             transform: None,
             completion: None,
+            guard: None,
         });
     }
     Some(())
@@ -699,6 +724,17 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> Option<TCPNetworkEncoder<W>> {
     let (close_token, id) = (&ctx.close_token, ctx.id);
     while !ready.is_empty() {
+        ready.retain_mut(|packet| {
+            if packet.guard.as_ref().is_none_or(PacketGuard::allow) {
+                true
+            } else {
+                packet.discard_in_place(ctx);
+                false
+            }
+        });
+        if ready.is_empty() {
+            break;
+        }
         let frame_batch = take_frame_batch(ready);
         let (returned_writer, returned_batch, mut frame, frame_err) =
             match frame_batch_maybe_offload(writer, frame_batch).await {
@@ -1475,6 +1511,7 @@ mod tests {
             group: PacketGroup::Bundle { observed: true },
             transform: Some(transform(Some(&[0]), &[&[1], &[2], &[0]])),
             completion: None,
+            guard: None,
         })
         .map_err(|_| "writer stopped")?;
         drop(tx);

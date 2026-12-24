@@ -240,6 +240,7 @@ enum Engine {
 struct Decoys {
     // The fast path can use the weighted draw directly as a local palette index.
     indexed: bool,
+    preserves_counts: bool,
     choices: Box<[BlockStateId]>,
     salt: RandomState,
 }
@@ -340,7 +341,7 @@ pub struct AntiXray {
     pub(crate) encoded_chunks: ChunkPacketCache,
     pub(crate) max_block_height: i32,
     pub(crate) update_radius: i32,
-    use_permission: bool,
+    pub(crate) use_permission: bool,
     states: Box<[State]>,
     engine: Engine,
 }
@@ -380,22 +381,24 @@ impl AntiXray {
             }
             // Keep duplicates as weights. Air can be a decoy but is never a target.
             let mut choices = Vec::new();
-            for block in hidden.filter(|block| !block.has_block_entity()) {
+            for block in hidden {
                 add_target(block);
-                choices.push(block.default_state.id);
+                if !block.has_block_entity() {
+                    choices.push(block.default_state.id);
+                }
             }
             if choices.is_empty() {
                 choices.push(Block::DIAMOND_ORE.default_state.id);
             }
             let indexed = config.engine_mode == AntiXrayConfig::OBFUSCATE
-                && preserves_counts
                 && (2..=u64::BITS as usize).contains(&choices.len())
-                && choices
-                    .iter()
-                    .enumerate()
-                    .all(|(i, id)| !id.to_state().is_air() && !choices[..i].contains(id));
+                && choices.iter().enumerate().all(|(i, id)| {
+                    let state = id.to_state();
+                    !state.is_air() && !state.is_liquid() && !choices[..i].contains(id)
+                });
             let decoys = Decoys {
                 indexed,
+                preserves_counts,
                 choices: choices.into_boxed_slice(),
                 salt: RandomState::new(),
             };
@@ -571,6 +574,8 @@ impl SectionMask {
         let mut indices = [0u8; BlockPalette::VOLUME];
         let mut seen = 0u64;
         let mut visible = [0u8; u8::MAX as usize + 1];
+        let mut non_air = source.non_air_block_count();
+        let mut liquid = source.liquid_block_count();
         let (layers, _) = indices.as_chunks_mut::<{ SIDE * SIDE }>();
         for (y, layer) in layers.iter_mut().enumerate() {
             let (rows, _) = layer.as_chunks_mut::<SIDE>();
@@ -581,6 +586,11 @@ impl SectionMask {
                         let choice = decoys.index(seeds[y], x, z);
                         seen |= 1 << choice;
                         *index = choice as u8;
+                        if !decoys.preserves_counts {
+                            let state = source.get(x, y, z).to_state();
+                            non_air += u16::from(state.is_air());
+                            liquid = liquid.saturating_sub(u16::from(state.is_liquid()));
+                        }
                     } else {
                         let id = source.get(x, y, z).as_u16();
                         let slot = &mut visible[usize::from(id as u8)];
@@ -602,8 +612,8 @@ impl SectionMask {
             return None;
         }
         Some(SectionBlocks {
-            non_air: source.non_air_block_count(),
-            liquid: source.liquid_block_count(),
+            non_air,
+            liquid,
             palette: BlockPalette::network_from_indices(&palette[..len], &indices),
         })
     }
@@ -925,7 +935,10 @@ mod tests {
             [(0, 0), (1, 0), (0, 4), (2, 0)].map(|(x, z)| decoys.block(0, x, z)),
             [diamond, diamond, gold, air],
         );
-        assert_eq!(projected.get(8, 4, 5), chest);
+        assert_ne!(projected.get(8, 4, 5), chest);
+        assert!(rules.protects(BlockPos::new(8, 4, 5), chest));
+        assert!(!decoys.choices.contains(&chest));
+        assert!(!decoys.choices.contains(&ender_chest));
         assert_ne!(projected.get(8, 8, 5), ender_chest);
         assert_eq!(projected.get(8, 12, 5), air);
         assert_eq!(projected.get(8, 12, 6), stone);
@@ -965,7 +978,11 @@ mod tests {
         let mut source = BlockPalette::Homogeneous(Block::STONE.default_state.id);
         // Alternate two visible state IDs that collide in the low-byte lookup.
         let air = Block::AIR.default_state.id;
-        let collision = BlockStateId::new(air.as_u16() + 256).unwrap();
+        let collision = (air.as_u16() + 256..=u16::MAX)
+            .step_by(256)
+            .filter_map(BlockStateId::new)
+            .find(|&id| !rules.is_target(id) && !id.to_state().is_air())
+            .expect("a visible state with the same low byte");
         for x in 0..SIDE {
             source.set(x, 5, 1, if x % 2 == 0 { air } else { collision });
         }

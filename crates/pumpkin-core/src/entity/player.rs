@@ -822,6 +822,8 @@ pub struct Player {
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
+    /// Whether the initial Java login still has to be finalized.
+    pub(crate) java_login_pending: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
@@ -1183,6 +1185,7 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
+            java_login_pending: AtomicBool::new(true),
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
@@ -3885,6 +3888,7 @@ impl Player {
             ClientPlatform::Java(client) => {
                 let settings = world.anti_xray.load();
                 let view = settings.view_for(client, server).cloned();
+                client.set_anti_xray_view(view.as_ref());
                 // A permission hook can replace the rules while resolving this view.
                 let stale = settings.rules.is_some()
                     && settings.config.use_permission
@@ -3912,7 +3916,7 @@ impl Player {
                         }
                         sender.sync_anti_xray(view.as_ref());
                         revealed_entities =
-                            sender.flush_chunk_updates(&world.level.loaded_chunks, client);
+                            sender.flush_chunk_updates(&world.level.loaded_chunks, client, &world);
                     }
                     sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
                 })
@@ -3924,7 +3928,7 @@ impl Player {
             && self.chunk_send_epoch.load(Ordering::Relaxed) == epoch
             && Arc::ptr_eq(&self.living_entity.entity.world.load(), &world)
         {
-            world.send_revealed_entities(&revealed_entities, &[client]);
+            world.send_revealed_entities(&revealed_entities, &[(client, None)]);
         }
         if let Some(batch) = prepared_batch {
             match self.client.as_ref() {
@@ -6074,7 +6078,10 @@ impl Player {
                 // Removing the player precedes the asynchronous chunk unload and epoch
                 // change. Keep a concurrent login from registering them back here.
                 let login = if let Some(client) = self.client.java()
-                    && !current_world.entity_tracker.has_entity_with_id(self.entity_id())
+                    && (self.java_login_pending.load(Ordering::Acquire)
+                        || !current_world
+                            .entity_tracker
+                            .has_entity_with_id(self.entity_id()))
                 {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     client.login_transfer.store(Some(rx));

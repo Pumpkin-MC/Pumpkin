@@ -69,6 +69,7 @@ pub mod recipe_helper;
 pub mod status;
 pub mod versions;
 
+use chunk_data::anti_xray::{AntiXray, BYPASS_PERMISSION};
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use chunk_frame::ChunkFrameSlot;
 use outgoing::{
@@ -85,6 +86,30 @@ pub enum Enqueued {
     Queued,
     /// Queued; a packet event or a dropped batch start can still cancel it.
     Tracked(oneshot::Receiver<bool>),
+}
+
+pub(crate) type GuardCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Runs on the writer after plugin transforms, before the packet is framed.
+pub(crate) struct PacketGuard {
+    check: GuardCheck,
+    on_pass: Option<Arc<AtomicBool>>,
+}
+
+impl PacketGuard {
+    fn shared(check: GuardCheck, on_pass: Option<Arc<AtomicBool>>) -> Self {
+        Self { check, on_pass }
+    }
+
+    fn allow(&self) -> bool {
+        if !(self.check)() {
+            return false;
+        }
+        if let Some(on_pass) = &self.on_pass {
+            on_pass.store(true, Ordering::Release);
+        }
+        true
+    }
 }
 
 use arc_swap::ArcSwap;
@@ -185,6 +210,8 @@ pub struct JavaClient {
     pub player: ArcSwap<Option<Arc<Player>>>,
     /// Only populated if a dimension transfer starts before login registers the player.
     pub(crate) login_transfer: AtomicCell<Option<oneshot::Receiver<()>>>,
+    /// The last anti-xray view allowed into the writer queue for chunk packets.
+    anti_xray_view: Arc<ArcSwap<Option<Arc<AntiXray>>>>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -272,6 +299,7 @@ impl JavaClient {
             brand: ArcSwap::from_pointee(pending.brand),
             player: ArcSwap::from_pointee(None),
             login_transfer: AtomicCell::new(None),
+            anti_xray_view: Arc::new(ArcSwap::from_pointee(None)),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
@@ -291,6 +319,81 @@ impl JavaClient {
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(crate) fn set_anti_xray_view(&self, view: Option<&Arc<AntiXray>>) {
+        let same = self
+            .anti_xray_view
+            .load()
+            .as_ref()
+            .as_ref()
+            .map(Arc::as_ptr)
+            == view.map(Arc::as_ptr);
+        if !same {
+            self.anti_xray_view.store(Arc::new(view.cloned()));
+        }
+    }
+
+    fn same_view(left: Option<&Arc<AntiXray>>, right: Option<&Arc<AntiXray>>) -> bool {
+        match (left, right) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    /// Rechecks the negotiated view when the writer is about to frame a chunk packet.
+    fn chunk_view_guard(&self) -> Option<PacketGuard> {
+        let cached = self.anti_xray_view.clone();
+        let expected = self.anti_xray_view.load_full();
+        let player = self.player.load_full();
+        let active = expected.as_ref().is_some()
+            || player
+                .as_ref()
+                .as_ref()
+                .is_some_and(|player| player.world().anti_xray.load().rules.is_some());
+        if !active {
+            return None;
+        }
+        let check = Arc::new(move || {
+            if !Self::same_view(
+                cached.load_full().as_ref().as_ref(),
+                expected.as_ref().as_ref(),
+            ) {
+                return false;
+            }
+            let Some(player) = player.as_ref().as_ref() else {
+                return true;
+            };
+            let world = player.world();
+            let settings = world.anti_xray.load();
+            match (expected.as_ref().as_ref(), settings.rules.as_ref()) {
+                (Some(expected), Some(rules)) => Arc::ptr_eq(expected, rules),
+                (None, None) => true,
+                (Some(_), None) => false,
+                (None, Some(rules)) => {
+                    if !rules.use_permission {
+                        return false;
+                    }
+                    let Some(server) = world.server.upgrade() else {
+                        return false;
+                    };
+                    if server
+                        .plugin_manager
+                        .has_handlers::<crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent>()
+                    {
+                        // Cached view changes come from the tick; plugin results are not run on the writer.
+                        return true;
+                    }
+                    server.permission_manager.has_permission(
+                        &player.gameprofile.id,
+                        BYPASS_PERMISSION,
+                        player.permission_lvl.load(),
+                    )
+                }
+            }
+        });
+        Some(PacketGuard::shared(check, None))
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
@@ -460,6 +563,10 @@ impl JavaClient {
     }
 
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "streams and validates chunks for one client"
+    )]
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         // A handler calling back into this client cannot wait for its own writer. Checked
@@ -486,6 +593,7 @@ impl JavaClient {
         let settings = world.anti_xray.load_full();
         let anti_xray = settings.view_for(self, &server);
         outcome.view = anti_xray.map(Arc::downgrade);
+        self.set_anti_xray_view(anti_xray);
         // Reserve before queueing work so even a single worker can coalesce concurrent logins.
         let jobs: Vec<_> = valid_chunks
             .into_iter()
@@ -557,6 +665,10 @@ impl JavaClient {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
+            if chunk.is_stale() {
+                outcome.failed.push((pos, DeliveryFailure::Deferred));
+                continue;
+            }
             let frame = chunk.frame_slot(threshold);
             let send = self.send_tracked_chunk_packet(chunk.payload.clone(), frame);
             match send.await {
@@ -589,12 +701,15 @@ impl JavaClient {
         frame: Option<&ChunkFrameSlot>,
     ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
+        let guard = self.chunk_view_guard();
         if self
             .send_and_wait(
                 data,
-                |data, tx| {
+                move |data, tx| {
                     let chunk = self.chunk_packet(&data, None, frame);
-                    OutgoingPacket::high_priority(data, tx).with_group(chunk)
+                    OutgoingPacket::high_priority(data, tx)
+                        .with_group(chunk)
+                        .with_guard(guard)
                 },
                 false,
             )
@@ -777,6 +892,7 @@ impl JavaClient {
                 group,
                 transform: Some(transform),
                 completion: None,
+                guard: None,
             },
             reserved,
         );
@@ -811,10 +927,12 @@ impl JavaClient {
             return false;
         };
         let chunk = self.chunk_packet(&packet_data, None, frame);
+        let guard = frame.and_then(|_| self.chunk_view_guard());
         self.queue_outgoing(
             OutgoingPacket::normal(packet_data)
                 .with_transform(transform)
-                .with_group(chunk),
+                .with_group(chunk)
+                .with_guard(guard),
             packet_len,
         )
     }
@@ -842,7 +960,7 @@ impl JavaClient {
         let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
             return Enqueued::Dropped;
         };
-        self.try_enqueue_tracked(end, PacketGroup::End(batch.clone(), queued))
+        self.try_enqueue_tracked(end, PacketGroup::End(batch.clone(), queued), None, false)
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to
@@ -854,7 +972,53 @@ impl JavaClient {
         frame: Option<&ChunkFrameSlot>,
     ) -> Enqueued {
         let chunk = self.chunk_packet(&packet_data, batch, frame);
-        self.try_enqueue_tracked(packet_data, chunk)
+        self.try_enqueue_tracked(packet_data, chunk, None, false)
+    }
+
+    pub(super) fn try_enqueue_chunk_packet_data_tracked(
+        &self,
+        packet_data: Bytes,
+        batch: Option<&Arc<ChunkBatch>>,
+        frame: Option<&ChunkFrameSlot>,
+    ) -> Enqueued {
+        let chunk = self.chunk_packet(&packet_data, batch, frame);
+        self.try_enqueue_tracked(packet_data, chunk, self.chunk_view_guard(), false)
+    }
+
+    pub(super) fn try_enqueue_packet_data_tracked_guarded(
+        &self,
+        packet_data: Bytes,
+        batch: Option<&Arc<ChunkBatch>>,
+        frame: Option<&ChunkFrameSlot>,
+        check: GuardCheck,
+        on_pass: Option<Arc<AtomicBool>>,
+    ) -> Enqueued {
+        let chunk = self.chunk_packet(&packet_data, batch, frame);
+        self.try_enqueue_tracked(
+            packet_data,
+            chunk,
+            Some(PacketGuard::shared(check, on_pass)),
+            true,
+        )
+    }
+
+    pub(crate) fn try_enqueue_packet_data_guarded(
+        &self,
+        packet_data: Bytes,
+        check: GuardCheck,
+        on_pass: Option<Arc<AtomicBool>>,
+    ) -> bool {
+        let Some((packet_data, packet_len, transform)) =
+            self.reserve_pending_bytes(packet_data, true)
+        else {
+            return false;
+        };
+        self.queue_outgoing(
+            OutgoingPacket::normal(packet_data)
+                .with_transform(transform)
+                .with_guard(Some(PacketGuard::shared(check, on_pass))),
+            packet_len,
+        )
     }
 
     fn chunk_packet(
@@ -873,18 +1037,29 @@ impl JavaClient {
         }
     }
 
-    fn try_enqueue_tracked(&self, data: Bytes, group: PacketGroup) -> Enqueued {
+    fn try_enqueue_tracked(
+        &self,
+        data: Bytes,
+        group: PacketGroup,
+        guard: Option<PacketGuard>,
+        force_track: bool,
+    ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
         };
-        let (packet, outcome) = if transform.is_none() && group.has_started() {
-            (OutgoingPacket::normal(packet_data), Enqueued::Queued)
-        } else {
+        let (packet, outcome) = if force_track || transform.is_some() || !group.has_started() {
             let (tx, rx) = oneshot::channel();
             (
-                OutgoingPacket::high_priority(packet_data, tx).with_transform(transform),
+                OutgoingPacket::high_priority(packet_data, tx)
+                    .with_transform(transform)
+                    .with_guard(guard),
                 Enqueued::Tracked(rx),
+            )
+        } else {
+            (
+                OutgoingPacket::normal(packet_data).with_guard(guard),
+                Enqueued::Queued,
             )
         };
         if self.queue_outgoing(packet.with_group(group), packet_len) {
@@ -2045,7 +2220,7 @@ mod tests {
         let notify = BlockFlags::NOTIFY_LISTENERS;
         world.set_block_state(&ore.up(), air, silent);
         for (marker, pos, state, flags, protected, raw) in [
-            (1, ore.up(), stone, silent, None, None),
+            (1, ore.up(), stone, silent, Some(stone), None),
             (2, ore.up(), air, silent, Some(diamond), None),
             (3, ore.east(), air, silent, None, None),
             (4, ore.east(), stone, silent, None, None),
@@ -2146,6 +2321,76 @@ mod tests {
                 .unwrap()
                 .on_batch_acknowledged(1.0);
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_drops_a_queued_raw_chunk_after_bypass_is_revoked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::{AntiXraySettings, BYPASS_PERMISSION};
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.anti_xray.store(Arc::new(AntiXraySettings::new(
+            AntiXrayConfig {
+                enabled: true,
+                use_permission: true,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )));
+        let (player, peer) = java_sound_recipient(&server, &world, "Bypass")?;
+        server
+            .permission_manager
+            .set_permission(player.gameprofile.id, BYPASS_PERMISSION, true);
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let center = player.get_entity().chunk_pos.load();
+        player
+            .watched_section
+            .store(Cylindrical::new(center, 2u8.try_into()?));
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+
+        let handler = Arc::new(StallChunkBatch {
+            stall_at_chunk: 1,
+            ..Default::default()
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let deadline = Duration::from_secs(3);
+        timeout(deadline, async {
+            tokio::join!(
+                async {
+                    assert!(world.send_center_chunk(&player).await);
+                },
+                async {
+                    handler.entered.notified().await;
+                    server.permission_manager.set_permission(
+                        player.gameprofile.id,
+                        BYPASS_PERMISSION,
+                        false,
+                    );
+                    handler.resume.notify_one();
+                }
+            )
+        })
+        .await?;
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let packets = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| packet.id == CChunkData::to_id(CURRENT_MC_VERSION))
+        );
         server.shutdown().await;
         Ok(())
     }
