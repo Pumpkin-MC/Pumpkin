@@ -155,6 +155,8 @@ impl FallingEntity {
                 merged.child_tags.insert(key.clone(), value.clone());
             }
         }
+        // Registration can call a permission listener that serializes this falling entity.
+        drop(block_data);
         if let Some(reloaded) = block_entity_from_nbt(&merged) {
             world.add_block_entity(reloaded);
         }

@@ -110,7 +110,10 @@ use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt, translation}
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
+use pumpkin_nbt::{
+    compound::NbtCompound, deserializer::NbtReadHelperJava, nbt_compress::read_gzip_compound_tag,
+    tag::NbtTag,
+};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CCreakingPropertySchema, CSetActorData, PropertySyncData,
 };
@@ -557,11 +560,9 @@ impl World {
         let custom_data_path = folder.root_folder.join("pumpkin_custom_data.nbt");
         let custom_data = if custom_data_path.exists()
             && let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            ) {
+            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(&mut NbtReadHelperJava::new(
+                &mut std::io::Cursor::new(bytes),
+            )) {
             nbt.root_tag
         } else {
             NbtCompound::new()
@@ -3452,7 +3453,7 @@ impl World {
             }
             for &(pos, _) in changes {
                 if let Some(entity) = self.get_block_entity(&pos) {
-                    self.broadcast_block_entity_data(entity.as_ref(), None);
+                    self.broadcast_block_entity_data(&entity, None);
                 }
             }
 
@@ -3536,7 +3537,7 @@ impl World {
                 && entity.get_position() == pos
                 && entity.get_id() == u32::from(state.to_block().block_entity_type)
             {
-                self.broadcast_block_entity_data(entity.as_ref(), Some(recipients));
+                self.broadcast_block_entity_data(&entity, Some(recipients));
             }
         }
     }
@@ -9488,10 +9489,11 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
-        let mut full_nbt = NbtCompound::new();
-        reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        let full_nbt = block_entity_nbt(reloaded.as_ref());
+        self.register_block_entity(&reloaded, Some(&full_nbt));
+        if !self.is_live_block_entity(&pos, &reloaded) {
+            return None;
+        }
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         let current_state_id = self.get_block_state_id(&pos);
@@ -9908,20 +9910,29 @@ impl World {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Keep accepting owned entities, including Arc<T> coerced to Arc<dyn BlockEntity>"
+    )]
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
         }
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
         let pending_nbt = Self::pending_block_entity_nbt(
             block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
+            block_entity.get_position(),
+            block_entity.chunk_data_nbt().as_ref(),
         );
+        self.register_block_entity(&block_entity, pending_nbt.as_ref());
+    }
 
-        self.broadcast_block_entity_data(block_entity.as_ref(), None);
+    fn register_block_entity(
+        &self,
+        block_entity: &Arc<dyn BlockEntity>,
+        pending_nbt: Option<&NbtCompound>,
+    ) {
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
 
         let state = self.get_block_state(&block_pos);
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
@@ -9933,20 +9944,33 @@ impl World {
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
-        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
-        live.insert(block_pos, block_entity);
+        self.track_ticking_block_entity(chunk_pos, block_pos, block_entity);
+        live.insert(block_pos, block_entity.clone());
         drop(live);
         if moving {
             self.moving_blocks.track(block_pos);
         }
 
         if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
+            self.store_block_entity_nbt(block_pos, full_nbt, Some(block_entity));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
             });
         }
+
+        // A bypass permission listener may synchronously replace or remove this entity.
+        self.broadcast_block_entity_data(block_entity, None);
+    }
+
+    fn is_live_block_entity(&self, pos: &BlockPos, expected: &Arc<dyn BlockEntity>) -> bool {
+        self.block_entities
+            .get(&pos.chunk_position())
+            .is_some_and(|entities| {
+                entities
+                    .get(pos)
+                    .is_some_and(|live| Arc::ptr_eq(live, expected))
+            })
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
@@ -9967,9 +9991,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A listener or a concurrent removal can detach the entity during serialization.
             if let Some(expected) = expected
-                && !self
-                    .get_live_block_entity(&block_pos)
-                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
+                && !self.is_live_block_entity(&block_pos, expected)
             {
                 return;
             }
@@ -10184,25 +10206,27 @@ impl World {
 
     fn broadcast_block_entity_data(
         &self,
-        entity: &dyn BlockEntity,
+        entity: &Arc<dyn BlockEntity>,
         revealed_to: Option<&[&JavaClient]>,
     ) {
         let pos = entity.get_position();
         let chunk_pos = pos.chunk_position();
         let settings = self.anti_xray.load();
-        // An explicit reveal already sent the real state, even for an enclosed target.
-        let hidden = if revealed_to.is_none()
-            && let Some(rules) = &settings.rules
+        // Writer confirmation can arrive after the opening closed.
+        let hidden = if let Some(rules) = &settings.rules
             && pos.0.y < rules.max_block_height
         {
             let Some(id) = self.get_block_state_id_if_loaded(&pos) else {
                 return;
             };
+            if entity.get_id() != u32::from(id.to_block().block_entity_type) {
+                return;
+            }
             self.hides_block(rules, pos, id)
         } else {
             false
         };
-        if hidden && !settings.config.use_permission {
+        if hidden && (revealed_to.is_some() || !settings.config.use_permission) {
             return;
         }
 
@@ -10221,30 +10245,15 @@ impl World {
             return;
         }
 
-        let Some(server) = self.server.upgrade() else {
-            return;
-        };
-        let players = self.players.load();
-        let recipients = players.iter().filter_map(|player| {
-            let client = player.client.java()?;
-            (player
-                .watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-                && settings.view_for(client, &server).is_none()
-                && settings.same_rules(&self.anti_xray.load())
-                && std::ptr::eq(player.world().as_ref(), self))
-            .then_some(client)
+        self.broadcast_to_chunk_bypass(&settings, chunk_pos, &packet, || {
+            self.is_live_block_entity(&pos, entity)
         });
-        Self::broadcast_java_clients(&packet, recipients);
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
-
-        self.broadcast_block_entity_data(block_entity.as_ref(), None);
 
         if let Some(full_nbt) = Self::pending_block_entity_nbt(
             block_entity.as_ref(),
@@ -10264,6 +10273,7 @@ impl World {
         {
             self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
         }
+        self.broadcast_block_entity_data(block_entity, None);
     }
 
     pub fn spawn_structure_entity(

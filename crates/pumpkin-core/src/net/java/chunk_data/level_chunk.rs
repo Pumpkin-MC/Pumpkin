@@ -4,17 +4,49 @@ use super::anti_xray::{AntiXray, ChunkEdges, ChunkMask, LoadedChunks, SectionBlo
 use super::light;
 use super::util::write_compound_nbt;
 use bytes::{Buf, Bytes};
+use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
-use pumpkin_util::math::position::get_local_cord;
+use pumpkin_util::math::position::{BlockPos, get_local_cord};
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
+use rustc_hash::FxHashMap;
 use std::io::Write;
+
+struct ProtectedChunk<'a> {
+    blocks: ChunkMask<'a>,
+    max_block_height: i32,
+    entity_types: FxHashMap<BlockPos, u16>,
+}
+
+impl<'a> ProtectedChunk<'a> {
+    fn new(
+        rules: &'a AntiXray,
+        chunk: &ChunkData,
+        loaded: &LoadedChunks,
+    ) -> Result<Self, WritingError> {
+        let blocks = ChunkMask::new(rules, chunk, loaded)?;
+        // Snapshot keys only. The section lock must never nest with the entity lock.
+        let entity_types = chunk
+            .pending_block_entities
+            .lock()
+            .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?
+            .keys()
+            .filter(|pos| pos.0.y < rules.max_block_height)
+            .map(|&pos| (pos, u16::MAX))
+            .collect();
+        Ok(Self {
+            blocks,
+            max_block_height: rules.max_block_height,
+            entity_types,
+        })
+    }
+}
 
 /// Sent by the server to provide the client with the full data for a chunk.
 ///
@@ -71,7 +103,7 @@ impl CChunkData<'_> {
     ) -> Result<(Bytes, ChunkEdges), WritingError> {
         let mut mask = anti_xray
             .filter(|rules| rules.max_block_height > self.chunk.section.min_y)
-            .map(|rules| ChunkMask::new(rules, self.chunk, loaded))
+            .map(|rules| ProtectedChunk::new(rules, self.chunk, loaded))
             .transpose()?;
         let mut buf = Vec::with_capacity(32 * 1024);
         buf.write_var_int(&VarInt(Self::to_id(CURRENT_MC_VERSION)))?;
@@ -94,7 +126,7 @@ impl CChunkData<'_> {
         Ok((
             packet,
             mask.map_or_else(ChunkEdges::default, |mask| {
-                mask.into_edges(self.chunk, loaded)
+                mask.blocks.into_edges(self.chunk, loaded)
             }),
         ))
     }
@@ -135,7 +167,7 @@ impl CChunkData<'_> {
     fn write_sections(
         &self,
         sections_buf: &mut Vec<u8>,
-        mut mask: Option<&mut ChunkMask<'_>>,
+        mut mask: Option<&mut ProtectedChunk<'_>>,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
         let block_sections = chunk
@@ -146,7 +178,7 @@ impl CChunkData<'_> {
         for (section_index, block_palette) in block_sections.iter().enumerate() {
             let blocks = mask
                 .as_mut()
-                .and_then(|mask| mask.project(&block_sections, section_index))
+                .and_then(|mask| mask.blocks.project(&block_sections, section_index))
                 .unwrap_or_else(|| SectionBlocks {
                     non_air: block_palette.non_air_block_count(),
                     liquid: block_palette.liquid_block_count(),
@@ -161,6 +193,20 @@ impl CChunkData<'_> {
             })?;
             write_palette(sections_buf, biomes.convert_network())?;
         }
+        if let Some(mask) = mask {
+            mask.entity_types.retain(|pos, kind| {
+                if mask.blocks.hides(pos) {
+                    return false;
+                }
+                let Some(id) = AntiXray::palette_state(&block_sections, chunk.section.min_y, *pos)
+                else {
+                    return false;
+                };
+                let block = id.to_block();
+                *kind = block.block_entity_type;
+                block.has_block_entity()
+            });
+        }
 
         Ok(())
     }
@@ -169,7 +215,7 @@ impl CChunkData<'_> {
         &self,
         mut write: impl Write,
         version: JavaMinecraftVersion,
-        mask: Option<&ChunkMask<'_>>,
+        mask: Option<&ProtectedChunk<'_>>,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
         {
@@ -177,29 +223,40 @@ impl CChunkData<'_> {
                 .pending_block_entities
                 .lock()
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-            let visible = block_entities
-                .iter()
-                .filter(|(pos, _)| mask.is_none_or(|mask| !mask.hides(pos)));
+            let visible = block_entities.iter().filter_map(|(pos, nbt)| {
+                let id = if let Some(mask) = mask.filter(|mask| pos.0.y < mask.max_block_height) {
+                    let kind = usize::from(*mask.entity_types.get(pos)?);
+                    let name = nbt.get_string("id")?;
+                    if name.strip_prefix("minecraft:").unwrap_or(name)
+                        != *BLOCK_ENTITY_TYPES.get(kind)?
+                    {
+                        return None;
+                    }
+                    kind
+                } else {
+                    nbt.get_string("id").map_or(0, |id_str| {
+                        let name = id_str.split(':').next_back().unwrap_or(id_str);
+                        BLOCK_ENTITY_TYPES
+                            .iter()
+                            .position(|&n| n == name)
+                            .unwrap_or(0)
+                    })
+                };
+                Some((pos, nbt, id))
+            });
             let count = if mask.is_some() {
                 visible.clone().count()
             } else {
                 block_entities.len()
             };
             write.write_var_int(&VarInt(count as i32))?;
-            for (pos, nbt) in visible {
+            for (pos, nbt, id) in visible {
                 let local_xz =
                     ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
 
                 write.write_u8(local_xz as u8)?;
                 write.write_i16_be(pos.0.y as i16)?;
 
-                let id = nbt.get_string("id").map_or(0, |id_str| {
-                    let name = id_str.split(':').next_back().unwrap_or(id_str);
-                    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                        .iter()
-                        .position(|&n| n == name)
-                        .unwrap_or(0)
-                });
                 write.write_var_int(&VarInt(id as i32))?;
 
                 let mut client_nbt = nbt.clone();
@@ -261,6 +318,61 @@ mod tests {
     }
 
     #[test]
+    fn anti_xray_only_sends_nbt_matching_the_visible_section_snapshot() {
+        use pumpkin_config::world::AntiXrayConfig;
+        use pumpkin_data::{Block, dimension::Dimension};
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_world::chunk::palette::BlockPalette;
+
+        let chunk = ChunkData::empty(0, 0);
+        let section = (-chunk.section.min_y) as usize / BlockPalette::SIZE;
+        chunk.section.block_sections.write().unwrap()[section] =
+            BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        let cases = [
+            (2, 4, &Block::CAMPFIRE, "buried_campfire", false),
+            (5, 4, &Block::CAMPFIRE, "exposed_campfire", true),
+            (8, 4, &Block::CHEST, "changed_entity_type", false),
+            (11, 4, &Block::STONE, "removed_entity", false),
+            (11, 16, &Block::STONE, "above_limit", true),
+        ];
+        for &(x, y, block, marker, _) in &cases {
+            let pos = BlockPos::new(x, y, 5);
+            chunk
+                .section
+                .set_block_absolute_y(x as usize, y, 5, block.default_state.id);
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:campfire".into());
+            nbt.put_string("CustomName", marker.into());
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .insert(pos, nbt);
+        }
+        chunk
+            .section
+            .set_block_absolute_y(5, 5, 5, Block::AIR.default_state.id);
+        let config = AntiXrayConfig {
+            enabled: true,
+            max_block_height: 16,
+            hidden_blocks: vec!["campfire".into()],
+            ..Default::default()
+        };
+        let rules = AntiXray::new(&config, &Dimension::OVERWORLD).unwrap();
+        let loaded = LoadedChunks::default();
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes, true);
+        let protected = packet.encode(&loaded, Some(&rules)).unwrap().0;
+        let raw = packet.encode(&loaded, None).unwrap().0;
+        for (_, _, _, marker, visible) in cases {
+            let contains =
+                |data: &Bytes| data.windows(marker.len()).any(|s| s == marker.as_bytes());
+            assert!(contains(&raw), "{marker}");
+            assert_eq!(contains(&protected), visible, "{marker}");
+        }
+    }
+
+    #[test]
     fn anti_xray_section_counts_match_air_and_water_decoys() {
         use pumpkin_config::world::AntiXrayConfig;
         use pumpkin_data::{Block, dimension::Dimension};
@@ -284,7 +396,7 @@ mod tests {
                 ..Default::default()
             };
             let rules = AntiXray::new(&config, &Dimension::OVERWORLD).unwrap();
-            let mut mask = ChunkMask::new(&rules, &chunk, &LoadedChunks::default()).unwrap();
+            let mut mask = ProtectedChunk::new(&rules, &chunk, &LoadedChunks::default()).unwrap();
             let mut bytes = Vec::new();
             packet.write_sections(&mut bytes, Some(&mut mask)).unwrap();
             let mut section = bytes.as_slice();

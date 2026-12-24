@@ -2429,6 +2429,125 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_permission_listener_can_remove_a_reloading_block_entity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
+        use chunk_data::anti_xray::BYPASS_PERMISSION;
+        use pumpkin_data::packet::clientbound::play::BLOCK_ENTITY_DATA;
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        struct RemoveOnBypass(BlockPos);
+        impl EventRwHandler<PlayerPermissionCheckEvent> for RemoveOnBypass {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerPermissionCheckEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.permission == BYPASS_PERMISSION {
+                        event.player.world().remove_block_entity(&self.0);
+                        event.result = true;
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 4, 5);
+        protected_campfire(&world, pos);
+        let (player, peer) = java_sound_recipient(&server, &world, "Remove")?;
+        player
+            .watched_section
+            .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+        server.plugin_manager.register_blocking(
+            Arc::new(RemoveOnBypass(pos)),
+            EventPriority::Normal,
+            None,
+        );
+
+        world.load_block_entity_nbt(pos, &pumpkin_nbt::compound::NbtCompound::new());
+        assert!(world.get_live_block_entity(&pos).is_none());
+        // A stale pending copy would resurrect the entity on the next lookup.
+        assert!(world.get_block_entity(&pos).is_none());
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let packets = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| packet.id == BLOCK_ENTITY_DATA.0)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anti_xray_filters_hidden_block_entity_updates_by_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use chunk_data::anti_xray::BYPASS_PERMISSION;
+        use pumpkin_data::{Block, packet::clientbound::play::BLOCK_ENTITY_DATA};
+        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 4, 5);
+        let entity = protected_campfire(&world, pos);
+
+        let (player, peer) = java_sound_recipient(&server, &world, "Campfire")?;
+        player
+            .watched_section
+            .store(Cylindrical::new(pos.chunk_position(), 2u8.try_into()?));
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for (marker, bypass, exposed, expected) in [
+            (1, false, false, false),
+            (2, true, false, true),
+            (3, false, true, true),
+            (4, false, true, false), // old entity after the block was replaced
+        ] {
+            server.permission_manager.set_permission(
+                player.gameprofile.id,
+                BYPASS_PERMISSION,
+                bypass,
+            );
+            if exposed {
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&pos.chunk_position())
+                    .unwrap()
+                    .section
+                    .set_block_absolute_y(8, 5, 5, Block::AIR.default_state.id);
+            }
+            if marker == 4 {
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&pos.chunk_position())
+                    .unwrap()
+                    .section
+                    .set_block_absolute_y(8, 4, 5, Block::STONE.default_state.id);
+            }
+            world.update_block_entity(&entity);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            assert_eq!(
+                packets.iter().any(|p| p.id == BLOCK_ENTITY_DATA.0),
+                expected
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn anti_xray_rechecks_prediction_repairs_at_ack() -> Result<(), Box<dyn std::error::Error>>
     {
         use crate::entity::ai::test_support::{self, read_java_packets_through_marker};
