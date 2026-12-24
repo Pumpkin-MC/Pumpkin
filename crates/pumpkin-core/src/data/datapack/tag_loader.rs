@@ -297,17 +297,65 @@ fn build<T: Copy>(
 ) -> BTreeMap<String, Vec<(String, T)>> {
     let mut names: Vec<&str> = builders.keys().map(String::as_str).collect();
     names.sort_unstable();
+    let dependencies = acyclic_dependencies(&names, builders);
     let mut built = BTreeMap::new();
     let mut visited = HashSet::new();
     for name in names {
-        visit(name, builders, &element, &mut visited, &mut built);
+        visit(
+            name,
+            builders,
+            &dependencies,
+            &element,
+            &mut visited,
+            &mut built,
+        );
     }
     built
+}
+
+/// The tags each tag is built after. A reference that closes a cycle is left out; required ones
+/// go first, so an optional one never displaces them (vanilla
+/// `DependencySorter.orderByDependencies`).
+fn acyclic_dependencies<'a>(
+    names: &[&'a str],
+    builders: &'a HashMap<String, Vec<EntryWithSource>>,
+) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut dependencies: HashMap<&str, Vec<&str>> = HashMap::new();
+    for required in [true, false] {
+        for &name in names {
+            for e in &builders[name] {
+                if e.entry.tag
+                    && e.entry.required == required
+                    && let Some((dependency, _)) = builders.get_key_value(&e.entry.id)
+                    && !depends_on(&dependencies, dependency, name)
+                {
+                    dependencies.entry(name).or_default().push(dependency);
+                }
+            }
+        }
+    }
+    dependencies
+}
+
+/// Whether `from` is `on`, or is built after it through any number of tags.
+fn depends_on(dependencies: &HashMap<&str, Vec<&str>>, from: &str, on: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut open = vec![from];
+    while let Some(name) = open.pop() {
+        if name == on {
+            return true;
+        }
+        if seen.insert(name) {
+            open.extend(dependencies.get(name).into_iter().flatten());
+        }
+    }
+    false
 }
 
 fn visit<'a, T: Copy>(
     name: &'a str,
     builders: &'a HashMap<String, Vec<EntryWithSource>>,
+    dependencies: &HashMap<&'a str, Vec<&'a str>>,
     element: &impl Fn(&str) -> Option<T>,
     visited: &mut HashSet<&'a str>,
     built: &mut BTreeMap<String, Vec<(String, T)>>,
@@ -318,14 +366,8 @@ fn visit<'a, T: Copy>(
     let Some(entries) = builders.get(name) else {
         return;
     };
-    // A tag named in a cycle is not built yet when its user is.
-    // TODO: order by required references first and skip an optional one that closes a cycle, like
-    // vanilla `DependencySorter.orderByDependencies`. If `a` names `b` optionally and `b` requires
-    // `a`, visiting `a` first drops `b`, though vanilla builds both.
-    for e in entries.iter().filter(|e| e.entry.tag) {
-        if let Some((dependency, _)) = builders.get_key_value(&e.entry.id) {
-            visit(dependency, builders, element, visited, built);
-        }
+    for &dependency in dependencies.get(name).into_iter().flatten() {
+        visit(dependency, builders, dependencies, element, visited, built);
     }
     let mut tag: Vec<(String, T)> = Vec::new();
     let mut added = HashSet::new();
@@ -522,7 +564,43 @@ mod tests {
         );
     }
 
-    // TODO: test a cycle of a required and an optional reference, where both tags are built.
+    #[test]
+    fn an_optional_reference_closing_a_cycle_drops_no_tag() {
+        // Both name orders, so the result does not depend on which tag comes first.
+        for (optional, middle, required) in [
+            ("test:a", "test:b", "test:c"),
+            ("test:c", "test:b", "test:a"),
+        ] {
+            let builders = HashMap::from([
+                (
+                    optional.to_owned(),
+                    entries("test", &[&format!("#{required}?"), "test:one"]),
+                ),
+                (
+                    middle.to_owned(),
+                    entries("test", &[&format!("#{optional}"), "test:two"]),
+                ),
+                (
+                    required.to_owned(),
+                    entries("test", &[&format!("#{middle}"), "test:three"]),
+                ),
+                // Closes no cycle, so it still comes after the tag it names.
+                (
+                    "test:user".to_owned(),
+                    entries("test", &[&format!("#{required}?")]),
+                ),
+            ]);
+            let built = build(&builders, |_| Some(()));
+            let members = |tag: &str| -> Vec<&str> {
+                built[tag].iter().map(|(id, ())| id.as_str()).collect()
+            };
+            assert_eq!(members(optional), ["test:one"]);
+            assert_eq!(members(middle), ["test:one", "test:two"]);
+            assert_eq!(members(required), ["test:one", "test:two", "test:three"]);
+            assert_eq!(members("test:user"), members(required));
+        }
+    }
+
     #[test]
     fn tags_naming_each_other_are_not_built() {
         let builders = HashMap::from([
