@@ -713,7 +713,8 @@ impl MobEntity {
                 .velocity
                 .store(Vector3::new(velocity.x, velocity_y, velocity.z));
         }
-        self.set_speed(movement_speed as f32 * steering.speed_modifier);
+        // An overflow to infinity would turn a zero input into NaN.
+        self.set_speed((movement_speed as f32 * steering.speed_modifier).clamp(f32::MIN, f32::MAX));
         living.movement_input.store(Vector3::new(
             f64::from(steering.sideways),
             f64::from(steering.upward),
