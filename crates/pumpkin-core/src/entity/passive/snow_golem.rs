@@ -247,10 +247,10 @@ impl Mob for SnowGolemEntity {
                 if let Some(server) = world.server.upgrade()
                     && let Some(golem) = world.get_entity_by_id(entity.entity_id)
                 {
-                    let mut event = crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent::new(
+                    let event = crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent::new(
                         golem, snow_pos, world.clone(), new_state,
                     );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    let event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         continue;
                     }
@@ -263,9 +263,7 @@ impl Mob for SnowGolemEntity {
                 world.emit_game_event_with_context(
                     GameEvent::BlockPlace.name(),
                     snow_pos.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(self),
-                    },
+                    &GameEventContext::new(Some(self), None),
                 );
             }
         }

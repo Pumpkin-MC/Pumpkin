@@ -34,7 +34,7 @@ fn filter_sent_commands<'a>(
         return None;
     }
     let mut event = PlayerCommandSendEvent::new(player.clone(), names.map(str::to_owned).collect());
-    server.plugin_manager.fire_blocking(server, &mut event);
+    event = server.plugin_manager.fire_blocking(server, event);
     Some(event.commands.into_iter().collect())
 }
 
@@ -112,6 +112,7 @@ pub fn send_c_commands_packet(
                 .children_ref()
                 .values()
                 .copied()
+                .filter(|id| dispatcher.tree[*id].requirements().evaluate(source))
                 .map(|id| VarInt((id.0.get() - 1) as i32))
                 .collect(),
         };
@@ -446,9 +447,10 @@ const fn bedrock_param_type(arg: &ArgumentType) -> u32 {
         | ArgumentType::GameProfile
         | ArgumentType::ScoreHolder { .. } => arg_types::ARG_TYPE_TARGET,
         ArgumentType::BlockPos | ArgumentType::ColumnPos => arg_types::ARG_TYPE_BLOCK_POS,
-        ArgumentType::Vec3 | ArgumentType::Vec2 | ArgumentType::Rotation | ArgumentType::Angle => {
-            arg_types::ARG_TYPE_ENTITY_POS
-        }
+        ArgumentType::Vec3 { .. }
+        | ArgumentType::Vec2 { .. }
+        | ArgumentType::Rotation
+        | ArgumentType::Angle => arg_types::ARG_TYPE_ENTITY_POS,
         ArgumentType::String(StringProtoArgBehavior::GreedyPhrase) => arg_types::ARG_TYPE_RAW_TEXT,
         ArgumentType::Message => arg_types::ARG_TYPE_MESSAGE,
         ArgumentType::IntRange | ArgumentType::FloatRange => arg_types::ARG_TYPE_INT_RANGE,
@@ -467,6 +469,7 @@ const fn bedrock_param_type(arg: &ArgumentType) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestServer;
     use std::{
         sync::{
             Arc, Mutex,
@@ -503,7 +506,7 @@ mod tests {
             java::{JavaClient, pending::PendingConnection},
         },
         plugin::{
-            BoxFuture, EventHandler, EventPriority,
+            BoxFuture, EventPriority, EventRwHandler,
             player::{
                 player_command_preprocess::PlayerCommandPreprocessEvent,
                 player_command_send::PlayerCommandSendEvent,
@@ -533,8 +536,8 @@ mod tests {
         seen: Arc<Mutex<Vec<String>>>,
     }
 
-    impl EventHandler<PlayerCommandSendEvent> for CommandFilterHandler {
-        fn handle_blocking<'a>(
+    impl EventRwHandler<PlayerCommandSendEvent> for CommandFilterHandler {
+        fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
             event: &'a mut PlayerCommandSendEvent,
@@ -553,8 +556,8 @@ mod tests {
 
     struct CommandPreprocessHandler;
 
-    impl EventHandler<PlayerCommandPreprocessEvent> for CommandPreprocessHandler {
-        fn handle_blocking<'a>(
+    impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandPreprocessHandler {
+        fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
             event: &'a mut PlayerCommandPreprocessEvent,
@@ -569,15 +572,8 @@ mod tests {
         }
     }
 
-    async fn test_server_and_player() -> Result<
-        (
-            tempfile::TempDir,
-            Arc<Server>,
-            Arc<Player>,
-            tokio::io::DuplexStream,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+    fn test_server_and_player()
+    -> Result<(TestServer, Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -591,14 +587,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let server = TestServer::configured(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(65536);
         let (read, write) = tokio::io::split(transport);
@@ -627,13 +625,13 @@ mod tests {
             &world,
             GameMode::Survival,
         ));
-        Ok((directory, server, player, peer))
+        Ok((server, player, peer))
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn command_send_event_filters_root_commands_without_adding_unpermitted_ones()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, server, player, peer) = test_server_and_player().await?;
+        let (server, player, peer) = test_server_and_player()?;
 
         let mut dispatcher = CommandDispatcher::default();
         dispatcher.register(command("allowed_cmd", "allowed").executes(NoopExecutor));
@@ -645,10 +643,10 @@ mod tests {
         );
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        server.plugin_manager.register(
+        server.plugin_manager.register_blocking(
             Arc::new(CommandFilterHandler { seen: seen.clone() }),
             EventPriority::Normal,
-            true,
+            None,
         );
 
         send_c_commands_packet(&player, &server, &dispatcher);
@@ -684,7 +682,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn command_preprocess_event_can_cancel_or_rewrite_commands()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, server, player, _peer) = test_server_and_player().await?;
+        let (server, player, _peer) = test_server_and_player()?;
 
         let executions = Arc::new(AtomicUsize::new(0));
         server.command_dispatcher.rcu(|dispatcher| {
@@ -698,10 +696,10 @@ mod tests {
             Arc::new(next)
         });
 
-        server.plugin_manager.register(
+        server.plugin_manager.register_blocking(
             Arc::new(CommandPreprocessHandler),
             EventPriority::Normal,
-            true,
+            None,
         );
 
         let client = player.client.java().ok_or("No Java client")?;

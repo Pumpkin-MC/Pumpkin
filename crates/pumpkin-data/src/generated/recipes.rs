@@ -177,16 +177,14 @@ impl RecipeIngredientTypes {
     pub fn match_item(&self, item: &Item) -> bool {
         match self {
             Self::Simple(ingredient) => {
-                let name = format!("minecraft:{}", item.registry_key);
-                name == *ingredient
+                ingredient.strip_prefix("minecraft:") == Some(item.registry_key)
             }
             Self::Tagged(tag) => item
                 .is_tagged_with(tag)
                 .expect("Crafting recipe used invalid tag"),
-            Self::OneOf(ingredients) => {
-                let name = format!("minecraft:{}", item.registry_key);
-                ingredients.contains(&name.as_str())
-            }
+            Self::OneOf(ingredients) => ingredients
+                .iter()
+                .any(|ingredient| ingredient.strip_prefix("minecraft:") == Some(item.registry_key)),
         }
     }
 }
@@ -2258,6 +2256,54 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         },
     },
     CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:calcite"))],
+        pattern: &["#", "#"],
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_pillar",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:calcite"))],
+        pattern: &["###"],
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_slab",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:calcite"))],
+        pattern: &["#  ", "## ", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_stairs",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Misc,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:calcite"))],
+        pattern: &["###", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_wall",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
         category: RecipeCategoryTypes::Restone,
         group: None,
         show_notification: true,
@@ -2669,6 +2715,21 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         pattern: &["#", "#"],
         result: RecipeResultStruct {
             id: "minecraft:chiseled_nether_bricks",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:packed_ice_brick_slab"),
+        )],
+        pattern: &["#", "#"],
+        result: RecipeResultStruct {
+            id: "minecraft:chiseled_packed_ice",
             count: 1u8,
             components: &[],
         },
@@ -13103,6 +13164,63 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        )],
+        pattern: &["###"],
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_slab",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        )],
+        pattern: &["#  ", "## ", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_stairs",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Misc,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        )],
+        pattern: &["###", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_wall",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:packed_ice"))],
+        pattern: &["##", "##"],
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_bricks",
+            count: 4u8,
+            components: &[],
+        },
+    },
     CraftingRecipeTypes::CraftingShapeless {
         category: RecipeCategoryTypes::Building,
         group: None,
@@ -13898,6 +14016,123 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         pattern: &["###", "###"],
         result: RecipeResultStruct {
             id: "minecraft:polished_blackstone_wall",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('S', RecipeIngredientTypes::Simple("minecraft:calcite"))],
+        pattern: &["SS", "SS"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        )],
+        pattern: &["###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_slab",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        )],
+        pattern: &["#  ", "## ", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_stairs",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Misc,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        )],
+        pattern: &["###", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_wall",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        )],
+        pattern: &["##", "##"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_bricks",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        )],
+        pattern: &["###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_slab",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        )],
+        pattern: &["#  ", "## ", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_stairs",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Misc,
+        group: None,
+        show_notification: true,
+        key: &[(
+            '#',
+            RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        )],
+        pattern: &["###", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_wall",
             count: 6u8,
             components: &[],
         },
@@ -16185,6 +16420,54 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
         result: RecipeResultStruct {
             id: "minecraft:snow_block",
             count: 1u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:snow_bricks"))],
+        pattern: &["###"],
+        result: RecipeResultStruct {
+            id: "minecraft:snow_brick_slab",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:snow_bricks"))],
+        pattern: &["#  ", "## ", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:snow_brick_stairs",
+            count: 4u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Misc,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:snow_bricks"))],
+        pattern: &["###", "###"],
+        result: RecipeResultStruct {
+            id: "minecraft:snow_brick_wall",
+            count: 6u8,
+            components: &[],
+        },
+    },
+    CraftingRecipeTypes::CraftingShaped {
+        category: RecipeCategoryTypes::Building,
+        group: None,
+        show_notification: true,
+        key: &[('#', RecipeIngredientTypes::Simple("minecraft:snow_block"))],
+        pattern: &["##", "##"],
+        result: RecipeResultStruct {
+            id: "minecraft:snow_bricks",
+            count: 4u8,
             components: &[],
         },
     },
@@ -21787,6 +22070,42 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
     },
     StonecutterRecipe {
         group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_pillar",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:calcite_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:cinnabar"),
         result: RecipeResultStruct {
             id: "minecraft:chiseled_cinnabar",
@@ -21835,6 +22154,24 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         ingredient: RecipeIngredientTypes::Simple("minecraft:nether_bricks"),
         result: RecipeResultStruct {
             id: "minecraft:chiseled_nether_bricks",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:chiseled_packed_ice",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
+        result: RecipeResultStruct {
+            id: "minecraft:chiseled_packed_ice",
             count: 1u8,
             components: &[],
         },
@@ -23155,6 +23492,69 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
     },
     StonecutterRecipe {
         group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_brick_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:packed_ice"),
+        result: RecipeResultStruct {
+            id: "minecraft:packed_ice_bricks",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
         ingredient: RecipeIngredientTypes::Simple("minecraft:pink_concrete"),
         result: RecipeResultStruct {
             id: "minecraft:pink_concrete_slab",
@@ -23383,6 +23783,168 @@ pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
         ingredient: RecipeIngredientTypes::Simple("minecraft:polished_blackstone"),
         result: RecipeResultStruct {
             id: "minecraft:polished_blackstone_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite_bricks"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_brick_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_bricks",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_bricks",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_slab",
+            count: 2u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_stairs",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_wall",
+            count: 1u8,
+            components: &[],
+        },
+    },
+    StonecutterRecipe {
+        group: None,
+        ingredient: RecipeIngredientTypes::Simple("minecraft:polished_calcite"),
+        result: RecipeResultStruct {
+            id: "minecraft:polished_calcite_wall",
             count: 1u8,
             components: &[],
         },

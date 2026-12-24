@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+use pumpkin_data::game_rules::GameRuleValue;
 use pumpkin_protocol::java::server::play::SSetGameRule;
 
 impl JavaClient {
@@ -14,68 +14,27 @@ impl JavaClient {
         }
 
         let world = player.world();
-        let minecart_improvements_enabled = world.server.upgrade().map_or_else(
-            || {
-                world
-                    .level_info
-                    .load()
-                    .data_packs
-                    .enabled
-                    .iter()
-                    .any(|p| p == "minecart_improvements" || p == "file/minecart_improvements")
-            },
-            |s| s.is_feature_enabled("minecraft:minecart_improvements"),
-        );
-
         for entry in &packet.entries {
-            let key = entry
-                .game_rule_key
-                .strip_prefix("minecraft:")
-                .unwrap_or(entry.game_rule_key);
-            let Some(rule) = GameRule::all().iter().find(|r| r.to_string() == key) else {
-                warn!("Unknown game rule: {}", entry.game_rule_key);
-                continue;
+            let rule = &entry.game_rule;
+            let value = match world.get_game_rule(rule) {
+                GameRuleValue::Int(_) => entry.value.parse::<i64>().ok().map(GameRuleValue::Int),
+                GameRuleValue::Bool(_) => entry.value.parse::<bool>().ok().map(GameRuleValue::Bool),
             };
-
-            if *rule == GameRule::MaxMinecartSpeed && !minecart_improvements_enabled {
+            let Some(value) = value else {
                 warn!(
-                    "Player {} tried to set game rule {} which is not enabled by feature flags",
-                    player.gameprofile.name, entry.game_rule_key
+                    "Player {} tried to set invalid value '{}' for gamerule {}",
+                    player.gameprofile.name, entry.value, rule
                 );
                 continue;
-            }
-
-            let level_info = player.world().level_info.load();
-            let current_val = level_info.game_rules.get(rule);
-            match current_val {
-                GameRuleValue::Int(_) => {
-                    if let Ok(val) = entry.value.parse::<i64>() {
-                        player.world().set_game_rule(rule, GameRuleValue::Int(val));
-                        info!(
-                            "Player {} set gamerule {} to {}",
-                            player.gameprofile.name, key, val
-                        );
-                    } else {
-                        warn!(
-                            "Player {} tried to set invalid int value '{}' for gamerule {}",
-                            player.gameprofile.name, entry.value, key
-                        );
-                    }
-                }
-                GameRuleValue::Bool(_) => {
-                    if let Ok(val) = entry.value.parse::<bool>() {
-                        player.world().set_game_rule(rule, GameRuleValue::Bool(val));
-                        info!(
-                            "Player {} set gamerule {} to {}",
-                            player.gameprofile.name, key, val
-                        );
-                    } else {
-                        warn!(
-                            "Player {} tried to set invalid bool value '{}' for gamerule {}",
-                            player.gameprofile.name, entry.value, key
-                        );
-                    }
-                }
+            };
+            // `World::set_game_rule` refuses rules this world's features leave out, like vanilla
+            // `GameRules.set`.
+            if world.set_game_rule(rule, value) {
+                // TODO vanilla `broadcastGameRuleChangeToOperators`: send `commands.gamerule.set` to ops.
+                info!(
+                    "Player {} set gamerule {} to {}",
+                    player.gameprofile.name, rule, entry.value
+                );
             }
         }
     }

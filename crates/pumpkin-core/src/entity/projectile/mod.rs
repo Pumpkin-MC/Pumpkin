@@ -26,6 +26,7 @@ pub mod eye_of_ender;
 pub mod fireball;
 pub mod firework_rocket;
 pub mod fishing_bobber;
+pub mod ice_ball;
 pub mod lingering_potion;
 pub mod llama_spit;
 pub mod owner;
@@ -132,6 +133,23 @@ impl ThrownItemEntity {
     /// Moves the projectile one tick and handles what it hits.
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = self.get_entity();
+        // While the gateway loads its exit, a pearl must not hit the source bedrock.
+        let in_gateway = |pending: bool| {
+            entity.entity_type == &pumpkin_data::entity::EntityType::ENDER_PEARL
+                && entity
+                    .portal_manager
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|portal| {
+                        portal.portal_type == crate::world::portal::PortalType::EndGateway
+                            && (!pending || portal.portal_time > 0)
+                            && Arc::ptr_eq(&entity.world.load(), &portal.destination_world)
+                    })
+        };
+        if in_gateway(true) {
+            return;
+        }
         let first_tick = entity.first_tick.load(Ordering::Relaxed);
         // The base tick stores the last position, so it has to run before the move.
         entity.tick(caller, server);
@@ -167,9 +185,15 @@ impl ThrownItemEntity {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         entity.set_pos(new_pos);
         update_rotation(entity, false);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
-        let packet = CEntityVelocity::new(entity.entity_id.into(), velocity);
+        if in_gateway(false) {
+            entity.tick_portal(caller);
+            return;
+        }
+
+        // Block effects can change the velocity.
+        let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
@@ -286,41 +310,28 @@ pub fn hit_target_or_deflect_self(
 
 fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     let world = projectile.get_entity().world.load();
-    let land_pos = match &hit {
+    // Hit callbacks can discard the projectile before its landing event is delivered.
+    let mut context = GameEventContext::new(Some(projectile), None);
+    let (land_pos, block_pos) = match &hit {
         ProjectileHit::Entity {
             entity, hit_pos, ..
         } => {
-            if is_redirectable(entity.get_entity())
-                && let Some(owner) = projectile.get_projectile_owner()
-            {
-                let shooter = owner.get(&world);
-                deflect(
-                    entity.as_ref(),
-                    ProjectileDeflection::AimDeflect,
-                    shooter.as_deref(),
-                    owner.uuid(),
-                    true,
-                    Vector3::new(1.0, 1.0, 1.0),
-                );
+            if is_redirectable(entity.get_entity()) {
+                projectile.on_redirect_projectile(entity.as_ref());
             }
-            *hit_pos
+            (*hit_pos, None)
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
             let (block, state) = world.get_block_and_state(pos);
             world
                 .block_registry
                 .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
-            pos.to_centered_f64()
+            (pos.to_centered_f64(), Some(*pos))
         }
     };
     projectile.on_hit(hit);
-    world.emit_game_event_with_context(
-        GameEvent::ProjectileLand.name(),
-        land_pos,
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
-    );
+    context.affected_state = block_pos.map(|pos| world.get_block_state(&pos));
+    world.emit_game_event_with_context(GameEvent::ProjectileLand.name(), land_pos, &context);
 }
 
 /// A projectile that speeds itself up along its direction instead of falling: fireballs, wither
@@ -340,6 +351,8 @@ impl std::ops::Deref for HurtingProjectile {
 
 impl HurtingProjectile {
     pub const DEFAULT_ACCELERATION_POWER: f64 = 0.1;
+    /// Removed this far above the world's top.
+    const MAX_HEIGHT_ABOVE_WORLD: i32 = 30;
     /// Inertia of fireballs and wither skulls that aren't dangerous.
     pub const INERTIA: f64 = 0.95;
     pub const LIQUID_INERTIA: f64 = 0.8;
@@ -382,14 +395,20 @@ impl HurtingProjectile {
     }
 
     pub fn read_nbt(&self, nbt: &NbtCompound) {
+        self.read_nbt_with_default(nbt, Self::DEFAULT_ACCELERATION_POWER);
+    }
+
+    fn read_nbt_with_default(&self, nbt: &NbtCompound, default_power: f64) {
         self.set_acceleration_power(
             nbt.get_double("acceleration_power")
-                .unwrap_or(Self::DEFAULT_ACCELERATION_POWER),
+                .unwrap_or(default_power),
         );
     }
 
     /// Moves the projectile one tick and handles what it hits. `should_burn` keeps it on fire,
-    /// `can_hit` narrows down the entities it can hit.
+    /// `can_hit` narrows down the entities it can hit, and `kill_from_height` runs before it is
+    /// removed for flying too high.
+    #[expect(clippy::too_many_arguments)]
     pub fn process_tick(
         &self,
         caller: &dyn EntityBase,
@@ -398,13 +417,10 @@ impl HurtingProjectile {
         liquid_inertia: f64,
         should_burn: bool,
         can_hit: impl Fn(&dyn EntityBase) -> bool,
+        kill_from_height: impl FnOnce(),
     ) {
         let entity = self.get_entity();
-        entity.tick(caller, server);
-        if entity.is_removed() {
-            return;
-        }
-        self.owner.tick(entity);
+        entity.update_last_pos();
 
         let velocity = entity.velocity.load();
         let inertia = if entity.touching_water.load(Ordering::Relaxed) {
@@ -416,7 +432,12 @@ impl HurtingProjectile {
         entity.velocity.store(velocity);
 
         let world = entity.world.load();
-        if !world.is_loaded(&entity.block_pos.load()) {
+        if !world.level.is_chunk_loaded(&entity.chunk_pos.load()) {
+            entity.remove();
+            return;
+        }
+        if entity.block_pos.load().0.y > world.get_top_y() + Self::MAX_HEIGHT_ABOVE_WORLD {
+            kill_from_height();
             entity.remove();
             return;
         }
@@ -435,12 +456,18 @@ impl HurtingProjectile {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         rotate_towards_movement(entity, 0.2);
         entity.set_pos(new_pos);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
+        // The current and the shot's vibration use the position after the move.
+        self.owner.tick(entity);
+        entity.base_tick(caller);
+        if entity.is_removed() {
+            return;
+        }
         if should_burn {
             entity.set_on_fire_for(1.0);
         }
 
-        let packet = CEntityVelocity::new(entity.entity_id.into(), velocity);
+        let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
@@ -534,17 +561,16 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
     let owner = projectile
         .get_projectile_owner()
         .and_then(|owner| owner.get(world));
-    let adventure = match owner.as_ref().map(|owner| owner.get_player()) {
-        Some(Some(player)) => player.gamemode.load() == GameMode::Adventure,
-        Some(None) => false,
-        None => world.server.upgrade().is_some_and(|server| {
+    match owner.as_ref().map(|owner| owner.get_player()) {
+        Some(Some(player)) => player.gamemode.load() != GameMode::Adventure,
+        Some(None) => world.level_info.load().game_rules.mob_griefing,
+        None => !world.server.upgrade().is_some_and(|server| {
             server
                 .defaultgamemode
                 .lock()
                 .is_ok_and(|default| default.gamemode == GameMode::Adventure)
         }),
-    };
-    !adventure
+    }
 }
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.
@@ -560,9 +586,40 @@ pub fn get_hit_result_on_move_vector(
     clip_block: ClipBlock,
 ) -> Option<ProjectileHit> {
     let entity = projectile.get_entity();
+    get_hit_result(
+        entity,
+        entity.pos.load(),
+        entity.velocity.load(),
+        compute_margin(entity),
+        can_hit_entity,
+        clip_block,
+    )
+}
+
+pub(crate) fn get_hit_result_on_view_vector(
+    entity: &Entity,
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+) -> Option<ProjectileHit> {
+    get_hit_result(
+        entity,
+        from,
+        to - from,
+        0.0,
+        |other| !other.is_spectator() && other.can_hit(),
+        ClipBlock::Collider,
+    )
+}
+
+fn get_hit_result(
+    entity: &Entity,
+    from: Vector3<f64>,
+    delta: Vector3<f64>,
+    margin: f64,
+    can_hit_entity: impl Fn(&dyn EntityBase) -> bool,
+    clip_block: ClipBlock,
+) -> Option<ProjectileHit> {
     let world = entity.world.load();
-    let delta = entity.velocity.load();
-    let from = entity.pos.load();
     let mut to = from + delta;
     let normal = delta.normalize() * -1.0;
 
@@ -584,9 +641,15 @@ pub fn get_hit_result_on_move_vector(
         .load()
         .expand_towards(delta.x, delta.y, delta.z)
         .expand_all(1.0);
-    if let Some((entity, hit_pos)) =
-        nearest_entity_hit(entity, &world, &search_box, from, to, can_hit_entity)
-    {
+    if let Some((entity, hit_pos)) = nearest_entity_hit(
+        entity,
+        &world,
+        &search_box,
+        from,
+        to,
+        margin,
+        can_hit_entity,
+    ) {
         hit = Some(ProjectileHit::Entity {
             entity,
             hit_pos,
@@ -608,16 +671,16 @@ fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBas
     candidates
 }
 
-/// The entity in `search_box` the segment enters first, its box grown by the projectile's age.
+/// The entity in `search_box` the segment enters first, its box grown by the supplied margin.
 fn nearest_entity_hit(
     projectile: &Entity,
     world: &World,
     search_box: &BoundingBox,
     from: Vector3<f64>,
     to: Vector3<f64>,
+    margin: f64,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
 ) -> Option<(Arc<dyn EntityBase>, Vector3<f64>)> {
-    let margin = compute_margin(projectile);
     let mut nearest = None;
     let mut nearest_distance = f64::MAX;
     for candidate in entities_in(world, search_box) {

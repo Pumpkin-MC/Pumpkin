@@ -57,6 +57,8 @@ pub struct EntityType {
     pub saveable: bool,
     /// Mob category controlling this entity's spawn cap and persistence.
     pub category: MobCategory,
+    /// Whether this entity type remains present on Peaceful difficulty.
+    pub allowed_in_peaceful: bool,
     /// Whether this entity can spawn far from the player (beyond normal spawn range).
     pub can_spawn_far_from_player: bool,
     /// Client tracking range in chunks.
@@ -75,6 +77,7 @@ pub struct EntityType {
     pub spawn_restriction: SpawnRestriction,
     pub passenger_attachments: Vec<[f64; 3]>,
     pub vehicle_attachment: [f64; 3],
+    pub warden_chest_attachment: Option<[f64; 3]>,
     pub baby: Option<Baby>,
     #[serde(default)]
     pub poses: BTreeMap<String, PoseDimensions>,
@@ -333,6 +336,7 @@ impl ToTokens for NamedEntityType<'_> {
         let is_enemy = entity.is_enemy;
         let limit_per_chunk = entity.limit_per_chunk.unwrap_or(0);
         let can_spawn_far_from_player = entity.can_spawn_far_from_player;
+        let allowed_in_peaceful = entity.allowed_in_peaceful;
 
         let dimension0 = entity.dimension[0];
         let dimension1 = entity.dimension[1];
@@ -404,6 +408,7 @@ impl ToTokens for NamedEntityType<'_> {
                 fire_immune: #fire_immune,
                 immune_to: &crate::tag::Block::#immune_to,
                 category: &#spawn_category,
+                allowed_in_peaceful: #allowed_in_peaceful,
                 can_spawn_far_from_player: #can_spawn_far_from_player,
                 client_tracking_range: #client_tracking_range,
                 update_interval: #update_interval,
@@ -441,6 +446,9 @@ pub fn build() -> TokenStream {
         serde_json::from_str(&fs::read_to_string("../../assets/entities.json").unwrap())
             .expect("Failed to parse entities.json");
 
+    let [x, y, z] = json["warden"]
+        .warden_chest_attachment
+        .expect("Missing Warden chest attachment in entities.json");
     let mut consts = TokenStream::new();
     let mut type_from_raw_id_arms = TokenStream::new();
     let mut type_from_name = TokenStream::new();
@@ -514,6 +522,7 @@ pub fn build() -> TokenStream {
             pub fire_immune: bool,
             pub immune_to: &'static crate::tag::Tag,
             pub category: &'static MobCategory,
+            pub allowed_in_peaceful: bool,
             pub can_spawn_far_from_player: bool,
             pub client_tracking_range: u32,
             pub update_interval: u32,
@@ -711,6 +720,8 @@ pub fn build() -> TokenStream {
         }
 
         impl EntityType {
+            pub const WARDEN_CHEST_ATTACHMENT: [f64; 3] = [#x, #y, #z];
+
             #consts
 
             pub const ALL: &'static [&'static Self] = &[#all_variants];

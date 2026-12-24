@@ -94,7 +94,7 @@ impl Goal for PickUpBlockGoal {
                 "minecraft:air".to_string(),
             );
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             return;
@@ -105,9 +105,7 @@ impl Goal for PickUpBlockGoal {
         world.emit_game_event_with_context(
             GameEvent::BlockDestroy.name(),
             target_pos.to_f64(),
-            &GameEventContext {
-                source_entity: Some(source),
-            },
+            &GameEventContext::new(Some(source), None),
         );
         enderman.set_carried_block(Some(block.default_state.id));
     }

@@ -42,6 +42,7 @@ pub struct EntityType {
     pub fire_immune: bool,
     pub immune_to: &'static crate::tag::Tag,
     pub category: &'static MobCategory,
+    pub allowed_in_peaceful: bool,
     pub can_spawn_far_from_player: bool,
     pub client_tracking_range: u32,
     pub update_interval: u32,
@@ -219,6 +220,7 @@ impl MobCategory {
     ];
 }
 impl EntityType {
+    pub const WARDEN_CHEST_ATTACHMENT: [f64; 3] = [0f64, 1.600000023841858f64, 0f64];
     pub const ACACIA_BOAT: EntityType = EntityType {
         id: 0,
         attributes: &[],
@@ -251,6 +253,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -308,6 +311,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -395,6 +399,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 2u32,
@@ -460,6 +465,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -514,7 +520,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityArmadilloHurt),
         death_sound: Some(Sound::EntityArmadilloDeath),
         ambient_sound: Some(Sound::EntityArmadilloAmbient),
@@ -543,6 +549,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -653,6 +660,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -718,6 +726,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 20u32,
@@ -773,7 +782,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityAxolotlHurt),
         death_sound: Some(Sound::EntityAxolotlDeath),
         ambient_sound: Some(Sound::EntityAxolotlIdleAir),
@@ -802,6 +811,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::AXOLOTLS,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -885,6 +895,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -942,6 +953,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1001,7 +1013,7 @@ impl EntityType {
         experience_reward: 0u32,
         hurt_sound: Some(Sound::EntityBatHurt),
         death_sound: Some(Sound::EntityBatDeath),
-        ambient_sound: Some(Sound::EntityBatAmbient),
+        ambient_sound: None,
         eating_sound: None,
         baby_eating_sound: None,
         angry_sound: None,
@@ -1027,6 +1039,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::AMBIENT,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 5u32,
         update_interval: 3u32,
@@ -1123,6 +1136,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -1206,6 +1220,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1263,6 +1278,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1349,6 +1365,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -1414,6 +1431,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 1u32,
@@ -1497,6 +1515,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -1591,6 +1610,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1656,6 +1676,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -1710,7 +1731,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityCamelHurt),
         death_sound: Some(Sound::EntityCamelDeath),
         ambient_sound: Some(Sound::EntityCamelAmbient),
@@ -1739,6 +1760,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1879,6 +1901,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -1988,6 +2011,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2100,6 +2124,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2165,6 +2190,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -2222,6 +2248,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -2279,6 +2306,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2362,6 +2390,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -2444,7 +2473,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityCodHurt),
         death_sound: Some(Sound::EntityCodDeath),
         ambient_sound: Some(Sound::EntityCodAmbient),
@@ -2473,6 +2502,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_AMBIENT,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 4u32,
         update_interval: 3u32,
@@ -2538,6 +2568,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2620,6 +2651,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -2685,7 +2717,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityCowHurt),
         death_sound: Some(Sound::EntityCowDeath),
         ambient_sound: Some(Sound::EntityCowAmbient),
@@ -2714,6 +2746,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -2826,6 +2859,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2920,6 +2954,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -2985,6 +3020,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -3039,6 +3075,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -3096,6 +3133,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -3182,6 +3220,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 5u32,
         update_interval: 3u32,
@@ -3265,7 +3304,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityDonkeyHurt),
         death_sound: Some(Sound::EntityDonkeyDeath),
         ambient_sound: Some(Sound::EntityDonkeyAmbient),
@@ -3294,6 +3333,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -3377,6 +3417,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -3461,6 +3502,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -3544,6 +3586,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -3627,6 +3670,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -3692,6 +3736,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 16u32,
         update_interval: 2147483647u32,
@@ -3774,6 +3819,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -3839,6 +3885,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -3922,6 +3969,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -4016,6 +4064,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -4110,6 +4159,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -4175,6 +4225,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 6u32,
         update_interval: 2u32,
@@ -4229,6 +4280,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -4283,6 +4335,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 6u32,
         update_interval: 20u32,
@@ -4337,6 +4390,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 4u32,
@@ -4391,6 +4445,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 20u32,
@@ -4445,6 +4500,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -4499,6 +4555,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -4522,7 +4579,7 @@ impl EntityType {
         resource_name: "firework_rocket",
     };
     pub const FISHING_BOBBER: EntityType = EntityType {
-        id: 160,
+        id: 162,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -4553,6 +4610,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 5u32,
@@ -4608,7 +4666,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityFoxHurt),
         death_sound: Some(Sound::EntityFoxDeath),
         ambient_sound: Some(Sound::EntityFoxAmbient),
@@ -4637,6 +4695,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_FOX_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -4721,7 +4780,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityFrogHurt),
         death_sound: Some(Sound::EntityFrogDeath),
         ambient_sound: Some(Sound::EntityFrogAmbient),
@@ -4750,6 +4809,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -4783,8 +4843,122 @@ impl EntityType {
         boat: None,
         resource_name: "frog",
     };
-    pub const FURNACE_MINECART: EntityType = EntityType {
+    pub const FROSTBITE: EntityType = EntityType {
         id: 57,
+        attributes: &[
+            (Attributes::AIR_DRAG_MODIFIER, 1f64),
+            (Attributes::ARMOR, 2f64),
+            (Attributes::ARMOR_TOUGHNESS, 0f64),
+            (Attributes::ATTACK_DAMAGE, 3f64),
+            (Attributes::ATTACK_KNOCKBACK, 0f64),
+            (Attributes::BELOW_NAME_DISTANCE, 10f64),
+            (Attributes::BOUNCINESS, 0f64),
+            (Attributes::BURNING_TIME, 1f64),
+            (Attributes::CAMERA_DISTANCE, 4f64),
+            (Attributes::EXPLOSION_KNOCKBACK_RESISTANCE, 0f64),
+            (Attributes::ENTITY_INTERACTION_RANGE, 3f64),
+            (Attributes::FALL_DAMAGE_MULTIPLIER, 1f64),
+            (Attributes::FOLLOW_RANGE, 35f64),
+            (Attributes::FRICTION_MODIFIER, 1f64),
+            (Attributes::GRAVITY, 0.08f64),
+            (Attributes::JUMP_STRENGTH, 0.41999998688697815f64),
+            (Attributes::KNOCKBACK_RESISTANCE, 0f64),
+            (Attributes::MAX_ABSORPTION, 0f64),
+            (Attributes::MAX_HEALTH, 24f64),
+            (Attributes::MOVEMENT_EFFICIENCY, 0f64),
+            (Attributes::MOVEMENT_SPEED, 0.20999999344348907f64),
+            (Attributes::NAME_TAG_DISTANCE, 64f64),
+            (Attributes::OXYGEN_BONUS, 0f64),
+            (Attributes::SAFE_FALL_DISTANCE, 3f64),
+            (Attributes::SCALE, 1f64),
+            (Attributes::SPAWN_REINFORCEMENTS, 0f64),
+            (Attributes::STEP_HEIGHT, 0.6f64),
+            (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
+            (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
+        ],
+        experience_reward: 5u32,
+        hurt_sound: Some(Sound::EntityFrostbiteHurt),
+        death_sound: Some(Sound::EntityFrostbiteDeath),
+        ambient_sound: Some(Sound::EntityFrostbiteAmbient),
+        eating_sound: None,
+        baby_eating_sound: None,
+        angry_sound: None,
+        baby_angry_sound: None,
+        sit_sound: None,
+        stand_sound: None,
+        dash_sound: None,
+        dash_ready_sound: None,
+        saddle_sound: None,
+        sound_source: SoundCategory::Hostile,
+        movement_emission: MovementEmission::All,
+        swim_sound: Some(Sound::EntityHostileSwim),
+        swim_splash_sound: Some(Sound::EntityHostileSplash),
+        swim_high_speed_splash_sound: Some(Sound::EntityGenericSplash),
+        small_fall_sound: Some(Sound::EntityHostileSmallFall),
+        big_fall_sound: Some(Sound::EntityHostileBigFall),
+        attackable: Some(true),
+        mob: true,
+        is_enemy: true,
+        saveable: true,
+        limit_per_chunk: 4i32,
+        summonable: true,
+        fire_immune: false,
+        immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
+        category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
+        can_spawn_far_from_player: false,
+        client_tracking_range: 8u32,
+        update_interval: 3u32,
+        track_deltas: true,
+        dimension: [0.6f32, 1.95f32],
+        eye_height: 1.74f32,
+        spawn_dimensions_scale: 1f32,
+        spawn_restriction: SpawnRestriction {
+            location: SpawnLocation::OnGround,
+            heightmap: HeightMap::MotionBlockingNoLeaves,
+        },
+        attachments: EntityAttachments {
+            passenger: &[[0f64, 2.012500047683716f64, 0f64]],
+            vehicle: [0f64, 0.699999988079071f64, 0f64],
+        },
+        baby_attachments: Some(EntityAttachments {
+            passenger: &[[0f64, 0.9800000190734863f64, 0f64]],
+            vehicle: [0f64, 0.1875f64, 0f64],
+        }),
+        baby_dimensions: Some(EntityDimensions {
+            width: 0.49f32,
+            height: 0.98f32,
+            eye_height: 0.775f32,
+        }),
+        poses: &[PoseDimensions {
+            pose: EntityPose::Sleeping,
+            dimensions: EntityDimensions {
+                width: 0.2f32,
+                height: 0.2f32,
+                eye_height: 0.2f32,
+            },
+            attachments: EntityAttachments {
+                passenger: &[[0f64, 0.20000000298023224f64, 0f64]],
+                vehicle: [0f64, 0f64, 0f64],
+            },
+        }],
+        baby_poses: &[PoseDimensions {
+            pose: EntityPose::Sleeping,
+            dimensions: EntityDimensions {
+                width: 0.2f32,
+                height: 0.2f32,
+                eye_height: 0.2f32,
+            },
+            attachments: EntityAttachments {
+                passenger: &[[0f64, 0.20000000298023224f64, 0f64]],
+                vehicle: [0f64, 0f64, 0f64],
+            },
+        }],
+        boat: None,
+        resource_name: "frostbite",
+    };
+    pub const FURNACE_MINECART: EntityType = EntityType {
+        id: 58,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -4815,6 +4989,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -4838,7 +5013,7 @@ impl EntityType {
         resource_name: "furnace_minecart",
     };
     pub const GHAST: EntityType = EntityType {
-        id: 58,
+        id: 59,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -4898,6 +5073,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -4932,7 +5108,7 @@ impl EntityType {
         resource_name: "ghast",
     };
     pub const GIANT: EntityType = EntityType {
-        id: 60,
+        id: 61,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -4992,6 +5168,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -5026,7 +5203,7 @@ impl EntityType {
         resource_name: "giant",
     };
     pub const GLOW_ITEM_FRAME: EntityType = EntityType {
-        id: 61,
+        id: 62,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -5057,6 +5234,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -5080,7 +5258,7 @@ impl EntityType {
         resource_name: "glow_item_frame",
     };
     pub const GLOW_SQUID: EntityType = EntityType {
-        id: 62,
+        id: 63,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5110,7 +5288,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityGlowSquidHurt),
         death_sound: Some(Sound::EntityGlowSquidDeath),
         ambient_sound: Some(Sound::EntityGlowSquidAmbient),
@@ -5139,6 +5317,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::UNDERGROUND_WATER_CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -5191,7 +5370,7 @@ impl EntityType {
         resource_name: "glow_squid",
     };
     pub const GOAT: EntityType = EntityType {
-        id: 63,
+        id: 64,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5223,7 +5402,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityGoatHurt),
         death_sound: Some(Sound::EntityGoatDeath),
         ambient_sound: Some(Sound::EntityGoatAmbient),
@@ -5252,6 +5431,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -5332,7 +5512,7 @@ impl EntityType {
         resource_name: "goat",
     };
     pub const GUARDIAN: EntityType = EntityType {
-        id: 64,
+        id: 65,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5392,6 +5572,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -5426,7 +5607,7 @@ impl EntityType {
         resource_name: "guardian",
     };
     pub const HAPPY_GHAST: EntityType = EntityType {
-        id: 59,
+        id: 60,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5487,6 +5668,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -5549,7 +5731,7 @@ impl EntityType {
         resource_name: "happy_ghast",
     };
     pub const HOGLIN: EntityType = EntityType {
-        id: 65,
+        id: 66,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5609,6 +5791,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -5661,7 +5844,7 @@ impl EntityType {
         resource_name: "hoglin",
     };
     pub const HOPPER_MINECART: EntityType = EntityType {
-        id: 66,
+        id: 67,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -5692,6 +5875,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -5715,7 +5899,7 @@ impl EntityType {
         resource_name: "hopper_minecart",
     };
     pub const HORSE: EntityType = EntityType {
-        id: 67,
+        id: 68,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -5775,6 +5959,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -5827,7 +6012,7 @@ impl EntityType {
         resource_name: "horse",
     };
     pub const HUSK: EntityType = EntityType {
-        id: 68,
+        id: 69,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 2f64),
@@ -5888,6 +6073,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -5939,8 +6125,63 @@ impl EntityType {
         boat: None,
         resource_name: "husk",
     };
+    pub const ICE_BALL: EntityType = EntityType {
+        id: 70,
+        attributes: &[],
+        experience_reward: 0u32,
+        hurt_sound: None,
+        death_sound: None,
+        ambient_sound: None,
+        eating_sound: None,
+        baby_eating_sound: None,
+        angry_sound: None,
+        baby_angry_sound: None,
+        sit_sound: None,
+        stand_sound: None,
+        dash_sound: None,
+        dash_ready_sound: None,
+        saddle_sound: None,
+        sound_source: SoundCategory::Neutral,
+        movement_emission: MovementEmission::All,
+        swim_sound: Some(Sound::EntityGenericSwim),
+        swim_splash_sound: Some(Sound::EntityGenericSplash),
+        swim_high_speed_splash_sound: Some(Sound::EntityGenericSplash),
+        small_fall_sound: None,
+        big_fall_sound: None,
+        attackable: Some(true),
+        mob: false,
+        is_enemy: false,
+        saveable: true,
+        limit_per_chunk: 0i32,
+        summonable: true,
+        fire_immune: false,
+        immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
+        category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
+        can_spawn_far_from_player: true,
+        client_tracking_range: 4u32,
+        update_interval: 10u32,
+        track_deltas: true,
+        dimension: [0.25f32, 0.25f32],
+        eye_height: 0.2125f32,
+        spawn_dimensions_scale: 1f32,
+        spawn_restriction: SpawnRestriction {
+            location: SpawnLocation::Unrestricted,
+            heightmap: HeightMap::MotionBlockingNoLeaves,
+        },
+        attachments: EntityAttachments {
+            passenger: &[[0f64, 0.25f64, 0f64]],
+            vehicle: [0f64, 0f64, 0f64],
+        },
+        baby_attachments: None,
+        baby_dimensions: None,
+        poses: &[],
+        baby_poses: &[],
+        boat: None,
+        resource_name: "ice_ball",
+    };
     pub const ILLUSIONER: EntityType = EntityType {
-        id: 69,
+        id: 71,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -6000,6 +6241,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -6034,7 +6276,7 @@ impl EntityType {
         resource_name: "illusioner",
     };
     pub const INTERACTION: EntityType = EntityType {
-        id: 70,
+        id: 72,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6065,6 +6307,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6088,7 +6331,7 @@ impl EntityType {
         resource_name: "interaction",
     };
     pub const IRON_GOLEM: EntityType = EntityType {
-        id: 71,
+        id: 73,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -6148,6 +6391,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6182,7 +6426,7 @@ impl EntityType {
         resource_name: "iron_golem",
     };
     pub const ITEM: EntityType = EntityType {
-        id: 72,
+        id: 74,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6213,6 +6457,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 6u32,
         update_interval: 20u32,
@@ -6236,7 +6481,7 @@ impl EntityType {
         resource_name: "item",
     };
     pub const ITEM_DISPLAY: EntityType = EntityType {
-        id: 73,
+        id: 75,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6267,6 +6512,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 1u32,
@@ -6290,7 +6536,7 @@ impl EntityType {
         resource_name: "item_display",
     };
     pub const ITEM_FRAME: EntityType = EntityType {
-        id: 74,
+        id: 76,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6321,6 +6567,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -6344,7 +6591,7 @@ impl EntityType {
         resource_name: "item_frame",
     };
     pub const JUNGLE_BOAT: EntityType = EntityType {
-        id: 75,
+        id: 77,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6375,6 +6622,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6401,7 +6649,7 @@ impl EntityType {
         resource_name: "jungle_boat",
     };
     pub const JUNGLE_CHEST_BOAT: EntityType = EntityType {
-        id: 76,
+        id: 78,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6432,6 +6680,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6458,7 +6707,7 @@ impl EntityType {
         resource_name: "jungle_chest_boat",
     };
     pub const LEASH_KNOT: EntityType = EntityType {
-        id: 77,
+        id: 79,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6489,6 +6738,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -6512,7 +6762,7 @@ impl EntityType {
         resource_name: "leash_knot",
     };
     pub const LIGHTNING_BOLT: EntityType = EntityType {
-        id: 78,
+        id: 80,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6543,6 +6793,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 16u32,
         update_interval: 2147483647u32,
@@ -6566,7 +6817,7 @@ impl EntityType {
         resource_name: "lightning_bolt",
     };
     pub const LINGERING_POTION: EntityType = EntityType {
-        id: 109,
+        id: 111,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6597,6 +6848,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -6620,7 +6872,7 @@ impl EntityType {
         resource_name: "lingering_potion",
     };
     pub const LLAMA: EntityType = EntityType {
-        id: 79,
+        id: 81,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -6680,6 +6932,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6732,7 +6985,7 @@ impl EntityType {
         resource_name: "llama",
     };
     pub const LLAMA_SPIT: EntityType = EntityType {
-        id: 80,
+        id: 82,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6763,6 +7016,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -6786,7 +7040,7 @@ impl EntityType {
         resource_name: "llama_spit",
     };
     pub const MAGMA_CUBE: EntityType = EntityType {
-        id: 81,
+        id: 83,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -6846,8 +7100,9 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
-        client_tracking_range: 8u32,
+        client_tracking_range: 10u32,
         update_interval: 3u32,
         track_deltas: true,
         dimension: [0.52f32, 0.52f32],
@@ -6880,7 +7135,7 @@ impl EntityType {
         resource_name: "magma_cube",
     };
     pub const MANGROVE_BOAT: EntityType = EntityType {
-        id: 82,
+        id: 84,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6911,6 +7166,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6937,7 +7193,7 @@ impl EntityType {
         resource_name: "mangrove_boat",
     };
     pub const MANGROVE_CHEST_BOAT: EntityType = EntityType {
-        id: 83,
+        id: 85,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -6968,6 +7224,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -6994,7 +7251,7 @@ impl EntityType {
         resource_name: "mangrove_chest_boat",
     };
     pub const MANNEQUIN: EntityType = EntityType {
-        id: 84,
+        id: 86,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -7052,6 +7309,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 32u32,
         update_interval: 2u32,
@@ -7148,7 +7406,7 @@ impl EntityType {
         resource_name: "mannequin",
     };
     pub const MARKER: EntityType = EntityType {
-        id: 85,
+        id: 87,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7179,6 +7437,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 0u32,
         update_interval: 3u32,
@@ -7202,7 +7461,7 @@ impl EntityType {
         resource_name: "marker",
     };
     pub const MINECART: EntityType = EntityType {
-        id: 86,
+        id: 88,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7233,6 +7492,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -7256,7 +7516,7 @@ impl EntityType {
         resource_name: "minecart",
     };
     pub const MOOSHROOM: EntityType = EntityType {
-        id: 87,
+        id: 89,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -7287,7 +7547,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityCowHurt),
         death_sound: Some(Sound::EntityCowDeath),
         ambient_sound: Some(Sound::EntityCowAmbient),
@@ -7316,6 +7576,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7368,7 +7629,7 @@ impl EntityType {
         resource_name: "mooshroom",
     };
     pub const MULE: EntityType = EntityType {
-        id: 88,
+        id: 90,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -7399,7 +7660,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityMuleHurt),
         death_sound: Some(Sound::EntityMuleDeath),
         ambient_sound: Some(Sound::EntityMuleAmbient),
@@ -7428,6 +7689,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -7480,7 +7742,7 @@ impl EntityType {
         resource_name: "mule",
     };
     pub const NAUTILUS: EntityType = EntityType {
-        id: 89,
+        id: 91,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -7512,7 +7774,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityNautilusHurtLand),
         death_sound: Some(Sound::EntityNautilusDeathLand),
         ambient_sound: Some(Sound::EntityNautilusAmbientLand),
@@ -7541,6 +7803,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7593,7 +7856,7 @@ impl EntityType {
         resource_name: "nautilus",
     };
     pub const OAK_BOAT: EntityType = EntityType {
-        id: 90,
+        id: 92,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7624,6 +7887,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7650,7 +7914,7 @@ impl EntityType {
         resource_name: "oak_boat",
     };
     pub const OAK_CHEST_BOAT: EntityType = EntityType {
-        id: 91,
+        id: 93,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7681,6 +7945,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7707,7 +7972,7 @@ impl EntityType {
         resource_name: "oak_chest_boat",
     };
     pub const OCELOT: EntityType = EntityType {
-        id: 92,
+        id: 94,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -7768,6 +8033,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7820,7 +8086,7 @@ impl EntityType {
         resource_name: "ocelot",
     };
     pub const OMINOUS_ITEM_SPAWNER: EntityType = EntityType {
-        id: 93,
+        id: 95,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7851,6 +8117,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -7874,7 +8141,7 @@ impl EntityType {
         resource_name: "ominous_item_spawner",
     };
     pub const PAINTING: EntityType = EntityType {
-        id: 94,
+        id: 96,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7905,6 +8172,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 2147483647u32,
@@ -7928,7 +8196,7 @@ impl EntityType {
         resource_name: "painting",
     };
     pub const PALE_OAK_BOAT: EntityType = EntityType {
-        id: 95,
+        id: 97,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -7959,6 +8227,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -7985,7 +8254,7 @@ impl EntityType {
         resource_name: "pale_oak_boat",
     };
     pub const PALE_OAK_CHEST_BOAT: EntityType = EntityType {
-        id: 96,
+        id: 98,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -8016,6 +8285,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -8042,7 +8312,7 @@ impl EntityType {
         resource_name: "pale_oak_chest_boat",
     };
     pub const PANDA: EntityType = EntityType {
-        id: 97,
+        id: 99,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8074,7 +8344,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityPandaHurt),
         death_sound: Some(Sound::EntityPandaDeath),
         ambient_sound: Some(Sound::EntityPandaAmbient),
@@ -8103,6 +8373,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -8155,7 +8426,7 @@ impl EntityType {
         resource_name: "panda",
     };
     pub const PARCHED: EntityType = EntityType {
-        id: 98,
+        id: 100,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8215,6 +8486,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8249,7 +8521,7 @@ impl EntityType {
         resource_name: "parched",
     };
     pub const PARROT: EntityType = EntityType {
-        id: 99,
+        id: 101,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8282,7 +8554,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityParrotHurt),
         death_sound: Some(Sound::EntityParrotDeath),
         ambient_sound: Some(Sound::EntityParrotAmbient),
@@ -8311,6 +8583,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8345,7 +8618,7 @@ impl EntityType {
         resource_name: "parrot",
     };
     pub const PHANTOM: EntityType = EntityType {
-        id: 100,
+        id: 102,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8405,6 +8678,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8439,7 +8713,7 @@ impl EntityType {
         resource_name: "phantom",
     };
     pub const PIG: EntityType = EntityType {
-        id: 101,
+        id: 103,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8470,7 +8744,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityPigHurt),
         death_sound: Some(Sound::EntityPigDeath),
         ambient_sound: Some(Sound::EntityPigAmbient),
@@ -8499,6 +8773,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -8551,7 +8826,7 @@ impl EntityType {
         resource_name: "pig",
     };
     pub const PIGLIN: EntityType = EntityType {
-        id: 102,
+        id: 104,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8611,6 +8886,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8663,7 +8939,7 @@ impl EntityType {
         resource_name: "piglin",
     };
     pub const PIGLIN_BRUTE: EntityType = EntityType {
-        id: 103,
+        id: 105,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8723,6 +8999,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8757,7 +9034,7 @@ impl EntityType {
         resource_name: "piglin_brute",
     };
     pub const PILLAGER: EntityType = EntityType {
-        id: 104,
+        id: 106,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8817,6 +9094,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -8851,7 +9129,7 @@ impl EntityType {
         resource_name: "pillager",
     };
     pub const PLAYER: EntityType = EntityType {
-        id: 159,
+        id: 161,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -8919,6 +9197,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 32u32,
         update_interval: 2u32,
@@ -9015,7 +9294,7 @@ impl EntityType {
         resource_name: "player",
     };
     pub const POLAR_BEAR: EntityType = EntityType {
-        id: 105,
+        id: 107,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9047,7 +9326,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityPolarBearHurt),
         death_sound: Some(Sound::EntityPolarBearDeath),
         ambient_sound: Some(Sound::EntityPolarBearAmbient),
@@ -9076,6 +9355,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_POLAR_BEAR_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9128,7 +9408,7 @@ impl EntityType {
         resource_name: "polar_bear",
     };
     pub const POPLAR_BOAT: EntityType = EntityType {
-        id: 106,
+        id: 108,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -9159,6 +9439,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9185,7 +9466,7 @@ impl EntityType {
         resource_name: "poplar_boat",
     };
     pub const POPLAR_CHEST_BOAT: EntityType = EntityType {
-        id: 107,
+        id: 109,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -9216,6 +9497,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9242,7 +9524,7 @@ impl EntityType {
         resource_name: "poplar_chest_boat",
     };
     pub const PUFFERFISH: EntityType = EntityType {
-        id: 110,
+        id: 112,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9272,7 +9554,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityPufferFishHurt),
         death_sound: Some(Sound::EntityPufferFishDeath),
         ambient_sound: None,
@@ -9301,6 +9583,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_AMBIENT,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 4u32,
         update_interval: 3u32,
@@ -9335,7 +9618,7 @@ impl EntityType {
         resource_name: "pufferfish",
     };
     pub const RABBIT: EntityType = EntityType {
-        id: 111,
+        id: 113,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9396,6 +9679,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -9448,7 +9732,7 @@ impl EntityType {
         resource_name: "rabbit",
     };
     pub const RAVAGER: EntityType = EntityType {
-        id: 112,
+        id: 114,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9508,6 +9792,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9542,7 +9827,7 @@ impl EntityType {
         resource_name: "ravager",
     };
     pub const SALMON: EntityType = EntityType {
-        id: 113,
+        id: 115,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9601,6 +9886,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_AMBIENT,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 4u32,
         update_interval: 3u32,
@@ -9635,7 +9921,7 @@ impl EntityType {
         resource_name: "salmon",
     };
     pub const SHEEP: EntityType = EntityType {
-        id: 114,
+        id: 116,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9666,7 +9952,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntitySheepHurt),
         death_sound: Some(Sound::EntitySheepDeath),
         ambient_sound: Some(Sound::EntitySheepAmbient),
@@ -9695,6 +9981,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9747,7 +10034,7 @@ impl EntityType {
         resource_name: "sheep",
     };
     pub const SHULKER: EntityType = EntityType {
-        id: 115,
+        id: 117,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9806,6 +10093,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -9840,7 +10128,7 @@ impl EntityType {
         resource_name: "shulker",
     };
     pub const SHULKER_BULLET: EntityType = EntityType {
-        id: 116,
+        id: 118,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -9871,6 +10159,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -9894,7 +10183,7 @@ impl EntityType {
         resource_name: "shulker_bullet",
     };
     pub const SILVERFISH: EntityType = EntityType {
-        id: 117,
+        id: 119,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -9954,6 +10243,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -9988,7 +10278,7 @@ impl EntityType {
         resource_name: "silverfish",
     };
     pub const SKELETON: EntityType = EntityType {
-        id: 118,
+        id: 120,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10048,6 +10338,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -10082,7 +10373,7 @@ impl EntityType {
         resource_name: "skeleton",
     };
     pub const SKELETON_HORSE: EntityType = EntityType {
-        id: 119,
+        id: 121,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10113,7 +10404,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntitySkeletonHorseHurt),
         death_sound: Some(Sound::EntitySkeletonHorseDeath),
         ambient_sound: Some(Sound::EntitySkeletonHorseAmbient),
@@ -10142,6 +10433,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -10194,7 +10486,7 @@ impl EntityType {
         resource_name: "skeleton_horse",
     };
     pub const SLIME: EntityType = EntityType {
-        id: 120,
+        id: 122,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10254,6 +10546,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -10288,7 +10581,7 @@ impl EntityType {
         resource_name: "slime",
     };
     pub const SMALL_FIREBALL: EntityType = EntityType {
-        id: 121,
+        id: 123,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10319,6 +10612,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -10342,7 +10636,7 @@ impl EntityType {
         resource_name: "small_fireball",
     };
     pub const SNIFFER: EntityType = EntityType {
-        id: 122,
+        id: 124,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10402,6 +10696,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -10454,7 +10749,7 @@ impl EntityType {
         resource_name: "sniffer",
     };
     pub const SNOW_GOLEM: EntityType = EntityType {
-        id: 124,
+        id: 126,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10513,6 +10808,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_SNOW_GOLEM_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -10547,7 +10843,7 @@ impl EntityType {
         resource_name: "snow_golem",
     };
     pub const SNOWBALL: EntityType = EntityType {
-        id: 123,
+        id: 125,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10578,6 +10874,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -10601,7 +10898,7 @@ impl EntityType {
         resource_name: "snowball",
     };
     pub const SPAWNER_MINECART: EntityType = EntityType {
-        id: 125,
+        id: 127,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10632,6 +10929,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -10655,7 +10953,7 @@ impl EntityType {
         resource_name: "spawner_minecart",
     };
     pub const SPECTRAL_ARROW: EntityType = EntityType {
-        id: 126,
+        id: 128,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10686,6 +10984,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 20u32,
@@ -10709,7 +11008,7 @@ impl EntityType {
         resource_name: "spectral_arrow",
     };
     pub const SPIDER: EntityType = EntityType {
-        id: 127,
+        id: 129,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -10769,6 +11068,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -10803,7 +11103,7 @@ impl EntityType {
         resource_name: "spider",
     };
     pub const SPLASH_POTION: EntityType = EntityType {
-        id: 108,
+        id: 110,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10834,6 +11134,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -10857,7 +11158,7 @@ impl EntityType {
         resource_name: "splash_potion",
     };
     pub const SPRUCE_BOAT: EntityType = EntityType {
-        id: 128,
+        id: 130,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10888,6 +11189,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -10914,7 +11216,7 @@ impl EntityType {
         resource_name: "spruce_boat",
     };
     pub const SPRUCE_CHEST_BOAT: EntityType = EntityType {
-        id: 129,
+        id: 131,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -10945,6 +11247,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -10971,7 +11274,7 @@ impl EntityType {
         resource_name: "spruce_chest_boat",
     };
     pub const SQUID: EntityType = EntityType {
-        id: 130,
+        id: 132,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11001,7 +11304,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntitySquidHurt),
         death_sound: Some(Sound::EntitySquidDeath),
         ambient_sound: Some(Sound::EntitySquidAmbient),
@@ -11030,6 +11333,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -11082,7 +11386,7 @@ impl EntityType {
         resource_name: "squid",
     };
     pub const STRAY: EntityType = EntityType {
-        id: 131,
+        id: 133,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11142,6 +11446,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_STRAY_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -11176,7 +11481,7 @@ impl EntityType {
         resource_name: "stray",
     };
     pub const STRIDER: EntityType = EntityType {
-        id: 132,
+        id: 134,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11207,7 +11512,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 3u32,
+        experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityStriderHurt),
         death_sound: Some(Sound::EntityStriderDeath),
         ambient_sound: Some(Sound::EntityStriderAmbient),
@@ -11236,6 +11541,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -11288,7 +11594,7 @@ impl EntityType {
         resource_name: "strider",
     };
     pub const SULFUR_CUBE: EntityType = EntityType {
-        id: 133,
+        id: 135,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11348,6 +11654,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -11400,7 +11707,7 @@ impl EntityType {
         resource_name: "sulfur_cube",
     };
     pub const TADPOLE: EntityType = EntityType {
-        id: 134,
+        id: 136,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11460,6 +11767,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -11494,7 +11802,7 @@ impl EntityType {
         resource_name: "tadpole",
     };
     pub const TEXT_DISPLAY: EntityType = EntityType {
-        id: 135,
+        id: 137,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -11525,6 +11833,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 1u32,
@@ -11548,7 +11857,7 @@ impl EntityType {
         resource_name: "text_display",
     };
     pub const TNT: EntityType = EntityType {
-        id: 136,
+        id: 138,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -11579,6 +11888,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 10u32,
@@ -11602,7 +11912,7 @@ impl EntityType {
         resource_name: "tnt",
     };
     pub const TNT_MINECART: EntityType = EntityType {
-        id: 137,
+        id: 139,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -11633,6 +11943,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -11656,7 +11967,7 @@ impl EntityType {
         resource_name: "tnt_minecart",
     };
     pub const TRADER_LLAMA: EntityType = EntityType {
-        id: 138,
+        id: 140,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11687,7 +11998,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityLlamaHurt),
         death_sound: Some(Sound::EntityLlamaDeath),
         ambient_sound: Some(Sound::EntityLlamaAmbient),
@@ -11716,6 +12027,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -11768,7 +12080,7 @@ impl EntityType {
         resource_name: "trader_llama",
     };
     pub const TRIDENT: EntityType = EntityType {
-        id: 139,
+        id: 141,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -11799,6 +12111,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 20u32,
@@ -11822,7 +12135,7 @@ impl EntityType {
         resource_name: "trident",
     };
     pub const TROPICAL_FISH: EntityType = EntityType {
-        id: 140,
+        id: 142,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11852,7 +12165,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityTropicalFishHurt),
         death_sound: Some(Sound::EntityTropicalFishDeath),
         ambient_sound: Some(Sound::EntityTropicalFishAmbient),
@@ -11881,6 +12194,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::WATER_AMBIENT,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 4u32,
         update_interval: 3u32,
@@ -11915,7 +12229,7 @@ impl EntityType {
         resource_name: "tropical_fish",
     };
     pub const TURTLE: EntityType = EntityType {
-        id: 141,
+        id: 143,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -11975,6 +12289,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -12027,7 +12342,7 @@ impl EntityType {
         resource_name: "turtle",
     };
     pub const VEX: EntityType = EntityType {
-        id: 142,
+        id: 144,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12087,6 +12402,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -12121,7 +12437,7 @@ impl EntityType {
         resource_name: "vex",
     };
     pub const VILLAGER: EntityType = EntityType {
-        id: 143,
+        id: 145,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12180,6 +12496,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -12232,7 +12549,7 @@ impl EntityType {
         resource_name: "villager",
     };
     pub const VINDICATOR: EntityType = EntityType {
-        id: 144,
+        id: 146,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12292,6 +12609,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -12326,7 +12644,7 @@ impl EntityType {
         resource_name: "vindicator",
     };
     pub const WANDERING_TRADER: EntityType = EntityType {
-        id: 145,
+        id: 147,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12385,6 +12703,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -12437,7 +12756,7 @@ impl EntityType {
         resource_name: "wandering_trader",
     };
     pub const WARDEN: EntityType = EntityType {
-        id: 146,
+        id: 148,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12497,6 +12816,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 16u32,
         update_interval: 3u32,
@@ -12531,7 +12851,7 @@ impl EntityType {
         resource_name: "warden",
     };
     pub const WIND_CHARGE: EntityType = EntityType {
-        id: 147,
+        id: 149,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -12562,6 +12882,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -12585,7 +12906,7 @@ impl EntityType {
         resource_name: "wind_charge",
     };
     pub const WITCH: EntityType = EntityType {
-        id: 148,
+        id: 150,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12645,6 +12966,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -12679,7 +13001,7 @@ impl EntityType {
         resource_name: "witch",
     };
     pub const WITHER: EntityType = EntityType {
-        id: 149,
+        id: 151,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 4f64),
@@ -12740,6 +13062,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_WITHER_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -12774,7 +13097,7 @@ impl EntityType {
         resource_name: "wither",
     };
     pub const WITHER_SKELETON: EntityType = EntityType {
-        id: 150,
+        id: 152,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12834,6 +13157,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_WITHER_SKELETON_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -12868,7 +13192,7 @@ impl EntityType {
         resource_name: "wither_skeleton",
     };
     pub const WITHER_SKULL: EntityType = EntityType {
-        id: 151,
+        id: 153,
         attributes: &[],
         experience_reward: 0u32,
         hurt_sound: None,
@@ -12899,6 +13223,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MISC,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 4u32,
         update_interval: 10u32,
@@ -12922,7 +13247,7 @@ impl EntityType {
         resource_name: "wither_skull",
     };
     pub const WOLF: EntityType = EntityType {
-        id: 152,
+        id: 154,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -12957,7 +13282,7 @@ impl EntityType {
         experience_reward: 2u32,
         hurt_sound: Some(Sound::EntityWolfHurt),
         death_sound: Some(Sound::EntityWolfDeath),
-        ambient_sound: Some(Sound::EntityWolfAmbient),
+        ambient_sound: Some(Sound::EntityWolfPant),
         eating_sound: None,
         baby_eating_sound: None,
         angry_sound: None,
@@ -12983,6 +13308,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::CREATURE,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: true,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -13035,7 +13361,7 @@ impl EntityType {
         resource_name: "wolf",
     };
     pub const ZOGLIN: EntityType = EntityType {
-        id: 153,
+        id: 155,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -13095,6 +13421,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -13147,7 +13474,7 @@ impl EntityType {
         resource_name: "zoglin",
     };
     pub const ZOMBIE: EntityType = EntityType {
-        id: 154,
+        id: 156,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 2f64),
@@ -13208,6 +13535,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -13260,7 +13588,7 @@ impl EntityType {
         resource_name: "zombie",
     };
     pub const ZOMBIE_HORSE: EntityType = EntityType {
-        id: 155,
+        id: 157,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -13291,7 +13619,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 1u32,
+        experience_reward: 3u32,
         hurt_sound: Some(Sound::EntityZombieHorseHurt),
         death_sound: Some(Sound::EntityZombieHorseDeath),
         ambient_sound: Some(Sound::EntityZombieHorseAmbient),
@@ -13320,6 +13648,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -13372,7 +13701,7 @@ impl EntityType {
         resource_name: "zombie_horse",
     };
     pub const ZOMBIE_NAUTILUS: EntityType = EntityType {
-        id: 156,
+        id: 158,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 0f64),
@@ -13404,7 +13733,7 @@ impl EntityType {
             (Attributes::WATER_MOVEMENT_EFFICIENCY, 0f64),
             (Attributes::WAYPOINT_TRANSMIT_RANGE, 0f64),
         ],
-        experience_reward: 2u32,
+        experience_reward: 1u32,
         hurt_sound: Some(Sound::EntityZombieNautilusHurtLand),
         death_sound: Some(Sound::EntityZombieNautilusDeathLand),
         ambient_sound: Some(Sound::EntityZombieNautilusAmbientLand),
@@ -13433,6 +13762,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: true,
         can_spawn_far_from_player: false,
         client_tracking_range: 10u32,
         update_interval: 3u32,
@@ -13467,7 +13797,7 @@ impl EntityType {
         resource_name: "zombie_nautilus",
     };
     pub const ZOMBIE_VILLAGER: EntityType = EntityType {
-        id: 157,
+        id: 159,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 2f64),
@@ -13528,6 +13858,7 @@ impl EntityType {
         fire_immune: false,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -13580,7 +13911,7 @@ impl EntityType {
         resource_name: "zombie_villager",
     };
     pub const ZOMBIFIED_PIGLIN: EntityType = EntityType {
-        id: 158,
+        id: 160,
         attributes: &[
             (Attributes::AIR_DRAG_MODIFIER, 1f64),
             (Attributes::ARMOR, 2f64),
@@ -13641,6 +13972,7 @@ impl EntityType {
         fire_immune: true,
         immune_to: &crate::tag::Block::MINECRAFT_DEFAULT_IMMUNE_TO,
         category: &MobCategory::MONSTER,
+        allowed_in_peaceful: false,
         can_spawn_far_from_player: false,
         client_tracking_range: 8u32,
         update_interval: 3u32,
@@ -13751,6 +14083,7 @@ impl EntityType {
         &Self::FISHING_BOBBER,
         &Self::FOX,
         &Self::FROG,
+        &Self::FROSTBITE,
         &Self::FURNACE_MINECART,
         &Self::GHAST,
         &Self::GIANT,
@@ -13763,6 +14096,7 @@ impl EntityType {
         &Self::HOPPER_MINECART,
         &Self::HORSE,
         &Self::HUSK,
+        &Self::ICE_BALL,
         &Self::ILLUSIONER,
         &Self::INTERACTION,
         &Self::IRON_GOLEM,
@@ -13912,112 +14246,114 @@ impl EntityType {
             52 => Some(&Self::FALLING_BLOCK),
             53 => Some(&Self::FIREBALL),
             54 => Some(&Self::FIREWORK_ROCKET),
-            160 => Some(&Self::FISHING_BOBBER),
+            162 => Some(&Self::FISHING_BOBBER),
             55 => Some(&Self::FOX),
             56 => Some(&Self::FROG),
-            57 => Some(&Self::FURNACE_MINECART),
-            58 => Some(&Self::GHAST),
-            60 => Some(&Self::GIANT),
-            61 => Some(&Self::GLOW_ITEM_FRAME),
-            62 => Some(&Self::GLOW_SQUID),
-            63 => Some(&Self::GOAT),
-            64 => Some(&Self::GUARDIAN),
-            59 => Some(&Self::HAPPY_GHAST),
-            65 => Some(&Self::HOGLIN),
-            66 => Some(&Self::HOPPER_MINECART),
-            67 => Some(&Self::HORSE),
-            68 => Some(&Self::HUSK),
-            69 => Some(&Self::ILLUSIONER),
-            70 => Some(&Self::INTERACTION),
-            71 => Some(&Self::IRON_GOLEM),
-            72 => Some(&Self::ITEM),
-            73 => Some(&Self::ITEM_DISPLAY),
-            74 => Some(&Self::ITEM_FRAME),
-            75 => Some(&Self::JUNGLE_BOAT),
-            76 => Some(&Self::JUNGLE_CHEST_BOAT),
-            77 => Some(&Self::LEASH_KNOT),
-            78 => Some(&Self::LIGHTNING_BOLT),
-            109 => Some(&Self::LINGERING_POTION),
-            79 => Some(&Self::LLAMA),
-            80 => Some(&Self::LLAMA_SPIT),
-            81 => Some(&Self::MAGMA_CUBE),
-            82 => Some(&Self::MANGROVE_BOAT),
-            83 => Some(&Self::MANGROVE_CHEST_BOAT),
-            84 => Some(&Self::MANNEQUIN),
-            85 => Some(&Self::MARKER),
-            86 => Some(&Self::MINECART),
-            87 => Some(&Self::MOOSHROOM),
-            88 => Some(&Self::MULE),
-            89 => Some(&Self::NAUTILUS),
-            90 => Some(&Self::OAK_BOAT),
-            91 => Some(&Self::OAK_CHEST_BOAT),
-            92 => Some(&Self::OCELOT),
-            93 => Some(&Self::OMINOUS_ITEM_SPAWNER),
-            94 => Some(&Self::PAINTING),
-            95 => Some(&Self::PALE_OAK_BOAT),
-            96 => Some(&Self::PALE_OAK_CHEST_BOAT),
-            97 => Some(&Self::PANDA),
-            98 => Some(&Self::PARCHED),
-            99 => Some(&Self::PARROT),
-            100 => Some(&Self::PHANTOM),
-            101 => Some(&Self::PIG),
-            102 => Some(&Self::PIGLIN),
-            103 => Some(&Self::PIGLIN_BRUTE),
-            104 => Some(&Self::PILLAGER),
-            159 => Some(&Self::PLAYER),
-            105 => Some(&Self::POLAR_BEAR),
-            106 => Some(&Self::POPLAR_BOAT),
-            107 => Some(&Self::POPLAR_CHEST_BOAT),
-            110 => Some(&Self::PUFFERFISH),
-            111 => Some(&Self::RABBIT),
-            112 => Some(&Self::RAVAGER),
-            113 => Some(&Self::SALMON),
-            114 => Some(&Self::SHEEP),
-            115 => Some(&Self::SHULKER),
-            116 => Some(&Self::SHULKER_BULLET),
-            117 => Some(&Self::SILVERFISH),
-            118 => Some(&Self::SKELETON),
-            119 => Some(&Self::SKELETON_HORSE),
-            120 => Some(&Self::SLIME),
-            121 => Some(&Self::SMALL_FIREBALL),
-            122 => Some(&Self::SNIFFER),
-            124 => Some(&Self::SNOW_GOLEM),
-            123 => Some(&Self::SNOWBALL),
-            125 => Some(&Self::SPAWNER_MINECART),
-            126 => Some(&Self::SPECTRAL_ARROW),
-            127 => Some(&Self::SPIDER),
-            108 => Some(&Self::SPLASH_POTION),
-            128 => Some(&Self::SPRUCE_BOAT),
-            129 => Some(&Self::SPRUCE_CHEST_BOAT),
-            130 => Some(&Self::SQUID),
-            131 => Some(&Self::STRAY),
-            132 => Some(&Self::STRIDER),
-            133 => Some(&Self::SULFUR_CUBE),
-            134 => Some(&Self::TADPOLE),
-            135 => Some(&Self::TEXT_DISPLAY),
-            136 => Some(&Self::TNT),
-            137 => Some(&Self::TNT_MINECART),
-            138 => Some(&Self::TRADER_LLAMA),
-            139 => Some(&Self::TRIDENT),
-            140 => Some(&Self::TROPICAL_FISH),
-            141 => Some(&Self::TURTLE),
-            142 => Some(&Self::VEX),
-            143 => Some(&Self::VILLAGER),
-            144 => Some(&Self::VINDICATOR),
-            145 => Some(&Self::WANDERING_TRADER),
-            146 => Some(&Self::WARDEN),
-            147 => Some(&Self::WIND_CHARGE),
-            148 => Some(&Self::WITCH),
-            149 => Some(&Self::WITHER),
-            150 => Some(&Self::WITHER_SKELETON),
-            151 => Some(&Self::WITHER_SKULL),
-            152 => Some(&Self::WOLF),
-            153 => Some(&Self::ZOGLIN),
-            154 => Some(&Self::ZOMBIE),
-            155 => Some(&Self::ZOMBIE_HORSE),
-            156 => Some(&Self::ZOMBIE_NAUTILUS),
-            157 => Some(&Self::ZOMBIE_VILLAGER),
-            158 => Some(&Self::ZOMBIFIED_PIGLIN),
+            57 => Some(&Self::FROSTBITE),
+            58 => Some(&Self::FURNACE_MINECART),
+            59 => Some(&Self::GHAST),
+            61 => Some(&Self::GIANT),
+            62 => Some(&Self::GLOW_ITEM_FRAME),
+            63 => Some(&Self::GLOW_SQUID),
+            64 => Some(&Self::GOAT),
+            65 => Some(&Self::GUARDIAN),
+            60 => Some(&Self::HAPPY_GHAST),
+            66 => Some(&Self::HOGLIN),
+            67 => Some(&Self::HOPPER_MINECART),
+            68 => Some(&Self::HORSE),
+            69 => Some(&Self::HUSK),
+            70 => Some(&Self::ICE_BALL),
+            71 => Some(&Self::ILLUSIONER),
+            72 => Some(&Self::INTERACTION),
+            73 => Some(&Self::IRON_GOLEM),
+            74 => Some(&Self::ITEM),
+            75 => Some(&Self::ITEM_DISPLAY),
+            76 => Some(&Self::ITEM_FRAME),
+            77 => Some(&Self::JUNGLE_BOAT),
+            78 => Some(&Self::JUNGLE_CHEST_BOAT),
+            79 => Some(&Self::LEASH_KNOT),
+            80 => Some(&Self::LIGHTNING_BOLT),
+            111 => Some(&Self::LINGERING_POTION),
+            81 => Some(&Self::LLAMA),
+            82 => Some(&Self::LLAMA_SPIT),
+            83 => Some(&Self::MAGMA_CUBE),
+            84 => Some(&Self::MANGROVE_BOAT),
+            85 => Some(&Self::MANGROVE_CHEST_BOAT),
+            86 => Some(&Self::MANNEQUIN),
+            87 => Some(&Self::MARKER),
+            88 => Some(&Self::MINECART),
+            89 => Some(&Self::MOOSHROOM),
+            90 => Some(&Self::MULE),
+            91 => Some(&Self::NAUTILUS),
+            92 => Some(&Self::OAK_BOAT),
+            93 => Some(&Self::OAK_CHEST_BOAT),
+            94 => Some(&Self::OCELOT),
+            95 => Some(&Self::OMINOUS_ITEM_SPAWNER),
+            96 => Some(&Self::PAINTING),
+            97 => Some(&Self::PALE_OAK_BOAT),
+            98 => Some(&Self::PALE_OAK_CHEST_BOAT),
+            99 => Some(&Self::PANDA),
+            100 => Some(&Self::PARCHED),
+            101 => Some(&Self::PARROT),
+            102 => Some(&Self::PHANTOM),
+            103 => Some(&Self::PIG),
+            104 => Some(&Self::PIGLIN),
+            105 => Some(&Self::PIGLIN_BRUTE),
+            106 => Some(&Self::PILLAGER),
+            161 => Some(&Self::PLAYER),
+            107 => Some(&Self::POLAR_BEAR),
+            108 => Some(&Self::POPLAR_BOAT),
+            109 => Some(&Self::POPLAR_CHEST_BOAT),
+            112 => Some(&Self::PUFFERFISH),
+            113 => Some(&Self::RABBIT),
+            114 => Some(&Self::RAVAGER),
+            115 => Some(&Self::SALMON),
+            116 => Some(&Self::SHEEP),
+            117 => Some(&Self::SHULKER),
+            118 => Some(&Self::SHULKER_BULLET),
+            119 => Some(&Self::SILVERFISH),
+            120 => Some(&Self::SKELETON),
+            121 => Some(&Self::SKELETON_HORSE),
+            122 => Some(&Self::SLIME),
+            123 => Some(&Self::SMALL_FIREBALL),
+            124 => Some(&Self::SNIFFER),
+            126 => Some(&Self::SNOW_GOLEM),
+            125 => Some(&Self::SNOWBALL),
+            127 => Some(&Self::SPAWNER_MINECART),
+            128 => Some(&Self::SPECTRAL_ARROW),
+            129 => Some(&Self::SPIDER),
+            110 => Some(&Self::SPLASH_POTION),
+            130 => Some(&Self::SPRUCE_BOAT),
+            131 => Some(&Self::SPRUCE_CHEST_BOAT),
+            132 => Some(&Self::SQUID),
+            133 => Some(&Self::STRAY),
+            134 => Some(&Self::STRIDER),
+            135 => Some(&Self::SULFUR_CUBE),
+            136 => Some(&Self::TADPOLE),
+            137 => Some(&Self::TEXT_DISPLAY),
+            138 => Some(&Self::TNT),
+            139 => Some(&Self::TNT_MINECART),
+            140 => Some(&Self::TRADER_LLAMA),
+            141 => Some(&Self::TRIDENT),
+            142 => Some(&Self::TROPICAL_FISH),
+            143 => Some(&Self::TURTLE),
+            144 => Some(&Self::VEX),
+            145 => Some(&Self::VILLAGER),
+            146 => Some(&Self::VINDICATOR),
+            147 => Some(&Self::WANDERING_TRADER),
+            148 => Some(&Self::WARDEN),
+            149 => Some(&Self::WIND_CHARGE),
+            150 => Some(&Self::WITCH),
+            151 => Some(&Self::WITHER),
+            152 => Some(&Self::WITHER_SKELETON),
+            153 => Some(&Self::WITHER_SKULL),
+            154 => Some(&Self::WOLF),
+            155 => Some(&Self::ZOGLIN),
+            156 => Some(&Self::ZOMBIE),
+            157 => Some(&Self::ZOMBIE_HORSE),
+            158 => Some(&Self::ZOMBIE_NAUTILUS),
+            159 => Some(&Self::ZOMBIE_VILLAGER),
+            160 => Some(&Self::ZOMBIFIED_PIGLIN),
             _ => None,
         }
     }
@@ -14082,6 +14418,7 @@ impl EntityType {
             "fishing_bobber" => Some(&Self::FISHING_BOBBER),
             "fox" => Some(&Self::FOX),
             "frog" => Some(&Self::FROG),
+            "frostbite" => Some(&Self::FROSTBITE),
             "furnace_minecart" => Some(&Self::FURNACE_MINECART),
             "ghast" => Some(&Self::GHAST),
             "giant" => Some(&Self::GIANT),
@@ -14094,6 +14431,7 @@ impl EntityType {
             "hopper_minecart" => Some(&Self::HOPPER_MINECART),
             "horse" => Some(&Self::HORSE),
             "husk" => Some(&Self::HUSK),
+            "ice_ball" => Some(&Self::ICE_BALL),
             "illusioner" => Some(&Self::ILLUSIONER),
             "interaction" => Some(&Self::INTERACTION),
             "iron_golem" => Some(&Self::IRON_GOLEM),

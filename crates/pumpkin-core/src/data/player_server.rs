@@ -52,11 +52,7 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
-        let mut nbt = NbtCompound::new();
-        player.write_nbt(&mut nbt);
-
-        self.storage.save_player_data(&player.gameprofile.id, nbt)?;
-        Ok(())
+        self.extract_data_and_save_player(player)
     }
 
     /// Performs periodic maintenance tasks.
@@ -76,6 +72,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
+                    if !player.client.should_persist_player_data() {
+                        continue;
+                    }
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.gameprofile.id, nbt));
@@ -106,17 +105,31 @@ impl ServerPlayerData {
     /// Useful for server shutdown or backup operations.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
+        let mut first_error = None;
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
-            for player in world.players.load().iter() {
-                self.extract_data_and_save_player(player)?;
-                total_players += 1;
+            for player in world
+                .players
+                .load()
+                .iter()
+                .filter(|player| player.client.should_persist_player_data())
+            {
+                match self.extract_data_and_save_player(player) {
+                    Ok(()) => total_players += 1,
+                    Err(err) => {
+                        error!(
+                            "Failed to save player data for {}: {err}",
+                            player.gameprofile.id
+                        );
+                        first_error.get_or_insert(err);
+                    }
+                }
             }
         }
 
         debug!("Saved data for {total_players} online players");
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Loads player data and applies it to a player.
@@ -168,7 +181,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 

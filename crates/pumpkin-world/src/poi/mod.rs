@@ -31,8 +31,7 @@ const HEADER_SIZE: usize = SECTOR_SIZE * 2; // Location table + timestamp table
 /// Compression type for MCA format
 const COMPRESSION_ZLIB: u8 = 2;
 
-// Data version for 1.21
-const DATA_VERSION: i32 = 3955;
+const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 /// A single Point of Interest entry (serializable)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,9 +227,8 @@ impl PoiRegion {
         }
         root.put_compound("Sections", sections_comp);
 
-        let uncompressed = pumpkin_nbt::Nbt::from(root).write();
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&uncompressed)?;
+        pumpkin_nbt::Nbt::from(root).write_to_writer(&mut encoder)?;
         encoder.finish()
     }
 

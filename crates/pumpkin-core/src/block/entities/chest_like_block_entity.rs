@@ -78,6 +78,10 @@ macro_rules! impl_block_entity_for_chest {
                 self.metadata.write_nbt(nbt);
             }
 
+            fn is_ticking(&self) -> bool {
+                true
+            }
+
             fn tick(&self, world: &Arc<$crate::world::World>) {
                 $crate::block::viewer::ViewerCountTrackerExt::update_viewer_count::<$struct_name>(
                     &self.viewers,
@@ -348,7 +352,12 @@ macro_rules! impl_viewer_count_listener_for_chest {
                 new: u16,
             ) {
                 // Trigger block animation
-                world.add_synced_block_event(*position, Self::LID_ANIMATION_EVENT_TYPE, new as u8);
+                world.add_synced_block_event(
+                    *position,
+                    world.get_block(position),
+                    Self::LID_ANIMATION_EVENT_TYPE,
+                    new as u8,
+                );
 
                 // Update neighbors for redstone signal when viewer count changes
                 // This is controlled by the EMITS_REDSTONE constant on the struct
@@ -372,7 +381,7 @@ macro_rules! impl_viewer_count_listener_for_chest {
 /// as well as `new()` and `get_viewer_count()` methods.
 #[macro_export]
 macro_rules! impl_chest_helper_methods {
-    ($struct_name:ty) => {
+    ($struct_name:ty, $block:expr) => {
         impl $struct_name {
             /// Returns the number of players currently viewing this chest
             pub fn get_viewer_count(&self) -> u16 {
@@ -404,6 +413,11 @@ macro_rules! impl_chest_helper_methods {
                 );
 
                 let (block, state) = world.get_block_and_state(&self.position);
+                // `ChestLikeProperties` also covers the copper chest variants, which this entity
+                // does not represent, so compare against the exact block this entity belongs to.
+                if block.id != $block.id {
+                    return;
+                }
                 let properties =
                     pumpkin_data::block_properties::ChestLikeProperties::from_state_id(state.id);
                 let position = match properties.r#type {

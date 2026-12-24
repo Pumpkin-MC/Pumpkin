@@ -148,9 +148,7 @@ impl ComposterBlock {
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             location.to_centered_f64(),
-            &GameEventContext {
-                source_entity: source,
-            },
+            &GameEventContext::new(source, None),
         );
         if level == 7 {
             world.schedule_block_tick(block, *location, 20, TickPriority::Normal);

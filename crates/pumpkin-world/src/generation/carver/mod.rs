@@ -503,7 +503,10 @@ fn with_carve_run_options<F>(
     use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(Seed(42), dimension)));
+    let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+        Seed(42),
+        dimension,
+    )));
     let WorldGenerator::Noise(generator) = &world_gen else {
         unreachable!()
     };

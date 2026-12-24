@@ -24,16 +24,21 @@ struct SuccessCounter {
 }
 
 impl ReturnValueCallable for SuccessCounter {
-    fn call(&self, value: ReturnValue) {
+    fn call(
+        &self,
+        value: ReturnValue,
+    ) -> Result<(), pumpkin_command::errors::command_syntax_error::CommandSyntaxError> {
         if value.success_value() {
             self.count.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(())
     }
 }
 
 /// Vanilla `MinecartCommandBlock` + `BaseCommandBlock`.
 pub struct CommandBlockMinecart {
     tick_count: AtomicI32,
+    /// Not saved, so the cooldown starts over on load (MC-121903).
     last_activated: AtomicI32,
     last_execution: AtomicI64,
     update_last_execution: AtomicBool,
@@ -171,7 +176,7 @@ impl CommandBlockMinecart {
                     false,
                 ));
                 let output = if track_output {
-                    CommandSender::CommandBlock(proxy.clone(), world.clone())
+                    CommandSender::command_block(proxy.clone(), world.clone())
                 } else {
                     CommandSender::Dummy
                 };
@@ -197,19 +202,13 @@ impl CommandBlockMinecart {
                     .command_dispatcher
                     .load()
                     .handle_command(&source, &command);
+                source.output.close_command_block_output();
 
                 self.success_count
                     .store(counter.load(Ordering::Relaxed), Ordering::Relaxed);
-                if track_output {
-                    let captured = proxy
-                        .last_output
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    if !captured.is_empty() {
-                        self.set_last_output(Some(TextComponent::text(captured)));
-                        self.on_updated(entity);
-                    }
+                if track_output && let Some(captured) = proxy.get_last_output() {
+                    self.set_last_output(Some(captured));
+                    self.on_updated(entity);
                 }
             }
         }
@@ -238,7 +237,7 @@ impl CommandBlockMinecart {
         {
             nbt.put(
                 "CustomName",
-                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
             );
         }
         let track_output = self.is_track_output();
@@ -252,7 +251,7 @@ impl CommandBlockMinecart {
         {
             nbt.put(
                 "LastOutput",
-                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
             );
         }
         let update_last = self.update_last_execution.load(Ordering::Relaxed);

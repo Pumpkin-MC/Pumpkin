@@ -132,12 +132,44 @@ macro_rules! default_impl {
 
 pub fn get_str_hash(val: &str) -> u32 {
     let mut digest = Digest::new();
-    digest.update(&[12u8]);
-    digest.update(&(val.len() as u32).to_le_bytes());
-    let byte = val.as_bytes();
-    for i in byte {
-        digest.update(&[*i, 0u8]);
+    digest.update(&[12]);
+    // HashOps.createString writes the Java string length and UTF-16 code units.
+    let len = if val.is_ascii() {
+        val.len()
+    } else {
+        val.encode_utf16().count()
+    };
+    digest.update(&(len as u32).to_le_bytes());
+    for unit in val.encode_utf16() {
+        digest.update(&unit.to_le_bytes());
     }
+    digest.finalize() as u32
+}
+
+pub fn get_map_hash<'a>(fields: impl IntoIterator<Item = (&'a str, u32)>) -> u32 {
+    // HashOps orders entries by unsigned key hash, then value hash.
+    let mut entries: Vec<_> = fields
+        .into_iter()
+        .map(|(key, value)| (get_str_hash(key), value))
+        .collect();
+    entries.sort_unstable();
+    let mut digest = Digest::new();
+    digest.update(&[2]);
+    for (key, value) in entries {
+        digest.update(&key.to_le_bytes());
+        digest.update(&value.to_le_bytes());
+    }
+    digest.update(&[3]);
+    digest.finalize() as u32
+}
+
+pub fn get_list_hash(hashes: impl IntoIterator<Item = u32>) -> u32 {
+    let mut digest = Digest::new();
+    digest.update(&[4]);
+    for value in hashes {
+        digest.update(&value.to_le_bytes());
+    }
+    digest.update(&[5]);
     digest.finalize() as u32
 }
 
@@ -190,6 +222,26 @@ pub fn put_idor(nbt: &mut NbtCompound, key: &str, val: &IdOr<basic::SoundEvent>)
             nbt.put(key, NbtTag::Compound(sound_compound));
         }
     }
+}
+
+pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::SoundEvent>> {
+    if let Some(sound) = nbt.get_string(key) {
+        let id = sound.strip_prefix("minecraft:").unwrap_or(sound);
+        return Some(Sound::from_name(id).map_or_else(
+            || {
+                IdOr::Value(basic::SoundEvent {
+                    sound_name: sound.to_string(),
+                    range: None,
+                })
+            },
+            IdOr::Id,
+        ));
+    }
+    let sound_compound = nbt.get_compound(key)?;
+    Some(IdOr::Value(basic::SoundEvent {
+        sound_name: sound_compound.get_string("sound_id")?.to_string(),
+        range: sound_compound.get_float("range"),
+    }))
 }
 
 pub fn get_idor(nbt: &NbtCompound, key: &str, default: Sound) -> IdOr<basic::SoundEvent> {
@@ -689,6 +741,7 @@ pub mod book;
 pub mod combat;
 pub mod entity_variant;
 pub mod food;
+mod item_predicate;
 pub mod utility;
 
 // Re-export all component implementations
@@ -857,6 +910,7 @@ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataCompone
         DataComponent::Waxed => Some(WaxedImpl::read_data(data)?.to_dyn()),
         DataComponent::InteractAnimation => Some(InteractAnimationImpl::read_data(data)?.to_dyn()),
         DataComponent::BlockTransformer => Some(BlockTransformerImpl::read_data(data)?.to_dyn()),
+        DataComponent::DispenseBehavior => Some(DispenseBehaviorImpl::read_data(data)?.to_dyn()),
         DataComponent::VillagerFood => Some(VillagerFoodImpl::read_data(data)?.to_dyn()),
         DataComponent::MobVisibility => Some(MobVisibilityImpl::read_data(data)?.to_dyn()),
         DataComponent::ProvidesPotteryPattern => {
@@ -871,6 +925,7 @@ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataCompone
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_util::text::{TextComponent, color::NamedColor};
 
     #[test]
     fn hash() {
@@ -898,6 +953,51 @@ mod tests {
     #[test]
     fn max_damage_round_trip() {
         assert_round_trip(MaxDamageImpl { max_damage: 1561 }, MaxDamageImpl::read_data);
+    }
+
+    #[test]
+    fn custom_name_round_trip() {
+        assert_round_trip(
+            CustomNameImpl {
+                name: TextComponent::text("color me"),
+            },
+            CustomNameImpl::read_data,
+        );
+
+        // Styled names must not be modified after being a component, not coerced to a string
+        let styled = CustomNameImpl {
+            name: TextComponent::text("color me")
+                .color_named(NamedColor::Aqua)
+                .italic(),
+        };
+
+        assert!(matches!(styled.write_data(), NbtTag::Compound(_)));
+        assert_round_trip(styled, CustomNameImpl::read_data);
+    }
+
+    #[test]
+    fn lore_round_trip() {
+        assert_round_trip(
+            LoreImpl {
+                lines: vec![TextComponent::text("Unbreakable")],
+            },
+            LoreImpl::read_data,
+        );
+
+        // Styled lines must not be modified after becoming components instead of becoming a plain string
+        let styled = LoreImpl {
+            lines: vec![
+                TextComponent::text("hello color!")
+                    .color_named(NamedColor::Red)
+                    .italic(),
+            ],
+        };
+
+        assert!(matches!(
+            styled.write_data(),
+            NbtTag::List(lines) if matches!(lines.as_slice(), [NbtTag::Compound(_)])
+        ));
+        assert_round_trip(styled, LoreImpl::read_data);
     }
 
     #[test]
@@ -1075,6 +1175,7 @@ mod tests {
         );
         assert_round_trip(
             TooltipDisplayImpl {
+                split_lines: false,
                 hide_tooltip: true,
                 hidden_components: Cow::Owned(vec![DataComponent::Enchantments]),
             },

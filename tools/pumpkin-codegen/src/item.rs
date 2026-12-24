@@ -88,6 +88,8 @@ pub struct ItemComponents {
     pub block_state: Option<BTreeMap<String, String>>,
     #[serde(rename = "minecraft:block_transformer")]
     pub block_transformer: Option<String>,
+    #[serde(rename = "minecraft:dispense_behavior")]
+    pub dispense_behavior: Option<String>,
     #[serde(rename = "minecraft:break_sound")]
     pub break_sound: Option<String>,
     #[serde(rename = "minecraft:brewing_fuel")]
@@ -228,6 +230,10 @@ pub struct SignTextComponent {
     pub has_glowing_text: bool,
 }
 
+const fn default_split_lines() -> bool {
+    true
+}
+
 fn default_sign_color() -> String {
     "black".to_string()
 }
@@ -235,6 +241,8 @@ fn default_sign_color() -> String {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct TooltipDisplayComponent {
+    #[serde(default = "default_split_lines")]
+    pub split_lines: bool,
     #[serde(default)]
     pub hide_tooltip: bool,
     #[serde(default)]
@@ -546,24 +554,26 @@ impl ToTokens for ItemComponents {
             let anim_str = consumable.animation.clone().unwrap_or("eat".to_string());
             let animation = format_ident!("{}", anim_str.to_pascal_case());
 
-            let sound_id = consumable
+            let sound_event = consumable
                 .sound
-                .clone()
-                .unwrap_or("minecraft:entity.generic.eat".to_string());
-            let variant_name = format_ident!(
-                "{}",
-                sound_id
-                    .strip_prefix("minecraft:")
-                    .unwrap()
-                    .to_pascal_case()
-            );
+                .as_ref()
+                .map_or(quote! { None }, |sound_id| {
+                    let variant_name = format_ident!(
+                        "{}",
+                        sound_id
+                            .strip_prefix("minecraft:")
+                            .unwrap()
+                            .to_pascal_case()
+                    );
+                    quote! { Some(IdOr::Id(Sound::#variant_name)) }
+                });
             let effect_tokens =
                 consume_effects_tokens(consumable.on_consume_effects.as_deref().unwrap_or(&[]));
 
             tokens.extend(quote! { (Consumable, &ConsumableImpl {
                 consume_seconds: #consume_seconds,
                 animation: ConsumeAnimation::#animation,
-                sound_event: IdOr::Id(Sound::#variant_name),
+                sound_event: #sound_event,
                 consume_particles: #consume_particles,
                 effects: Cow::Borrowed(&[#effect_tokens])
             }), });
@@ -686,9 +696,9 @@ impl ToTokens for ItemComponents {
                 .map(|s| {
                     let variant_name =
                         format_ident!("{}", s.strip_prefix("minecraft:").unwrap().to_pascal_case());
-                    quote! { IdOr::Id(Sound::#variant_name) }
+                    quote! { Some(IdOr::Id(Sound::#variant_name)) }
                 })
-                .unwrap_or(quote! { IdOr::Id(Sound::ItemArmorEquipGeneric) });
+                .unwrap_or(quote! { None });
             let asset_id = equippable
                 .asset_id
                 .as_ref()
@@ -723,9 +733,9 @@ impl ToTokens for ItemComponents {
                 .map(|s| {
                     let variant_name =
                         format_ident!("{}", s.strip_prefix("minecraft:").unwrap().to_pascal_case());
-                    quote! { IdOr::Id(Sound::#variant_name) }
+                    quote! { Some(IdOr::Id(Sound::#variant_name)) }
                 })
-                .unwrap_or(quote! { IdOr::Id(Sound::ItemShearsSnip) });
+                .unwrap_or(quote! { None });
 
             tokens.extend(quote! { (Equippable, &EquippableImpl {
                 slot: #slot,
@@ -791,6 +801,14 @@ impl ToTokens for ItemComponents {
             tokens.extend(quote! {
                 (BlockTransformer, &BlockTransformerImpl {
                     transformer: Cow::Borrowed(#tr_lit),
+                }),
+            });
+        }
+        if let Some(behavior) = &self.dispense_behavior {
+            let behavior_lit = LitStr::new(behavior, Span::call_site());
+            tokens.extend(quote! {
+                (DispenseBehavior, &DispenseBehaviorImpl {
+                    behavior: Cow::Borrowed(#behavior_lit),
                 }),
             });
         }
@@ -1241,9 +1259,10 @@ impl ToTokens for ItemComponents {
             });
         }
         if let Some(td) = &self.tooltip_display {
-            if !td.hide_tooltip && td.hidden_components.is_empty() {
+            if td.split_lines && !td.hide_tooltip && td.hidden_components.is_empty() {
                 tokens.extend(quote! { (TooltipDisplay, &TooltipDisplayImpl::DEFAULT), });
             } else {
+                let split_lines = LitBool::new(td.split_lines, Span::call_site());
                 let hide_tooltip = LitBool::new(td.hide_tooltip, Span::call_site());
                 let hidden_comps: Vec<TokenStream> = td
                     .hidden_components
@@ -1261,6 +1280,7 @@ impl ToTokens for ItemComponents {
                     .collect();
                 tokens.extend(quote! {
                     (TooltipDisplay, &TooltipDisplayImpl {
+                        split_lines: #split_lines,
                         hide_tooltip: #hide_tooltip,
                         hidden_components: Cow::Borrowed(&[#(#hidden_comps),*]),
                     }),
@@ -2023,7 +2043,6 @@ pub fn build() -> TokenStream {
                 "magma_block" => "magma".into(),
                 "map" => "empty_map".into(),
                 "melon" => "melon_block".into(),
-                "music_disc_bounce" => "music_disc_13".into(),
                 "nether_brick" => "netherbrick".into(),
                 "nether_bricks" => "nether_brick".into(),
                 "nether_quartz_ore" => "quartz_ore".into(),
@@ -2052,14 +2071,13 @@ pub fn build() -> TokenStream {
                 "tipped_arrow" | "spectral_arrow" => "arrow".into(),
                 "waxed_copper_block" => "waxed_copper".into(),
                 "zombified_piglin_spawn_egg" => "zombie_pigman_spawn_egg".into(),
-                n if n.contains("sulfur") => "unknown".into(),
                 n => {
                     if n.ends_with("banner") {
                         "banner".into()
-                    } else if n.ends_with("bed") {
+                    } else if n.ends_with("bed") && n != "straw_bed" {
                         "bed".into()
                     } else if n.starts_with("stone_slab") {
-                        n.replace("stone_slab", "stone_block_slab")
+                        n.replace("stone_slab", "normal_stone_slab")
                     } else if n.starts_with("double_stone_slab") {
                         n.replace("double_stone_slab", "stone_block_slab")
                     } else if n.ends_with("_map") {

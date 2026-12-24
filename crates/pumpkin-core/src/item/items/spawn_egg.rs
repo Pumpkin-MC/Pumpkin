@@ -9,7 +9,7 @@ use crate::entity::r#type::from_type;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::server::Server;
-use crate::world::World;
+use crate::world::{World, game_event::GameEventContext};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AxolotlVariantImpl, CatCollarImpl, CatSoundVariantImpl, CatVariantImpl,
@@ -27,6 +27,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::statistic::StatisticCategory;
+use pumpkin_data::translation;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::compound::NbtCompound;
@@ -34,6 +35,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::permission::PermissionLvl;
+use pumpkin_util::text::TextComponent;
 use pumpkin_util::{Difficulty, Hand};
 use uuid::Uuid;
 
@@ -142,7 +144,7 @@ pub(crate) fn apply_entity_variant(item: &ItemStack, mob: &dyn EntityBase, user:
 
 fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     if let Some(custom_name) = item.get_data_component::<CustomNameImpl>() {
-        mob.get_entity().set_custom_name(custom_name.name.clone());
+        mob.set_custom_name(custom_name.name.clone());
     }
     macro_rules! apply_variant {
         ($($ty:ty),+ $(,)?) => {
@@ -156,7 +158,6 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     apply_variant!(
         ChickenVariantImpl,
         FrogVariantImpl,
-        WolfVariantImpl,
         CatVariantImpl,
         VillagerVariantImpl,
         FoxVariantImpl,
@@ -184,6 +185,9 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_component!(
+        WolfVariantImpl => WolfVariant,
+        WolfSoundVariantImpl => WolfSoundVariant,
+        WolfCollarImpl => WolfCollar,
         TropicalFishPatternImpl => TropicalFishPattern,
         TropicalFishBaseColorImpl => TropicalFishBaseColor,
         TropicalFishPatternColorImpl => TropicalFishPatternColor,
@@ -199,22 +203,12 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_sound_variant!(
-        WolfSoundVariantImpl,
         CatSoundVariantImpl,
         PigSoundVariantImpl,
         CowSoundVariantImpl,
         ChickenSoundVariantImpl,
     );
 
-    if let Some(comp) = item.get_data_component::<WolfCollarImpl>()
-        && let Some(color) =
-            DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
-        && let Some(wolf) = mob
-            .cast_any()
-            .downcast_ref::<crate::entity::passive::wolf::WolfEntity>()
-    {
-        wolf.set_collar_color(color.id());
-    }
     if let Some(comp) = item.get_data_component::<CatCollarImpl>()
         && let Some(color) =
             DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
@@ -321,27 +315,55 @@ impl ItemBehaviour for SpawnEggItem {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item) {
             let world = player.world();
 
-            if let Some(block_entity) = player.world().get_block_entity(&location) {
+            if let Some(block_entity) = world.get_block_entity(&location)
+                && matches!(
+                    block_entity.resource_location(),
+                    MobSpawnerBlockEntity::ID
+                        | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
+                )
+            {
+                let Some(data) = item.get_data_component::<EntityDataImpl>() else {
+                    return BlockActionResult::Fail;
+                };
+                if data.get_entity_type().is_none()
+                    || (!entity_type.allowed_in_peaceful
+                        && world.level_info.load().difficulty == Difficulty::Peaceful)
+                {
+                    return BlockActionResult::Fail;
+                }
+                if !world.level_info.load().game_rules.spawner_blocks_work {
+                    player.send_system_message_raw(
+                        &TextComponent::translate(
+                            translation::java::ADVMODE_NOTENABLED_SPAWNER,
+                            [],
+                        ),
+                        false,
+                    );
+                    return BlockActionResult::Fail;
+                }
+                let tag = data.nbt.as_ref().filter(|_| can_place_op_nbt(player));
                 if let Some(spawner) = block_entity
                     .as_any()
                     .downcast_ref::<MobSpawnerBlockEntity>()
                 {
-                    spawner.set_entity_type(entity_type);
+                    spawner.set_entity_data(entity_type, tag);
                     world.update_block_entity(&block_entity);
-                    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
-                }
-                if let Some(trial_spawner) = block_entity
+                } else if let Some(trial_spawner) = block_entity
                     .as_any()
                     .downcast_ref::<crate::block::entities::trial_spawner::TrialSpawnerBlockEntity>()
                 {
-                    trial_spawner.set_entity_type(entity_type, &world);
+                    trial_spawner.set_entity_type(entity_type, tag, &world);
                     world.update_block_entity(&block_entity);
-                    world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
+                } else {
+                    return BlockActionResult::Fail;
                 }
+                world.emit_game_event_with_context(
+                    GameEvent::BlockChange.name(),
+                    location.to_centered_f64(),
+                    &GameEventContext::new(Some(player), None),
+                );
+                item.decrement_unless_creative(player.gamemode.load(), 1);
+                return BlockActionResult::Success;
             }
 
             if is_disallowed_in_peaceful(entity_type, &world) {
@@ -387,22 +409,35 @@ impl ItemBehaviour for SpawnEggItem {
         }
     }
 
-    fn use_on_entity(&self, item: &mut ItemStack, player: &Player, entity: Arc<dyn EntityBase>) {
+    fn use_on_entity(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        entity: Arc<dyn EntityBase>,
+    ) -> bool {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item)
             && entity.get_entity().entity_type.id == entity_type.id
         {
             let world = player.world();
             if is_disallowed_in_peaceful(entity_type, &world) {
-                return;
+                return false;
             }
             let pos = entity.get_entity().pos.load();
-            let mob = from_type(entity_type, pos, &world, Uuid::new_v4());
+            // Vanilla `spawnOffspringFromSpawnEgg`: the clicked animal is both parents, so the
+            // baby gets its variant and attributes.
+            let mob = entity
+                .get_mob()
+                .and_then(crate::entity::mob::Mob::as_animal)
+                .map_or_else(
+                    || from_type(entity_type, pos, &world, Uuid::new_v4()),
+                    |animal| animal.get_breed_offspring(entity.as_ref()),
+                );
             // no baby form, no offspring.
             if !mob
                 .get_mob()
                 .is_some_and(crate::entity::mob::Mob::spawn_as_baby)
             {
-                return;
+                return false;
             }
             mob.get_entity()
                 .set_rotation(rand::random::<f32>() * 360.0, 0.0);
@@ -417,8 +452,10 @@ impl ItemBehaviour for SpawnEggItem {
                 if let (Some(parent), Some(offspring)) = (entity.get_mob(), mob.get_mob()) {
                     parent.on_offspring_spawned_from_egg(player, offspring);
                 }
+                return true;
             }
         }
+        false
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -1,6 +1,5 @@
 use crate::damage::DamageType;
 use crate::data_component::DataComponent;
-use crate::data_component::DataComponent::Enchantments;
 use crate::data_component_impl::{
     BlocksAttacksImpl, ConsumableImpl, CustomDataImpl, DamageImpl, DamageResistantImpl,
     DataComponentImpl, EnchantmentGlintOverrideImpl, EnchantmentsImpl, IDSet,
@@ -263,11 +262,9 @@ impl ItemStack {
             new_vec.push((enchantment, level as i32));
             enchantments.enchantment = Cow::Owned(new_vec);
         } else {
-            let enchantments = EnchantmentsImpl {
+            self.set_data_component(EnchantmentsImpl {
                 enchantment: Cow::Owned(vec![(enchantment, level as i32)]),
-            };
-            self.patch
-                .push((DataComponent::Enchantments, Some(Box::new(enchantments))));
+            });
         }
     }
 
@@ -424,6 +421,13 @@ impl ItemStack {
     #[must_use]
     pub fn is_damageable(&self) -> bool {
         self.get_max_damage().unwrap_or(0) > 0
+    }
+
+    #[must_use]
+    pub fn is_broken(&self) -> bool {
+        self.is_damageable()
+            && !self.is_unbreakable()
+            && self.get_damage() >= self.get_max_damage().unwrap_or(0)
     }
 
     /// Vanilla `nextDamageWillBreak`
@@ -615,11 +619,38 @@ impl ItemStack {
     }
 
     #[must_use]
+    pub fn translated_name(&self) -> pumpkin_util::text::TextComponent {
+        self.get_custom_name()
+            .cloned()
+            .or_else(|| self.named_player_head())
+            .unwrap_or_else(|| self.item.translated_name())
+    }
+
+    #[allow(deprecated, reason = "pumpkin-data cannot depend on pumpkin-macros")]
+    fn named_player_head(&self) -> Option<pumpkin_util::text::TextComponent> {
+        use pumpkin_util::text::TextComponent;
+
+        if self.item != &Item::PLAYER_HEAD {
+            return None;
+        }
+        let profile = self.get_data_component::<crate::data_component_impl::ProfileImpl>()?;
+        let key = crate::translation::java::BLOCK_MINECRAFT_PLAYER_HEAD_NAMED;
+        Some(TextComponent::translate_cross(
+            key,
+            key,
+            [TextComponent::text(profile.name.clone()?)],
+        ))
+    }
+
+    #[must_use]
     pub fn get_hover_name(&self) -> String {
         if let Some(custom_name) =
             self.get_data_component::<crate::data_component_impl::CustomNameImpl>()
         {
             return custom_name.name.clone().get_text();
+        }
+        if let Some(name) = self.named_player_head() {
+            return name.get_text();
         }
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()
@@ -820,15 +851,9 @@ impl ItemStack {
             }
             data.enchantment.to_mut().push((enchantment, level));
         } else {
-            self.patch.push((
-                Enchantments,
-                Some(
-                    EnchantmentsImpl {
-                        enchantment: Cow::Owned(vec![(enchantment, level)]),
-                    }
-                    .to_dyn(),
-                ),
-            ));
+            self.set_data_component(EnchantmentsImpl {
+                enchantment: Cow::Owned(vec![(enchantment, level)]),
+            });
         }
     }
 
@@ -1795,6 +1820,74 @@ mod tests {
             (300..=400).contains(&applied),
             "Unbreaking III armor: expected ~350 applications in 500 trials, got {applied}"
         );
+    }
+
+    // ── enchant ──────────────────────────────────────────────────────
+
+    fn enchantments_entry_count(stack: &ItemStack) -> usize {
+        stack
+            .patch
+            .iter()
+            .filter(|(id, _)| *id == DataComponent::Enchantments)
+            .count()
+    }
+
+    fn held_enchantments(stack: &ItemStack) -> Vec<(&'static str, i32)> {
+        stack
+            .get_data_component::<EnchantmentsImpl>()
+            .expect("the removed component must have been replaced")
+            .enchantment
+            .iter()
+            .map(|(enchantment, level)| (enchantment.registry_key, *level))
+            .collect()
+    }
+
+    #[test]
+    fn enchanting_over_a_removed_enchantments_component_replaces_it() {
+        let mut stack = iron_sword();
+        stack.enchant(&Enchantment::SHARPNESS, 1);
+        stack.remove_data_component(DataComponent::Enchantments);
+
+        stack.enchant(&Enchantment::SHARPNESS, 3);
+        stack.enchant(&Enchantment::UNBREAKING, 2);
+
+        assert_eq!(
+            enchantments_entry_count(&stack),
+            1,
+            "enchanting must not push a second entry"
+        );
+        assert_eq!(
+            held_enchantments(&stack),
+            vec![
+                (Enchantment::SHARPNESS.registry_key, 3),
+                (Enchantment::UNBREAKING.registry_key, 2)
+            ]
+        );
+        assert!(stack.has_enchantments());
+    }
+
+    #[test]
+    fn adding_an_enchantment_over_a_removed_component_replaces_it() {
+        let mut stack = iron_sword();
+        stack.add_enchantment(&Enchantment::SHARPNESS, 1);
+        stack.remove_data_component(DataComponent::Enchantments);
+
+        stack.add_enchantment(&Enchantment::SHARPNESS, 3);
+        stack.add_enchantment(&Enchantment::UNBREAKING, 2);
+
+        assert_eq!(
+            enchantments_entry_count(&stack),
+            1,
+            "adding an enchantment must not push a second entry"
+        );
+        assert_eq!(
+            held_enchantments(&stack),
+            vec![
+                (Enchantment::SHARPNESS.registry_key, 3),
+                (Enchantment::UNBREAKING.registry_key, 2)
+            ]
+        );
+        assert!(stack.has_enchantments());
     }
 
     // ── set_damage ───────────────────────────────────────────────────

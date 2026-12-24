@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockDirection, tag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::RandomGenerator;
@@ -63,7 +62,7 @@ impl FireBlockBase {
                 position: block_pos,
                 direction: None,
                 player: None,
-                use_item_on: None,
+                place_context: None,
             })
         } else {
             FireBlock.can_place_at(CanPlaceAtArgs {
@@ -75,7 +74,7 @@ impl FireBlockBase {
                 position: block_pos,
                 direction: None,
                 player: None,
-                use_item_on: None,
+                place_context: None,
             }) || Self::should_light_portal_at(world, block_pos, BlockDirection::Up)
         }
     }
@@ -144,9 +143,5 @@ impl FireBlockBase {
                 base_entity.damage(args.entity, 1.0, DamageType::IN_FIRE);
             }
         }
-    }
-
-    fn broken(world: &World, block_pos: BlockPos) {
-        world.sync_world_event(WorldEvent::SoundExtinguishFire, block_pos, 0);
     }
 }

@@ -2,7 +2,7 @@ use super::Digest;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_str_hash, put_idor,
+    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
@@ -300,7 +300,7 @@ impl ConsumeEffect {
 pub struct ConsumableImpl {
     pub consume_seconds: f32,
     pub animation: ConsumeAnimation,
-    pub sound_event: IdOr<SoundEvent>,
+    pub sound_event: Option<IdOr<SoundEvent>>,
     pub consume_particles: bool,
     pub effects: Cow<'static, [ConsumeEffect]>,
 }
@@ -308,7 +308,7 @@ impl ConsumableImpl {
     pub const fn new(
         consume_seconds: f32,
         animation: ConsumeAnimation,
-        sound_event: IdOr<SoundEvent>,
+        sound_event: Option<IdOr<SoundEvent>>,
         consume_particles: bool,
         effects: Cow<'static, [ConsumeEffect]>,
     ) -> Self {
@@ -338,7 +338,7 @@ impl ConsumableImpl {
             .get_string("animation")?
             .parse::<ConsumeAnimation>()
             .ok()?;
-        let sound_event = get_idor(compound, "sound", Sound::EntityGenericEat);
+        let sound_event = get_optional_idor(compound, "sound");
         let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
         let opt_list = compound.get_list("on_consume_effects");
         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
@@ -363,7 +363,9 @@ impl DataComponentImpl for ConsumableImpl {
         let mut compound = NbtCompound::new();
         compound.put_float("consume_seconds", self.consume_seconds);
         compound.put_string("animation", self.animation.to_str().to_string());
-        put_idor(&mut compound, "sound", &self.sound_event);
+        if let Some(sound_event) = &self.sound_event {
+            put_idor(&mut compound, "sound", sound_event);
+        }
         compound.put_bool("has_consume_particles", self.consume_particles);
         let nbt_vec = self.effects.iter().map(|x| x.as_nbt()).collect();
         compound.put_list("on_consume_effects", nbt_vec);
@@ -374,7 +376,9 @@ impl DataComponentImpl for ConsumableImpl {
         digest.update(&[2u8]);
         digest.update(&get_f32_hash(self.consume_seconds).to_le_bytes());
         digest.update(&get_i32_hash(self.animation as i32).to_le_bytes());
-        digest.update(&get_idor_hash(&self.sound_event).to_be_bytes());
+        if let Some(sound_event) = &self.sound_event {
+            digest.update(&get_idor_hash(sound_event).to_be_bytes());
+        }
         digest.update(&[self.consume_particles as u8]);
         for effect in self.effects.iter() {
             digest.update(&effect.get_hash().to_le_bytes());

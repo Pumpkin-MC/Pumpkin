@@ -2,12 +2,23 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use super::{goal_utils, random_pos};
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
 
 #[must_use]
 pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Option<Vector3<f64>> {
+    get_pos_with_brain(mob, horizontal_dist, vertical_dist, None)
+}
+
+#[must_use]
+pub fn get_pos_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
     let world = mob.get_entity().world.load_full();
     let mut context = new_context(mob, &world);
@@ -27,7 +38,7 @@ pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Optio
                 &mut rng,
             )
         },
-        |pos| f64::from(mob.get_walk_target_value(pos)),
+        |pos| goal_utils::walk_target_value(mob, pos, brain),
     )
 }
 
@@ -39,6 +50,25 @@ pub fn get_pos_towards(
     towards_pos: Vector3<f64>,
     max_xz_radians_from_dir: f64,
 ) -> Option<Vector3<f64>> {
+    get_pos_towards_with_brain(
+        mob,
+        horizontal_dist,
+        vertical_dist,
+        towards_pos,
+        max_xz_radians_from_dir,
+        None,
+    )
+}
+
+#[must_use]
+pub fn get_pos_towards_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    towards_pos: Vector3<f64>,
+    max_xz_radians_from_dir: f64,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let dir = towards_pos - mob.get_entity().pos.load();
     generate_in_direction(
         mob,
@@ -46,6 +76,7 @@ pub fn get_pos_towards(
         vertical_dist,
         dir,
         max_xz_radians_from_dir,
+        brain,
     )
 }
 
@@ -56,6 +87,17 @@ pub fn get_pos_away(
     vertical_dist: i32,
     avoid_pos: Vector3<f64>,
 ) -> Option<Vector3<f64>> {
+    get_pos_away_with_brain(mob, horizontal_dist, vertical_dist, avoid_pos, None)
+}
+
+#[must_use]
+pub fn get_pos_away_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    avoid_pos: Vector3<f64>,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let dir_away = mob.get_entity().pos.load() - avoid_pos;
     generate_in_direction(
         mob,
@@ -63,6 +105,7 @@ pub fn get_pos_away(
         vertical_dist,
         dir_away,
         std::f64::consts::FRAC_PI_2,
+        brain,
     )
 }
 
@@ -72,6 +115,7 @@ fn generate_in_direction(
     vertical_dist: i32,
     dir: Vector3<f64>,
     max_xz_radians_from_dir: f64,
+    brain: Option<&BrainState>,
 ) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
     let world = mob.get_entity().world.load_full();
@@ -100,7 +144,7 @@ fn generate_in_direction(
                 &mut rng,
             )
         },
-        |pos| f64::from(mob.get_walk_target_value(pos)),
+        |pos| goal_utils::walk_target_value(mob, pos, brain),
     )
 }
 
