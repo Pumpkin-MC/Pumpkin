@@ -3460,14 +3460,34 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     use pumpkin_world::{ProtoChunk, chunk::ChunkData, world::BlockFlags};
     use rustc_hash::FxHashSet;
 
-    struct Protect(BlockPos);
+    struct Protect {
+        protected: BlockPos,
+        pending: BlockPos,
+    }
     impl EventRwHandler<BlockDestroyEvent> for Protect {
         fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
             event: &'a mut BlockDestroyEvent,
         ) -> BoxFuture<'a, ()> {
-            if event.block_pos == self.0 {
+            if event.block_pos == self.protected {
+                // A save during the first callback must retain the unvisited position.
+                let owner = self.protected.chunk_position();
+                let saved = event
+                    .world
+                    .level
+                    .read_chunk_sync(&owner, |chunk| chunk.internal_to_bytes())
+                    .unwrap()
+                    .unwrap();
+                let restored = ChunkData::internal_from_bytes(&saved, owner).unwrap();
+                assert!(
+                    restored
+                        .custom_data
+                        .lock()
+                        .unwrap()
+                        .get_long_array(ProtoChunk::POST_PROCESSING)
+                        .is_some_and(|positions| positions.contains(&self.pending.as_long()))
+                );
                 event.cancelled = true;
             } else {
                 event.world.set_block_state(
@@ -3518,7 +3538,10 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
         NbtTag::LongArray(vec![protected.as_long(), replaced.as_long()]),
     );
     server.plugin_manager.register_blocking(
-        Arc::new(Protect(protected)),
+        Arc::new(Protect {
+            protected,
+            pending: replaced,
+        }),
         EventPriority::Normal,
         None,
     );

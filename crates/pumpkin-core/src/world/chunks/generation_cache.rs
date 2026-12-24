@@ -40,16 +40,17 @@ impl World {
         let _hold = self.level.hold_unloads();
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let (x, z) = (chunk.x << 4, chunk.z << 4);
-        if !self.has_chunks_at(x - 1, z - 1, x + CHUNK_WIDTH as i32, z + CHUNK_WIDTH as i32)
-            || self
-                .level
-                .read_chunk_sync(&chunk_pos, |live| Arc::ptr_eq(live, chunk))
-                != Some(true)
-        {
+        if !self.has_chunks_at(x - 1, z - 1, x + CHUNK_WIDTH as i32, z + CHUNK_WIDTH as i32) {
             return;
         }
-        let Some(NbtTag::LongArray(mut positions)) =
-            data().child_tags.remove(ProtoChunk::POST_PROCESSING)
+        // Keep the queue visible to saves while only one caller runs the callbacks.
+        let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
+            self.generation_retries.push(chunk_pos);
+            return;
+        };
+        let Some(mut positions) = data()
+            .get_long_array(ProtoChunk::POST_PROCESSING)
+            .map(<[_]>::to_vec)
         else {
             return;
         };
@@ -61,7 +62,9 @@ impl World {
                 && self.is_in_build_limit(pos)
                 && !self.post_process_block(pos)
         });
-        if !positions.is_empty() {
+        if positions.is_empty() {
+            data().child_tags.remove(ProtoChunk::POST_PROCESSING);
+        } else {
             data().put(ProtoChunk::POST_PROCESSING, NbtTag::LongArray(positions));
             self.generation_retries.push(chunk_pos);
         }
