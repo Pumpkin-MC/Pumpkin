@@ -30,6 +30,7 @@ import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.Boat;
@@ -50,6 +51,11 @@ import pumpkin.library.HostEntities;
 
 public final class Entities {
     private Entities() {}
+
+    /** A brain that remembers nothing. */
+    public static Object brain() {
+        return new Brain<>(java.util.List.of(), java.util.List.of(), com.google.common.collect.ImmutableList.of(), () -> null);
+    }
 
     public static Object slot(int ordinal) {
         return EquipmentSlot.values()[ordinal];

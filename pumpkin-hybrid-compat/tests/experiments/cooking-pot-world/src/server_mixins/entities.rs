@@ -29,6 +29,34 @@ static TYPES: Mutex<Vec<ModEntityType>> = Mutex::new(Vec::new());
 /// What rides each player's shoulder: the player and whether it is the left one.
 static SHOULDERS: Mutex<Vec<((uuid::Uuid, bool), pumpkin_nbt::compound::NbtCompound)>> = Mutex::new(Vec::new());
 
+/// Puts what `tag` is on a player's shoulder, nothing for an empty one, and tells who sees the
+/// player: 1.21.1's `DATA_SHOULDER_LEFT` and `DATA_SHOULDER_RIGHT`, two `COMPOUND_TAG`s (16).
+fn shoulder(player: &pumpkin_core::entity::player::Player, left: bool, tag: pumpkin_nbt::compound::NbtCompound) {
+    let id = pumpkin_core::entity::EntityBase::get_entity(player).entity_id;
+    let mut packet = Vec::new();
+    pumpkin_protocol::ser::NetworkWriteExt::write_var_int(&mut packet, &pumpkin_protocol::codec::var_int::VarInt(id)).ok();
+    packet.extend([if left { 19 } else { 20 }, 16]);
+    packet.extend_from_slice(&pumpkin_nbt::Nbt::from(tag.clone()).write_unnamed());
+    packet.push(0xFF);
+    let side = (player.gameprofile.id, left);
+    let mut shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    shoulders.retain(|(of, _)| *of != side);
+    if !tag.child_tags.is_empty() {
+        shoulders.push((side, tag));
+    }
+    drop(shoulders);
+    super::living::broadcast(id, true, "set_entity_data", &packet);
+}
+
+/// What rides the shoulders of a player that died or spectates, whose riders leave.
+pub(super) fn riders_to_leave(player: &pumpkin_core::entity::player::Player) -> Vec<pumpkin_nbt::compound::NbtCompound> {
+    if !player.living_entity.is_dead_or_dying() && !player.is_spectator() {
+        return Vec::new();
+    }
+    let shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    shoulders.iter().filter(|((of, _), _)| *of == player.gameprofile.id).map(|(_, tag)| tag.clone()).collect()
+}
+
 /// The data slots entity classes define, in order: the class and the serializer's word.
 static DATA_SLOTS: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
 
@@ -308,8 +336,8 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         ("MobEffectInstance", "instanceof") => Some(matches!(this, Some(Object::EffectInstance(..))).into()),
         ("EntityDataAccessor", "instanceof") => Some(matches!(this, Some(Object::DataAccessor(..))).into()),
         // A player's shoulders, `CompoundTag`s of what rides there.
-        // shortcut: only while the server runs, and the client is not told; keep them in the
-        // player's data and its entity data when a Pokémon rides a shoulder.
+        // shortcut: only while the server runs (Cobblemon recalls the Pokémon at the next start);
+        // keep them in the player's data when a mod loses something by it.
         ("Player" | "ServerPlayer", "getShoulderEntityLeft" | "getShoulderEntityRight") => {
             let Some(Object::Player(player)) = &this else { return Some(None) };
             let side = (player.gameprofile.id, name.ends_with("Left"));
@@ -322,13 +350,30 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             let Some(tag) = argument(arguments[0]).and_then(|tag| super::engine_hooks::compound(&tag, |tag| tag.clone())) else {
                 return Some(None);
             };
-            let side = (player.gameprofile.id, name.ends_with("Left"));
-            let mut shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
-            shoulders.retain(|(of, _)| *of != side);
-            if !tag.child_tags.is_empty() {
-                shoulders.push((side, tag));
-            }
+            shoulder(player, name.ends_with("Left"), tag);
             Some(0)
+        }
+        ("Player" | "ServerPlayer", "setEntityOnShoulder") => {
+            let Some(Object::Player(player)) = &this else { return Some(None) };
+            let entity = pumpkin_core::entity::EntityBase::get_entity(player.as_ref());
+            if entity.has_vehicle() || !entity.on_ground.load(std::sync::atomic::Ordering::Relaxed) || entity.is_in_water() || entity.is_in_powder_snow() {
+                return Some(Some(0));
+            }
+            let Some(tag) = argument(arguments[0]).and_then(|tag| super::engine_hooks::compound(&tag, |tag| tag.clone())) else {
+                return Some(None);
+            };
+            let taken = |left: bool| {
+                let shoulders = SHOULDERS.lock().unwrap_or_else(PoisonError::into_inner);
+                shoulders.iter().any(|(of, _)| *of == (player.gameprofile.id, left))
+            };
+            let Some(left) = [true, false].into_iter().find(|left| !taken(*left)) else { return Some(Some(0)) };
+            shoulder(player, left, tag);
+            Some(1)
+        }
+        // Only the mod's own: the engine keeps its parrots.
+        ("Player" | "ServerPlayer", "respawnEntityOnShoulder") => {
+            let Some(Object::Player(player)) = &this else { return Some(None) };
+            super::engine_hooks::shoulder_left(player, arguments[0]).map(|()| 0)
         }
         ("EntityType", "instanceof") => Some(matches!(this, Some(Object::ModEntityType(_))).into()),
         ("Registry", "register")

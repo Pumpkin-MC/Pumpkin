@@ -126,8 +126,19 @@ pub(super) fn players_ticked(server: &pumpkin_core::server::Server) {
     for world in server.worlds.load().iter() {
         for who in world.players.load().iter() {
             hooked(module, injection, || vec![player(who), callback()]);
+            for tag in super::entities::riders_to_leave(who) {
+                super::reclaimable(module, || super::together(|| shoulder_left(who, super::codecs::new_compound(tag)))).ok();
+            }
         }
     }
+}
+
+/// The handler where `Player.respawnEntityOnShoulder` makes the entity.
+static SHOULDER_LEFT: OnceLock<ServerInjection> = OnceLock::new();
+
+/// Runs that handler on what leaves a player's shoulder, which the mod takes back itself.
+pub(super) fn shoulder_left(who: &Player, tag: i64) -> Option<()> {
+    run(super::MODULE.get()?, SHOULDER_LEFT.get()?, &[player(who), tag, callback()]).map(|_| ())
 }
 
 /// The mods' `@WrapOperation`s of what a brewing stand asks its recipes.
@@ -222,6 +233,9 @@ pub(super) fn install(
         .map_err(|_| "ya hay un gancho de los clics en objetos")?;
     if let Some(injection) = find(UTIL, "shutdownExecutors") {
         SHUTDOWN.set(injection).ok();
+    }
+    if let Some(injection) = find("net/minecraft/world/entity/player/Player", "respawnEntityOnShoulder") {
+        SHOULDER_LEFT.set(injection).ok();
     }
     if let Some(injection) = find(SERVER_PLAYER, "tick") {
         PLAYER_TICK.set(injection).ok();

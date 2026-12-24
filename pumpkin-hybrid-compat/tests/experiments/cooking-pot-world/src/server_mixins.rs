@@ -911,6 +911,8 @@ enum Object {
     /// A recipe's `Ingredient`: items and tags, none for `EMPTY`.
     Ingredient(items::ItemPredicateSpec),
     SetHolder(u16),
+    /// What a flower, by its item's id, gives a suspicious stew.
+    StewEffects(u16),
     ItemPredicateBuilder(Rc<RefCell<items::ItemPredicateSpec>>),
     /// A completed `CompletableFuture` and its value.
     BukkitFuture(i64),
@@ -2261,6 +2263,7 @@ fn value_text(object: &Object) -> Option<String> {
         Object::HandStack(player, slot) => Some(format!("held {} {slot}", player.gameprofile.id)),
         Object::Player(player) => Some(format!("entity {}", player.gameprofile.id)),
         Object::Entity(entity) => Some(format!("entity {}", entity.get_entity().entity_uuid)),
+        Object::Item(_) | Object::ModItem(_) | Object::ModBlockItem(..) => items::item_id(object).map(|id| format!("item {id}")),
         _ => None,
     }
 }
@@ -2691,7 +2694,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         class
     };
     let name = slot.name.as_str();
-    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block" | "BlockState"))
+    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block" | "BlockState" | "Item"))
         && matches!(name, "equals" | "hashCode")
     {
         return identity(name, receiver?, &this?, arguments);
@@ -2707,8 +2710,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Some(Object::ModItem(index)) => items::item_class(*index),
             _ => None,
         }
-        && module.is_hosted(&slot.class)
+        // Or else the default of the mod's interface the call names.
+        // shortcut: not one an interface in between overrides; look those up when a mod has one.
         && let Some(class) = std::iter::successors(Some(own.as_str()), |class| module.hosted_super(class))
+            .filter(|_| module.is_hosted(&slot.class) || module.hosted_is_a(&own, &slot.class))
+            .chain([slot.class.as_str()])
             .find(|class| module.has(class, name, &slot.descriptor))
     {
         let words: Vec<i64> = receiver.map(wrap).into_iter().chain(arguments.iter().copied()).collect();
@@ -2891,7 +2897,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         // The level's own random, one per thread as vanilla's is the server thread's.
         // shortcut: seeded per thread, not from the world; upgrade when a mod needs its sequence.
-        ("ServerLevel", "getRandom") => {
+        ("ServerLevel", "getRandom") | ("Entity" | "LivingEntity" | "Player" | "ServerPlayer", "getRandom") => {
             thread_local! {
                 static LEVEL_RANDOM: std::cell::UnsafeCell<RandomGenerator> = std::cell::UnsafeCell::new(
                     RandomGenerator::Xoroshiro(pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
@@ -3122,6 +3128,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("EntityType", "getKey") => match argument(arguments[0])? {
             Object::EntityType(kind) => add(Object::Identifier(format!("minecraft:{}", kind.resource_name))),
+            Object::ModEntityType(kind) => add(Object::Identifier(entities::key(kind)?)),
             _ => return None,
         },
         ("Entity" | "LivingEntity" | "Mob", "hasCustomName") => match this? {

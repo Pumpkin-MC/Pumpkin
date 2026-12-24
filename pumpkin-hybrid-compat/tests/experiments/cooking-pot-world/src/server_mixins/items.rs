@@ -12,7 +12,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     BlockDirection,
     data_component::DataComponent,
-    data_component_impl::{ConsumableImpl, ConsumeAnimation, DataComponentImpl, FoodImpl, IdOr, UseRemainderImpl},
+    data_component_impl::{ConsumableImpl, ConsumeAnimation, DataComponentImpl, FoodImpl, IdOr, SuspiciousStewEffect, SuspiciousStewEffectsImpl, UseRemainderImpl},
+    suspicious_effects::get_suspicious_effects,
     item::Item,
     item_registry::ItemRegistration,
     item_stack::ItemStack,
@@ -351,7 +352,7 @@ fn item_tagged(id: u16, tag: &str) -> bool {
     tagged(pumpkin_data::tag::RegistryKey::Item, id, tag)
 }
 
-fn item_id(object: &Object) -> Option<u16> {
+pub(super) fn item_id(object: &Object) -> Option<u16> {
     match object {
         Object::ModItem(index) => ITEMS
             .lock()
@@ -1484,7 +1485,7 @@ pub(super) fn serve(
             super::collective::colour_named(&name[7..]).unwrap_or_else(|| add(Object::Inert)),
         ),
         // What `use` reads and changes.
-        ("Player", "getItemInHand") => match (this?, first()) {
+        ("LivingEntity" | "Player" | "ServerPlayer", "getItemInHand") if matches!(this, Some(Object::Player(_))) => match (this?, first()) {
             (Object::Player(player), Some(Object::Hand(hand))) => {
                 Some(add(in_hand(&player, hand)))
             }
@@ -1675,9 +1676,24 @@ pub(super) fn serve(
                 .and_then(|colour| super::deferred::DYE_COLORS.iter().position(|known| *known == colour));
             if name == "instanceof" { Some(of.is_some().into()) } else { of.map(|ordinal| super::deferred::dye(ordinal as u8)) }
         }
-        // shortcut: no flower gives a stew its effect, so a Mooshtank fed one gives none; serve
-        // the flowers' effects and the stew's component when they are asked for.
-        ("SuspiciousEffectHolder", "tryGet") => Some(0),
+        ("SuspiciousEffectHolder", "tryGet") => {
+            let flower = item_id(&first()?)?;
+            Some(get_suspicious_effects(flower).map_or(0, |_| add(Object::StewEffects(flower))))
+        }
+        ("SuspiciousEffectHolder", "getSuspiciousEffects") if matches!(this, Some(Object::StewEffects(_))) => Some(add(this?)),
+        ("ItemStack", "set") if matches!(argument(arguments[1]), Some(Object::StewEffects(_))) => {
+            let Some(Object::StewEffects(flower)) = argument(arguments[1]) else { return None };
+            let effects = get_suspicious_effects(flower)?
+                .iter()
+                .map(|one| SuspiciousStewEffect { effect: one.effect.minecraft_name.into(), duration: one.duration })
+                .collect();
+            change_stack(&this?, |stack| {
+                stack.patch.retain(|(slot, _)| *slot != DataComponent::SuspiciousStewEffects);
+                stack.patch.push((DataComponent::SuspiciousStewEffects, Some(SuspiciousStewEffectsImpl { effects }.to_dyn())));
+            })?;
+            // Nobody reads what the stew had before.
+            Some(0)
+        }
         // A dropped stack, which the level's `addFreshEntity` puts in the world.
         ("ItemEntity", "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/Level;DDDLnet/minecraft/world/item/ItemStack;") => {
             let Some(Object::World(world)) = first() else { return None };

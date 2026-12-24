@@ -226,6 +226,15 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
             member(call, format!("super.{}", name(call)), descriptor(call)),
             HostOp::Call,
         ),
+        // `super.m()` naming a JAR class that inherits `m` from its host class.
+        Opcode::Invokespecial(call)
+            if plain.hosted.contains(call.class_name.as_ref()) && plain.hosted_special(call).is_none() =>
+        {
+            let parent = |class: &str| plain.hosted_supers.get(class);
+            let owner = std::iter::successors(parent(&call.class_name), |class| parent(class))
+                .find(|class| foreign.contains(class.as_str()))?;
+            ((owner.clone(), format!("super.{}", name(call)), descriptor(call)), HostOp::Call)
+        }
         Opcode::Invokestatic(call) if foreign.contains(call.class_name.as_ref()) => {
             (super::member_key(call), HostOp::Static)
         }

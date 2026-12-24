@@ -164,6 +164,9 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             }
             "setDefaultPickUpDelay" => Some(pumpkin_core::entity::item::ItemEntity::DEFAULT_PICKUP_DELAY),
             "setNoPickUpDelay" => Some(0),
+            // shortcut: 12 seconds instead of never, and it does not vanish a tick later;
+            // Cobblemon never puts it in the world.
+            "makeFakeItem" => Some(u8::MAX),
             "setPickUpDelay" => Some((arguments[0] as i32).clamp(0, 255) as u8),
             _ => None,
         };
@@ -480,6 +483,10 @@ fn of_living(body: &Arc<dyn EntityBase>, alive: &LivingEntity, name: &str, argum
         "getScale" => single(alive.entity.scale.load()),
         "getLastHurtByMob" => entity_word(alive.get_last_hurt_by_mob()),
         "getLastHurtByMobTimestamp" => alive.get_last_hurt_by_mob_timestamp().into(),
+        "getTarget" => entity_word(body.get_mob()?.get_mob_entity().get_target()),
+        // Its target is what the mods ask a mob of the server's brain for, and `getTarget` tells
+        // it: the brain they get remembers nothing.
+        "getBrain" => super::values::helper("brain", "()Ljava/lang/Object;", &[])?,
         "getLastHurtMob" => {
             let id = alive.last_attacking_id.load(Relaxed);
             entity_word(alive.entity.world.load().get_entity_by_id(id))

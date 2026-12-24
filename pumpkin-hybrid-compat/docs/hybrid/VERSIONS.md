@@ -229,6 +229,9 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger; la de MT enseña el movimiento y gasta la MT. Pasto: dejar un Pokémon del PC suelto y recogerlo. Máquina de fósiles: montarla, llenarla, revivir a Kabuto y recogerlo con una Poké Ball (el reloj de 12 minutos, adelantado con `/data modify`) |
 | Pesca | Nueve lances con la Poké Caña: los nueve sacan un Pokémon salvaje y su experiencia. El cebo se pone con clic derecho sobre la caña en el inventario (sin comprobar que se gaste al pescar) |
 | Montar | Un Arcanine de nivel 50: subir, conducirlo y bajar a su lado. La barca de bonguri: colocarla, subir, remar y bajar agachándose |
+| Trato con Pokémon | Miltank y Mooshtank: leche, sopa y estofado sospechoso con el efecto de la flor. Wooloo: esquilar y teñir. Eevee: la piedra trueno se gasta. Squirtle: un caramelo raro lo sube de nivel 20 a 21. El zumo de bonguri quita hambre |
+| Hombro | Un Pikachu sube al hombro y los clientes reciben sus datos; al morir el jugador vuelve al equipo y puede salir otra vez |
+| Relevo | Contra un entrenador, tras caer los dos Pokémon en combate salen los siguientes |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
 | Recetas en el cliente | Las 2 117 recetas del servidor, leídas hasta el último byte |
 | Persistencia | Tras cerrar y volver a abrir: equipo, PC, contenido de cofres y olla, y Pokémon del mundo |
@@ -260,6 +263,7 @@ Límites conocidos:
 - La lista de recetas no se reenvía con `/reload`.
 - Las tablas de botín con tipos propios del mod se omiten.
 - Falta la colocación desde el libro de recetas.
+- Hombro: no se guarda al cerrar el servidor; el Pokémon vuelve al equipo en el siguiente arranque (según el código del mod, sin probar).
 - Pesca: sin el logro por objeto pescado, sin las condiciones de tesoro del botín y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
 - Error abierto e intermitente: una vez, la configuración guardada de una característica (`cobblemon:apricorn_tree`) apareció ocupada por otro objeto del recolector y sus árboles dejaron de generarse en esa sesión. No se ha vuelto a reproducir; `PUMPKIN_AOT_TRACE_ARENA` anota cada configuración guardada.
 

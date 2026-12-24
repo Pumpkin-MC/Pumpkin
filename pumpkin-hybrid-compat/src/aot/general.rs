@@ -693,11 +693,14 @@ impl Plain {
         (self.hosted_methods.contains(&key) && !overridden).then_some(key)
     }
 
-    /// `super.m()` naming a hosted class that declares `m`: that method, whatever its
-    /// subclasses override, as `invokespecial` runs.
+    /// `super.m()` naming a hosted class that declares `m` or inherits it from another: that
+    /// method, whatever its subclasses override, as `invokespecial` runs.
     fn hosted_special(&self, member: &MemberRef<'_>) -> Option<Key> {
-        let key = member_key(member);
-        self.hosted_methods.contains(&key).then_some(key)
+        let (class, name, descriptor) = member_key(member);
+        std::iter::successors(Some(&class), |class| self.hosted_supers.get(*class))
+            .take(if name == "<init>" { 1 } else { usize::MAX })
+            .map(|class| (class.clone(), name.clone(), descriptor.clone()))
+            .find(|key| self.hosted_methods.contains(key))
     }
 
     fn dispatch(&self, member: &MemberRef<'_>, virtual_call: bool) -> Option<Vec<(Vec<i64>, Key)>> {
@@ -1677,6 +1680,19 @@ fn plain_classes(
                 .flat_map(|over| [over, (class.clone(), name.clone(), descriptor.clone())])
                 .collect::<Vec<_>>()
         })
+        // What the mod calls through its own interface, by the class's own body or the default.
+        .chain(parsed.iter().filter(|class| plain.jar_interfaces.contains(&*class.this_class)).flat_map(|interface| {
+            let instance = interface.methods.iter().filter(|method| !method.access_flags.contains(MethodAccessFlags::STATIC));
+            instance.flat_map(|method| {
+                let of = |class: &str| (class.to_owned(), method.name.to_string(), method.descriptor.to_string());
+                let implementors = plain.hosted_implements.iter().filter(|(_, all)| all.contains(&*interface.this_class));
+                let mut own: Vec<Key> = implementors.map(|(class, _)| of(class)).filter(|own| declared.contains(own)).collect();
+                if !own.is_empty() && !method.access_flags.contains(MethodAccessFlags::ABSTRACT) {
+                    own.push(of(&interface.this_class));
+                }
+                own
+            })
+        }))
         .collect();
     // The server's classes a mod names by literal (`CompoundTag.class`): `Class` objects of the
     // module, named as Java names them, which a map may key by. Against Minecraft only.
@@ -8099,7 +8115,7 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 33] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 34] = [
     // Brewing (see the patch `mod-brewing`): a wrapped call's handler gets its arguments, the
     // operation and, as `@Local`, the ticking method's.
     (
@@ -8135,6 +8151,13 @@ pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 33] = [
     ("net/minecraft/util/Util", "shutdownExecutors", "HEAD", "", false),
     ("net/minecraft/world/entity/item/ItemEntity", "tick", "HEAD", "", false),
     ("net/minecraft/server/level/ServerPlayer", "tick", "TAIL", "", false),
+    (
+        "net/minecraft/world/entity/player/Player",
+        "respawnEntityOnShoulder",
+        "INVOKE net/minecraft/world/entity/EntityType.create(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/world/level/Level;)Ljava/util/Optional;",
+        "Lnet/minecraft/nbt/CompoundTag;",
+        false,
+    ),
     (
         "net/minecraft/server/level/ServerPlayer",
         "drop",
