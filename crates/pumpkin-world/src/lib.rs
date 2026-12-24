@@ -268,15 +268,23 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
 #[cfg(test)]
 mod fluid_tick_tests {
     use super::create_and_populate_noise;
+    use pumpkin_data::fluid::Fluid;
     use pumpkin_util::math::vector3::Vector3;
 
     #[test]
     fn noise_aquifer_fluids_get_initial_fluid_ticks() {
         let chunk = create_and_populate_noise(1_798_865_136_851_136_945, -116, 57);
 
+        // Vanilla marks this water for post-processing. Its aquifer similarity is close to
+        // `FLOWING_UPDATE_SIMILARITY`, so a stricter cutoff drops it.
         assert!(
-            !chunk.fluid_ticks.is_empty(),
-            "aquifer liquids that may flow need an initial fluid tick"
+            chunk
+                .fluid_ticks
+                .iter()
+                .any(|tick| tick.position.0 == Vector3::new(-1847, 51, 925)
+                    && tick.delay == 0
+                    && tick.value.id == Fluid::WATER.id),
+            "aquifer water that may flow needs an initial fluid tick"
         );
         for tick in &chunk.fluid_ticks {
             let pos = tick.position.0;
