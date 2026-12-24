@@ -499,17 +499,16 @@ impl Mob for SnifferEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn sniffer_can_mate_requires_valid_states() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let entity1 = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer1 = SnifferEntity::new(entity1);
 
-        let entity2 = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity2 = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer2 = SnifferEntity::new(entity2);
 
         // Neither in love -> cannot mate
@@ -546,10 +545,9 @@ mod tests {
 
     #[tokio::test]
     async fn sniffer_ambient_sound_suppressed_while_digging_or_searching() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
-        let entity = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
 
         sniffer.set_state(SnifferState::Idling);
@@ -567,8 +565,7 @@ mod tests {
 
     #[tokio::test]
     async fn sniffer_on_bred_without_offspring_drops_egg() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
@@ -592,10 +589,9 @@ mod tests {
 
     #[tokio::test]
     async fn sniffer_reset_sniffing_resets_memories_and_state() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
-        let entity = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
 
         sniffer.set_state(SnifferState::Digging);
@@ -615,10 +611,9 @@ mod tests {
         use crate::entity::ai::brain::memory::walk_target::WalkTarget;
         use pumpkin_data::environment_attribute::Activity;
 
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
-        let entity = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
 
         sniffer.mob_entity.with_brain(sniffer.as_ref(), |brain| {
@@ -653,10 +648,9 @@ mod tests {
 
     #[tokio::test]
     async fn sniffer_store_explored_position_limits_to_21() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
-        let entity = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
 
         sniffer.mob_entity.with_brain(sniffer.as_ref(), |brain| {
@@ -674,10 +668,9 @@ mod tests {
 
     #[tokio::test]
     async fn sniffer_can_sniff_and_can_dig_predicates() {
-        let folder = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let world = world(&folder);
+        let world = TestWorld::new();
 
-        let entity = Entity::new(world, Vector3::default(), &EntityType::SNIFFER);
+        let entity = Entity::new(world.clone(), Vector3::default(), &EntityType::SNIFFER);
         let sniffer = SnifferEntity::new(entity);
 
         sniffer.mob_entity.with_brain(sniffer.as_ref(), |brain| {

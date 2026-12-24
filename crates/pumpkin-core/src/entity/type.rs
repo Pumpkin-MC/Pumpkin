@@ -409,7 +409,17 @@ pub fn load_entity(
     nbt: &NbtCompound,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
-    load_tree(entity_type, position, nbt, world, &mut |_| {})
+    load_entity_with_passengers(entity_type, position, nbt, world, &|_| true)
+}
+
+pub(crate) fn load_entity_with_passengers(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+    allowed: &impl Fn(&EntityType) -> bool,
+) -> Arc<dyn EntityBase> {
+    load_tree(entity_type, position, nbt, world, allowed, &mut |_| {})
 }
 
 /// Chunk loading retains every decoded entity even when its carrier rejects the link.
@@ -419,9 +429,16 @@ pub(crate) fn load_saved_entities(
 ) -> Vec<Arc<dyn EntityBase>> {
     let mut entities = Vec::new();
     if let Some(kind) = entity_type_from_nbt(nbt) {
-        load_tree(kind, Vector3::default(), nbt, world, &mut |entity| {
-            entities.push(entity.clone());
-        });
+        load_tree(
+            kind,
+            Vector3::default(),
+            nbt,
+            world,
+            &|_| true,
+            &mut |entity| {
+                entities.push(entity.clone());
+            },
+        );
     }
     entities
 }
@@ -431,6 +448,7 @@ fn load_tree(
     position: Vector3<f64>,
     nbt: &NbtCompound,
     world: &Arc<World>,
+    allowed: &impl Fn(&EntityType) -> bool,
     visit: &mut impl FnMut(&Arc<dyn EntityBase>),
 ) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
@@ -438,8 +456,16 @@ fn load_tree(
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
         if let Some(tag) = passenger.extract_compound()
             && let Some(kind) = entity_type_from_nbt(tag)
+            && allowed(kind)
         {
-            let child = load_tree(kind, entity.get_entity().pos.load(), tag, world, visit);
+            let child = load_tree(
+                kind,
+                entity.get_entity().pos.load(),
+                tag,
+                world,
+                allowed,
+                visit,
+            );
             entity
                 .get_entity()
                 .add_passenger_silently(entity.clone(), child);

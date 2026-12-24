@@ -2216,8 +2216,9 @@ async fn boat_pickup_rechecks_collision_team_after_mount_callback() -> TestResul
         display_name: TextComponent::text("Pickup"),
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
+        death_message_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
+        color: Some(NamedColor::White),
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: vec![pig.get_scoreboard_name()],
@@ -6836,6 +6837,7 @@ async fn assert_dispensed_boat_registration(remove: bool) -> TestResult {
     let dispense = || {
         dispenser.set_stack(0, item.copy_with_count(1));
         DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+            state_id: world.get_block_state_id(&position),
             world: &world,
             block: &Block::DISPENSER,
             position: &position,
@@ -7004,6 +7006,7 @@ async fn dispensed_boat_preserves_stack_pitch_and_plays_java_effects() -> TestRe
         chunk.set_block_absolute_y(8, 65, 9, props.to_state_id(&Block::DISPENSER));
         dispenser.set_stack(0, stack.copy_with_count(1));
         DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+            state_id: world.get_block_state_id(&position),
             world: &world,
             block: &Block::DISPENSER,
             position: &position,
@@ -7161,6 +7164,7 @@ async fn dispensed_boat_removed_during_dry_ejection_stays_removed() -> TestResul
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
     DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+        state_id: world.get_block_state_id(&position),
         world: &world,
         block: &Block::DISPENSER,
         position: &position,
@@ -7256,6 +7260,7 @@ async fn assert_dispensed_boat_rejects_replaced_source(replace_dispenser: bool) 
             None,
         );
     DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+        state_id: world.get_block_state_id(&position),
         world: &world,
         block: &Block::DISPENSER,
         position: &position,
@@ -10273,6 +10278,7 @@ async fn dispensed_vehicle_rechecks_the_destination_before_debit() -> TestResult
         let uid = stack.uid;
         dispenser.set_stack(0, stack);
         DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+            state_id: world.get_block_state_id(&position),
             world: &world,
             block: &Block::DISPENSER,
             position: &position,

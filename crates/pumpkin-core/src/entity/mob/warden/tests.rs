@@ -1,5 +1,6 @@
 use super::*;
 use crate::entity::{ai::test_support, passive::cow::CowEntity};
+use crate::test_support::{TestServer, TestWorld};
 use crate::{
     plugin::{
         BoxFuture, EventRwHandler,
@@ -37,8 +38,7 @@ fn cow(world: &Arc<World>, x: f64) -> Arc<dyn EntityBase> {
 
 #[tokio::test]
 async fn triggered_spawn_pairs_underground_and_replays_emergence_after_reload() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     body.finalize_spawn(&world, EntitySpawnReason::Triggered, None);
     assert_eq!(body.get_entity().create_spawn_packet().data.0, 1);
@@ -69,8 +69,7 @@ async fn triggered_spawn_pairs_underground_and_replays_emergence_after_reload() 
 
 #[tokio::test]
 async fn saved_suspect_is_merged_after_the_live_anger_cap_and_decays_once() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let suspect = cow(&world, 3.0);
     body.increase_anger(&suspect, 140, false);
@@ -105,8 +104,7 @@ async fn saved_suspect_is_merged_after_the_live_anger_cap_and_decays_once() -> T
 
 #[tokio::test]
 async fn angry_warden_keeps_an_unreachable_target_until_it_becomes_invalid() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let target = cow(&world, 16.0);
     world.add_entity_silent(target.clone());
@@ -139,8 +137,7 @@ async fn angry_warden_keeps_an_unreachable_target_until_it_becomes_invalid() -> 
 
 #[tokio::test]
 async fn bedrock_pairing_tracks_pose_and_the_last_synchronized_heartbeat() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let entity = body.get_entity();
     let interval = || {
@@ -182,8 +179,7 @@ async fn bedrock_pairing_tracks_pose_and_the_last_synchronized_heartbeat() -> Te
 
 #[tokio::test]
 async fn rejected_hits_provoke_only_an_active_warden() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let attacker = cow(&world, 6.0);
     world.add_entity_silent(attacker.clone());
@@ -227,8 +223,7 @@ async fn rejected_hits_provoke_only_an_active_warden() -> TestResult {
 #[tokio::test]
 async fn mob_policies_distinguish_underground_wardens_from_other_mobs() -> TestResult {
     use crate::world::{BlockInteraction, Explosion};
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let explosion = Explosion::new(1.0, Vector3::default(), BlockInteraction::Keep);
     let other = cow(&world, 1.0);
     assert!(!other.ignore_explosion(&explosion, &world));
@@ -252,8 +247,7 @@ async fn mob_policies_distinguish_underground_wardens_from_other_mobs() -> TestR
 
 #[tokio::test]
 async fn ground_takes_priority_over_water_when_digging() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     for (ground, water) in [(false, false), (true, true), (true, false), (false, true)] {
         let body = warden(&world);
         let entity = body.get_entity();
@@ -276,8 +270,7 @@ async fn ground_takes_priority_over_water_when_digging() -> TestResult {
 
 #[tokio::test]
 async fn angry_players_outrank_mobs_and_interrupt_non_player_attacks() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Suspect")?;
     let player: Arc<dyn EntityBase> = player;
@@ -305,8 +298,7 @@ async fn angry_players_outrank_mobs_and_interrupt_non_player_attacks() -> TestRe
 
 #[tokio::test]
 async fn missed_sonic_boom_consumes_its_shot_and_interruption_sets_cooldown() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let target = cow(&world, 15.0);
     world.add_entity_silent(target.clone());
@@ -469,6 +461,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
         SculkShriekerBlock.on_scheduled_tick(OnScheduledTickArgs {
             world: &world,
             block,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
         let entities = world.entities.load();
@@ -490,7 +483,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_observer_receives_attack_event_for_the_warden() -> TestResult {
     use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::ENTITY_EVENT};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
@@ -542,8 +535,7 @@ fn advance_listener(body: &WardenEntity, world: &World) {
 async fn breaking_a_painting_angers_the_warden_at_the_actual_attacker() -> TestResult {
     use crate::entity::decoration::painting::PaintingEntity;
     use pumpkin_world::chunk::ChunkData;
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let pos = BlockPos::new(8, 64, 8);
     world
         .level
@@ -591,7 +583,7 @@ async fn breaking_a_painting_angers_the_warden_at_the_actual_attacker() -> TestR
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change() -> TestResult {
     use crate::world::game_event::{GameEventContext, GameEventListener};
     use pumpkin_data::{
@@ -609,6 +601,7 @@ async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change
         .level
         .loaded_chunks
         .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    test_support::load_entities(&world, pos.chunk_position());
     let body = warden(&world);
     body.get_entity().set_pos(pos.to_centered_f64());
     let source = cow(&world, 8.0);
@@ -675,8 +668,7 @@ async fn distant_projectile_primes_the_next_shot_after_the_projectile_disappears
     };
     use pumpkin_data::game_event::GameEvent;
     use pumpkin_world::chunk::ChunkData;
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let pos = BlockPos::new(8, 64, 8);
     world
         .level
@@ -1295,8 +1287,7 @@ async fn touch_anger_stops_at_the_cooldown_and_rechecks_brain_ownership() -> Tes
 
 #[tokio::test]
 async fn sniff_leads_to_investigation_then_roar_delays_the_first_sonic_boom() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     let target = cow(&world, 5.0);
     assert!(world.add_entity_silent(target.clone()));
@@ -1516,8 +1507,7 @@ async fn reloaded_projectile_uses_the_live_owner_or_one_resolved_at_selection() 
     use pumpkin_world::chunk::ChunkData;
 
     for (present, removed, expected) in [(true, true, 10), (false, true, 0), (false, false, 10)] {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(8, 64, 8);
         world
             .level
@@ -2030,8 +2020,7 @@ async fn brain_replaced_during_dig_metadata_releases_the_committed_pose() -> Tes
 
 #[tokio::test]
 async fn replacing_a_live_brain_releases_only_its_behavior_pose() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let restored = warden(&world);
     restored.finalize_spawn(&world, EntitySpawnReason::Command, None);
     let mut saved = NbtCompound::new();
@@ -2098,8 +2087,7 @@ async fn replacing_a_live_brain_releases_only_its_behavior_pose() -> TestResult 
 
 #[tokio::test]
 async fn ordinary_brain_load_does_not_inject_a_pose_transition() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let mut saved = NbtCompound::new();
     saved.put_compound("Brain", NbtCompound::new());
     for pose in [
@@ -2497,8 +2485,7 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
 
 #[tokio::test]
 async fn warden_ride_hook_rejects_normal_mount_but_allows_forced_mount() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let rider = warden(&world);
     let mount = cow(&world, 1.0);
     let vehicle = mount.get_entity();
@@ -2563,6 +2550,7 @@ async fn landing_is_heard_once_across_sections_unless_the_support_dampens_it() -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn warden_hears_only_a_committed_placement() -> TestResult {
+    use crate::block::BlockPlaceContext;
     use crate::{
         plugin::{
             BoxFuture, EventRwHandler,
@@ -2573,7 +2561,6 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
     use pumpkin_data::{
         Block, BlockDirection, dimension::Dimension, item::Item, item_stack::ItemStack,
     };
-    use pumpkin_protocol::java::server::play::SUseItemOn;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use std::sync::atomic::AtomicBool;
 
@@ -2622,14 +2609,10 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
         Block::STONE.default_state.id,
         BlockFlags::NOTIFY_ALL,
     );
-    let packet = SUseItemOn {
-        hand: VarInt(0),
-        position: support,
-        face: VarInt(1),
+    let place_context = BlockPlaceContext {
+        clicked_pos: support,
+        clicked_face: BlockDirection::Up,
         cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-        inside_block: false,
-        is_against_world_border: false,
-        sequence: VarInt(0),
     };
     for (placed, expected) in [(false, &Block::DIRT), (true, &Block::STONE)] {
         let result = server
@@ -2638,9 +2621,7 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
                 &player,
                 &Block::STONE,
                 &server,
-                &packet,
-                support,
-                BlockDirection::Up,
+                &place_context,
                 &ItemStack::new(1, &Item::STONE),
             )
             .map_err(|_| "placement failed")?;
@@ -2733,8 +2714,7 @@ async fn projectile_removed_by_game_event_handler_keeps_its_shooter() -> TestRes
 
 #[tokio::test]
 async fn replacing_a_running_emergence_brain_releases_the_pose() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     let body = warden(&world);
     body.emerge();
     body.mob_entity
@@ -2755,8 +2735,7 @@ async fn replacing_a_running_emergence_brain_releases_the_pose() -> TestResult {
 
 #[tokio::test]
 async fn legacy_persistent_warden_gets_its_missing_dig_cooldown() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
+    let world = TestWorld::new();
     for (persistent, legacy) in [(false, true), (true, false), (true, true)] {
         let body = warden(&world);
         let mut saved = NbtCompound::new();

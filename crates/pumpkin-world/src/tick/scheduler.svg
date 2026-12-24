@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560" font-family="sans-serif" font-size="13">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#444"/>
+    </marker>
+  </defs>
+  <style>
+    .box { fill: #ffffff; stroke: #444; stroke-width: 1.5; rx: 6; }
+    .group { fill: #f3f6fa; stroke: #8a9bb0; stroke-width: 1.2; stroke-dasharray: 5 3; rx: 8; }
+    .disk { fill: #fff6e5; stroke: #b08a3c; stroke-width: 1.5; rx: 6; }
+    .run { fill: #eaf6ec; stroke: #4c8a57; stroke-width: 1.5; rx: 6; }
+    .title { font-weight: bold; }
+    .small { font-size: 11.5px; fill: #333; }
+    .label { font-size: 11.5px; fill: #555; font-style: italic; }
+    .line { stroke: #444; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
+  </style>
+
+  <!-- Callers -->
+  <rect class="box" x="20" y="20" width="200" height="62"/>
+  <text class="title" x="32" y="42">Blocks / fluids</text>
+  <text class="small" x="32" y="60">schedule_block_tick</text>
+  <text class="small" x="32" y="74">schedule_fluid_tick (delay)</text>
+
+  <!-- Level -->
+  <rect class="group" x="270" y="10" width="610" height="200"/>
+  <text class="title" x="284" y="32">Level</text>
+
+  <rect class="box" x="284" y="44" width="180" height="78"/>
+  <text class="title" x="296" y="64">Level state</text>
+  <text class="small" x="296" y="82">tick_clock (now)</text>
+  <text class="small" x="296" y="97">sub_tick_order counter</text>
+  <text class="small" x="296" y="112">scheduled_chunks (set)</text>
+
+  <!-- Chunk scheduler -->
+  <rect class="box" x="500" y="44" width="366" height="150"/>
+  <text class="title" x="512" y="64">ChunkTickScheduler (per chunk: blocks, fluids)</text>
+  <text class="small" x="512" y="86">Mutex {</text>
+  <text class="small" x="526" y="104">queue: min-heap (trigger_tick, priority, sub_tick_order)</text>
+  <text class="small" x="526" y="122">queued_ticks: set (position, type), no duplicates</text>
+  <text class="small" x="526" y="140">pending: loaded ticks, delays frozen</text>
+  <text class="small" x="526" y="158">now: save clock</text>
+  <text class="small" x="512" y="176">}</text>
+
+  <!-- Disk -->
+  <rect class="disk" x="500" y="250" width="366" height="56"/>
+  <text class="title" x="512" y="272">Chunk file (Anvil / Pump)</text>
+  <text class="small" x="512" y="292">t = trigger_tick - now (negative when overdue)</text>
+
+  <!-- schedule arrows -->
+  <path class="line" d="M220,51 L284,70"/>
+  <path class="line" d="M464,70 L500,70"/>
+  <text class="label" x="226" y="104">push,</text>
+  <text class="label" x="226" y="118">register</text>
+
+  <!-- save / load -->
+  <path class="line" d="M640,194 L640,250"/>
+  <text class="label" x="556" y="232">to_vec (save)</text>
+  <path class="line" d="M760,250 L760,194"/>
+  <text class="label" x="768" y="232">load: into pending</text>
+
+  <!-- Per tick flow -->
+  <text class="title" x="20" y="350">Each level tick</text>
+
+  <rect class="box" x="20" y="366" width="190" height="96"/>
+  <text class="title" x="32" y="386">1. get_tick_data</text>
+  <text class="small" x="32" y="404">clock advances to now,</text>
+  <text class="small" x="32" y="419">visit scheduled_chunks</text>
+  <text class="small" x="32" y="434">in sorted order</text>
+  <text class="small" x="32" y="449">(fluids: collect_fluid_ticks)</text>
+
+  <rect class="box" x="250" y="366" width="196" height="96"/>
+  <text class="title" x="262" y="386">2. per chunk</text>
+  <text class="small" x="262" y="404">in range, entities: due_head</text>
+  <text class="small" x="262" y="419">  unpack pending, peek due</text>
+  <text class="small" x="262" y="434">in range only: start_ticking</text>
+  <text class="small" x="262" y="449">out of range: advance_clock</text>
+
+  <rect class="box" x="486" y="366" width="180" height="96"/>
+  <text class="title" x="498" y="386">3. ChunkTickMerge</text>
+  <text class="small" x="498" y="404">each chunk keeps its order,</text>
+  <text class="small" x="498" y="419">chunks take turns by</text>
+  <text class="small" x="498" y="434">(priority, sub_tick_order)</text>
+  <text class="small" x="498" y="449">drain up to 65,536 ticks</text>
+
+  <rect class="run" x="706" y="366" width="174" height="96"/>
+  <text class="title" x="718" y="386">4. World::tick_chunks</text>
+  <text class="small" x="718" y="404">block ticks one by one,</text>
+  <text class="small" x="718" y="419">then collect and run</text>
+  <text class="small" x="718" y="434">the fluid ticks; skip if</text>
+  <text class="small" x="718" y="449">block / fluid changed</text>
+
+  <path class="line" d="M210,414 L250,414"/>
+  <path class="line" d="M446,414 L486,414"/>
+  <path class="line" d="M666,414 L706,414"/>
+
+  <!-- step reads the chunk scheduler -->
+  <path class="line" d="M348,366 L348,170 L500,170"/>
+  <text class="label" x="356" y="300">reads due ticks</text>
+
+  <!-- new ticks scheduled while running -->
+  <path class="line" d="M793,462 L793,520 L8,520 L8,51 L20,51"/>
+  <text class="label" x="300" y="540">ticks that run schedule new ticks (next round)</text>
+</svg>

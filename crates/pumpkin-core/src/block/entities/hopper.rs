@@ -104,6 +104,10 @@ impl BlockEntity for HopperBlockEntity {
         hopper
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.ticked_game_time
             .store(world.get_world_age(), Ordering::Relaxed);
@@ -201,6 +205,10 @@ impl BlockEntity for HopperBlockEntity {
 
     fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
         self.metadata.get_custom_name()
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || self.cooldown_changed(saved)
     }
 }
 
@@ -396,7 +404,7 @@ impl HopperBlockEntity {
             }
             if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
                 return jukebox.transfer_record(&item, |disc| {
-                    ready() && Self::add_one_item(source, into, disc)
+                    ready() && Self::add_item(Some(source), into, disc.clone(), None).is_empty()
                 });
             }
             if Self::transfer_one(source, slot, &item, into, &ready)? {
@@ -406,7 +414,7 @@ impl HopperBlockEntity {
         Ok(false)
     }
 
-    /// Takes one `approved` item out of `source` and offers it to `into`, restoring it on failure.
+    /// Returns whether any of the approved items moved, restoring the remainder to the source.
     fn transfer_one(
         source: &dyn Inventory,
         slot: usize,
@@ -414,15 +422,22 @@ impl HopperBlockEntity {
         into: &dyn Inventory,
         ready: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
-        let Some(one_item) = Self::take_one(source, slot, approved) else {
+        let Some(taken) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
-        if ready() && Self::add_one_item(source, into, &one_item) {
+        let count = taken.item_count;
+        let leftover = if ready() {
+            Self::add_item(Some(source), into, taken, None)
+        } else {
+            taken
+        };
+        if leftover.is_empty() {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
         }
-        Self::put_back(source, slot, one_item).map_or(Ok(false), Err)
+        let moved = leftover.item_count < count;
+        Self::put_back(source, slot, leftover).map_or(Ok(moved), Err)
     }
 
     fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
@@ -481,7 +496,7 @@ impl HopperBlockEntity {
                         *pos_up,
                         self.position,
                         item.item.registry_key.to_string(),
-                        1,
+                        u32::from(Self::take_count(container.as_ref(), &item)),
                     )
                 }) {
                     continue;
@@ -542,6 +557,15 @@ impl HopperBlockEntity {
         false
     }
 
+    fn take_count(container: &dyn Inventory, stack: &ItemStack) -> u8 {
+        // Single-item containers remove the entire slot, even for stacks loaded from NBT.
+        if container.get_max_count_per_stack() == 1 {
+            stack.item_count
+        } else {
+            1
+        }
+    }
+
     /// Vanilla `removeItem(slot, 1)`. `None` when the slot no longer holds `approved`.
     /// Taken before the offer, holding the source lock would deadlock two facing hoppers.
     pub(crate) fn take_one(
@@ -551,10 +575,14 @@ impl HopperBlockEntity {
     ) -> Option<ItemStack> {
         let mut one_item = None;
         container.update_stack(slot, &mut |current| {
-            if current.is_empty() || !current.are_items_and_components_equal(approved) {
+            let count = Self::take_count(container, current);
+            if current.is_empty()
+                || !current.are_items_and_components_equal(approved)
+                || count != Self::take_count(container, approved)
+            {
                 return false;
             }
-            one_item = Some(current.split(1));
+            one_item = Some(current.split(count));
             true
         });
         // Like vanilla (MC-175090) the composter empties on the take, even if the insert then fails.
@@ -580,15 +608,21 @@ impl HopperBlockEntity {
                 return true;
             }
             if current.are_items_and_components_equal(&one_item)
-                && current.item_count < current.get_max_stack_size()
+                && current.item_count.saturating_add(one_item.item_count)
+                    <= current
+                        .get_max_stack_size()
+                        .min(container.get_max_count_per_stack())
             {
-                current.increment(1);
+                current.increment(one_item.item_count);
                 return true;
             }
             item = Some(one_item);
             false
         });
-        container.mark_dirty();
+        // A save since `take_one` stored the slot one item short and cleared the dirty flag.
+        if item.is_none() {
+            container.mark_restored();
+        }
         item
     }
 
@@ -631,6 +665,7 @@ impl HopperBlockEntity {
             )
             .is_empty()
             {
+                container.mark_dirty();
                 return true;
             }
             if let Some(leftover) = Self::put_back(self, slot, one_item) {
@@ -640,10 +675,6 @@ impl HopperBlockEntity {
             }
         }
         false
-    }
-
-    pub fn add_one_item(from: &dyn Inventory, to: &dyn Inventory, item: &ItemStack) -> bool {
-        Self::add_item(Some(from), to, item.copy_with_count(1), None).is_empty()
     }
 
     /// Moves a whole item stack of an item entity into `into`, true once all of it moved.
@@ -728,10 +759,10 @@ impl HopperBlockEntity {
 
     /// The slot half of vanilla `tryMoveInItem`. Returns whether anything moved.
     ///
-    /// An empty slot takes at most `max_count` items, what the container allows per slot. Vanilla
-    /// `setItem` would cut the excess off, here it stays in `stack`.
+    /// Keep any excess in `stack` when vanilla `setItem` would truncate it.
     fn merge_into_slot(dst: &mut ItemStack, stack: &mut ItemStack, max_count: u8) -> bool {
         if dst.is_empty() {
+            let max_count = max_count.min(stack.get_max_stack_size());
             *dst = if stack.item_count > max_count {
                 stack.split(max_count)
             } else {
@@ -826,6 +857,7 @@ impl Clearable for HopperBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::entities::shelf::ShelfBlockEntity;
     use pumpkin_data::{Block, BlockDirection, item::Item};
 
     #[test]
@@ -903,6 +935,39 @@ mod tests {
     }
 
     #[test]
+    fn bookshelf_pull_requires_approval_for_the_whole_slot() {
+        use crate::block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity;
+
+        let shelf = ChiseledBookshelfBlockEntity::new(BlockPos::new(0, 64, 0));
+        shelf.set_stack(0, ItemStack::new(3, &Item::BOOK));
+        assert!(HopperBlockEntity::take_one(&shelf, 0, &ItemStack::new(1, &Item::BOOK)).is_none());
+        let hopper = hopper_holding(ItemStack::new(61, &Item::BOOK));
+        assert!(matches!(
+            HopperBlockEntity::try_take_from_source(&hopper, &shelf),
+            Ok(true)
+        ));
+        assert_eq!(hopper.get_stack(0).item_count, 64);
+        assert!(shelf.is_empty());
+    }
+
+    #[test]
+    fn partial_bookshelf_pull_respects_the_item_limit_and_restores_the_remainder() {
+        use crate::block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity;
+
+        let shelf = ChiseledBookshelfBlockEntity::new(BlockPos::new(0, 64, 0));
+        shelf.set_stack(0, ItemStack::new(65, &Item::BOOK));
+        let hopper = hopper_holding(ItemStack::EMPTY.clone());
+        for slot in 1..hopper.size() {
+            hopper.set_stack(slot, ItemStack::new(64, &Item::STONE));
+        }
+
+        let result = HopperBlockEntity::try_take_from_source(&hopper, &shelf);
+        assert_eq!(hopper.get_stack(0).item_count, 64);
+        assert_eq!(shelf.get_stack(0).item_count, 1);
+        assert!(matches!(result, Ok(true)));
+    }
+
+    #[test]
     fn take_one_on_an_empty_slot_extracts_nothing() {
         let hopper = hopper_holding(ItemStack::EMPTY.clone());
 
@@ -951,6 +1016,27 @@ mod tests {
 
         assert!(HopperBlockEntity::put_back(&hopper, 0, one_item).is_none());
         assert_eq!(hopper.get_stack(0).item_count, 10);
+    }
+
+    /// A save between the take and the restore clears the flag, the restored item must still be saved.
+    #[test]
+    fn put_back_marks_the_source_for_saving() {
+        for count in [1, 10] {
+            let hopper = hopper_holding(ItemStack::new(count, &Item::DIAMOND));
+            let shelf = ShelfBlockEntity::new(BlockPos::new(0, 0, 0));
+            shelf.set_stack(0, ItemStack::new(count, &Item::DIAMOND));
+            let sources: [(&dyn Inventory, &dyn BlockEntity); 2] =
+                [(&hopper, &hopper), (&shelf, &shelf)];
+
+            for (source, block_entity) in sources {
+                let one_item = HopperBlockEntity::take_one(source, 0, &diamond()).unwrap();
+                block_entity.clear_dirty();
+
+                assert!(HopperBlockEntity::put_back(source, 0, one_item).is_none());
+                assert_eq!(source.get_stack(0).item_count, count);
+                assert!(block_entity.is_dirty());
+            }
+        }
     }
 
     /// The slot says 3 because someone took 6 while the offer was out, only the one item returns.

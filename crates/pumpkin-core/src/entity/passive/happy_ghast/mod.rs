@@ -786,20 +786,23 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::control::LookControlTrait;
     use crate::entity::ai::control::happy_ghast_look_control::HappyGhastLookControl;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::Mob;
+    use crate::test_support::TestWorld;
 
-    fn test_happy_ghast(folder: &tempfile::TempDir, age: i32) -> Arc<HappyGhastEntity> {
-        let w = world(folder);
-        let entity = Entity::new(w, Vector3::new(0.0, 70.0, 0.0), &EntityType::HAPPY_GHAST);
+    fn test_happy_ghast(world: &Arc<crate::world::World>, age: i32) -> Arc<HappyGhastEntity> {
+        let entity = Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 70.0, 0.0),
+            &EntityType::HAPPY_GHAST,
+        );
         entity.age.store(age, Ordering::Relaxed);
         HappyGhastEntity::new(entity)
     }
 
     #[tokio::test]
     async fn still_timeout_and_snap_yaw() {
-        let folder = tempfile::tempdir().unwrap();
-        let ghast = test_happy_ghast(&folder, 0);
+        let world = TestWorld::new();
+        let ghast = test_happy_ghast(&world, 0);
         assert!(!ghast.is_on_still_timeout());
 
         ghast.set_server_still_timeout(10);
@@ -834,8 +837,8 @@ mod tests {
 
     #[tokio::test]
     async fn still_timeout_grace_period() {
-        let folder = tempfile::tempdir().unwrap();
-        let ghast = test_happy_ghast(&folder, 0);
+        let world = TestWorld::new();
+        let ghast = test_happy_ghast(&world, 0);
         ghast.set_server_still_timeout(10);
 
         // tick_count <= 60: does not decrement
@@ -851,8 +854,8 @@ mod tests {
 
     #[tokio::test]
     async fn age_transition_clears_adult_goals_and_updates_data() {
-        let folder = tempfile::tempdir().unwrap();
-        let ghast = test_happy_ghast(&folder, 0);
+        let world = TestWorld::new();
+        let ghast = test_happy_ghast(&world, 0);
         assert!(!ghast.is_baby());
         assert!(!ghast.mob_entity.goals_selector.is_empty());
 
@@ -869,8 +872,8 @@ mod tests {
 
     #[tokio::test]
     async fn passenger_lifecycle_callbacks_and_leash_time() {
-        let folder = tempfile::tempdir().unwrap();
-        let ghast = test_happy_ghast(&folder, 0);
+        let world = TestWorld::new();
+        let ghast = test_happy_ghast(&world, 0);
         let carrier = ghast.get_entity();
         let rider = crate::entity::passive::cow::CowEntity::new(Entity::new(
             carrier.world.load_full(),
@@ -900,8 +903,8 @@ mod tests {
 
     #[tokio::test]
     async fn is_in_clouds_checks_dimension() {
-        let folder = tempfile::tempdir().unwrap();
-        let ghast = test_happy_ghast(&folder, 0);
+        let world = TestWorld::new();
+        let ghast = test_happy_ghast(&world, 0);
 
         // At y = 64, ghast is not in clouds
         ghast.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));

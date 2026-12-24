@@ -207,6 +207,7 @@ impl ServerPlayerData {
     /// Useful for server shutdown or backup operations.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
+        let mut first_error = None;
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
@@ -216,13 +217,21 @@ impl ServerPlayerData {
                 .iter()
                 .filter(|player| player.client.should_persist_player_data())
             {
-                self.extract_data_and_save_player(player)?;
-                total_players += 1;
+                match self.extract_data_and_save_player(player) {
+                    Ok(()) => total_players += 1,
+                    Err(err) => {
+                        error!(
+                            "Failed to save player data for {}: {err}",
+                            player.gameprofile.id
+                        );
+                        first_error.get_or_insert(err);
+                    }
+                }
             }
         }
 
         debug!("Saved data for {total_players} online players");
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Loads player data and applies it to a player.

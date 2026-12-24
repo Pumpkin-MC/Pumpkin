@@ -510,7 +510,7 @@ fn filter_java_attribute_extra(
     match packet.properties.len() {
         0 => None,
         count if count == original => Some(data),
-        _ => crate::net::java::JavaClient::serialize_packet_for_version(&packet, version).ok(),
+        _ => pumpkin_protocol::java::packet_encoder::serialize_packet(&packet, &version).ok(),
     }
 }
 

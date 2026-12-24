@@ -109,11 +109,6 @@ impl JavaClient {
                 hand,
             )
         };
-        let item = item_in_hand.item;
-        if !Self::should_continue_use_after_fish_event(server, player, hand, item) {
-            return;
-        }
-
         send_cancellable_blocking! {{
             server;
             event;
@@ -135,7 +130,7 @@ impl JavaClient {
                     }
                     return;
                 }
-                player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
+                crate::item::record_item_use(player,held.item);
                 if player.living_entity.item_use_revision() != revision || !source_is_current(&inventory.get_stack_in_hand(hand)) {
                     return;
                 }
@@ -236,29 +231,5 @@ impl JavaClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .send_content_updates();
         }
-    }
-
-    fn should_continue_use_after_fish_event(
-        server: &Arc<Server>,
-        player: &Arc<Player>,
-        hand: Hand,
-        item_for_use: &Item,
-    ) -> bool {
-        if item_for_use.id != Item::FISHING_ROD.id {
-            return true;
-        }
-
-        // TODO: Apply fishing rod durability on retrieval based on catch type.
-        let mut fish_event = PlayerFishEvent::new(
-            player.clone(),
-            None,
-            uuid::Uuid::nil(),
-            String::new(),
-            PlayerFishState::Fishing,
-            hand,
-            0,
-        );
-        fish_event = server.plugin_manager.fire_blocking(server, fish_event);
-        !fish_event.cancelled
     }
 }

@@ -317,6 +317,7 @@ async fn assert_classic_minecart_placement_publication(placement: CartPlacement)
         world.add_block_entity(source.clone());
         source.set_stack(0, ItemStack::new(1, &Item::MINECART));
         DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+            state_id: world.get_block_state_id(&position),
             world: &world,
             block: &Block::DISPENSER,
             position: &position,

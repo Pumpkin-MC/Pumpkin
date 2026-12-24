@@ -5,12 +5,11 @@ use pumpkin_data::{
     Block, BlockDirection, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
 };
 use pumpkin_inventory::Inventory;
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::{BlockHitResult, registry::BlockActionResult};
+use crate::block::{BlockHitResult, BlockPlaceContext, registry::BlockActionResult};
 use crate::entity::{
     EntityBase,
     player::{ClientMove, ClientMoveOutcome, Player},
@@ -207,14 +206,18 @@ impl SimulatedPlayer {
         Ok(())
     }
 
-    pub fn use_block(&self, position: &BlockPos, hand: Hand) -> SimulatedPlayerResult<()> {
+    pub fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> SimulatedPlayerResult<()> {
         let world = self.player.world();
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
-        let face = BlockDirection::North;
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,
@@ -262,7 +265,7 @@ impl SimulatedPlayer {
             .map(|_| ())
             .ok_or_else(|| format!("Block use was not handled at {position:?}"));
         } else {
-            let item_result = server.item_registry.use_on_block(
+            let item_result = server.item_registry.use_on_block_with_hand(
                 &mut held,
                 &self.player,
                 *position,
@@ -270,23 +273,20 @@ impl SimulatedPlayer {
                 cursor_pos,
                 block,
                 &server,
+                hand,
             );
             if in_world()
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
-                let use_item_on = Self::block_use_packet(hand, *position, face, cursor_pos);
+                let place_context = BlockPlaceContext {
+                    clicked_pos: *position,
+                    clicked_face: face,
+                    cursor_pos,
+                };
                 let placed = server
                     .block_registry
-                    .place_block(
-                        &self.player,
-                        placed_block,
-                        &server,
-                        &use_item_on,
-                        *position,
-                        face,
-                        &held,
-                    )
+                    .place_block(&self.player, placed_block, &server, &place_context, &held)
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {
@@ -305,23 +305,6 @@ impl SimulatedPlayer {
         handled
             .then_some(())
             .ok_or_else(|| format!("Block use was not handled at {position:?}"))
-    }
-
-    fn block_use_packet(
-        hand: Hand,
-        position: BlockPos,
-        face: BlockDirection,
-        cursor_pos: Vector3<f32>,
-    ) -> SUseItemOn {
-        SUseItemOn {
-            hand: VarInt(i32::from(hand.packet_id())),
-            position,
-            face: VarInt(i32::from(face.to_index())),
-            cursor_pos,
-            inside_block: true,
-            is_against_world_border: false,
-            sequence: VarInt(0),
-        }
     }
 
     pub fn break_block(&self, position: &BlockPos) -> SimulatedPlayerResult<bool> {
@@ -362,6 +345,7 @@ impl SimulatedPlayer {
         &self,
         position: pumpkin_util::math::vector3::Vector3<f64>,
     ) -> SimulatedPlayerResult<()> {
+        self.player.get_entity().cancel_gateway();
         self.player.get_entity().set_pos(position);
         Ok(())
     }

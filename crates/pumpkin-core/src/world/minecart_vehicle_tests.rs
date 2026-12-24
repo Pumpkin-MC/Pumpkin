@@ -1448,8 +1448,9 @@ async fn experimental_minecart_reads_the_new_team_before_trying_another_passenge
         display_name: TextComponent::text("Pickup"),
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
+        death_message_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::PushOtherTeams,
-        color: NamedColor::White,
+        color: Some(NamedColor::White),
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: vec![first.get_scoreboard_name(), cart.get_scoreboard_name()],
@@ -1515,8 +1516,9 @@ async fn minecart_pickup_respects_the_collision_disabled_team() -> TestResult {
         display_name: TextComponent::text("No pickup"),
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
+        death_message_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Never,
-        color: NamedColor::White,
+        color: Some(NamedColor::White),
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: vec![pig.get_scoreboard_name()],
@@ -2853,11 +2855,10 @@ async fn hopper_transfer_across_chunks_saves_both_carts_together() -> TestResult
                 .is_empty()
         );
     }
-    assert!(HopperBlockEntity::add_one_item(
-        source.as_ref(),
-        destination.as_ref(),
-        &item
-    ));
+    assert!(
+        HopperBlockEntity::add_item(Some(source.as_ref()), destination.as_ref(), item, None)
+            .is_empty()
+    );
     drop(transfer);
     world.shutdown().await?;
 

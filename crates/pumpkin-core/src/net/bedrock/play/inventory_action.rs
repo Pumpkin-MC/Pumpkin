@@ -208,15 +208,6 @@ impl VehicleBlockClick<'_> {
         if should_try_block_placement(&result)
             && let Some(placed_block) = pumpkin_data::Block::from_item_id(held.get_item().id)
         {
-            let request = pumpkin_protocol::java::server::play::SUseItemOn {
-                hand: VarInt(1),
-                position: data.block_position,
-                face: VarInt(i32::from(data.block_face)),
-                cursor_pos: data.click_position,
-                inside_block: false,
-                is_against_world_border: false,
-                sequence: VarInt(0),
-            };
             let mode = player.gamemode.load();
             let mut remainder = held;
             remainder.decrement_unless_creative(mode, 1);
@@ -227,10 +218,12 @@ impl VehicleBlockClick<'_> {
                     player,
                     placed_block,
                     server,
-                    &request,
-                    data.block_position,
-                    face,
-                    Some(&self.source),
+                    &crate::block::BlockPlaceContext {
+                        clicked_pos: data.block_position,
+                        clicked_face: face,
+                        cursor_pos: data.click_position
+                    },
+                    &self.source,
                     || self.placement_is_current(),
                     || player.gamemode.load() == mode
                         && self.source_slot_is_current()
@@ -715,12 +708,14 @@ impl BedrockClient {
                         }
                         let mut stack = before.clone();
                         let item_id = stack.item.id;
-                        if !server.item_registry.uses_boat_placement(item_id) {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                i32::from(item_id),
-                                1,
-                            );
+                        let record_use = !server.item_registry.uses_boat_placement(item_id)
+                            && server.item_registry.should_record_use_on(stack.item, || {
+                                world.get_block(&data.block_position)
+                            });
+                        let deferred =
+                            record_use && crate::item::registry::should_defer_use_on_stat(block);
+                        if record_use && !deferred {
+                            crate::item::record_item_use(player, stack.item);
                         }
                         if !source_is_current() {
                             return;
@@ -739,38 +734,32 @@ impl BedrockClient {
                         if should_try_block_placement(&item_result) && source_is_current() {
                             let item_id = stack.item.id;
                             if let Some(placed_block) = pumpkin_data::Block::from_item_id(item_id) {
-                                let dummy_use_item_on =
-                                    pumpkin_protocol::java::server::play::SUseItemOn {
-                                        hand: VarInt(i32::from(
-                                            equipment_slot == EquipmentSlot::OFF_HAND,
-                                        )),
-                                        position: data.block_position,
-                                        face: VarInt(i32::from(data.block_face)),
-                                        cursor_pos: data.click_position,
-                                        inside_block: false,
-                                        is_against_world_border: false,
-                                        sequence: VarInt(0),
-                                    };
-
-                                let _ = server.block_registry.place_block_with_commit(
-                                    player,
-                                    placed_block,
-                                    &server,
-                                    &dummy_use_item_on,
-                                    data.block_position,
-                                    face,
-                                    Some(before),
-                                    || {
-                                        inventory.update_slot_if_same(slot, before, |current| {
-                                            if !hand_is_current() {
-                                                return false;
-                                            }
-                                            *current = stack.clone();
-                                            current.decrement_unless_creative(mode, 1);
-                                            true
-                                        })
-                                    },
-                                );
+                                let placed =
+                                    server.block_registry.place_block_with_validated_commit(
+                                        player,
+                                        placed_block,
+                                        &server,
+                                        &crate::block::BlockPlaceContext {
+                                            clicked_pos: data.block_position,
+                                            clicked_face: face,
+                                            cursor_pos: data.click_position,
+                                        },
+                                        before,
+                                        || true,
+                                        || {
+                                            inventory.update_slot_if_same(slot, before, |current| {
+                                                if !hand_is_current() {
+                                                    return false;
+                                                }
+                                                *current = stack.clone();
+                                                current.decrement_unless_creative(mode, 1);
+                                                true
+                                            })
+                                        },
+                                    );
+                                if deferred && matches!(placed, Ok(Some(_))) {
+                                    crate::item::record_item_use(player, before.item);
+                                }
                                 player.sync_hand_slot(slot, inventory.get_slot(slot));
                                 break 'fallback;
                             }
@@ -791,6 +780,9 @@ impl BedrockClient {
                             stack = used;
                         } else {
                             break 'fallback;
+                        }
+                        if deferred && item_result.consumes_action() {
+                            crate::item::record_item_use(player, before.item);
                         }
                         if before.is_damageable() && stack.is_empty() {
                             player.increment_stat(
@@ -825,11 +817,7 @@ impl BedrockClient {
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        player.increment_stat(
-                            pumpkin_data::statistic::StatisticCategory::Used,
-                            held.item.id as i32,
-                            1,
-                        );
+                        crate::item::record_item_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(

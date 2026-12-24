@@ -330,7 +330,7 @@ mod scoreboard_tests {
                 TextComponent::text("Late Objective"),
                 RenderType::Integer,
                 None,
-                "dummy",
+                crate::world::scoreboard::ObjectiveCriterion::Dummy,
             ),
         );
         let removal = queue.try_recv()?;

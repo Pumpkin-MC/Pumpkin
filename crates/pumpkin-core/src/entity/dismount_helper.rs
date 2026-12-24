@@ -113,6 +113,11 @@ fn find_free_position(
         .map_or(target, |free| free.add_raw(0.0, -height / 2.0, 0.0))
 }
 
+pub(crate) fn look_at_yaw(position: Vector3<f64>, block: &BlockPos) -> f32 {
+    let direction = (block.to_f64() - position).normalize();
+    pumpkin_util::math::wrap_degrees(direction.z.atan2(direction.x).to_degrees() as f32 - 90.0)
+}
+
 pub fn find_safe_dismount_location(
     entity_type: &'static EntityType,
     world: &World,

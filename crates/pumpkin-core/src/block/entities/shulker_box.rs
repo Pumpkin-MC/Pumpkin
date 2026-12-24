@@ -79,6 +79,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.update_animation(world);
         self.viewers

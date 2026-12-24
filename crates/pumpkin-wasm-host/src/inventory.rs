@@ -377,7 +377,13 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let old_stack = match provider {
             InventoryProvider::Generic(inv) => {
                 let s = inv.remove_stack(slot as usize);
-                if s.is_empty() { None } else { Some(s) }
+                if s.is_empty() {
+                    None
+                } else {
+                    // Shelves do not mark themselves here, like vanilla `removeItemNoUpdate`.
+                    inv.mark_dirty();
+                    Some(s)
+                }
             }
             InventoryProvider::PlayerMain(player) => {
                 if slot < 36 {
@@ -424,6 +430,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         match provider {
             InventoryProvider::Generic(inv) => {
                 inv.clear();
+                inv.mark_dirty();
             }
             InventoryProvider::PlayerMain(player) => {
                 for slot in 0..36 {
