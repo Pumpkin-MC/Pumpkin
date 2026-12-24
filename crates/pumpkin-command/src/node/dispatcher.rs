@@ -44,22 +44,41 @@ pub struct ParsingResult<'a, S: CommandSource = DummySource> {
 
 /// Structs implementing this trait are able to execute upon command completion.
 pub trait ResultConsumer<S: CommandSource = DummySource>: Sync + Send {
-    fn on_command_completion(&self, context: &CommandContext<S>, result: ReturnValue);
+    /// Reports a finished command.
+    ///
+    /// # Errors
+    ///
+    /// A callback can fail the command after it has already run.
+    fn on_command_completion(
+        &self,
+        context: &CommandContext<S>,
+        result: ReturnValue,
+    ) -> Result<(), CommandSyntaxError>;
 }
 
 /// A [`ResultConsumer`] which does nothing.
 pub struct EmptyResultConsumer;
 
 impl<S: CommandSource> ResultConsumer<S> for EmptyResultConsumer {
-    fn on_command_completion(&self, _context: &CommandContext<S>, _result: ReturnValue) {}
+    fn on_command_completion(
+        &self,
+        _context: &CommandContext<S>,
+        _result: ReturnValue,
+    ) -> Result<(), CommandSyntaxError> {
+        Ok(())
+    }
 }
 
 /// A [`ResultConsumer`] which defers the given result to the source provided.
 pub struct ResultDeferrer;
 
 impl<S: CommandSource> ResultConsumer<S> for ResultDeferrer {
-    fn on_command_completion(&self, context: &CommandContext<S>, result: ReturnValue) {
-        context.source.call_result(result);
+    fn on_command_completion(
+        &self,
+        context: &CommandContext<S>,
+        result: ReturnValue,
+    ) -> Result<(), CommandSyntaxError> {
+        context.source.call_result(result)
     }
 }
 
@@ -376,28 +395,45 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Executes a given result that has already been parsed from an input.
     pub fn execute(&self, parsed: ParsingResult<'_, S>) -> Result<i32, CommandSyntaxError> {
         if parsed.reader.peek().is_some() {
-            return if let Some(err) = parsed.errors.values().next() {
-                Err(err.clone())
-            } else if parsed.context.range.is_empty() {
-                Err(Self::unknown_command_error(&parsed.reader))
-            } else {
-                Err(DISPATCHER_UNKNOWN_ARGUMENT.create(&parsed.reader))
-            };
+            return Err(Self::unparsed_input_error(&parsed));
         }
 
         let command = parsed.reader.string();
         let original_context = parsed.context.build(command);
 
         match ContextChain::try_flatten(&original_context) {
-            None => {
-                self.consumer
-                    .on_command_completion(&original_context, ReturnValue::Failure);
-                Err(Self::unknown_command_error(&parsed.reader))
-            }
+            None => self.fail_unexecutable(&original_context, &parsed.reader),
             Some(flat_context) => {
                 flat_context.execute_all(&original_context.source, self.consumer.as_ref())
             }
         }
+    }
+
+    // These stay out of line because nested functions recurse through `execute`, and inlined
+    // errors would grow every level's stack frame.
+    #[cold]
+    #[inline(never)]
+    fn unparsed_input_error(parsed: &ParsingResult<'_, S>) -> CommandSyntaxError {
+        if let Some(err) = parsed.errors.values().next() {
+            return err.clone();
+        }
+        if parsed.context.range.is_empty() {
+            Self::unknown_command_error(&parsed.reader)
+        } else {
+            DISPATCHER_UNKNOWN_ARGUMENT.create(&parsed.reader)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_unexecutable(
+        &self,
+        context: &CommandContext<'_, S>,
+        reader: &StringReader<'_>,
+    ) -> Result<i32, CommandSyntaxError> {
+        self.consumer
+            .on_command_completion(context, ReturnValue::Failure)?;
+        Err(Self::unknown_command_error(reader))
     }
 
     /// Only parses a given source with the specified source.

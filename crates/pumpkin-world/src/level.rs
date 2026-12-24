@@ -58,6 +58,7 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 /// immediately before it is persisted or unloaded.
 pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
+    fn before_world_save(&self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
