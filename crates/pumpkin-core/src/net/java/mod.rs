@@ -59,6 +59,7 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
+pub(crate) mod chunk_frame;
 pub mod handshake;
 pub mod login;
 mod outgoing;
@@ -69,9 +70,10 @@ pub mod status;
 pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
+use chunk_frame::ChunkFrameSlot;
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
-    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform, Transformed,
+    reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -544,17 +546,21 @@ impl JavaClient {
             return outcome;
         }
 
+        // Concurrent logins can overlap before either player is registered in the world.
+        let threshold = settings.frame_threshold(&server);
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
             if settings.view_for(self, &server).is_some() != outcome.view.is_some() || stale() {
                 break;
             }
-            let Some((chunk_data, missing)) = chunk_data else {
+            let Some(chunk) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            match self.send_tracked_chunk_packet(chunk_data).await {
-                Ok(()) => outcome.record_java_send(pos, missing),
+            let frame = chunk.frame_slot(threshold);
+            let send = self.send_tracked_chunk_packet(chunk.payload.clone(), frame);
+            match send.await {
+                Ok(()) => outcome.record_java_send(pos, chunk.missing),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
         }
@@ -574,13 +580,24 @@ impl JavaClient {
         let start = self
             .serialize_packet(&CChunkBatchStart)
             .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start).await
+        self.send_tracked_chunk_packet(start, None).await
     }
 
-    async fn send_tracked_chunk_packet(&self, data: Bytes) -> Result<(), DeliveryFailure> {
+    async fn send_tracked_chunk_packet(
+        &self,
+        data: Bytes,
+        frame: Option<&ChunkFrameSlot>,
+    ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
         if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false)
+            .send_and_wait(
+                data,
+                |data, tx| {
+                    let chunk = self.chunk_packet(&data, None, frame);
+                    OutgoingPacket::high_priority(data, tx).with_group(chunk)
+                },
+                false,
+            )
             .await
         {
             Ok(())
@@ -763,7 +780,6 @@ impl JavaClient {
                 group,
                 transform: Some(transform),
                 completion: None,
-                chunk_batch: None,
             },
             reserved,
         );
@@ -783,13 +799,25 @@ impl JavaClient {
     /// `PacketSentEvent` cancel happens later, on the writer; see
     /// [`Self::try_enqueue_packet_data_tracked`] to learn about it.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
+        self.try_enqueue_packet_with_frame(packet_data, None)
+    }
+
+    #[inline]
+    pub(crate) fn try_enqueue_packet_with_frame(
+        &self,
+        packet_data: Bytes,
+        frame: Option<&ChunkFrameSlot>,
+    ) -> bool {
         let Some((packet_data, packet_len, transform)) =
             self.reserve_pending_bytes(packet_data, true)
         else {
             return false;
         };
+        let chunk = self.chunk_packet(&packet_data, None, frame);
         self.queue_outgoing(
-            OutgoingPacket::normal(packet_data).with_transform(transform),
+            OutgoingPacket::normal(packet_data)
+                .with_transform(transform)
+                .with_group(chunk),
             packet_len,
         )
     }
@@ -803,7 +831,7 @@ impl JavaClient {
         if transform.is_some() {
             packet = packet
                 .with_transform(transform)
-                .with_chunk_batch(ChunkBatchPacket::Start(batch.clone()));
+                .with_group(PacketGroup::Start(batch.clone()));
         }
         self.queue_outgoing(packet, len).then_some(batch)
     }
@@ -817,7 +845,7 @@ impl JavaClient {
         let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
             return Enqueued::Dropped;
         };
-        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
+        self.try_enqueue_tracked(end, PacketGroup::End(batch.clone(), queued))
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to
@@ -826,32 +854,43 @@ impl JavaClient {
         &self,
         packet_data: Bytes,
         batch: Option<&Arc<ChunkBatch>>,
+        frame: Option<&ChunkFrameSlot>,
     ) -> Enqueued {
-        self.try_enqueue_tracked(
-            packet_data,
-            batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
-        )
+        let chunk = self.chunk_packet(&packet_data, batch, frame);
+        self.try_enqueue_tracked(packet_data, chunk)
     }
 
-    fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
+    fn chunk_packet(
+        &self,
+        data: &Bytes,
+        batch: Option<&Arc<ChunkBatch>>,
+        frame: Option<&ChunkFrameSlot>,
+    ) -> PacketGroup {
+        let frame = frame
+            .filter(|_| self.version.load() == CURRENT_MC_VERSION)
+            .map(|slot| slot.subscribe(data));
+        if batch.is_none() && frame.is_none() {
+            PacketGroup::Single
+        } else {
+            PacketGroup::Chunk(batch.cloned(), frame)
+        }
+    }
+
+    fn try_enqueue_tracked(&self, data: Bytes, group: PacketGroup) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
         };
-        let (mut packet, outcome) =
-            if transform.is_none() && batch.as_ref().is_none_or(ChunkBatchPacket::has_started) {
-                (OutgoingPacket::normal(packet_data), Enqueued::Queued)
-            } else {
-                let (tx, rx) = oneshot::channel();
-                (
-                    OutgoingPacket::high_priority(packet_data, tx).with_transform(transform),
-                    Enqueued::Tracked(rx),
-                )
-            };
-        if let Some(batch) = batch {
-            packet = packet.with_chunk_batch(batch);
-        }
-        if self.queue_outgoing(packet, packet_len) {
+        let (packet, outcome) = if transform.is_none() && group.has_started() {
+            (OutgoingPacket::normal(packet_data), Enqueued::Queued)
+        } else {
+            let (tx, rx) = oneshot::channel();
+            (
+                OutgoingPacket::high_priority(packet_data, tx).with_transform(transform),
+                Enqueued::Tracked(rx),
+            )
+        };
+        if self.queue_outgoing(packet.with_group(group), packet_len) {
             outcome
         } else {
             Enqueued::Dropped
@@ -1056,7 +1095,7 @@ impl JavaClient {
     async fn send_and_wait(
         &self,
         packet: Bytes,
-        make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
+        make: impl FnOnce(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
     ) -> bool {
         let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {

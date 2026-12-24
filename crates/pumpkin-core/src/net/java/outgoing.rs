@@ -29,6 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use super::chunk_frame::ChunkFrame;
 use crate::net::{MAX_PENDING_BYTES, decrement_pending_bytes};
 
 /// Max wait for the disconnect flush (`kick_explicit`, writer drain on close).
@@ -111,23 +112,30 @@ impl ChunkBatch {
     }
 }
 
-pub(super) enum ChunkBatchPacket {
+// Bundles and chunk batches are mutually exclusive. Keep a single tag in
+// every queued packet, including ordinary traffic that has no shared frame.
+pub(super) enum PacketGroup {
+    Single,
+    Bundle { observed: bool },
     Start(Arc<ChunkBatch>),
-    Chunk(Arc<ChunkBatch>),
+    Chunk(Option<Arc<ChunkBatch>>, Option<Arc<ChunkFrame>>),
     End(Arc<ChunkBatch>, u16),
 }
 
-impl ChunkBatchPacket {
+impl PacketGroup {
     pub(super) fn has_started(&self) -> bool {
         match self {
-            Self::Start(batch) | Self::Chunk(batch) | Self::End(batch, _) => batch.has_started(),
+            Self::Start(batch) | Self::Chunk(Some(batch), _) | Self::End(batch, _) => {
+                batch.has_started()
+            }
+            Self::Single | Self::Bundle { .. } | Self::Chunk(None, _) => true,
         }
     }
 
     fn prepare(&self, data: &mut Bytes) -> bool {
         match self {
-            Self::Start(_) => true,
-            Self::Chunk(batch) => batch.has_started(),
+            Self::Single | Self::Bundle { .. } | Self::Start(_) => true,
+            Self::Chunk(..) => self.has_started(),
             Self::End(batch, queued) => {
                 if !batch.has_started() {
                     return false;
@@ -146,12 +154,6 @@ impl ChunkBatchPacket {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum PacketGroup {
-    Single,
-    Bundle { observed: bool },
-}
-
 pub(super) enum OutgoingPacket {
     Data {
         data: Bytes,
@@ -161,7 +163,6 @@ pub(super) enum OutgoingPacket {
         group: PacketGroup,
         transform: Option<Transform>,
         completion: Option<Completion>,
-        chunk_batch: Option<ChunkBatchPacket>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -173,12 +174,11 @@ struct FramePacket {
     group: PacketGroup,
     transform: Option<Transform>,
     completion: Option<Completion>,
-    chunk_batch: Option<ChunkBatchPacket>,
 }
 
 impl FramePacket {
     fn discard(self, ctx: &WriterCtx) {
-        if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
+        if let PacketGroup::Chunk(Some(batch), _) = self.group {
             batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
         }
         decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
@@ -194,7 +194,6 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: None,
-            chunk_batch: None,
         }
     }
 
@@ -205,7 +204,6 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Framed(completion)),
-            chunk_batch: None,
         }
     }
 
@@ -216,7 +214,6 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Flushed(completion)),
-            chunk_batch: None,
         }
     }
 
@@ -232,9 +229,9 @@ impl OutgoingPacket {
         self
     }
 
-    pub(super) fn with_chunk_batch(mut self, batch: ChunkBatchPacket) -> Self {
-        if let Self::Data { chunk_batch, .. } = &mut self {
-            *chunk_batch = Some(batch);
+    pub(super) fn with_group(mut self, packet_group: PacketGroup) -> Self {
+        if let Self::Data { group, .. } = &mut self {
+            *group = packet_group;
         }
         self
     }
@@ -248,7 +245,6 @@ impl OutgoingPacket {
                 group,
                 transform,
                 completion,
-                chunk_batch,
             } => {
                 *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
                 packets.push_back(FramePacket {
@@ -257,7 +253,6 @@ impl OutgoingPacket {
                     group,
                     transform,
                     completion,
-                    chunk_batch,
                 });
             }
         }
@@ -340,7 +335,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     };
     drop(active);
     if matches!(packet.group, PacketGroup::Bundle { .. }) {
-        debug_assert!(packet.completion.is_none() && packet.chunk_batch.is_none());
+        debug_assert!(packet.completion.is_none());
         // Reserve the entire transformed group before emitting its opening delimiter.
         let len = data.iter().chain(&extras).map(Bytes::len).sum::<usize>();
         let growth = len.saturating_sub(packet.reserved);
@@ -355,7 +350,6 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             group: PacketGroup::Single,
             transform: None,
             completion: None,
-            chunk_batch: None,
         }));
         return Some(());
     }
@@ -368,7 +362,12 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }
         packet.reserved += growth;
         packet.data = data;
-        if let Some(ChunkBatchPacket::Start(batch)) = &packet.chunk_batch {
+        if !extras.is_empty()
+            && let PacketGroup::Chunk(_, frame) = &mut packet.group
+        {
+            *frame = None;
+        }
+        if let PacketGroup::Start(batch) = &packet.group {
             batch.started.store(true, Ordering::Relaxed);
         }
         ready.push_back(packet);
@@ -385,7 +384,6 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             group: PacketGroup::Single,
             transform: None,
             completion: None,
-            chunk_batch: None,
         });
     }
     Some(())
@@ -445,8 +443,32 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
     let mut frame = Vec::new();
     let mut frame_err = None;
-    for packet in batch {
-        if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
+    let mut budget = MAX_FRAME_BATCH_DATA_SIZE;
+    let mut looked_ahead = false;
+    for (i, packet) in batch.iter().enumerate() {
+        let result = match &packet.group {
+            PacketGroup::Chunk(_, Some(shared)) => {
+                // Writers often encounter the same chunks in the same order. Before waiting
+                // on a peer, help compress later snapshots once, after all plugin transforms.
+                if !looked_ahead
+                    && writer.is_compressing_packet(&packet.data)
+                    && shared.in_progress(&packet.data)
+                {
+                    looked_ahead = true;
+                    for later in &batch[i + 1..] {
+                        if let PacketGroup::Chunk(_, Some(next)) = &later.group
+                            && let Err(err) =
+                                next.prepare(&mut writer, &later.data, &mut frame, &mut budget)
+                        {
+                            return (writer, frame, Some(err));
+                        }
+                    }
+                }
+                shared.append(&mut writer, &packet.data, &mut frame, &mut budget)
+            }
+            _ => writer.frame_packet(&packet.data, &mut frame),
+        };
+        if let Err(err) = result {
             frame_err = Some(err);
             break;
         }
@@ -652,9 +674,7 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
         // The writer resolves batch packets in order, even across flush barriers.
-        if let Some(batch) = &packet.chunk_batch
-            && !batch.prepare(&mut packet.data)
-        {
+        if !packet.group.prepare(&mut packet.data) {
             packet.discard(ctx);
             continue;
         }
@@ -1224,19 +1244,19 @@ mod tests {
             tx.send(
                 packet(1)
                     .with_transform(Some(transform(keep_start.then_some(&[1]), &[&[5]])))
-                    .with_chunk_batch(ChunkBatchPacket::Start(start.clone())),
+                    .with_group(PacketGroup::Start(start.clone())),
             )
             .unwrap();
             tx.send(OutgoingPacket::Flush).unwrap();
             tx.send(
                 OutgoingPacket::high_priority(Bytes::from_static(&[2]), chunk_tx)
                     .with_transform(Some(transform(Some(&[2]), &[&[6]])))
-                    .with_chunk_batch(ChunkBatchPacket::Chunk(start.clone())),
+                    .with_group(PacketGroup::Chunk(Some(start.clone()), None)),
             )
             .unwrap();
             tx.send(
                 OutgoingPacket::high_priority(Bytes::from_static(&[3]), end_tx)
-                    .with_chunk_batch(ChunkBatchPacket::End(start, 1)),
+                    .with_group(PacketGroup::End(start, 1)),
             )
             .unwrap();
             tx.send(packet(4)).unwrap();
@@ -1285,19 +1305,19 @@ mod tests {
             tx.send(
                 packet(2)
                     .with_transform(Some(transform(None, &[])))
-                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+                    .with_group(PacketGroup::Chunk(Some(batch.clone()), None)),
             )
             .unwrap();
             tx.send(OutgoingPacket::Flush).unwrap();
             tx.send(
                 packet(3)
                     .with_transform(Some(transform(keep_second_chunk.then_some(&[3]), &[])))
-                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+                    .with_group(PacketGroup::Chunk(Some(batch.clone()), None)),
             )
             .unwrap();
             tx.send(
                 OutgoingPacket::normal(end)
-                    .with_chunk_batch(ChunkBatchPacket::End(batch, 2))
+                    .with_group(PacketGroup::End(batch, 2))
                     .with_transform(Some(Box::new(move |data| {
                         Box::pin(async move {
                             assert_eq!(data.as_ref(), &[end_id, expected_count]);
@@ -1333,6 +1353,81 @@ mod tests {
             assert_eq!(*writes.lock().unwrap(), expected);
             assert_eq!(pending.load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn shared_chunk_frames_keep_plugin_results_and_batch_counts_local()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::java::chunk_frame::ChunkFrameSlot;
+
+        const ORIGINAL: &[u8] = &[1; 256];
+        const REPLACEMENT: &[u8] = &[2; 256];
+        const EXTRA: &[u8] = &[9];
+        let compression = (32, 1);
+        let data = Bytes::from_static(ORIGINAL);
+        let slot = ChunkFrameSlot::default();
+        let _peer = slot.subscribe(&data);
+        let (observed, observation) = oneshot::channel();
+        let observe: Transform = Box::new(move |packet| {
+            Box::pin(async move {
+                let _ = observed.send(packet.clone());
+                Transformed {
+                    packet: Some(packet),
+                    extras: Vec::new(),
+                }
+            })
+        });
+
+        // Warm the cache before running the handlers, then check a clean reader again.
+        for (handler, payload, count) in [
+            (None, ORIGINAL, 1),
+            (Some(observe), ORIGINAL, 1),
+            (Some(transform(Some(REPLACEMENT), &[])), REPLACEMENT, 1),
+            (Some(transform(None, &[EXTRA])), EXTRA, 0),
+            (None, ORIGINAL, 1),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let batch = Arc::new(ChunkBatch::new(true));
+            let chunk = PacketGroup::Chunk(Some(batch.clone()), Some(slot.subscribe(&data)));
+            let end = serialize_packet(&CChunkBatchEnd::new(1), &CURRENT_MC_VERSION)?;
+            // Keep one unrelated byte reserved to catch double releases as well as leaks.
+            let pending = Arc::new(AtomicUsize::new(1 + data.len() + end.len()));
+            tx.send(
+                OutgoingPacket::normal(data.clone())
+                    .with_transform(handler)
+                    .with_group(chunk),
+            )?;
+            tx.send(OutgoingPacket::normal(end).with_group(PacketGroup::End(batch, 1)))?;
+            drop(tx);
+
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut writer = TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::default(),
+            });
+            writer.set_compression(compression);
+            run_outgoing_packet_writer(
+                rx,
+                writer,
+                CancellationToken::new(),
+                Arc::default(),
+                pending.clone(),
+                0,
+                Arc::default(),
+            )
+            .await;
+
+            let mut direct = TCPNetworkEncoder::new(tokio::io::sink());
+            direct.set_compression(compression);
+            let mut expected = Vec::new();
+            direct.frame_packet(&Bytes::from_static(payload), &mut expected)?;
+            let end = serialize_packet(&CChunkBatchEnd::new(count), &CURRENT_MC_VERSION)?;
+            direct.frame_packet(&end, &mut expected)?;
+            assert_eq!(*writes.lock().map_err(|_| "writer poisoned")?, expected);
+            assert_eq!(pending.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(observation.await?, data);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1380,7 +1475,6 @@ mod tests {
             group: PacketGroup::Bundle { observed: true },
             transform: Some(transform(Some(&[0]), &[&[1], &[2], &[0]])),
             completion: None,
-            chunk_batch: None,
         })
         .map_err(|_| "writer stopped")?;
         drop(tx);

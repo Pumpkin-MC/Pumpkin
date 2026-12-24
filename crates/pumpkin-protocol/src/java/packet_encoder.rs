@@ -163,10 +163,19 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             .map_err(|err| PacketEncodeError::Message(err.to_string()))
     }
 
+    /// Returns the parameters that will actually compress this packet.
+    #[must_use]
+    pub fn compression_for_packet(
+        &self,
+        packet_data: &Bytes,
+    ) -> Option<(CompressionThreshold, CompressionLevel)> {
+        self.compression
+            .filter(|&(threshold, _)| packet_data.len() >= threshold)
+    }
+
     #[must_use]
     pub fn is_compressing_packet(&self, packet_data: &Bytes) -> bool {
-        self.compression
-            .is_some_and(|(threshold, _)| packet_data.len() >= threshold)
+        self.compression_for_packet(packet_data).is_some()
     }
 
     #[allow(clippy::too_many_lines)]

@@ -296,6 +296,12 @@ impl AntiXraySettings {
         self.rules.as_ref().map(Arc::as_ptr) == other.rules.as_ref().map(Arc::as_ptr)
     }
 
+    /// The writer checks the negotiated parameters again after plugin transformations.
+    pub(crate) fn frame_threshold(&self, server: &Server) -> Option<usize> {
+        let compression = &server.advanced_config.networking.java.compression;
+        (self.rules.is_some() && compression.enabled).then_some(compression.info.threshold as usize)
+    }
+
     /// Bypass and disabled protection both use the world's unmodified packets.
     pub(crate) fn view_for(&self, client: &JavaClient, server: &Server) -> Option<&Arc<AntiXray>> {
         self.rules.as_ref().filter(|rules| {

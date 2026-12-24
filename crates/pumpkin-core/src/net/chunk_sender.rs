@@ -11,6 +11,7 @@ use crate::net::java::chunk_data::CChunkData;
 use crate::net::java::chunk_data::anti_xray::{
     AntiXray, ChunkEdges, EdgeResult, LoadedChunks, MissingFaces,
 };
+use crate::net::java::chunk_frame::ChunkFrameSlot;
 use pumpkin_data::{BlockDirection, BlockStateId};
 use pumpkin_protocol::java::client::play::{CBlockUpdate, CMultiBlockUpdate, CUnloadChunk};
 use pumpkin_util::math::position::{BlockPos, chunk_section_from_pos};
@@ -56,6 +57,7 @@ enum CachedChunk {
 struct ChunkEncoding {
     source: Weak<ChunkData>,
     payload: OnceLock<Option<(Bytes, ChunkEdges)>>,
+    frame: ChunkFrameSlot,
 }
 
 impl CachedChunk {
@@ -105,6 +107,7 @@ impl ChunkPacketCache {
         let slot = Arc::new(ChunkEncoding {
             source: Arc::downgrade(chunk),
             payload: OnceLock::new(),
+            frame: ChunkFrameSlot::default(),
         });
         *entry = if batch {
             CachedChunk::Batch(slot.clone())
@@ -150,7 +153,7 @@ impl DirectChunk {
         loaded: &LoadedChunks,
         biome_zoom_seed: i64,
         has_skylight: bool,
-    ) -> (Vector2<i32>, Option<(Bytes, ChunkEdges)>) {
+    ) -> (Vector2<i32>, Option<EncodedChunk>) {
         let pos = Vector2::new(self.chunk.x, self.chunk.z);
         let rules = self.rules.as_deref();
         let cache = raw_cache.for_view(rules);
@@ -169,7 +172,14 @@ impl DirectChunk {
                 has_skylight,
                 rules,
                 Some(&slot),
-            ),
+            )
+            .map(|(payload, missing)| EncodedChunk {
+                position: pos,
+                payload,
+                missing,
+                chunk_ref: Arc::downgrade(&self.chunk),
+                slot: Some(slot),
+            }),
         )
     }
 }
@@ -213,6 +223,7 @@ impl PreparedChunk {
             position: self.position,
             payload,
             missing,
+            slot,
             chunk_ref: Arc::downgrade(&self.chunk),
         })
     }
@@ -321,10 +332,21 @@ pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
     pub chunk_ref: Weak<ChunkData>,
-    missing: ChunkEdges,
+    pub(super) missing: ChunkEdges,
+    slot: Option<Arc<ChunkEncoding>>,
 }
 
 impl EncodedChunk {
+    pub(super) fn frame_slot(&self, threshold: Option<usize>) -> Option<&ChunkFrameSlot> {
+        if self.payload.len() < threshold? {
+            return None;
+        }
+        let slot = self.slot.as_ref()?;
+        let (source, _) = slot.payload.get()?.as_ref()?;
+        // The public payload may have been replaced between encoding and commit.
+        std::ptr::eq(source.as_ref(), self.payload.as_ref()).then_some(&slot.frame)
+    }
+
     #[must_use]
     pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
         // The Weak keeps this allocation's address reserved even after unload.
@@ -1017,7 +1039,7 @@ impl ChunkSender {
                 .copied()
                 .filter(|(_, id)| has_reveals && id.to_block().has_block_entity());
             match data.map_or(Enqueued::Dropped, |data| {
-                client.try_enqueue_packet_data_tracked(data, None)
+                client.try_enqueue_packet_data_tracked(data, None, None)
             }) {
                 Enqueued::Queued => entities.extend(revealed_entities),
                 Enqueued::Tracked(written) => self.update_writes.push(ChunkUpdateWrite {
@@ -1266,6 +1288,17 @@ impl ChunkSender {
         client: &ClientPlatform,
         current_epoch: u32,
     ) -> JavaCommit {
+        self.commit_batch_with_compression(batch, encoded_chunks, client, current_epoch, None)
+    }
+
+    pub(crate) fn commit_batch_with_compression(
+        &mut self,
+        batch: &PreparedBatch,
+        encoded_chunks: &[EncodedChunk],
+        client: &ClientPlatform,
+        current_epoch: u32,
+        threshold: Option<usize>,
+    ) -> JavaCommit {
         let mut commit = JavaCommit::default();
         if current_epoch != batch.epoch_snapshot {
             return commit;
@@ -1294,8 +1327,11 @@ impl ChunkSender {
             }
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client
-                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
+                ClientPlatform::Java(java_client) => java_client.try_enqueue_packet_data_tracked(
+                    chunk.payload.clone(),
+                    batch_start.as_ref(),
+                    chunk.frame_slot(threshold),
+                ),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
@@ -1760,6 +1796,19 @@ mod tests {
         let batch = batch_for(pos, 0);
         let (first, second) = rayon::join(|| encode(&batch), || encode(&batch));
         assert_eq!(first.payload.as_ptr(), second.payload.as_ptr());
+        assert!(first.frame_slot(None).is_none());
+        assert!(first.frame_slot(Some(first.payload.len() + 1)).is_none());
+        let frame = first
+            .frame_slot(Some(first.payload.len()))
+            .unwrap()
+            .subscribe(&first.payload);
+        let same_frame = |chunk: &EncodedChunk| {
+            Arc::ptr_eq(
+                &frame,
+                &chunk.frame_slot(Some(0)).unwrap().subscribe(&chunk.payload),
+            )
+        };
+        assert!(same_frame(&second));
 
         let bypass = || {
             ChunkSender::encode_batch_for(&batch, &raw, None)
@@ -1769,11 +1818,16 @@ mod tests {
         let (raw_first, raw_second) = rayon::join(bypass, bypass);
         assert_eq!(raw_first.payload.as_ptr(), raw_second.payload.as_ptr());
         assert_ne!(raw_first.payload.as_ptr(), first.payload.as_ptr());
+        assert!(!same_frame(&raw_first));
 
         let reloaded = batch_for(pos, 0);
         let replacement = encode(&reloaded);
         assert!(replacement.is_fresh_for(&reloaded.chunks[0]));
         assert_ne!(first.payload.as_ptr(), replacement.payload.as_ptr());
+        assert!(!same_frame(&replacement));
+        let mut changed = first;
+        changed.payload = raw_first.payload;
+        assert!(changed.frame_slot(Some(0)).is_none());
         rules.encoded_chunks.clear();
         assert_ne!(
             replacement.payload.as_ptr(),
@@ -1805,7 +1859,7 @@ mod tests {
             )
             .1
             .unwrap()
-            .0
+            .payload
         };
 
         // Both requests were queued before a worker picked up the first one.

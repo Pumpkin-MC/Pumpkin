@@ -4047,7 +4047,16 @@ impl Player {
                             if !same_view || !settings.same_rules(&world.anti_xray.load()) {
                                 return crate::net::JavaCommit::default();
                             }
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
+                            let threshold = settings
+                                .frame_threshold(server)
+                                .filter(|_| world.players.load().len() > 1);
+                            sender.commit_batch_with_compression(
+                                &batch,
+                                &encoded,
+                                &self.client,
+                                current_epoch,
+                                threshold,
+                            )
                         },
                     );
                     self.pair_entities_in_chunks(&world, &commit.sent);

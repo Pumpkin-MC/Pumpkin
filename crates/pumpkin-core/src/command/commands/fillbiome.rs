@@ -10,6 +10,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::net::ClientPlatform;
 use crate::net::java::chunk_data::{CChunkData, section_biomes};
+use crate::net::java::chunk_frame::ChunkFrameSlot;
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::translation;
@@ -156,9 +157,13 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
     let settings = world.anti_xray.load_full();
 
     // A biome refresh sends the whole chunk. Encode at most once per view.
-    let mut raw = None;
-    let mut masked = None;
-    for player in world.players.load_full().iter() {
+    let mut raw = (None, ChunkFrameSlot::default());
+    let mut masked = (None, ChunkFrameSlot::default());
+    let players = world.players.load_full();
+    let threshold = settings
+        .frame_threshold(server)
+        .filter(|_| players.len() > 1);
+    for player in players.iter() {
         let ClientPlatform::Java(client) = player.client.as_ref() else {
             continue;
         };
@@ -170,7 +175,7 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
             continue;
         }
         let view = settings.view_for(client, server);
-        let payload = if view.is_some() {
+        let (payload, frame) = if view.is_some() {
             &mut masked
         } else {
             &mut raw
@@ -183,7 +188,12 @@ fn resend_chunk(server: &Server, world: &World, chunk: &ChunkData, pos: Vector2<
         }) && settings.view_for(client, server).is_some() == view.is_some()
             && std::ptr::eq(player.world().as_ref(), world)
             && settings.same_rules(&world.anti_xray.load())
-            && client.try_enqueue_packet_data(data.clone())
+            && client.try_enqueue_packet_with_frame(
+                data.clone(),
+                threshold
+                    .is_some_and(|min| data.len() >= min)
+                    .then_some(frame),
+            )
             && (!missing.faces.is_empty()
                 || (settings.rules.is_some() && settings.config.use_permission))
         {
