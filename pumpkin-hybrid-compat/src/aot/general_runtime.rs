@@ -1200,12 +1200,15 @@ fn built(words: Vec<u64>) -> i64 {
 /// Whether the calls on this thread run in a module's permanent arena, or one of its `<clinit>`s,
 /// whose objects may keep what the server hands them for good.
 pub fn in_permanent() -> bool {
-    PERMANENT.with(Cell::get)
-        || runtime().is_some_and(|runtime| {
-            // SAFETY: the counter is the module's, eight bytes that may be unaligned.
-            runtime.initializing != 0
-                && unsafe { (runtime.initializing as *const i64).read_unaligned() } > 0
-        })
+    PERMANENT.with(Cell::get) || runtime().is_some_and(|runtime| initializes_here(runtime.initializing))
+}
+
+/// Whether this thread runs a `<clinit>`, by the address of the module's count of those going
+/// on: outside the module's calls this thread has no `CALLS`, and the count is another's.
+fn initializes_here(count: usize) -> bool {
+    // SAFETY: the counter is the module's, eight bytes that may be unaligned, which only the
+    // thread holding `CALLS` writes: this one, inside a call.
+    count != 0 && DEPTH.with(Cell::get) > 0 && unsafe { (count as *const i64).read_unaligned() } > 0
 }
 
 /// The status of a call that threw an object.
@@ -1784,4 +1787,23 @@ fn trampoline(arguments: usize) -> Option<usize> {
         8 => host_8 as *const () as usize,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What this thread makes outside the module's calls does not last because another one
+    /// initializes a class meanwhile.
+    #[test]
+    fn another_threads_initializer_is_not_this_ones() {
+        let going_on = 1_i64;
+        let count = (&raw const going_on) as usize;
+        assert!(!initializes_here(count));
+        // As inside a call, without `one_thread`: another test may have unloaded its module.
+        DEPTH.with(|depth| depth.set(1));
+        assert!(initializes_here(count));
+        assert!(!initializes_here(0));
+        DEPTH.with(|depth| depth.set(0));
+    }
 }

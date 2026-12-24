@@ -84,6 +84,7 @@ use std::{
 mod biome_modifications;
 mod adventure;
 mod polyglot;
+pub(super) mod recipe_book;
 mod recipe_sync;
 pub(super) mod bukkit;
 mod collective;
@@ -2041,6 +2042,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
     MODULE
         .set(module.clone())
         .map_err(|_| "ya hay un módulo de mixins del servidor")?;
+    recipe_book::install();
     if let Some(injection) = find("net/minecraft/server/MinecraftServer", "saveAllChunks") {
         SAVE.set(injection.clone()).ok();
         SAVE_HOOKS

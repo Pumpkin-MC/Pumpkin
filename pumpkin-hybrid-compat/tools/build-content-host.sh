@@ -246,6 +246,10 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/dynamic-block-entity-s
 # updates block_state/block_registry/client_states/generated/block, chunk palette/format, protocol
 # block updates, and core world/player/entity raw state sites for upstream rebases.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/wide-block-state-ids.patch"
+# The biomes, features and spawns of an older version the instance is.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/version-content.patch"
+# The recipe book also of recipes whose types only a mod has, and of older clients.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/mod-recipe-book.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
 # constructor, a team's optional colour).
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"

@@ -1830,13 +1830,15 @@ fn fml_identity(archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>) ->
     Err("el JAR no tiene fabric.mod.json ni mods.toml".into())
 }
 
-/// An older Minecraft's own tags, which `remap::official::library_jar` keeps beside its classes.
+/// An older Minecraft's own tags and biomes, which `remap::official::library_jar` keeps beside its classes.
 #[derive(Default)]
 pub struct ReleaseTags {
     pub biomes: Vec<TagDefinition>,
     pub blocks: Vec<TagDefinition>,
     pub items: Vec<TagDefinition>,
     pub entity_types: Vec<TagDefinition>,
+    /// `worldgen/biome` files as they are, by id.
+    pub biome_definitions: Vec<(String, serde_json::Value)>,
 }
 
 /// The tags of the instance's Minecraft, for what its mods ask to have the members that version
@@ -1847,6 +1849,11 @@ pub fn release_tags(library: &Path) -> Result<ReleaseTags> {
     let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
     let mut result = ReleaseTags::default();
     for path in names {
+        if let Some((namespace, name)) = worldgen_resource_name(&path, "worldgen/biome/") {
+            let id = format!("{namespace}:{name}");
+            result.biome_definitions.push((id, read_json(&mut archive, &path)?));
+            continue;
+        }
         for (named, registry, tags) in [
             (biome_tag_name(&path), "biomas", &mut result.biomes),
             (block_tag_name(&path), "bloques", &mut result.blocks),

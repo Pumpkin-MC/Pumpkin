@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.NonNullList;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.SlotAccess;
@@ -17,6 +18,7 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickAction;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerSynchronizer;
+import net.minecraft.world.inventory.RecipeBookMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import pumpkin.library.HostLevel;
@@ -73,6 +75,15 @@ public final class Menus {
             menu.broadcastChanges();
         }
         return done;
+    }
+
+    /** A click on a recipe of the book, by its place in `RecipeManager`. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void place(int player, Player by, int recipe, int all) {
+        if (OPEN.get(player) instanceof RecipeBookMenu menu && menu.stillValid(by)) {
+            menu.handlePlacement(all != 0, RecipeManager.at(recipe), (ServerPlayer) by);
+            menu.broadcastChanges();
+        }
     }
 
     public static void tick(int player) {

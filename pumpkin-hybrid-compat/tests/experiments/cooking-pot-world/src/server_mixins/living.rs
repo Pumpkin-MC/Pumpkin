@@ -189,7 +189,7 @@ impl ModEntity {
 }
 
 /// Sends a client one of the module's packets: its own payload, or Minecraft's by its bytes.
-fn send(player: &Player, packet: i64) -> Option<()> {
+pub(super) fn send(player: &Player, packet: i64) -> Option<()> {
     let payload = helper("payload", "(Ljava/lang/Object;)Ljava/lang/Object;", &[packet])?;
     if payload != 0 {
         return networking::send(player, payload);
@@ -621,6 +621,8 @@ pub(super) fn serve((class, name): (&str, &str), this: Option<&Object>, argument
                     _ => None,
                 }),
             };
+            // The name 1.21.9 gave `chain`.
+            let key = key.map(|key| if key == "minecraft:iron_chain" { "minecraft:chain".to_owned() } else { key });
             let id = key.and_then(|key| crate::multiversion::client_id(registry, &key));
             if id.is_none() {
                 warn(&format!("{registry}: un valor sin id para el cliente"));

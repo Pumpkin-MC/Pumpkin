@@ -84,4 +84,82 @@ public final class IntArrayList implements IntList {
             action.accept(values[i]);
         }
     }
+
+    @Override
+    public Integer get(int index) {
+        return getInt(index);
+    }
+
+    @Override
+    public boolean isEmpty() {
+        return size == 0;
+    }
+
+    @Override
+    public void clear() {
+        size = 0;
+    }
+
+    @Override
+    public boolean contains(int value) {
+        for (int i = 0; i < size; i++) {
+            if (values[i] == value) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public int removeInt(int index) {
+        int old = getInt(index);
+        size--;
+        for (int i = index; i < size; i++) {
+            values[i] = values[i + 1];
+        }
+        return old;
+    }
+
+    @Override
+    public boolean addAll(IntCollection added) {
+        addElements(size, added.toIntArray());
+        return !added.isEmpty();
+    }
+
+    @Override
+    public IntListIterator iterator() {
+        return new Each(this);
+    }
+
+    private static final class Each implements IntListIterator {
+        private final IntArrayList of;
+        private int next;
+
+        Each(IntArrayList of) {
+            this.of = of;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return next < of.size;
+        }
+
+        @Override
+        public int nextInt() {
+            if (next >= of.size) {
+                throw new java.util.NoSuchElementException();
+            }
+            return of.values[next++];
+        }
+
+        @Override
+        public Integer next() {
+            return nextInt();
+        }
+
+        @Override
+        public void remove() {
+            of.removeInt(--next);
+        }
+    }
 }

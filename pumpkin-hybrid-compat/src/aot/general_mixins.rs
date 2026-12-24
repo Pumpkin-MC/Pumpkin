@@ -7943,7 +7943,7 @@ pub(super) fn reload_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, S
     }
     // What turns the mod's values into data with its codecs.
     // and what runs its entities.
-    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Packets" | "pumpkin/codecs/Entities" | "pumpkin/codecs/Menus" | "pumpkin/codecs/RecipeManager" | "net/minecraft/world/entity/Riders")) {
+    for class in parsed.iter().filter(|class| matches!(&*class.this_class, "pumpkin/codecs/Payloads" | "pumpkin/codecs/Packets" | "pumpkin/codecs/Entities" | "pumpkin/codecs/Menus" | "pumpkin/codecs/RecipeManager" | "pumpkin/codecs/Inventory" | "net/minecraft/world/entity/Riders")) {
         exports.extend(class.methods.iter().filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC)).map(
             |method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()),
         ));

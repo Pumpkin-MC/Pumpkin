@@ -31,6 +31,10 @@ public final class RecipeManager {
         RECIPES.add(new RecipeHolder(id, recipe));
     }
 
+    static RecipeHolder at(int index) {
+        return RECIPES.get(index);
+    }
+
     public static Optional getRecipeFor(
         net.minecraft.world.item.crafting.RecipeManager manager, RecipeType type, RecipeInput input, Level level) {
         return find(type, input, level);

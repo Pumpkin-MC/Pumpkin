@@ -34,7 +34,7 @@ fn builtin_carver(id: &str) -> Option<&'static CarverConfig> {
     })
 }
 
-fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
+pub(super) fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
     let entity_type = |id: &str| {
         EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))
             .filter(|kind| kind.mob && kind.summonable && kind.category != &MobCategory::MISC)

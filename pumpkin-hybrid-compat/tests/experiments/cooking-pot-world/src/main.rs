@@ -64,6 +64,7 @@ mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
 mod timelines;
+mod version_content;
 mod world_host;
 mod world_portals;
 
@@ -703,8 +704,11 @@ async fn run() -> Result<()> {
     let mut block_tag_jars = Vec::new();
     let mut item_tag_jars = Vec::new();
     let mut entity_type_tag_jars = Vec::new();
+    let mut newer_structure_sets: &[&str] = &[];
     if let Some(library) = std::env::var_os("PUMPKIN_HYBRID_LIBRARY").map(PathBuf::from) {
         let tags = pumpkin_hybrid_compat::worldgen::release_tags(&library)?;
+        version_content::install(&tags.biome_definitions)?;
+        newer_structure_sets = &version_content::NEWER_STRUCTURE_SETS;
         biome_tag_jars.push((library.clone(), tags.biomes));
         block_tag_jars.push((library.clone(), tags.blocks));
         item_tag_jars.push((library.clone(), tags.items));
@@ -1193,7 +1197,7 @@ async fn run() -> Result<()> {
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
     registry_tags::install_structures(structure_tag_jars)?;
     let assets: String = structure_assets.into_iter().collect();
-    let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
+    let saved_structure_sets = structure_sets::install(structure_set_jars, &assets, newer_structure_sets)?;
     let saved_noise = density::install(noise)?;
     let (mut time_registries, timeline_tags) = time_resources.compile(&custom_dimensions)?;
     let dialogs = dialogs::compile(dialog_jars)?;

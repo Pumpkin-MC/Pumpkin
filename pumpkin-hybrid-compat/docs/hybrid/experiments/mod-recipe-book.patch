@@ -1,0 +1,209 @@
+--- a/crates/pumpkin-core/src/command/commands/recipe.rs
++++ b/crates/pumpkin-core/src/command/commands/recipe.rs
+@@ -8,7 +8,7 @@
+ use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
+ use crate::command::suggestion::suggestions::SuggestionsBuilder;
+ use crate::entity::EntityBase;
+-use crate::entity::player::recipe_book::recipe_key;
++use crate::entity::player::recipe_book::{hosted_recipes, recipe_key};
+ use pumpkin_data::translation;
+ use pumpkin_protocol::codec::recipe::DynamicRecipe;
+ use pumpkin_util::PermissionLvl;
+@@ -44,6 +44,9 @@
+             for recipe in &recipes {
+                 builder = builder.suggest(recipe_key(recipe));
+             }
++            for name in hosted_recipes(|_| true) {
++                builder = builder.suggest(name);
++            }
+         }
+         builder.build()
+     }
+@@ -71,13 +74,17 @@
+             let key = recipe_key(recipe);
+             self.all || key.strip_prefix("minecraft:").unwrap_or(key) == selected_name
+         };
+-        if !self.all && !recipes.iter().any(selected) {
++        let hosted = hosted_recipes(|name| self.all || name == id);
++        if !self.all && hosted.is_empty() && !recipes.iter().any(selected) {
+             return Err(unknown());
+         }
+ 
+         let count: usize = targets
+             .iter()
+-            .map(|player| player.change_recipe_book(&recipes, selected, self.give, self.all))
++            .map(|player| {
++                player.change_recipe_book(&recipes, selected, self.give, self.all)
++                    + player.change_hosted_recipes(&hosted, self.give)
++            })
+             .sum();
+         if count == 0 {
+             let failure = if self.give {
+--- a/crates/pumpkin-core/src/entity/player/advancement.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement.rs
+@@ -616,6 +616,13 @@
+                 true,
+                 false,
+             );
++            let hosted = crate::entity::player::recipe_book::hosted_recipes(|id| {
++                reward
++                    .recipes
++                    .iter()
++                    .any(|reward| predicate::matches_id(reward, id))
++            });
++            player.change_hosted_recipes(&hosted, true);
+         }
+     }
+ 
+--- a/crates/pumpkin-core/src/entity/player/recipe_book.rs
++++ b/crates/pumpkin-core/src/entity/player/recipe_book.rs
+@@ -1,5 +1,5 @@
+ use std::collections::{BTreeMap, BTreeSet};
+-use std::sync::{MutexGuard, PoisonError};
++use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
+ 
+ use bytes::Bytes;
+ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+@@ -12,7 +12,29 @@
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
+ use super::{Player, advancement::trigger::AdvancementTrigger};
+-use crate::net::java::JavaClient;
++use crate::{net::java::JavaClient, server::Server};
++
++/// What a host adds to the recipe books: recipes of types the engine has not.
++pub struct RecipeBookHook {
++    /// Their names, which a player's book keeps with the engine's.
++    pub recipes: fn() -> Vec<String>,
++    /// Told of the recipes, the engine's too, that a player's book got (`true`) or lost.
++    pub changed: fn(&Player, &[&str], bool),
++    /// Sends a client before 1.21.2 the server's recipes and its book again, after a reload.
++    pub reloaded: fn(&Server, &Arc<Player>),
++}
++
++/// The hook a host installs.
++pub static RECIPE_BOOK_HOOK: OnceLock<RecipeBookHook> = OnceLock::new();
++
++/// The names of the hook's recipes that `matches` takes.
++pub(crate) fn hosted_recipes(matches: impl Fn(&str) -> bool) -> Vec<String> {
++    let mut names = RECIPE_BOOK_HOOK
++        .get()
++        .map_or_else(Vec::new, |hook| (hook.recipes)());
++    names.retain(|name| matches(name));
++    names
++}
+ 
+ #[derive(Default)]
+ pub(super) struct RecipeBook {
+@@ -149,6 +171,7 @@
+         }
+ 
+         let mut newly_granted = Vec::new();
++        let mut revoked = Vec::new();
+         let mut count = ids.len();
+         let mut next_display = recipe_book_dynamic_offset();
+         for recipe in recipes {
+@@ -169,7 +192,13 @@
+                         false
+                     }
+                 }
+-                (false, Some(id)) => book.revoke(id) || (display.is_some() && eager_recipe(recipe)),
++                (false, Some(id)) => {
++                    let known = book.revoke(id);
++                    if known {
++                        revoked.push(id);
++                    }
++                    known || (display.is_some() && eager_recipe(recipe))
++                }
+                 (_, None) => display.is_some(),
+             };
+             if changed {
+@@ -191,14 +220,60 @@
+             self.try_send_client_packet(&CRecipeBookRemove::new(&ids));
+         }
+         drop(book);
+-        for recipe_id in newly_granted {
+-            self.trigger_advancement(AdvancementTrigger::RecipeUnlocked {
+-                recipe_id: recipe_id.to_owned(),
+-            });
+-        }
++        self.recipe_book_changed(&revoked, false);
++        self.recipe_book_changed(&newly_granted, true);
+         count
+     }
+ 
++    /// Gives or takes recipes of a host's (`hosted_recipes`).
++    pub(crate) fn change_hosted_recipes(&self, names: &[String], give: bool) -> usize {
++        let mut book = self.lock_recipe_book();
++        let changed: Vec<&str> = names
++            .iter()
++            .map(String::as_str)
++            .filter(|name| {
++                if give {
++                    book.grant(name)
++                } else {
++                    book.revoke(name)
++                }
++            })
++            .collect();
++        drop(book);
++        self.recipe_book_changed(&changed, give);
++        changed.len()
++    }
++
++    fn recipe_book_changed(&self, names: &[&str], given: bool) {
++        if names.is_empty() {
++            return;
++        }
++        if let Some(hook) = RECIPE_BOOK_HOOK.get() {
++            (hook.changed)(self, names, given);
++        }
++        if given {
++            for name in names {
++                self.trigger_advancement(AdvancementTrigger::RecipeUnlocked {
++                    recipe_id: (*name).to_owned(),
++                });
++            }
++        }
++    }
++
++    /// The recipes given to the player and whether the client still has to show each as new.
++    pub fn known_recipes(&self) -> Vec<(String, bool)> {
++        let book = self.lock_recipe_book();
++        book.known
++            .iter()
++            .map(|(name, new)| (name.to_string(), *new))
++            .collect()
++    }
++
++    /// The client showed a recipe it names, as those before 1.21.2 do.
++    pub fn recipe_seen(&self, name: &str) {
++        self.lock_recipe_book().seen(name);
++    }
++
+     pub(crate) fn acknowledge_recipe(&self, recipes: &[DynamicRecipe], display_id: i32) {
+         let index = (display_id as usize).checked_sub(recipe_book_dynamic_offset());
+         if let Some(index) = index
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -1,7 +1,7 @@
+ pub mod advancement;
+ pub mod client_move;
+ pub mod client_push;
+-pub(crate) mod recipe_book;
++pub mod recipe_book;
+ mod shoulders;
+ pub mod simulated_player;
+ pub mod statistics;
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -743,6 +743,9 @@
+         );
+         let dynamic_recipes = catalog.dynamic_recipes();
+         for player in self.get_all_players() {
++            if let Some(hook) = crate::entity::player::recipe_book::RECIPE_BOOK_HOOK.get() {
++                (hook.reloaded)(self, &player);
++            }
+             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+                 if java_client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
+                     && let Ok(data) = java_client.serialize_packet(

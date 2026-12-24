@@ -225,7 +225,7 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Pokémon | Aparecen solos, se mueven, se guardan y se dan por comando |
 | Captura y combate | Poké Ball y combate salvaje hasta el final: ganar, perder, cambiar de Pokémon (por turno o tras debilitarse), rendirse y huir alejándose. Entre dos jugadores, retar, aceptar, ganar y rendirse. Contra un entrenador (`/spawnnpc`), hablarle, retarlo desde su diálogo y un combate doble con su IA y los objetos de su equipo. Showdown corre en QuickJS |
 | Reglas de juego | Las del mod y las de 1.21.1 por su nombre en `/gamerule`: consultar y cambiar. Las del mod se guardan con el mundo |
-| Mundo | Rasgos por código y edificios de aldea |
+| Mundo | Rasgos por código y edificios de aldea. Los biomas, sus rasgos y sus apariciones son los de 1.21.1, y no se generan los bloques ni los objetos posteriores |
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger; la de MT enseña el movimiento y gasta la MT. Pasto: dejar un Pokémon del PC suelto y recogerlo. Máquina de fósiles: montarla, llenarla, revivir a Kabuto y recogerlo con una Poké Ball (el reloj de 12 minutos, adelantado con `/data modify`) |
 | Pesca | Nueve lances con la Poké Caña: los nueve sacan un Pokémon salvaje y su experiencia. El cebo se pone con clic derecho sobre la caña en el inventario (sin comprobar que se gaste al pescar) |
 | Montar | Un Arcanine de nivel 50: subir, conducirlo y bajar a su lado. La barca de bonguri: colocarla, subir, remar y bajar agachándose |
@@ -234,6 +234,7 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 | Relevo | Contra un entrenador, tras caer los dos Pokémon en combate salen los siguientes |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
 | Recetas en el cliente | Las 2 117 recetas del servidor, leídas hasta el último byte |
+| Libro de recetas | Las recetas se desbloquean al recoger ingredientes o con `/recipe`. Un clic coloca los ingredientes de una, otro suma, con mayúsculas coloca el máximo, y si faltan enseña la receta en gris. Comprobado en el inventario (tablas de roble) y en la olla (antídoto y estofado), también tras `/reload` |
 | Persistencia | Tras cerrar y volver a abrir: equipo, PC, contenido de cofres y olla, y Pokémon del mundo |
 
 Cómo encaja cada pieza:
@@ -242,6 +243,8 @@ Cómo encaja cada pieza:
 - **Tipos de receta del mod.** El host pasa cada receta al `RecipeManager` compañero, que la lee con el serializador del mod. Las que son de Minecraft las sigue llevando el motor.
 - **Soporte para pociones.** El motor ofrece dos ganchos (`mod-brewing.patch`): qué admite cada hueco y qué sale. Los atienden los mixins del mod.
 - **Recetas para clientes anteriores a 1.21.2.** Esos clientes reciben la lista entera (`UPDATE_RECIPES`); el motor solo escribe el paquete posterior. `server_mixins/recipe_sync.rs` la compone con las de Minecraft, las de los paquetes de datos y las de los mods, sin las que usan objetos que el cliente no tiene.
+- **Libro de recetas.** El motor lleva las recetas desbloqueadas; `mod-recipe-book.patch` le añade las de los mods y avisa de cada cambio. `server_mixins/recipe_book.rs` escribe los paquetes de 1.21.1 y los menús del mod colocan con su propio `RecipeBookMenu`.
+- **Mundo de 1.21.1.** El arrancador pasa al host los biomas del JAR oficial de la versión. `version-content.patch` permite que sustituyan a los del motor y que los estados de bloque posteriores no se coloquen; una pila de un objeto que la versión no tiene queda vacía.
 - **Componentes de objetos.** El traductor escribe comida, pociones, encantamientos, atributos, herramientas, adornos, discos y perfiles con los campos que leen los clientes anteriores a 1.21.5. Con los de 26.3, el cliente se desconecta.
 
 ### Lo que vuelve del disco
@@ -260,12 +263,15 @@ Límites conocidos:
 
 - La comida de 1.21.1 llega siempre con 1,6 s, sin efectos ni recipiente. `can_break` y `can_place_on` no llegan al cliente.
 - `/gamerule` admite también los nombres de 26.3 en una instancia de 1.21.1. `spawnChunkRadius` no existe, porque Pumpkin no tiene chunks de aparición.
-- La lista de recetas no se reenvía con `/reload`.
+- Libro de recetas: si está abierto y su filtro se olvidan al reiniciar el servidor.
+- Mundo de 1.21.1: los mapas de explorador siguen siendo los objetos de 26.3, los pesos del botín son los de 26.3 y faltan las algas de las cuevas.
 - Las tablas de botín con tipos propios del mod se omiten.
-- Falta la colocación desde el libro de recetas.
 - Hombro: no se guarda al cerrar el servidor; el Pokémon vuelve al equipo en el siguiente arranque (según el código del mod, sin probar).
 - Pesca: sin el logro por objeto pescado, sin las condiciones de tesoro del botín y con el azar del flotador sin semilla. Montar: sin probar con dos jinetes, la barca con cofre ni al salir del servidor montado.
-- Error abierto e intermitente: una vez, la configuración guardada de una característica (`cobblemon:apricorn_tree`) apareció ocupada por otro objeto del recolector y sus árboles dejaron de generarse en esa sesión. No se ha vuelto a reproducir; `PUMPKIN_AOT_TRACE_ARENA` anota cada configuración guardada.
+
+### El fallo intermitente de los rasgos
+
+En algunos arranques, un rasgo (`cobblemon:apricorn_tree`, `cobblemon:type_gem`) dejaba de generarse porque su configuración guardada apuntaba a memoria ya liberada. `in_permanent()` leía la cuenta de `<clinit>` en curso sin tener el módulo: si otro hilo inicializaba una clase, este se daba por permanente y guardaba un objeto de una sola llamada. Ahora solo cuenta la inicialización del propio hilo.
 
 ### Los mods de 26.3, repasados
 

@@ -714,6 +714,7 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
             Some(super::block_entities::type_key(index).map_or(0, |key| add(Object::Identifier(key.to_owned()))))
         }
         ("Fluids", field) => Some(fluid(Fluid::from_registry_key(&field.strip_prefix("static.")?.to_ascii_lowercase())?)),
+        ("Fluid", "instanceof") => Some(matches!(this, Some(Object::Fluid(_))).into()),
         // shortcut: lava's in the overworld (the nether's is 10); read the level's dimension when a
         // mod's block holds lava.
         ("FlowingFluid" | "Fluid", "getTickDelay") => match this? {

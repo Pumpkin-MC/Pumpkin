@@ -189,6 +189,16 @@ pub(super) fn client_id(registry: &str, key: &str) -> Option<i32> {
     keys.iter().position(|known| *known == key).and_then(|id| i32::try_from(id).ok())
 }
 
+/// `client_id`'s inverse.
+pub(super) fn client_key(registry: &str, id: i32) -> Option<String> {
+    if let Some(ids) = CLIENT_IDS.get().and_then(|known| known.get(registry)) {
+        return ids.iter().find(|(_, known)| i32::from(**known) == id).map(|(key, _)| key.clone());
+    }
+    let vanilla = vanilla_1_21_1();
+    let (_, keys) = vanilla.iter().find(|(name, _)| *name == registry)?;
+    Some((*keys.get(usize::try_from(id).ok()?)?).to_owned())
+}
+
 /// The id a packet about an entity has in `version`, by its type's path.
 pub(super) fn entity_packet_id(name: &str, version: JavaMinecraftVersion) -> Option<i32> {
     use ids::clientbound::play;
@@ -202,7 +212,10 @@ pub(super) fn entity_packet_id(name: &str, version: JavaMinecraftVersion) -> Opt
         "move_entity_pos_rot" => play::MOVE_ENTITY_POS_ROT,
         "move_entity_rot" => play::MOVE_ENTITY_ROT,
         "open_screen" => play::OPEN_SCREEN,
+        "place_ghost_recipe" => play::PLACE_GHOST_RECIPE,
         "projectile_power" => play::PROJECTILE_POWER,
+        // `ClientboundRecipePacket`, which later versions split in three.
+        "recipe" if version == JavaMinecraftVersion::V_1_21 => return Some(65),
         "remove_entities" => play::REMOVE_ENTITIES,
         "rotate_head" => play::ROTATE_HEAD,
         "set_entity_data" => play::SET_ENTITY_DATA,
@@ -351,13 +364,28 @@ const fn state(state: ConnectionState) -> JavaConnectionState {
 impl EventRwHandler<PacketReceivedEvent> for Translator {
     fn handle<'a>(
         &'a self,
-        _server: &'a Arc<Server>,
+        server: &'a Arc<Server>,
         event: &'a mut PacketReceivedEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let Some(version) = version(&event.player) else {
                 return;
             };
+            if let Some(answer) = super::server_mixins::recipe_book::received(
+                server,
+                &event.player,
+                (event.packet_id, &event.payload),
+                version,
+            ) {
+                match answer {
+                    Some(payload) => {
+                        event.packet_id = ids::serverbound::play::PLACE_RECIPE.current();
+                        event.payload = payload.into();
+                    }
+                    None => event.cancelled = true,
+                }
+                return;
+            }
             let entity = &event.player.living_entity.entity;
             // An id with no current counterpart would reach the wrong handler.
             match PacketTranslator::translate_incoming_packet(

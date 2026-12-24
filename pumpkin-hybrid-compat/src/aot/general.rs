@@ -4972,6 +4972,32 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Starts `Classes.isInstance` at the test of the class it was given (`mixins::class_casts`
+    /// makes one per class literal), instead of at the first of thousands.
+    fn jump_to_class_test(
+        b: &mut FunctionBuilder<'_>,
+        code: &[(usize, Opcode<'_>)],
+        plain: &Plain,
+        blocks: &BTreeMap<usize, Block>,
+        class: Value,
+    ) {
+        let mut switch = cranelift_frontend::Switch::new();
+        for (index, (_, opcode)) in code.iter().enumerate().skip(1) {
+            if let Opcode::LdcW(Loadable::ClassInfo(name)) = opcode
+                && objects::class_literal(name, plain)
+                && let Some(&test) = blocks.get(&(index - 1))
+            {
+                switch.set_entry(plain.ids[name.as_ref()] as u128, test);
+            }
+        }
+        let known = b.create_block();
+        b.ins().brif(class, known, &[], blocks[&0], &[]);
+        b.switch_to_block(known);
+        // A `Class` object keeps its class's id after its header.
+        let id = b.ins().load(types::I64, MemFlagsData::new(), class, OBJECT_HEADER);
+        switch.emit(b, id, blocks[&0]);
+    }
+
     #[expect(clippy::too_many_lines)]
     fn method(
         &mut self,
@@ -5130,7 +5156,11 @@ impl Emitter<'_> {
         });
         let unwind_block = at.map(|_| b.create_block());
         let _unwinding = exceptions::Unwinding::to(unwind_block);
-        b.ins().jump(blocks[&0], &[]);
+        if candidate.class == "pumpkin/library/Classes" && candidate.method.name == "isInstance" {
+            Self::jump_to_class_test(&mut b, code, plain, &blocks, params[0]);
+        } else {
+            b.ins().jump(blocks[&0], &[]);
+        }
 
         let mut stack: Vec<Value> = Vec::new();
         let mut reachable = false;
@@ -7269,7 +7299,14 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 170] = [
+const LIBRARY_MODELS: [&[u8]; 177] = [
+    include_bytes!("jdk/library/IntCollection.class"),
+    include_bytes!("jdk/library/IntIterator.class"),
+    include_bytes!("jdk/library/IntListIterator.class"),
+    include_bytes!("jdk/library/IntArrayList$Each.class"),
+    include_bytes!("jdk/library/IntAVLTreeSet.class"),
+    include_bytes!("jdk/library/Int2IntMap.class"),
+    include_bytes!("jdk/library/Int2IntOpenHashMap.class"),
     include_bytes!("jdk/library/IntList.class"),
     include_bytes!("jdk/library/CharSet.class"),
     include_bytes!("jdk/library/CharArraySet.class"),
@@ -7482,7 +7519,9 @@ const SAVED_DATA_MODELS: [&[u8]; 3] = [
 ];
 /// The codecs of Minecraft's own types and Netty's buffer, for the mods of a version whose
 /// `StreamCodec` is a library of the group (`mixins::minecraft_codecs`).
-const CODEC_MODELS: [&[u8]; 64] = [
+const CODEC_MODELS: [&[u8]; 66] = [
+    include_bytes!("jdk/codecs/Ingredient.class"),
+    include_bytes!("jdk/codecs/Inventory.class"),
     include_bytes!("jdk/codecs/Menus$1.class"),
     include_bytes!("jdk/codecs/Riders.class"),
     include_bytes!("jdk/codecs/LootTable.class"),

@@ -1,0 +1,198 @@
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+index 8b29c20..15787f8 100644
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -102,6 +102,27 @@ static FEATURE_ADDITIONS: OnceLock<BTreeMap<u8, &'static [&'static [PlacedFeatur
+ 
+ type Carvers = &'static [&'static CarverConfig];
+ 
++/// A vanilla biome's features and spawns in an older Minecraft version.
++pub struct VersionBiome {
++    pub features: &'static [&'static [PlacedFeature]],
++    pub spawns: SpawnRules,
++}
++
++/// The biomes of the older version the server stands for, by id: they replace the generated
++/// ones underneath any mod's changes. A host sets it before it installs biomes or features.
++pub static VERSION_BIOMES: OnceLock<BTreeMap<u8, VersionBiome>> = OnceLock::new();
++
++/// None for a biome a mod replaces: its own content stands.
++fn version_biome(id: u8) -> Option<&'static VersionBiome> {
++    let version = VERSION_BIOMES.get()?.get(&id)?;
++    let replaced = CUSTOM.get().is_some_and(|registry| registry.replacements.contains_key(&id));
++    (!replaced).then_some(version)
++}
++
++fn vanilla_features(biome: &Biome) -> &'static [&'static [PlacedFeature]] {
++    version_biome(biome.id).map_or(biome.features, |version| version.features)
++}
++
+ pub fn install(registrations: Vec<Registration>) -> Result<(), &'static str> {
+     install_with_carver_overrides(registrations, &[])
+ }
+@@ -266,7 +287,7 @@ pub fn install_feature_modifications(
+         let biome = by_id(id).ok_or("unknown biome for a feature addition")?;
+         let steps = lists
+             .entry(id)
+-            .or_insert_with(|| biome.features.iter().map(|step| step.to_vec()).collect());
++            .or_insert_with(|| vanilla_features(biome).iter().map(|step| step.to_vec()).collect());
+         if steps.len() <= step {
+             steps.resize(step + 1, Vec::new());
+         }
+@@ -276,7 +297,7 @@ pub fn install_feature_modifications(
+         let biome = by_id(id).ok_or("unknown biome for a feature removal")?;
+         let steps = lists
+             .entry(id)
+-            .or_insert_with(|| biome.features.iter().map(|step| step.to_vec()).collect());
++            .or_insert_with(|| vanilla_features(biome).iter().map(|step| step.to_vec()).collect());
+         if let Some(list) = steps.get_mut(step) {
+             list.retain(|kept| *kept != feature);
+         }
+@@ -300,7 +321,7 @@ pub fn features(biome: &Biome) -> &'static [&'static [PlacedFeature]] {
+     FEATURE_ADDITIONS
+         .get()
+         .and_then(|additions| additions.get(&biome.id).copied())
+-        .unwrap_or(biome.features)
++        .unwrap_or_else(|| vanilla_features(biome))
+ }
+ 
+ #[must_use]
+@@ -315,9 +336,9 @@ pub fn carvers(biome: &Biome) -> Carvers {
+ #[must_use]
+ pub fn spawn_roster(biome_id: u8, category: usize) -> Option<&'static SpawnRoster> {
+     CUSTOM
+-        .get()?
+-        .spawn_rules
+-        .get(&biome_id)?
++        .get()
++        .and_then(|registry| registry.spawn_rules.get(&biome_id))
++        .or_else(|| version_biome(biome_id).map(|version| &version.spawns))?
+         .categories
+         .get(category)?
+         .as_ref()
+@@ -338,6 +359,7 @@ pub fn spawn_cost<'a>(biome: &'a Biome, name: &str) -> Option<&'a SpawnCosts> {
+     CUSTOM
+         .get()
+         .and_then(|registry| registry.spawn_rules.get(&biome.id))
++        .or_else(|| version_biome(biome.id).map(|version| &version.spawns))
+         .and_then(|rules| rules.costs.get(name))
+         .or_else(|| biome.spawn_costs.get(name))
+ }
+diff --git a/crates/pumpkin-world/src/biome/mod.rs b/crates/pumpkin-world/src/biome/mod.rs
+index 2aa9a94..67c0899 100644
+--- a/crates/pumpkin-world/src/biome/mod.rs
++++ b/crates/pumpkin-world/src/biome/mod.rs
+@@ -7,7 +7,7 @@ use std::{
+ 
+ use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
+ 
+-use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
++use crate::generation::{noise::router::multi_noise_sampler::MultiNoiseSampler, version_content};
+ pub mod end;
+ pub mod multi_noise;
+ pub mod position_finder;
+@@ -76,6 +76,12 @@ impl FlatBiomeTree {
+                 let max = std::array::from_fn(|d| params[d].max as i32);
+                 match child {
+                     BiomeTree::Leaf { biome, .. } => {
++                        let Some(biome) = version_content::biome(biome) else {
++                            // Farther than any climate, so the search never picks it.
++                            let far = [1 << 28; 7];
++                            nodes[start + i] = FlatNode { min: far, max: far, child_or_leaf: !0, len: 0 };
++                            continue;
++                        };
+                         let leaf_idx = leaves.len();
+                         leaves.push(biome);
+                         nodes[start + i] = FlatNode {
+diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+index 4ca0703..b707861 100644
+--- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
++++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+@@ -5,6 +5,7 @@ use crate::generation::biome_coords;
+ use crate::generation::generator;
+ use crate::generation::height_limit::HeightLimitView;
+ use crate::generation::proto_chunk::GenerationCache;
++use crate::generation::version_content;
+ use crate::world::{BlockAccessor, WorldPortalExt};
+ use pumpkin_config::lighting::LightingEngineConfig;
+ use pumpkin_data::biome::Biome;
+@@ -291,6 +292,9 @@ impl GenerationCache for Cache {
+         }
+     }
+     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
++        if version_content::is_absent(block_state.id) {
++            return;
++        }
+         let dx = (pos.x >> 4) - self.x;
+         let dz = (pos.z >> 4) - self.z;
+         // debug_assert!(dx < self.size && dz < self.size);
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+index 5bd1d63..d651441 100644
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -7,7 +7,7 @@ use crate::biome::{
+     ActiveBiomeSupplier, BiomeSupplier, MultiNoiseBiomeSupplier, end::TheEndBiomeSupplier,
+ };
+ use crate::generation::biome_coords;
+-use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
++use crate::generation::{noise::router::multi_noise_sampler::MultiNoiseSampler, version_content};
+ 
+ use super::{VanillaGenerator, WorldGenerator};
+ 
+@@ -198,7 +198,7 @@ pub fn possible_biomes(dimension: &Dimension) -> FxHashSet<u8> {
+ fn collect_tree_biomes(tree: &'static BiomeTree, out: &mut FxHashSet<u8>) {
+     match tree {
+         BiomeTree::Leaf { biome, .. } => {
+-            out.insert(biome.id);
++            out.extend(version_content::biome(biome).map(|biome| biome.id));
+         }
+         BiomeTree::Branch { nodes, .. } => {
+             for node in *nodes {
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+index f0d637a..a4cd81e 100644
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -21,6 +21,7 @@ pub mod proto_chunk_test;
+ pub mod rule;
+ pub mod structure;
+ mod surface;
++pub mod version_content;
+ 
+ use generator::VanillaGenerator;
+ use pumpkin_data::dimension::Dimension;
+diff --git a/crates/pumpkin-world/src/generation/version_content.rs b/crates/pumpkin-world/src/generation/version_content.rs
+new file mode 100644
+index 0000000..3d88eff
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/version_content.rs
+@@ -0,0 +1,30 @@
++//! What generation leaves out when the server stands for an older Minecraft version.
++
++use std::sync::OnceLock;
++
++use pumpkin_data::{BlockStateId, chunk::Biome};
++
++/// The generated content the older version does not have.
++pub struct Absent {
++    /// By block state id: features and structures leave the block that was there.
++    pub states: Box<[bool]>,
++    /// Biomes with the one the older version has in their climate, or none.
++    pub biomes: Vec<(u8, Option<&'static Biome>)>,
++}
++
++/// A host sets it before any chunk is generated.
++pub static ABSENT: OnceLock<Absent> = OnceLock::new();
++
++pub(crate) fn is_absent(state: BlockStateId) -> bool {
++    ABSENT
++        .get()
++        .is_some_and(|absent| absent.states.get(state.as_u32() as usize).copied().unwrap_or(false))
++}
++
++/// The biome of a climate leaf in this version; `None` leaves the climate to its neighbours.
++pub(crate) fn biome(leaf: &'static Biome) -> Option<&'static Biome> {
++    ABSENT
++        .get()
++        .and_then(|absent| absent.biomes.iter().find(|(id, _)| *id == leaf.id))
++        .map_or(Some(leaf), |(_, substitute)| *substitute)
++}

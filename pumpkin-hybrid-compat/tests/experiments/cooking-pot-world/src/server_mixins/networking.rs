@@ -153,6 +153,8 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
                     (player as Arc<dyn pumpkin_core::entity::EntityBase>).teleport(pumpkin_util::math::vector3::Vector3::new(x, y, z), Some(yaw), Some(pitch), world);
                     Some(0)
                 }
+                // One of Minecraft's own packets, which the module built.
+                "send" if arguments.len() == 1 => super::living::send(&player, arguments[0]).map(|()| 0),
                 // The client is always across a socket.
                 "isMemoryConnection" => Some(0),
                 "instanceof" => Some(1),

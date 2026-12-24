@@ -58,6 +58,8 @@ public final class Packets {
             codec = ClientboundProjectilePowerPacket.STREAM_CODEC;
         } else if (packet instanceof ClientboundRemoveEntitiesPacket) {
             codec = ClientboundRemoveEntitiesPacket.STREAM_CODEC;
+        } else if (packet instanceof ClientboundPlaceGhostRecipePacket) {
+            codec = ClientboundPlaceGhostRecipePacket.STREAM_CODEC;
         } else {
             codec = null;
         }

@@ -63,16 +63,33 @@ pub(in super::super) fn load_recipe(id: &str, definition: &serde_json::Value) ->
         .flatten()
         .is_some();
     if read {
-        KINDS.lock().unwrap_or_else(PoisonError::into_inner).push(kind.to_owned());
+        LOADED.lock().unwrap_or_else(PoisonError::into_inner).push((id.to_owned(), kind.to_owned()));
     }
     read
 }
 
-/// The serializer of each recipe of `RecipeManager`, in its order.
-static KINDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The id and the serializer of each recipe of `RecipeManager`, in its order.
+static LOADED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub(super) fn recipe_kinds() -> Vec<String> {
-    KINDS.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    LOADED.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, kind)| kind.clone()).collect()
+}
+
+pub(super) fn recipe_ids() -> Vec<String> {
+    LOADED.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// Whether the player's screen is a mod's menu, which then gets the recipe's ingredients.
+pub(super) fn place_recipe(player: &Arc<Player>, window: i32, recipe: &str, all: bool) -> bool {
+    let screen = player.current_screen_handler.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(menu) = screen.as_any().downcast_ref::<Screen>() else { return false };
+    if i32::from(menu.behaviour.sync_id) == window
+        && let Some(index) = recipe_ids().iter().position(|id| id == recipe)
+    {
+        menu.run("place", &format!("(I{PLAYER}II)V"), true, &[index as i64, all.into()]);
+    }
+    true
 }
 
 const PUT: &str = "(Lnet/minecraft/resources/ResourceLocation;Ljava/lang/String;)V";
@@ -394,6 +411,12 @@ fn inventory(player: &Arc<Player>, name: &str, descriptor: &str, arguments: &[i6
     let slot = || usize::try_from(arguments[0] as i32).ok();
     Some(match name {
         "get.player" => add(Object::Player(player.clone())),
+        "get.items" => values::helper_of(
+            "pumpkin/codecs/Inventory",
+            "items",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[add(Object::Inventory(player.clone()))],
+        )?,
         "getContainerSize" => INVENTORY_SIZE as i64,
         "getItem" => add(Object::Stack(borrow(player, slot()?))),
         "setItem" => {
@@ -475,16 +498,14 @@ pub(super) fn serve(
             Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert)))
         }
         ("Level" | "ServerLevel", "enabledFeatures", _) => Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert))),
-        // shortcut: what a recipe book counts its ingredients with; the module's when a click in
-        // the book has to fill a mod's menu.
-        ("StackedContents", "<init>", _) => Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert))),
         // shortcut: where a pot leaves its empty bottles: none, so they drop before it; give the
         // container behind when hoppers and mods' containers know each other.
         ("HopperBlockEntity", "getContainerAt", _) => Some(0),
         // The recipe book of a mod's recipes comes with their sync.
         ("ServerPlayer" | "Player", "awardRecipes" | "triggerRecipeCrafted", _) => Some(0),
         ("ServerPlayer" | "Player", "getRecipeBook", _) => Some(super::constant(Object::Inert, |known| matches!(known, Object::Inert))),
-        ("StackedContents", "accountStack" | "accountSimpleStack", _) => Some(0),
+        // `recipe_book` lets through only the recipes the player knows.
+        ("ServerRecipeBook" | "RecipeBook", "contains", Some(Object::Inert)) => Some(1),
         _ => return None,
     })
 }

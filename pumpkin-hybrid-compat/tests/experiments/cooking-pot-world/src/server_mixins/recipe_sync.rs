@@ -114,7 +114,8 @@ impl Body<'_> {
     }
 
     fn stack(&mut self, stack: &ItemStack) -> Option<()> {
-        known(stack.item).then_some(())?;
+        // The instance's version leaves the stack of a later item empty.
+        (!stack.is_empty() && known(stack.item)).then_some(())?;
         write_item_for_version(stack, VERSION, &mut self.out).ok()
     }
 
@@ -383,8 +384,8 @@ impl Recipes {
     }
 }
 
-/// Sends a client before 1.21.2 the server's recipes, as vanilla does when a player joins.
-// shortcut: not again on `/reload`; send them there too when the mods' recipes reload.
+/// Sends a client before 1.21.2 the server's recipes, as vanilla does when a player joins and
+/// after a reload.
 pub(super) fn send(server: &Server, player: &Arc<Player>) {
     use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
     if player.client.java().is_none_or(|client| client.version.load() != VERSION) {
@@ -394,8 +395,10 @@ pub(super) fn send(server: &Server, player: &Arc<Player>) {
     recipes.vanilla();
     recipes.data_packs(server.recipe_manager.recipe_catalog().dynamic_recipes());
     recipes.mods();
+    let names: Vec<String> = recipes.written.keys().cloned().collect();
     if let Some(packet) = recipes.packet() {
         living::send_raw(player, "update_recipes", &packet);
+        super::recipe_book::send(player, names.iter().map(String::as_str));
     }
 }
 

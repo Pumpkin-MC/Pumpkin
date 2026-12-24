@@ -12,7 +12,7 @@ use pumpkin_core::{
 use pumpkin_data::{
     BlockDirection,
     data_component::DataComponent,
-    data_component_impl::{ConsumableImpl, ConsumeAnimation, DataComponentImpl, FoodImpl, IdOr, SuspiciousStewEffect, SuspiciousStewEffectsImpl, UseRemainderImpl},
+    data_component_impl::{ConsumableImpl, ConsumeAnimation, DataComponentImpl, EnchantmentsImpl, FoodImpl, IdOr, SuspiciousStewEffect, SuspiciousStewEffectsImpl, UseRemainderImpl},
     suspicious_effects::get_suspicious_effects,
     item::Item,
     item_registry::ItemRegistration,
@@ -414,6 +414,8 @@ pub(super) fn set_items(spec: &ItemPredicateSpec) -> Vec<u16> {
     for tag in &spec.tags {
         ids.extend(tag_members(key, tag));
     }
+    // Tags also name items the instance's version has not, whose stacks are empty there.
+    ids.retain(|&id| Item::from_id(id).is_some_and(|item| !ItemStack::new(1, item).is_empty()));
     ids
 }
 
@@ -1865,6 +1867,10 @@ pub(super) fn serve(
             with_stack(&this?, |stack| i64::from(stack.get_max_damage().unwrap_or(0)))
         }
         ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| i64::from(stack.get_damage())),
+        ("ItemStack", "isDamaged") => with_stack(&this?, |stack| i64::from(stack.is_damageable() && stack.get_damage() > 0)),
+        ("ItemStack", "isEnchanted") => with_stack(&this?, |stack| {
+            stack.get_data_component::<EnchantmentsImpl>().is_some_and(|held| !held.enchantment.is_empty()).into()
+        }),
         ("ItemStack", "isCorrectToolForDrops") => match first()? {
             Object::State(id) => {
                 let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::from_raw(id)?);
@@ -1998,6 +2004,12 @@ pub(super) fn serve(
                 (_, Some(left)) => item_object(left),
                 (_, None) => 0,
             })
+        }
+        // The clients' numbers, as the registry's `getId` gives them.
+        ("Item", "byId") => {
+            let key = crate::multiversion::client_key("minecraft:item", arguments[0] as i32)?;
+            let key = if key == "minecraft:chain" { "iron_chain" } else { key.strip_prefix("minecraft:").unwrap_or(&key) };
+            Some(item_object(Item::from_registry_key(key)?))
         }
         ("Item", "toString") => {
             let found = Item::from_id(item_id(&this?)?)?;
@@ -2276,7 +2288,7 @@ pub(super) fn serve(
                     let items = set_items(&spec);
                     Some(if items.is_empty() { id == Item::AIR.id } else { items.contains(&id) }.into())
                 }
-                "getItems" => {
+                "getItems" | "items" => {
                     let stacks: Vec<i64> = set_items(&spec)
                         .into_iter()
                         .filter_map(|id| Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, Item::from_id(id)?)))))))

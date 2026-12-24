@@ -17,6 +17,7 @@ use pumpkin_hybrid_compat::{
 pub(super) fn install(
     jars: Vec<(PathBuf, Vec<FabricStructureSet>)>,
     assets: &str,
+    absent: &[&str],
 ) -> Result<BTreeMap<String, String>> {
     let mut saved = BTreeMap::new();
     let mut sets = Vec::new();
@@ -152,6 +153,25 @@ pub(super) fn install(
                 },
             ));
         }
+    }
+    // A set the instance's version lacks keeps its place, for the order of the others.
+    for name in absent {
+        let set = StructureSet {
+            structures: &[],
+            placement: StructurePlacement {
+                salt: 0,
+                frequency: Some(0.0),
+                frequency_reduction_method: None,
+                exclusion_zone: None,
+                locate_offset: [0; 3],
+                placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
+                    spacing: 1,
+                    separation: 0,
+                    spread_type: None,
+                }),
+            },
+        };
+        sets.push(((*name).to_owned(), structure_sets::Registration { set, preferred_ring_biomes: None }));
     }
     if !sets.is_empty() {
         structure_sets::install(sets)?;

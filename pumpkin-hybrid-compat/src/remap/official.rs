@@ -18,7 +18,7 @@ use crate::Result;
 /// The classes of Minecraft taken, each with its nested ones; a name that ends in `/` is a package,
 /// one that ends in `;` leaves its nested ones to the host, and one that starts with `!` is the
 /// host's although its package is taken.
-const MINECRAFT: [&str; 166] = [
+const MINECRAFT: [&str; 169] = [
     "net/minecraft/world/LockCode",
     "net/minecraft/network/protocol/common/custom/CustomPacketPayload;",
     "net/minecraft/network/codec/",
@@ -154,6 +154,8 @@ const MINECRAFT: [&str; 166] = [
     "net/minecraft/world/inventory/SimpleContainerData",
     "net/minecraft/world/inventory/Slot",
     "net/minecraft/world/inventory/StackedContentsCompatible",
+    "net/minecraft/recipebook/",
+    "net/minecraft/world/entity/player/StackedContents",
     "net/minecraft/world/inventory/TransientCraftingContainer",
     "net/minecraft/world/item/crafting/CraftingInput",
     "net/minecraft/world/item/crafting/Recipe",
@@ -184,6 +186,7 @@ const MINECRAFT: [&str; 166] = [
     "net/minecraft/network/protocol/game/ClientboundEntityEventPacket",
     "net/minecraft/network/protocol/game/ClientboundHurtAnimationPacket",
     "net/minecraft/network/protocol/game/ClientboundMoveEntityPacket",
+    "net/minecraft/network/protocol/game/ClientboundPlaceGhostRecipePacket",
     "net/minecraft/network/protocol/game/ClientboundProjectilePowerPacket",
     "net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket",
     "net/minecraft/network/protocol/game/ClientboundRotateHeadPacket",
@@ -235,12 +238,13 @@ fn selected(name: &str, among: &[&str]) -> bool {
     !excluded && among.iter().any(|one| named(one))
 }
 
-/// The version's own tags the server gives the mods (`worldgen::release_tags`).
-const TAGS: [&str; 4] = [
+/// The version's own tags the server gives the mods, and its biomes (`worldgen::release_tags`).
+const TAGS: [&str; 5] = [
     "data/minecraft/tags/block/",
     "data/minecraft/tags/item/",
     "data/minecraft/tags/entity_type/",
     "data/minecraft/tags/worldgen/biome/",
+    "data/minecraft/worldgen/biome/",
 ];
 
 /// What `library_jar` takes, for the name of the file that keeps it.
