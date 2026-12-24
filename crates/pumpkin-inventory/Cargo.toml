@@ -7,16 +7,7 @@ license.workspace = true
 
 [dependencies]
 pumpkin-protocol.workspace = true
-pumpkin-data = { workspace = true, features = [
-    "item",
-    "screen",
-    "data_component",
-    "recipes",
-    "tag",
-    "enchantment",
-    "potion",
-    "statistic",
-] }
+pumpkin-data = { workspace = true, features = ["item", "data_component", "recipes", "enchantment", "potion"] }
 
 pumpkin-util.workspace = true
 pumpkin-nbt.workspace = true

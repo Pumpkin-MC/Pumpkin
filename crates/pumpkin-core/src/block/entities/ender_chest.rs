@@ -89,6 +89,12 @@ impl ViewerCountListener for EnderChestBlockEntity {
 }
 
 impl EnderChestBlockEntity {
+    /// Returns the number of players currently viewing this container.
+    #[must_use]
+    pub fn get_viewer_count(&self) -> u16 {
+        self.viewers.get_viewer_count()
+    }
+
     pub const LID_ANIMATION_EVENT_TYPE: u8 = 1;
     pub const ID: &'static str = "minecraft:ender_chest";
 

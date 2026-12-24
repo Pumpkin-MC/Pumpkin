@@ -969,7 +969,8 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
         let id = from_wit_data_component(component);
-        stack.patch.retain(|(pid, _)| *pid != id);
+        // Also hides the default of the item.
+        stack.remove_data_component(id);
         Ok(())
     }
 

@@ -676,6 +676,7 @@ impl BiomePalette {
     }
 
     #[must_use]
+    // TODO: Biomes of datapacks and plugins have no Bedrock id and become plains (1).
     pub fn convert_be_network(&self) -> BeNetworkSerialization<u8> {
         match self {
             Self::Homogeneous(registry_id) => BeNetworkSerialization {

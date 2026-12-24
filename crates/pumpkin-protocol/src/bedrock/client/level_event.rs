@@ -67,7 +67,9 @@ impl PacketWrite for CCreakingHeartTrail {
 
 /// A single point on the Bedrock Warden's sonic boom trail.
 #[packet(124)]
-pub struct CSonicExplosion(pub Vector3<f32>);
+pub struct CSonicExplosion {
+    pub position: Vector3<f32>,
+}
 
 impl PacketWrite for CSonicExplosion {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
@@ -75,9 +77,9 @@ impl PacketWrite for CSonicExplosion {
         const SONIC_EXPLOSION: VarInt = VarInt(2039);
         SONIC_EXPLOSION.write(writer)?;
         let mut data = NbtCompound::new();
-        data.put_float("x", self.0.x);
-        data.put_float("y", self.0.y);
-        data.put_float("z", self.0.z);
+        data.put_float("x", self.position.x);
+        data.put_float("y", self.position.y);
+        data.put_float("z", self.position.z);
         data.serialize_content(&mut NbtWriteHelperBedrock::new(writer))
             .map_err(std::io::Error::other)
     }
@@ -195,9 +197,11 @@ mod tests {
     #[test]
     fn sonic_explosion_sends_one_position_in_bare_network_nbt() {
         let mut bytes = Vec::new();
-        CSonicExplosion(Vector3::new(-1.25, 68.5, 2.75))
-            .write(&mut bytes)
-            .unwrap();
+        CSonicExplosion {
+            position: Vector3::new(-1.25, 68.5, 2.75),
+        }
+        .write(&mut bytes)
+        .unwrap();
         assert_eq!(&bytes[..2], &[0xee, 0x1f]);
         let mut input = std::io::Cursor::new(&bytes[2..]);
         let data =

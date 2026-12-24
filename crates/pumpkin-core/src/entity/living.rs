@@ -2058,10 +2058,12 @@ impl LivingEntity {
             bedrock_event,
         );
         let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        let world = self.entity.world.load();
+        if let Some(be_packet) = be_packet {
+            world.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        } else {
+            world.broadcast_to_chunk(chunk_pos, &je_packet);
+        }
     }
 
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
@@ -2079,7 +2081,7 @@ impl LivingEntity {
             .load()
             .get_player_by_id(self.entity.entity_id)
         {
-            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            player.try_enqueue_effect(&je_packet, be_packet.as_ref());
         }
         let passengers = self
             .entity
@@ -2089,7 +2091,7 @@ impl LivingEntity {
             .clone();
         for passenger in passengers {
             if let Some(player) = passenger.get_player() {
-                player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+                player.try_enqueue_effect(&je_packet, be_packet.as_ref());
             }
         }
     }
@@ -4082,6 +4084,7 @@ impl LivingEntity {
                     if let Some(ref disabled_sound) = blocks_attacks.disabled_sound {
                         world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
                     }
+                    // TODO: Bedrock 1.26.70 has no level sound with this name.
                     world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
                 }
                 if let Some(attacker_mob) = direct_attacker.get_mob() {
@@ -4796,7 +4799,7 @@ impl LivingEntity {
                     damager_id: damager.get_entity().entity_id,
                     shooter_uuid,
                     damage: amount,
-                    cause: format!("{damage_type:?}"),
+                    cause: damage_type.message_id.to_string(),
                     cancelled: false,
                 };
             if let Some(server) = event_world.server.upgrade() {
@@ -4831,7 +4834,7 @@ impl LivingEntity {
                     entity_id: self.entity.entity_id,
                     damager_pos,
                     damage: amount,
-                    cause: format!("{damage_type:?}"),
+                    cause: damage_type.message_id.to_string(),
                     cancelled: false,
                 };
             if let Some(server) = event_world.server.upgrade() {

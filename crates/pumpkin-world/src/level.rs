@@ -2253,6 +2253,7 @@ mod tests {
         assert_eq!(cached.data.lock().unwrap().len(), 1);
     }
 
+    // TODO: Mostly fails because the chunk request runs into the timeout, find out why.
     #[tokio::test]
     async fn saved_pump_chunk_waits_for_its_custom_biome() {
         use crate::biome::custom;

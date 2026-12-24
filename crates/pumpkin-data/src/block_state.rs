@@ -367,6 +367,15 @@ impl BlockState {
     }
 }
 
+#[cfg(feature = "structures")]
+impl From<crate::structure_template::PaletteState> for BlockStateId {
+    fn from(state: crate::structure_template::PaletteState) -> Self {
+        let block = BlockId::new_or_air(state.block).to_block();
+        // The codegen only writes offsets of existing states.
+        block.states[usize::from(state.offset)].id
+    }
+}
+
 impl BlockStateId {
     // depends on generated impl:
     // pub(crate) const STATE_COUNT: u16;

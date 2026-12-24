@@ -276,7 +276,7 @@ impl<'a> EnvironmentAttributes<'a> {
         entity_type: &'static EntityType,
         pos: &BlockPos,
     ) -> Option<&'static SpawnCosts> {
-        if !SpawnCosts::applies_to(entity_type) {
+        if !SpawnCosts::applies_to(entity_type.resource_name) {
             return None;
         }
         self.world

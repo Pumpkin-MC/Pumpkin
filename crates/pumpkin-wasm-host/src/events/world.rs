@@ -1,9 +1,7 @@
-use std::sync::Arc;
-
 use crate::state::PluginHostState;
 use crate::{
     events::{
-        CleanupEvent, ToFromWasmEvent, consume_world, from_wasm_block_position,
+        CleanupEvent, ToFromWasmEvent, consume_world, from_wasm_block_position, from_wasm_position,
         to_wasm_block_position,
     },
     pumpkin::plugin::event::{
@@ -71,33 +69,9 @@ impl ToFromWasmEvent for ChunkLoad {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        let world = consume_world(state, &data.target_world);
-        let chunk_data = pumpkin_world::chunk::ChunkData {
-            section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
-            x: data.chunk_x,
-            z: data.chunk_z,
-            block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-            light_populated: std::sync::atomic::AtomicBool::new(false),
-            status: pumpkin_data::chunk::ChunkStatus::Empty,
-            blending_data: None,
-            dirty: std::sync::atomic::AtomicBool::new(false),
-            inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            structure_spawn_bounds: pumpkin_world::chunk::StructureSpawnCache::empty(),
-        };
-        Self {
-            world,
-            chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -122,33 +96,9 @@ impl ToFromWasmEvent for ChunkSave {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        let world = consume_world(state, &data.target_world);
-        let chunk_data = pumpkin_world::chunk::ChunkData {
-            section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
-            x: data.chunk_x,
-            z: data.chunk_z,
-            block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-            light_populated: std::sync::atomic::AtomicBool::new(false),
-            status: pumpkin_data::chunk::ChunkStatus::Empty,
-            blending_data: None,
-            dirty: std::sync::atomic::AtomicBool::new(false),
-            inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            structure_spawn_bounds: pumpkin_world::chunk::StructureSpawnCache::empty(),
-        };
-        Self {
-            world,
-            chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -168,33 +118,9 @@ impl ToFromWasmEvent for ChunkSend {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        let world = consume_world(state, &data.target_world);
-        let chunk_data = pumpkin_world::chunk::ChunkData {
-            section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
-            x: data.chunk_x,
-            z: data.chunk_z,
-            block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-            light_populated: std::sync::atomic::AtomicBool::new(false),
-            status: pumpkin_data::chunk::ChunkStatus::Empty,
-            blending_data: None,
-            dirty: std::sync::atomic::AtomicBool::new(false),
-            inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            structure_spawn_bounds: pumpkin_world::chunk::StructureSpawnCache::empty(),
-        };
-        Self {
-            world,
-            chunk: Arc::new(chunk_data),
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -304,15 +230,6 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            world_name: data.world_name,
-            structure_name: data.structure_name,
-            pos: from_wasm_block_position(data.pos),
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -330,15 +247,6 @@ impl ToFromWasmEvent
             structure_name: self.structure_name.clone(),
             pos: to_wasm_block_position(self.pos),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            world_name: data.world_name,
-            structure_name: data.structure_name,
-            pos: from_wasm_block_position(data.pos),
-            cancelled: data.cancelled,
         }
     }
 
@@ -361,13 +269,6 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -382,13 +283,6 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::chunk_unload:
             chunk_x: self.chunk_pos.x,
             chunk_z: self.chunk_pos.y,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
-            cancelled: data.cancelled,
         }
     }
 
@@ -412,14 +306,6 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
-            entity_count: data.entity_count as usize,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -440,14 +326,6 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
-            entity_count: data.entity_count as usize,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -465,15 +343,9 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::generic_game:
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            event_key: data.event_id,
-            position: pumpkin_util::math::vector3::Vector3::new(data.pos.0, data.pos.1, data.pos.2),
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.event_key.clone_from(&data.event_id);
+        self.position = from_wasm_position(data.pos);
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
@@ -488,13 +360,6 @@ impl ToFromWasmEvent
         Self::Wit {
             loot_table: self.loot_table.clone(),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            loot_table: data.loot_table,
-            cancelled: data.cancelled,
         }
     }
 
@@ -514,20 +379,6 @@ impl ToFromWasmEvent
             pos: to_wasm_block_position(self.block_pos),
             portal_type: format!("{:?}", self.portal_type),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.pos),
-            portal_type: match data.portal_type.as_str() {
-                "Nether" => {
-                    pumpkin_core::plugin::api::events::world::portal_create::PortalType::Nether
-                }
-                "End" => pumpkin_core::plugin::api::events::world::portal_create::PortalType::End,
-                _ => pumpkin_core::plugin::api::events::world::portal_create::PortalType::Custom,
-            },
-            cancelled: data.cancelled,
         }
     }
 
@@ -551,37 +402,6 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.pos),
-            species: match data.species.as_str() {
-                "Oak" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Oak,
-                "Spruce" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Spruce,
-                "Birch" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Birch,
-                "Jungle" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Jungle,
-                "Acacia" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Acacia,
-                "DarkOak" => {
-                    pumpkin_core::plugin::api::events::world::structure_grow::TreeType::DarkOak
-                }
-                "Mangrove" => {
-                    pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Mangrove
-                }
-                "Cherry" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Cherry,
-                "Poplar" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Poplar,
-                "Azalea" => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Azalea,
-                "BrownMushroom" => {
-                    pumpkin_core::plugin::api::events::world::structure_grow::TreeType::BrownMushroom
-                }
-                "RedMushroom" => {
-                    pumpkin_core::plugin::api::events::world::structure_grow::TreeType::RedMushroom
-                }
-                _ => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Custom,
-            },
-            bone_meal: data.bone_meal,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -595,13 +415,6 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::time_skip::Ti
         Self::Wit {
             skip_amount: self.skip_amount,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            skip_amount: data.skip_amount,
-            cancelled: data.cancelled,
         }
     }
 
@@ -639,13 +452,6 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::world_save::W
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            world_name: data.world_name,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -662,14 +468,6 @@ impl ToFromWasmEvent
             position: crate::events::to_wasm_position(self.position),
             is_effect: self.is_effect,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            position: crate::events::from_wasm_position(data.position),
-            is_effect: data.is_effect,
-            cancelled: data.cancelled,
         }
     }
 

@@ -277,13 +277,14 @@ impl PaletteEntry {
         }
     }
 
-    /// Creates a palette entry from a pre-parsed static palette entry.
+    /// Creates a palette entry from a block state.
     #[must_use]
-    pub fn from_static(entry: &pumpkin_data::structure_template::StaticPaletteEntry) -> Self {
+    pub fn from_state_id(state_id: pumpkin_data::BlockStateId) -> Self {
+        let block = pumpkin_data::Block::from_state_id(state_id);
         Self {
-            name: entry.name.to_string(),
-            properties: entry.properties.to_vec(),
-            state_id: Some(entry.state_id),
+            name: format!("minecraft:{}", block.name),
+            properties: block.property_values(state_id).collect(),
+            state_id: Some(state_id),
         }
     }
 
@@ -526,14 +527,18 @@ impl PaletteBlocks {
                 source,
                 index,
                 expanded,
-            } => expanded.get_or_init(|| Self::decode(source, *index).collect()),
+            } => expanded.get_or_init(|| {
+                let mut blocks = Vec::with_capacity(source.block_count);
+                blocks.extend(Self::decode(source, *index));
+                blocks
+            }),
         }
     }
 
     fn decode(
         source: &StaticStructureTemplate,
         index: usize,
-    ) -> impl ExactSizeIterator<Item = StructureBlockInfo> {
+    ) -> impl Iterator<Item = StructureBlockInfo> {
         let mut block_entities_map =
             std::collections::HashMap::with_capacity(source.block_entities.len());
         for be in source.block_entities {
@@ -547,22 +552,17 @@ impl PaletteBlocks {
 
         let entries: Vec<_> = source.palettes[index]
             .iter()
-            .map(PaletteEntry::from_static)
+            .map(|&state| PaletteEntry::from_state_id(state.into()))
             .collect();
-        source
-            .packed_blocks
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(move |&[x, y, z, state]| {
-                let pos = Vector3::new(i32::from(x), i32::from(y), i32::from(z));
-                let state = entries
-                    .get(state as usize)
-                    .cloned()
-                    .unwrap_or_else(|| PaletteEntry::new("minecraft:air".to_string()));
-                let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
-                StructureBlockInfo::new(pos, state, nbt)
-            })
+        source.blocks().map(move |([x, y, z], state)| {
+            let pos = Vector3::new(i32::from(x), i32::from(y), i32::from(z));
+            let state = entries
+                .get(state as usize)
+                .cloned()
+                .unwrap_or_else(|| PaletteEntry::new("minecraft:air".to_string()));
+            let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
+            StructureBlockInfo::new(pos, state, nbt)
+        })
     }
 }
 
@@ -1329,7 +1329,9 @@ impl StructureTemplate {
             };
             let blocks = match &main_palette.blocks {
                 PaletteBlocks::Packed { source, index, .. } => {
-                    PaletteBlocks::decode(source, *index).map(indexed).collect()
+                    let mut blocks = Vec::with_capacity(source.block_count);
+                    blocks.extend(PaletteBlocks::decode(source, *index).map(indexed));
+                    blocks
                 }
                 PaletteBlocks::Owned(blocks) => blocks.iter().cloned().map(indexed).collect(),
             };
@@ -1523,17 +1525,15 @@ mod tests {
         assert!(template.palettes.len() > 1);
         for (palette, entries) in template.palettes.iter().zip(source.palettes) {
             let blocks = palette.blocks();
-            assert_eq!(blocks.len(), source.packed_blocks.len() / 4);
-            for (block, &[x, y, z, state]) in
-                blocks.iter().zip(source.packed_blocks.as_chunks::<4>().0)
-            {
+            assert_eq!(blocks.len(), source.block_count);
+            for (block, ([x, y, z], state)) in blocks.iter().zip(source.blocks()) {
                 assert_eq!(
                     block.pos,
                     Vector3::new(i32::from(x), i32::from(y), i32::from(z))
                 );
                 assert_eq!(
                     block.state,
-                    PaletteEntry::from_static(&entries[state as usize])
+                    PaletteEntry::from_state_id(entries[state as usize].into())
                 );
             }
         }

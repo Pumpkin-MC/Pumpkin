@@ -18,15 +18,19 @@ use crate::{
         },
     },
 };
+use difficulty::DifficultyArgumentType;
 use pumpkin_core::command::{
     argument_builder::{argument, literal},
     argument_types::{
+        argument_type::JavaClientArgumentType as ClientType,
         block::BlockArgumentType,
         block_predicate::BlockPredicateArgumentType,
+        client_parsed::{ClientParsed, MessageArgumentType, WordArgumentType},
         component::ComponentArgumentType,
         coordinates::{
-            block_pos::BlockPosArgumentType, rotation::RotationArgumentType,
-            vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
+            angle::AngleArgumentType, block_pos::BlockPosArgumentType,
+            column_pos::ColumnPosArgumentType, rotation::RotationArgumentType,
+            swizzle::SwizzleArgumentType, vec2::Vec2ArgumentType, vec3::Vec3ArgumentType,
         },
         core::{
             bool::BoolArgumentType, double::DoubleArgumentType, float::FloatArgumentType,
@@ -34,18 +38,39 @@ use pumpkin_core::command::{
         },
         entity::EntityArgumentType,
         entity_anchor::EntityAnchorArgumentType,
+        function::FunctionArgumentType,
         game_profile::GameProfileArgumentType,
         gamemode::GameModeArgumentType,
         identifier::IdentifierArgumentType,
         item::ItemStackArgumentType,
         item_predicate::ItemPredicateArgumentType,
+        nbt::{NbtCompoundArgumentType, NbtTagArgumentType},
+        nbt_path::NbtPathArgumentType,
+        objective::ObjectiveArgumentType,
+        operation::OperationArgumentType,
+        particle::ParticleArgumentType,
+        range::{FloatRangeArgumentType, IntRangeArgumentType},
+        registry_id::RegistryIdArgumentType,
+        resource_or_tag::{ResourceOrTagArgument, ResourceOrTagKeyArgument},
+        score_holder::ScoreHolderArgumentType,
+        style::StyleArgumentType,
+        team::TeamArgumentType,
+        team_color::TeamColorArgumentType,
         time::TimeArgumentType,
+        uuid::UuidArgumentType,
     },
 };
+use pumpkin_util::identifier::Identifier;
 
+mod difficulty;
 pub mod executor;
 
 impl pumpkin::plugin::command::Host for PluginHostState {}
+
+fn registry_id(registry: &str) -> wasmtime::Result<Identifier> {
+    Identifier::try_from(registry)
+        .map_err(|_| wasmtime::Error::msg(format!("`{registry}` is not a registry id")))
+}
 
 impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
     #[expect(clippy::too_many_lines)]
@@ -124,7 +149,7 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
                 }
                 Arg::Players(resources)
             }
-            OwnedArg::Particle(p) => Arg::Particle(format!("{p:?}")),
+            OwnedArg::Particle(p) => Arg::Particle(p),
             OwnedArg::TextComponent(t) => Arg::TextComponent(self.add(t)?),
             OwnedArg::BossbarColor(c) => Arg::BossbarColor(match c {
                 pumpkin_core::world::bossbar::BossbarColor::Pink => {
@@ -167,9 +192,11 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
                 }
             }),
             OwnedArg::SoundCategory(s) => Arg::SoundCategory(match s {
-                pumpkin_data::sound::SoundCategory::Master
-                | pumpkin_data::sound::SoundCategory::Ui => {
+                pumpkin_data::sound::SoundCategory::Master => {
                     pumpkin::plugin::command::SoundCategory::Master
+                }
+                pumpkin_data::sound::SoundCategory::Ui => {
+                    pumpkin::plugin::command::SoundCategory::Ui
                 }
                 pumpkin_data::sound::SoundCategory::Music => {
                     pumpkin::plugin::command::SoundCategory::Music
@@ -211,9 +238,9 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
                     pumpkin::plugin::command::EntityAnchor::Feet
                 }
             }),
-            // These types don't have direct WIT resource mappings yet
-            OwnedArg::Entities(_) | OwnedArg::Entity(_) | OwnedArg::GameProfiles(_) => {
-                Arg::Simple(String::new())
+            OwnedArg::Entities(entities) => {
+                let entities = entities.into_iter().map(|entity| self.add(entity));
+                Arg::Entities(entities.collect::<wasmtime::Result<_>>()?)
             }
         })
     }
@@ -413,7 +440,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     }
 
     fn get_locale(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<Locale> {
-        Ok(map_util_locale_to_wit(self.get(&sender)?.get_locale()))
+        Ok(crate::i18n::to_wit_locale(self.get(&sender)?.get_locale()))
     }
 
     fn should_receive_feedback(
@@ -460,6 +487,7 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
             .map_err(|_| wasmtime::Error::msg("Failed to add literal node"))
     }
 
+    #[expect(clippy::too_many_lines)]
     fn argument(
         &mut self,
         name: String,
@@ -531,7 +559,7 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
             ArgumentType::Rotation => {
                 WasmCommandNode::Argument(argument(name, RotationArgumentType))
             }
-            ArgumentType::ResourceLocation | ArgumentType::Resource(_) => {
+            ArgumentType::ResourceLocation => {
                 WasmCommandNode::Argument(argument(name, IdentifierArgumentType))
             }
             ArgumentType::EntityAnchor => {
@@ -541,16 +569,96 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
                 WasmCommandNode::Argument(argument(name, GameModeArgumentType))
             }
             ArgumentType::Difficulty => {
-                WasmCommandNode::Argument(argument(name, StringArgumentType::SingleWord))
+                WasmCommandNode::Argument(argument(name, DifficultyArgumentType))
             }
             ArgumentType::Time(min) => {
                 WasmCommandNode::Argument(argument(name, TimeArgumentType::new(min.unwrap_or(0))))
             }
-            _ => {
-                return Err(wasmtime::Error::msg(format!(
-                    "Unimplemented argument type: {arg_type:?}"
-                )));
+            ArgumentType::ColumnPos => {
+                WasmCommandNode::Argument(argument(name, ColumnPosArgumentType))
             }
+            ArgumentType::Color => WasmCommandNode::Argument(argument(name, TeamColorArgumentType)),
+            ArgumentType::Style => WasmCommandNode::Argument(argument(name, StyleArgumentType)),
+            ArgumentType::Message => WasmCommandNode::Argument(argument(name, MessageArgumentType)),
+            ArgumentType::NbtCompoundTag => {
+                WasmCommandNode::Argument(argument(name, NbtCompoundArgumentType))
+            }
+            ArgumentType::NbtTag => WasmCommandNode::Argument(argument(name, NbtTagArgumentType)),
+            ArgumentType::NbtPath => WasmCommandNode::Argument(argument(name, NbtPathArgumentType)),
+            ArgumentType::Objective => {
+                WasmCommandNode::Argument(argument(name, ObjectiveArgumentType))
+            }
+            ArgumentType::ObjectiveCriteria => WasmCommandNode::Argument(argument(
+                name,
+                ClientParsed::new(WordArgumentType, ClientType::ObjectiveCriteria),
+            )),
+            ArgumentType::Operation => {
+                WasmCommandNode::Argument(argument(name, OperationArgumentType))
+            }
+            ArgumentType::Particle => {
+                WasmCommandNode::Argument(argument(name, ParticleArgumentType))
+            }
+            ArgumentType::Angle => WasmCommandNode::Argument(argument(name, AngleArgumentType)),
+            ArgumentType::ScoreboardSlot => WasmCommandNode::Argument(argument(
+                name,
+                ClientParsed::new(WordArgumentType, ClientType::ScoreboardSlot),
+            )),
+            ArgumentType::ScoreHolder(multiple) => WasmCommandNode::Argument(argument(
+                name,
+                if multiple {
+                    ScoreHolderArgumentType::Multiple
+                } else {
+                    ScoreHolderArgumentType::Single
+                },
+            )),
+            ArgumentType::Swizzle => WasmCommandNode::Argument(argument(name, SwizzleArgumentType)),
+            ArgumentType::Team => WasmCommandNode::Argument(argument(name, TeamArgumentType)),
+            ArgumentType::ItemSlot => WasmCommandNode::Argument(argument(
+                name,
+                ClientParsed::new(WordArgumentType, ClientType::ItemSlot),
+            )),
+            ArgumentType::MobEffect => WasmCommandNode::Argument(argument(
+                name,
+                RegistryIdArgumentType::resource(Identifier::vanilla_static("mob_effect")),
+            )),
+            ArgumentType::Function => {
+                WasmCommandNode::Argument(argument(name, FunctionArgumentType))
+            }
+            ArgumentType::IntRange => {
+                WasmCommandNode::Argument(argument(name, IntRangeArgumentType))
+            }
+            ArgumentType::FloatRange => {
+                WasmCommandNode::Argument(argument(name, FloatRangeArgumentType))
+            }
+            ArgumentType::Dimension => WasmCommandNode::Argument(argument(
+                name,
+                RegistryIdArgumentType::new(ClientType::Dimension),
+            )),
+            ArgumentType::Resource(registry) => WasmCommandNode::Argument(argument(
+                name,
+                RegistryIdArgumentType::resource(registry_id(&registry)?),
+            )),
+            ArgumentType::ResourceOrTag(registry) => WasmCommandNode::Argument(argument(
+                name,
+                ResourceOrTagArgument(registry_id(&registry)?),
+            )),
+            ArgumentType::ResourceOrTagKey(registry) => WasmCommandNode::Argument(argument(
+                name,
+                ResourceOrTagKeyArgument(registry_id(&registry)?),
+            )),
+            ArgumentType::ResourceKey(registry) => WasmCommandNode::Argument(argument(
+                name,
+                RegistryIdArgumentType::resource_key(registry_id(&registry)?),
+            )),
+            ArgumentType::TemplateMirror => WasmCommandNode::Argument(argument(
+                name,
+                ClientParsed::new(WordArgumentType, ClientType::TemplateMirror),
+            )),
+            ArgumentType::TemplateRotation => WasmCommandNode::Argument(argument(
+                name,
+                ClientParsed::new(WordArgumentType, ClientType::TemplateRotation),
+            )),
+            ArgumentType::Uuid => WasmCommandNode::Argument(argument(name, UuidArgumentType)),
         };
         self.add(node)
             .map_err(|_| wasmtime::Error::msg("Failed to add argument node"))
@@ -632,139 +740,5 @@ impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
 
     fn drop(&mut self, rep: Resource<CommandNode>) -> wasmtime::Result<()> {
         self.drop(rep)
-    }
-}
-
-#[expect(clippy::too_many_lines)]
-const fn map_util_locale_to_wit(locale: pumpkin_util::translation::Locale) -> Locale {
-    match locale {
-        pumpkin_util::translation::Locale::AfZa => Locale::AfZa,
-        pumpkin_util::translation::Locale::ArSa => Locale::ArSa,
-        pumpkin_util::translation::Locale::AstEs => Locale::AstEs,
-        pumpkin_util::translation::Locale::AzAz => Locale::AzAz,
-        pumpkin_util::translation::Locale::BaRu => Locale::BaRu,
-        pumpkin_util::translation::Locale::Bar => Locale::Bar,
-        pumpkin_util::translation::Locale::BeBy => Locale::BeBy,
-        pumpkin_util::translation::Locale::BgBg => Locale::BgBg,
-        pumpkin_util::translation::Locale::BrFr => Locale::BrFr,
-        pumpkin_util::translation::Locale::Brb => Locale::Brb,
-        pumpkin_util::translation::Locale::BsBa => Locale::BsBa,
-        pumpkin_util::translation::Locale::CaEs => Locale::CaEs,
-        pumpkin_util::translation::Locale::CsCz => Locale::CsCz,
-        pumpkin_util::translation::Locale::CyGb => Locale::CyGb,
-        pumpkin_util::translation::Locale::DaDk => Locale::DaDk,
-        pumpkin_util::translation::Locale::DeAt => Locale::DeAt,
-        pumpkin_util::translation::Locale::DeCh => Locale::DeCh,
-        pumpkin_util::translation::Locale::DeDe => Locale::DeDe,
-        pumpkin_util::translation::Locale::ElGr => Locale::ElGr,
-        pumpkin_util::translation::Locale::EnAu => Locale::EnAu,
-        pumpkin_util::translation::Locale::EnCa => Locale::EnCa,
-        pumpkin_util::translation::Locale::EnGb => Locale::EnGb,
-        pumpkin_util::translation::Locale::EnNz => Locale::EnNz,
-        pumpkin_util::translation::Locale::EnPt => Locale::EnPt,
-        pumpkin_util::translation::Locale::EnUd => Locale::EnUd,
-        pumpkin_util::translation::Locale::EnUs => Locale::EnUs,
-        pumpkin_util::translation::Locale::Enp => Locale::Enp,
-        pumpkin_util::translation::Locale::Enws => Locale::Enws,
-        pumpkin_util::translation::Locale::EoUy => Locale::EoUy,
-        pumpkin_util::translation::Locale::EsAr => Locale::EsAr,
-        pumpkin_util::translation::Locale::EsCl => Locale::EsCl,
-        pumpkin_util::translation::Locale::EsEc => Locale::EsEc,
-        pumpkin_util::translation::Locale::EsEs => Locale::EsEs,
-        pumpkin_util::translation::Locale::EsMx => Locale::EsMx,
-        pumpkin_util::translation::Locale::EsUy => Locale::EsUy,
-        pumpkin_util::translation::Locale::EsVe => Locale::EsVe,
-        pumpkin_util::translation::Locale::Esan => Locale::Esan,
-        pumpkin_util::translation::Locale::EtEe => Locale::EtEe,
-        pumpkin_util::translation::Locale::EuEs => Locale::EuEs,
-        pumpkin_util::translation::Locale::FaIr => Locale::FaIr,
-        pumpkin_util::translation::Locale::FiFi => Locale::FiFi,
-        pumpkin_util::translation::Locale::FilPh => Locale::FilPh,
-        pumpkin_util::translation::Locale::FoFo => Locale::FoFo,
-        pumpkin_util::translation::Locale::FrCa => Locale::FrCa,
-        pumpkin_util::translation::Locale::FrFr => Locale::FrFr,
-        pumpkin_util::translation::Locale::FraDe => Locale::FraDe,
-        pumpkin_util::translation::Locale::FurIt => Locale::FurIt,
-        pumpkin_util::translation::Locale::FyNl => Locale::FyNl,
-        pumpkin_util::translation::Locale::GaIe => Locale::GaIe,
-        pumpkin_util::translation::Locale::GdGb => Locale::GdGb,
-        pumpkin_util::translation::Locale::GlEs => Locale::GlEs,
-        pumpkin_util::translation::Locale::HawUs => Locale::HawUs,
-        pumpkin_util::translation::Locale::HeIl => Locale::HeIl,
-        pumpkin_util::translation::Locale::HiIn => Locale::HiIn,
-        pumpkin_util::translation::Locale::HrHr => Locale::HrHr,
-        pumpkin_util::translation::Locale::HuHu => Locale::HuHu,
-        pumpkin_util::translation::Locale::HyAm => Locale::HyAm,
-        pumpkin_util::translation::Locale::IdId => Locale::IdId,
-        pumpkin_util::translation::Locale::IgNg => Locale::IgNg,
-        pumpkin_util::translation::Locale::IoEn => Locale::IoEn,
-        pumpkin_util::translation::Locale::IsIs => Locale::IsIs,
-        pumpkin_util::translation::Locale::Isv => Locale::Isv,
-        pumpkin_util::translation::Locale::ItIt => Locale::ItIt,
-        pumpkin_util::translation::Locale::JaJp => Locale::JaJp,
-        pumpkin_util::translation::Locale::JboEn => Locale::JboEn,
-        pumpkin_util::translation::Locale::KaGe => Locale::KaGe,
-        pumpkin_util::translation::Locale::KkKz => Locale::KkKz,
-        pumpkin_util::translation::Locale::KnIn => Locale::KnIn,
-        pumpkin_util::translation::Locale::KoKr => Locale::KoKr,
-        pumpkin_util::translation::Locale::Ksh => Locale::Ksh,
-        pumpkin_util::translation::Locale::KwGb => Locale::KwGb,
-        pumpkin_util::translation::Locale::LaLa => Locale::LaLa,
-        pumpkin_util::translation::Locale::LbLu => Locale::LbLu,
-        pumpkin_util::translation::Locale::LiLi => Locale::LiLi,
-        pumpkin_util::translation::Locale::Lmo => Locale::Lmo,
-        pumpkin_util::translation::Locale::LoLa => Locale::LoLa,
-        pumpkin_util::translation::Locale::LolUs => Locale::LolUs,
-        pumpkin_util::translation::Locale::LtLt => Locale::LtLt,
-        pumpkin_util::translation::Locale::LvLv => Locale::LvLv,
-        pumpkin_util::translation::Locale::Lzh => Locale::Lzh,
-        pumpkin_util::translation::Locale::MkMk => Locale::MkMk,
-        pumpkin_util::translation::Locale::MnMn => Locale::MnMn,
-        pumpkin_util::translation::Locale::MsMy => Locale::MsMy,
-        pumpkin_util::translation::Locale::MtMt => Locale::MtMt,
-        pumpkin_util::translation::Locale::Nah => Locale::Nah,
-        pumpkin_util::translation::Locale::NdsDe => Locale::NdsDe,
-        pumpkin_util::translation::Locale::NlBe => Locale::NlBe,
-        pumpkin_util::translation::Locale::NlNl => Locale::NlNl,
-        pumpkin_util::translation::Locale::NnNo => Locale::NnNo,
-        pumpkin_util::translation::Locale::NoNo => Locale::NoNo,
-        pumpkin_util::translation::Locale::OcFr => Locale::OcFr,
-        pumpkin_util::translation::Locale::Ovd => Locale::Ovd,
-        pumpkin_util::translation::Locale::PlPl => Locale::PlPl,
-        pumpkin_util::translation::Locale::PtBr => Locale::PtBr,
-        pumpkin_util::translation::Locale::PtPt => Locale::PtPt,
-        pumpkin_util::translation::Locale::QyaAa => Locale::QyaAa,
-        pumpkin_util::translation::Locale::RoRo => Locale::RoRo,
-        pumpkin_util::translation::Locale::Rpr => Locale::Rpr,
-        pumpkin_util::translation::Locale::RuRu => Locale::RuRu,
-        pumpkin_util::translation::Locale::RyUa => Locale::RyUa,
-        pumpkin_util::translation::Locale::SahSah => Locale::SahSah,
-        pumpkin_util::translation::Locale::SeNo => Locale::SeNo,
-        pumpkin_util::translation::Locale::SkSk => Locale::SkSk,
-        pumpkin_util::translation::Locale::SlSi => Locale::SlSi,
-        pumpkin_util::translation::Locale::SoSo => Locale::SoSo,
-        pumpkin_util::translation::Locale::SqAl => Locale::SqAl,
-        pumpkin_util::translation::Locale::SrCs => Locale::SrCs,
-        pumpkin_util::translation::Locale::SrSp => Locale::SrSp,
-        pumpkin_util::translation::Locale::SvSe => Locale::SvSe,
-        pumpkin_util::translation::Locale::Sxu => Locale::Sxu,
-        pumpkin_util::translation::Locale::Szl => Locale::Szl,
-        pumpkin_util::translation::Locale::TaIn => Locale::TaIn,
-        pumpkin_util::translation::Locale::ThTh => Locale::ThTh,
-        pumpkin_util::translation::Locale::TlPh => Locale::TlPh,
-        pumpkin_util::translation::Locale::TlhAa => Locale::TlhAa,
-        pumpkin_util::translation::Locale::Tok => Locale::Tok,
-        pumpkin_util::translation::Locale::TrTr => Locale::TrTr,
-        pumpkin_util::translation::Locale::TtRu => Locale::TtRu,
-        pumpkin_util::translation::Locale::UkUa => Locale::UkUa,
-        pumpkin_util::translation::Locale::ValEs => Locale::ValEs,
-        pumpkin_util::translation::Locale::VecIt => Locale::VecIt,
-        pumpkin_util::translation::Locale::ViVn => Locale::ViVn,
-        pumpkin_util::translation::Locale::YiDe => Locale::YiDe,
-        pumpkin_util::translation::Locale::YoNg => Locale::YoNg,
-        pumpkin_util::translation::Locale::ZhCn => Locale::ZhCn,
-        pumpkin_util::translation::Locale::ZhHk => Locale::ZhHk,
-        pumpkin_util::translation::Locale::ZhTw => Locale::ZhTw,
-        pumpkin_util::translation::Locale::ZlmArab => Locale::ZlmArab,
     }
 }

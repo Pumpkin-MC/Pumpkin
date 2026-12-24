@@ -11,13 +11,23 @@
     clippy::panic
 )]
 
-#[rustfmt::skip]
-#[path = "generated/chunk_view_lut.rs"]
-pub mod chunk_view_lut;
+// These modules need nothing of this crate, so changes here do not compile them again.
+pub use pumpkin_data_tables::{
+    attributes, banner_pattern, bedrock_biome, bedrock_creative, bedrock_jigsaw, bedrock_recipe,
+    bedrock_voxel_shape, biome, carver, cat_sound_variant, cat_variant, chat_type,
+    chicken_sound_variant, chicken_variant, chunk_status, chunk_view_lut, command_registry,
+    configured_feature, context_provider, cow_sound_variant, cow_variant, damage,
+    decorated_pot_pattern, dimension, dye_color, entity_status, entity_variant,
+    environment_attribute, frog_variant, game_event, game_version, instrument, jukebox_song,
+    loot_table, map_color, map_decoration, meta_data_type, noise_parameter, noise_router, packet,
+    painting_variant, particle, pig_sound_variant, pig_variant, placed_feature, poi_type, registry,
+    scoreboard, screen, slot_ranges, statistic, structure_metadata, structure_template, tag,
+    template_pool, test_environment, test_function, test_instance, tracked_data, translation,
+    trial_spawner, trim_material, trim_pattern, wolf_sound_variant, wolf_variant,
+    zombie_nautilus_variant,
+};
+use pumpkin_data_tables::{entity_pose, message_type, sound_category, sound_enum, world_event};
 
-#[rustfmt::skip]
-#[path = "generated/loot_table.rs"]
-pub mod loot_table;
 pub use loot_table as chest_loot_table;
 
 #[cfg(feature = "item")]
@@ -27,51 +37,6 @@ pub mod item;
 
 #[cfg(feature = "item")]
 pub mod item_stack;
-
-#[cfg(feature = "packet")]
-#[rustfmt::skip]
-#[path = "generated/packet.rs"]
-pub mod packet;
-
-#[cfg(feature = "jukebox_song")]
-#[rustfmt::skip]
-#[path = "generated/jukebox_song.rs"]
-pub mod jukebox_song;
-
-#[cfg(feature = "translation")]
-#[rustfmt::skip]
-#[path = "generated/translation.rs"]
-pub mod translation;
-
-#[cfg(feature = "registry")]
-#[rustfmt::skip]
-#[path = "generated/registry.rs"]
-pub mod registry;
-
-#[cfg(feature = "screen")]
-#[rustfmt::skip]
-#[path = "generated/screen.rs"]
-pub mod screen;
-
-#[cfg(feature = "particle")]
-#[rustfmt::skip]
-#[path = "generated/particle.rs"]
-pub mod particle;
-
-#[cfg(feature = "statistic")]
-#[rustfmt::skip]
-#[path = "generated/statistic.rs"]
-pub mod statistic;
-
-#[cfg(feature = "sound")]
-#[rustfmt::skip]
-#[path = "generated/sound_category.rs"]
-mod sound_category;
-
-#[cfg(feature = "sound")]
-#[rustfmt::skip]
-#[path = "generated/sound.rs"]
-mod sound_enum;
 
 #[cfg(feature = "sound")]
 pub mod sound {
@@ -103,37 +68,6 @@ pub mod data_component;
 #[cfg(feature = "data_component")]
 pub mod data_component_impl;
 
-#[cfg(feature = "attributes")]
-#[rustfmt::skip]
-#[path = "generated/attributes.rs"]
-pub mod attributes;
-
-#[cfg(feature = "tracked_data")]
-#[rustfmt::skip]
-#[path = "generated/tracked_data.rs"]
-pub mod tracked_data;
-
-#[cfg(feature = "meta_data_type")]
-#[rustfmt::skip]
-#[path = "generated/meta_data_type.rs"]
-pub mod meta_data_type;
-
-#[cfg(feature = "noise_parameter")]
-#[rustfmt::skip]
-#[path = "generated/noise_parameter.rs"]
-pub mod noise_parameter;
-
-#[cfg(feature = "biome")]
-#[expect(clippy::unreachable)]
-#[rustfmt::skip]
-#[path = "generated/biome.rs"]
-pub mod biome;
-
-#[cfg(feature = "chunk_status")]
-#[rustfmt::skip]
-#[path = "generated/chunk_status.rs"]
-pub mod chunk_status;
-
 #[cfg(feature = "chunk")]
 pub mod chunk {
     #[cfg(feature = "biome")]
@@ -144,45 +78,15 @@ pub mod chunk {
     pub use super::noise_parameter::*;
 }
 
-#[cfg(feature = "game_event")]
-#[rustfmt::skip]
-#[path = "generated/game_event.rs"]
-pub mod game_event;
-
 #[cfg(feature = "game_rules")]
 #[rustfmt::skip]
 #[path ="generated/game_rules.rs"]
 pub mod game_rules;
 
-#[cfg(feature = "entity_pose")]
-#[rustfmt::skip]
-#[path = "generated/entity_pose.rs"]
-mod entity_pose;
-
-#[cfg(feature = "entity_status")]
-#[rustfmt::skip]
-#[path = "generated/entity_status.rs"]
-pub mod entity_status;
-
 #[cfg(feature = "entity_type")]
 #[rustfmt::skip]
 #[path = "generated/entity_type.rs"]
 mod entity_type;
-
-#[cfg(feature = "spawn_egg")]
-#[rustfmt::skip]
-#[path = "generated/spawn_egg.rs"]
-mod spawn_egg;
-
-#[cfg(feature = "dimension")]
-#[rustfmt::skip]
-#[path = "generated/dimension.rs"]
-pub mod dimension;
-
-#[cfg(feature = "environment_attribute")]
-#[rustfmt::skip]
-#[path = "generated/environment_attribute.rs"]
-pub mod environment_attribute;
 
 #[cfg(feature = "environment_attribute")]
 pub use environment_attribute::*;
@@ -194,6 +98,11 @@ pub mod enchantment;
 
 #[cfg(feature = "enchantment")]
 pub use enchantment::*;
+
+#[cfg(feature = "spawn_egg")]
+#[rustfmt::skip]
+#[path = "generated/spawn_egg.rs"]
+mod spawn_egg;
 
 #[cfg(feature = "entity")]
 pub mod entity {
@@ -207,16 +116,6 @@ pub mod entity {
     pub use super::spawn_egg::*;
 }
 
-#[cfg(feature = "world_event")]
-#[rustfmt::skip]
-#[path = "generated/world_event.rs"]
-mod world_event;
-
-#[cfg(feature = "message_type")]
-#[rustfmt::skip]
-#[path = "generated/message_type.rs"]
-mod message_type;
-
 #[cfg(feature = "world")]
 pub mod world {
     #[cfg(feature = "message_type")]
@@ -224,33 +123,6 @@ pub mod world {
     #[cfg(feature = "world_event")]
     pub use super::world_event::*;
 }
-
-#[rustfmt::skip]
-#[path = "generated/placed_feature.rs"]
-pub mod placed_feature;
-
-#[rustfmt::skip]
-#[path = "generated/configured_feature.rs"]
-pub mod configured_feature;
-
-#[rustfmt::skip]
-#[path = "generated/game_version.rs"]
-pub mod game_version;
-
-#[cfg(feature = "packet")]
-#[rustfmt::skip]
-#[path = "generated/command_registry.rs"]
-pub mod command_registry;
-
-#[cfg(feature = "scoreboard")]
-#[rustfmt::skip]
-#[path = "generated/scoreboard_slot.rs"]
-pub mod scoreboard;
-
-#[cfg(feature = "damage")]
-#[rustfmt::skip]
-#[path = "generated/damage_type.rs"]
-pub mod damage;
 
 #[cfg(feature = "fluid")]
 pub mod fluid;
@@ -264,41 +136,6 @@ pub mod block_properties;
 #[rustfmt::skip]
 #[path = "generated/infested_blocks.rs"]
 mod infested_blocks;
-
-#[cfg(feature = "bedrock_creative")]
-#[rustfmt::skip]
-#[path = "generated/bedrock_creative.rs"]
-pub mod bedrock_creative;
-
-#[cfg(feature = "bedrock_biome")]
-#[rustfmt::skip]
-#[path = "generated/bedrock_biome.rs"]
-pub mod bedrock_biome;
-
-#[cfg(feature = "bedrock_jigsaw")]
-#[rustfmt::skip]
-#[path = "generated/bedrock_jigsaw.rs"]
-pub mod bedrock_jigsaw;
-
-#[cfg(feature = "bedrock_recipe")]
-#[rustfmt::skip]
-#[path = "generated/bedrock_recipe.rs"]
-pub mod bedrock_recipe;
-
-#[cfg(feature = "bedrock_voxel_shape")]
-#[rustfmt::skip]
-#[path = "generated/bedrock_voxel_shape.rs"]
-pub mod bedrock_voxel_shape;
-
-#[cfg(feature = "tag")]
-#[rustfmt::skip]
-#[path = "generated/tag.rs"]
-pub mod tag;
-
-#[cfg(feature = "noise_router")]
-#[rustfmt::skip]
-#[path = "generated/noise_router.rs"]
-pub mod noise_router;
 
 
 #[cfg(feature = "flower_pot")]
@@ -316,11 +153,6 @@ pub mod suspicious_effects;
 #[path = "generated/effect.rs"]
 pub mod effect;
 
-#[cfg(feature = "effect")]
-#[rustfmt::skip]
-#[path = "generated/status_effect.rs"]
-pub mod status_effect;
-
 #[cfg(feature = "structures")]
 #[rustfmt::skip]
 #[path = "generated/structures.rs"]
@@ -328,148 +160,13 @@ pub mod structures;
 
 #[cfg(feature = "structures")]
 #[rustfmt::skip]
-#[path = "generated/template_pool.rs"]
-pub mod template_pool;
-
-#[cfg(feature = "structures")]
-#[rustfmt::skip]
 #[path = "generated/processor_list.rs"]
 pub mod processor_list;
-
-#[cfg(feature = "structures")]
-#[rustfmt::skip]
-#[path = "generated/structure_metadata.rs"]
-pub mod structure_metadata;
-
-#[cfg(feature = "structures")]
-#[rustfmt::skip]
-#[path = "generated/structure_template.rs"]
-pub mod structure_template;
-
-#[cfg(feature = "test_instance")]
-#[rustfmt::skip]
-#[path = "generated/test_instance.rs"]
-pub mod test_instance;
-
-#[cfg(feature = "test_environment")]
-#[rustfmt::skip]
-#[path = "generated/test_environment.rs"]
-pub mod test_environment;
-
-#[cfg(feature = "test_function")]
-#[rustfmt::skip]
-#[path = "generated/test_function.rs"]
-pub mod test_function;
-
-#[cfg(feature = "painting_variant")]
-#[rustfmt::skip]
-#[path = "generated/painting_variant.rs"]
-pub mod painting_variant;
-
-#[cfg(feature = "poi_type")]
-#[rustfmt::skip]
-#[path = "generated/poi_type.rs"]
-pub mod poi_type;
-
-#[cfg(feature = "context_provider")]
-#[rustfmt::skip]
-#[path = "generated/context_provider.rs"]
-pub mod context_provider;
-
-#[cfg(feature = "instrument")]
-#[rustfmt::skip]
-#[path = "generated/instrument.rs"]
-pub mod instrument;
-
-#[cfg(feature = "wolf_variant")]
-#[rustfmt::skip]
-#[path = "generated/wolf_variant.rs"]
-pub mod wolf_variant;
-
-#[cfg(feature = "cat_variant")]
-#[rustfmt::skip]
-#[path = "generated/cat_variant.rs"]
-pub mod cat_variant;
-
-#[cfg(feature = "frog_variant")]
-#[rustfmt::skip]
-#[path = "generated/frog_variant.rs"]
-pub mod frog_variant;
 
 #[cfg(feature = "sulfur_cube_archetype")]
 #[rustfmt::skip]
 #[path = "generated/sulfur_cube_archetype.rs"]
 pub mod sulfur_cube_archetype;
-
-#[cfg(feature = "cow_variant")]
-#[rustfmt::skip]
-#[path = "generated/cow_variant.rs"]
-pub mod cow_variant;
-
-#[cfg(feature = "cow_sound_variant")]
-#[rustfmt::skip]
-#[path = "generated/cow_sound_variant.rs"]
-pub mod cow_sound_variant;
-
-#[cfg(feature = "pig_variant")]
-#[rustfmt::skip]
-#[path = "generated/pig_variant.rs"]
-pub mod pig_variant;
-
-#[cfg(feature = "pig_sound_variant")]
-#[rustfmt::skip]
-#[path = "generated/pig_sound_variant.rs"]
-pub mod pig_sound_variant;
-
-#[cfg(feature = "chicken_variant")]
-#[rustfmt::skip]
-#[path = "generated/chicken_variant.rs"]
-pub mod chicken_variant;
-
-#[cfg(feature = "chicken_sound_variant")]
-#[rustfmt::skip]
-#[path = "generated/chicken_sound_variant.rs"]
-pub mod chicken_sound_variant;
-
-#[cfg(feature = "cat_sound_variant")]
-#[rustfmt::skip]
-#[path = "generated/cat_sound_variant.rs"]
-pub mod cat_sound_variant;
-
-#[cfg(feature = "wolf_sound_variant")]
-#[rustfmt::skip]
-#[path = "generated/wolf_sound_variant.rs"]
-pub mod wolf_sound_variant;
-
-#[cfg(feature = "zombie_nautilus_variant")]
-#[rustfmt::skip]
-#[path = "generated/zombie_nautilus_variant.rs"]
-pub mod zombie_nautilus_variant;
-
-#[cfg(feature = "trim_material")]
-#[rustfmt::skip]
-#[path = "generated/trim_material.rs"]
-pub mod trim_material;
-
-#[cfg(feature = "trim_pattern")]
-#[rustfmt::skip]
-#[path = "generated/trim_pattern.rs"]
-pub mod trim_pattern;
-
-#[cfg(feature = "banner_pattern")]
-#[rustfmt::skip]
-#[path = "generated/banner_pattern.rs"]
-pub mod banner_pattern;
-
-#[cfg(feature = "decorated_pot_pattern")]
-#[rustfmt::skip]
-#[path = "generated/decorated_pot_pattern.rs"]
-pub mod decorated_pot_pattern;
-
-#[cfg(feature = "chat_type")]
-#[rustfmt::skip]
-#[path = "generated/chat_type.rs"]
-pub mod chat_type;
 
 #[cfg(feature = "enchantment_provider")]
 #[rustfmt::skip]
@@ -522,48 +219,17 @@ pub mod noise_settings;
 #[cfg(feature = "chunk_gen_settings")]
 pub use noise_settings as chunk_gen_settings;
 
-#[cfg(feature = "carver")]
-#[rustfmt::skip]
-#[path = "generated/carver.rs"]
-pub mod carver;
-
 #[cfg(feature = "villager")]
 #[rustfmt::skip]
 #[path = "generated/villager.rs"]
 pub mod villager;
-
-#[cfg(feature = "slot_ranges")]
-#[rustfmt::skip]
-#[path = "generated/slot_ranges.rs"]
-pub mod slot_ranges;
-
-#[cfg(feature = "map_color")]
-#[rustfmt::skip]
-#[path = "generated/map_color.rs"]
-pub mod map_color;
-
-#[cfg(feature = "map_decoration")]
-#[rustfmt::skip]
-#[path = "generated/map_decoration.rs"]
-pub mod map_decoration;
-
-#[cfg(feature = "dye_color")]
-#[rustfmt::skip]
-#[path = "generated/dye_color.rs"]
-pub mod dye_color;
-
-#[cfg(feature = "entity_variant")]
-#[rustfmt::skip]
-#[path = "generated/entity_variant.rs"]
-pub mod entity_variant;
 
 #[cfg(feature = "block_transformer")]
 #[rustfmt::skip]
 #[path = "generated/block_transformer.rs"]
 pub mod block_transformer;
 
-#[path = "generated/dispense_behavior.rs"]
-pub mod dispense_behavior;
+pub use pumpkin_data_tables::dispense_behavior;
 
 #[cfg(all(test, feature = "block_transformer"))]
 mod block_transformer_tests {
@@ -585,8 +251,3 @@ mod block_transformer_tests {
         assert_eq!(result.target_block.id, Block::FARMLAND.id);
     }
 }
-
-#[cfg(feature = "trial_spawner")]
-#[rustfmt::skip]
-#[path = "generated/trial_spawner.rs"]
-pub mod trial_spawner;

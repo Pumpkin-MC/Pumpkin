@@ -4,7 +4,7 @@ use crate::entity::{Entity, player::Player};
 use crate::world::World;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};
+use pumpkin_protocol::java::client::play::CRemoveMobEffect;
 use pumpkin_protocol::{
     BClientPacket, ClientPacket,
     bedrock::server::actor_event::{ActorEventID, SActorEvent},
@@ -72,51 +72,20 @@ impl World {
         let je_packet =
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
 
+        let Some(bedrock_id) = effect_type.to_bedrock_id() else {
+            self.send_to_tracking_players_and_self(entity, &je_packet);
+            return;
+        };
         let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
             target_runtime_id: VarULong(entity.entity_id as u64),
             event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_REMOVE,
-            effect_id: VarInt(effect_type.to_bedrock_id()),
+            effect_id: VarInt(bedrock_id),
             effect_amplifier: VarInt(0),
             show_particles: false,
             effect_duration_ticks: VarInt(0),
             tick: VarULong(0),
             ambient: false,
         };
-        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-    }
-
-    // TODO: unused; use `effect::effect_update_packets` or remove it.
-    pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
-        let mut flags: i8 = 0;
-        if effect.ambient {
-            flags |= 0x01;
-        }
-        if effect.show_particles {
-            flags |= 0x02;
-        }
-        if effect.show_icon {
-            flags |= 0x04;
-        }
-
-        let je_packet = CUpdateMobEffect::new(
-            VarInt(entity.entity_id),
-            VarInt(i32::from(effect.effect_type.id)),
-            VarInt(i32::from(effect.amplifier)),
-            VarInt(effect.duration),
-            flags,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
-
         self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
     }
 

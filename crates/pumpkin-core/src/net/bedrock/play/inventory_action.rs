@@ -151,10 +151,7 @@ impl BedrockClient {
         }
 
         match packet.transaction_data {
-            TransactionData::Normal(_data) => {
-                // Actions are already applied to the inventory screen handler above.
-            }
-            TransactionData::Mismatch(_data) => {
+            TransactionData::Normal | TransactionData::Mismatch => {
                 // Actions are already applied to the inventory screen handler above.
             }
             TransactionData::UseItem(data) => {

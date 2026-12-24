@@ -32,7 +32,7 @@ use pumpkin_data::entity::EntityPose as InternalEntityPose;
 impl Host for PluginHostState {}
 impl entity_types::Host for PluginHostState {}
 
-const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
+pub(crate) const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
     match pose {
         InternalEntityPose::Standing => EntityPose::Standing,
         InternalEntityPose::FallFlying => EntityPose::FallFlying,
@@ -181,8 +181,7 @@ impl HostEntity for PluginHostState {
         let entity = self.get(&entity)?;
         entity
             .get_entity()
-            .velocity
-            .store(pumpkin_util::math::vector3::Vector3::new(
+            .set_velocity(pumpkin_util::math::vector3::Vector3::new(
                 velocity.0, velocity.1, velocity.2,
             ));
         Ok(())
@@ -254,7 +253,13 @@ impl HostEntity for PluginHostState {
 
     fn set_on_fire(&mut self, entity: Resource<Entity>, on_fire: bool) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
-        entity.get_entity().set_on_fire(on_fire);
+        let fire_ticks = &entity.get_entity().fire_ticks;
+        if on_fire {
+            // As long as the fire of lava.
+            fire_ticks.fetch_max(300, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            fire_ticks.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(())
     }
 
@@ -649,12 +654,11 @@ impl HostEntity for PluginHostState {
 
     fn get_remaining_air(&mut self, entity: Resource<Entity>) -> wasmtime::Result<i32> {
         let entity = self.get(&entity)?;
-        Ok(entity.get_player().map_or(0, |player| {
-            player
-                .breath_manager
-                .air_supply
-                .load(std::sync::atomic::Ordering::Relaxed)
-        }))
+        let air_supply = entity.get_player().map_or_else(
+            || &entity.get_entity().air_supply,
+            |player| &player.breath_manager.air_supply,
+        );
+        Ok(air_supply.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn set_remaining_air(&mut self, entity: Resource<Entity>, air: i32) -> wasmtime::Result<()> {
@@ -665,12 +669,22 @@ impl HostEntity for PluginHostState {
                 .air_supply
                 .store(air, std::sync::atomic::Ordering::Relaxed);
             player.breath_manager.send_air_supply(player);
+        } else {
+            // `Entity::set_air_supply` fires an event, which would wait for this plugin.
+            let entity = entity.get_entity();
+            entity
+                .air_supply
+                .store(air, std::sync::atomic::Ordering::Relaxed);
+            entity.set_synced_data(
+                pumpkin_data::tracked_data::entity::DATA_AIR_SUPPLY_ID,
+                pumpkin_protocol::codec::var_int::VarInt(air),
+            );
         }
         Ok(())
     }
 
-    fn get_max_air(&mut self, _entity: Resource<Entity>) -> wasmtime::Result<i32> {
-        Ok(pumpkin_core::entity::breath::MAX_AIR)
+    fn get_max_air(&mut self, entity: Resource<Entity>) -> wasmtime::Result<i32> {
+        Ok(self.get(&entity)?.get_max_air_supply())
     }
 
     fn remove(&mut self, entity: Resource<Entity>) -> wasmtime::Result<()> {

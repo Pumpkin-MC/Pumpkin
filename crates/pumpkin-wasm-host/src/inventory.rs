@@ -237,8 +237,7 @@ impl HostInventory for PluginHostState {
     ) -> wasmtime::Result<u32> {
         let provider = self.get(&res)?;
         let mut total = 0u32;
-        let is_matching =
-            |key: &str| key == item_id || key.strip_prefix("minecraft:") == Some(&item_id);
+        let is_matching = |key: &str| item_id_matches(key, &item_id);
         match provider {
             InventoryProvider::Generic(inv) => {
                 for slot in 0..inv.size() {
@@ -876,6 +875,14 @@ impl HostPlayerInventory for PluginHostState {
         let player = self.get(&res)?;
         if slot < 9 {
             player.inventory().set_selected_slot(slot);
+            player.client.try_enqueue_packet_editioned(
+                &pumpkin_protocol::java::client::play::CSetSelectedSlot::new(slot as i8),
+                &pumpkin_protocol::bedrock::client::CPlayerHotbar {
+                    selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(u32::from(slot)),
+                    container_id: 0,
+                    should_select_slot: true,
+                },
+            );
         }
         Ok(())
     }

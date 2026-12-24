@@ -2717,7 +2717,7 @@ impl World {
             new_nether: true,
             edu_shared_uri_button_name: String::new(),
             edu_shared_uri_link_uri: String::new(),
-            override_force_experimental_gameplay_has_value: false,
+            override_force_experimental_gameplay: None,
             chat_restriction_level: 0,
             disable_player_interactions: false,
             server_editor_connection_policy: VarInt(0),
@@ -2880,6 +2880,11 @@ impl World {
         });
         let creative_content = CCreativeContent { groups, entries };
         if let Ok(data) = client.serialize_packet(&creative_content) {
+            client.send_game_packet(data).await;
+        }
+
+        // The client needs the trims before the recipes that use them.
+        if let Ok(data) = client.serialize_packet(&crate::net::bedrock::recipe::trim_data()) {
             client.send_game_packet(data).await;
         }
 
@@ -3411,6 +3416,9 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
+        if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+            java_client.send_recipe_data(&server.recipe_manager.get_dynamic_recipes());
+        }
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2

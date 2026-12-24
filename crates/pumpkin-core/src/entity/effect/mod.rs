@@ -169,15 +169,17 @@ const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
     flags
 }
 
-/// The Java and Bedrock packets that add or update `effect` on `entity_id`. `blend` sets the
-/// Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or `CMobEffect::EVENT_MODIFY`.
+/// The Java and Bedrock packets that add or update `effect` on `entity_id`.
+///
+/// `blend` sets the Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or `CMobEffect::EVENT_MODIFY`.
+/// There is no Bedrock packet if Bedrock lacks the effect.
 #[must_use]
 pub fn effect_update_packets(
     entity_id: i32,
     effect: &Effect,
     blend: bool,
     bedrock_event: u8,
-) -> (CUpdateMobEffect, CMobEffect) {
+) -> (CUpdateMobEffect, Option<CMobEffect>) {
     let je_packet = CUpdateMobEffect::new(
         VarInt(entity_id),
         VarInt(i32::from(effect.effect_type.id)),
@@ -185,16 +187,16 @@ pub fn effect_update_packets(
         VarInt(effect.duration),
         update_packet_flags(effect, blend),
     );
-    let be_packet = CMobEffect {
+    let be_packet = effect.effect_type.to_bedrock_id().map(|id| CMobEffect {
         target_runtime_id: VarULong(entity_id as u64),
         event_id: bedrock_event,
-        effect_id: VarInt(effect.effect_type.to_bedrock_id()),
+        effect_id: VarInt(id),
         effect_amplifier: VarInt(i32::from(effect.amplifier)),
         show_particles: effect.show_particles,
         effect_duration_ticks: VarInt(effect.duration),
         tick: VarULong(0),
         ambient: effect.ambient,
-    };
+    });
     (je_packet, be_packet)
 }
 

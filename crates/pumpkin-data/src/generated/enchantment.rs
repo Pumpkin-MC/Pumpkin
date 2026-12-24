@@ -9,6 +9,7 @@ use crate::tag::EntityType as EntityTypeTag;
 use crate::tag::Item as ItemTag;
 use crate::tag::{RegistryKey, Tag, Taggable};
 use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
+use pumpkin_util::math::float_provider::*;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use std::hash::{Hash, Hasher};
@@ -799,7 +800,7 @@ impl VelocitySource {
     pub const fn movement_scaled(scale: f32) -> Self {
         Self {
             movement_scale: scale,
-            base: pumpkin_util::math::float_provider::FloatProvider::Constant(0.0),
+            base: FloatProvider::Constant(0.0),
         }
     }
     #[must_use]
@@ -1342,8 +1343,8 @@ impl Enchantment {
                     },
                     EnchantmentEntityEffect::PlaySound {
                         sounds: &["minecraft:item.trident.thunder"],
-                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(5f32),
-                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                        volume: FloatProvider::Constant(5f32),
+                        pitch: FloatProvider::Constant(1f32),
                     },
                 ]),
                 requirements: Some(LootCondition::AllOf(&[
@@ -1378,8 +1379,8 @@ impl Enchantment {
                     },
                     EnchantmentEntityEffect::PlaySound {
                         sounds: &["minecraft:item.trident.thunder"],
-                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(5f32),
-                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                        volume: FloatProvider::Constant(5f32),
+                        pitch: FloatProvider::Constant(1f32),
                     },
                 ]),
                 requirements: Some(LootCondition::AllOf(&[
@@ -2365,8 +2366,8 @@ impl Enchantment {
                             "minecraft:item.spear.lunge_2",
                             "minecraft:item.spear.lunge_3",
                         ],
-                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
-                        pitch: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                        volume: FloatProvider::Constant(1f32),
+                        pitch: FloatProvider::Constant(1f32),
                     },
                 ]),
                 requirements: Some(LootCondition::AllOf(&[
@@ -3352,15 +3353,13 @@ impl Enchantment {
                         },
                         horizontal_velocity: VelocitySource {
                             movement_scale: -0.2f32,
-                            base: pumpkin_util::math::float_provider::FloatProvider::Constant(0.0),
+                            base: FloatProvider::Constant(0.0),
                         },
                         vertical_velocity: VelocitySource {
                             movement_scale: 0f32,
-                            base: pumpkin_util::math::float_provider::FloatProvider::Constant(
-                                0.1f32,
-                            ),
+                            base: FloatProvider::Constant(0.1f32),
                         },
-                        speed: pumpkin_util::math::float_provider::FloatProvider::Constant(1f32),
+                        speed: FloatProvider::Constant(1f32),
                     },
                     requirements: Some(LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
@@ -3370,14 +3369,10 @@ impl Enchantment {
                 ConditionalEffect {
                     effect: EnchantmentEntityEffect::PlaySound {
                         sounds: &["minecraft:particle.soul_escape"],
-                        volume: pumpkin_util::math::float_provider::FloatProvider::Constant(0.6f32),
-                        pitch: pumpkin_util::math::float_provider::FloatProvider::Object(
-                            pumpkin_util::math::float_provider::NormalFloatProvider::Uniform(
-                                pumpkin_util::math::float_provider::UniformFloatProvider::new(
-                                    0.6f32, 1f32,
-                                ),
-                            ),
-                        ),
+                        volume: FloatProvider::Constant(0.6f32),
+                        pitch: FloatProvider::Object(NormalFloatProvider::Uniform(
+                            UniformFloatProvider::new(0.6f32, 1f32),
+                        )),
                     },
                     requirements: Some(LootCondition::AllOf(&[
                         LootCondition::RandomChance { chance: 0.35f32 },

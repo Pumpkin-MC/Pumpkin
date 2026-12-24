@@ -335,6 +335,11 @@ impl EndermanEntity {
         self.creepy.load(Ordering::Relaxed)
     }
 
+    /// Whether it screams because a player looked at it.
+    pub fn is_provoked(&self) -> bool {
+        self.provoked.load(Ordering::Relaxed)
+    }
+
     pub fn set_provoked(&self, provoked: bool) {
         self.provoked.store(provoked, Ordering::Relaxed);
         self.mob_entity

@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use pumpkin_data::{Block, entity::EntityType};
+use pumpkin_data::{Block, entity::EntityType, item_stack::ItemStack};
 use pumpkin_inventory::screen_handler::ClickType;
 use pumpkin_protocol::java::server::play::ActionType;
 use pumpkin_util::{
     GameMode, Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
+use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 
 use crate::pumpkin::{
@@ -1615,7 +1616,13 @@ pub trait ToFromWasmEvent {
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit;
 
-    fn from_wasm_event(event: Self::Wit, state: &mut PluginHostState) -> Self;
+    /// Only for events that do not implement `apply_wasm_event`.
+    fn from_wasm_event(_event: Self::Wit, _state: &mut PluginHostState) -> Self
+    where
+        Self: Sized,
+    {
+        panic!("the event is changed in place")
+    }
 
     fn apply_wasm_event(&mut self, event: Self::Wit, state: &mut PluginHostState)
     where
@@ -1623,6 +1630,25 @@ pub trait ToFromWasmEvent {
     {
         *self = Self::from_wasm_event(event, state);
     }
+}
+
+pub(super) fn consume_item_stack(
+    state: &mut PluginHostState,
+    item: &Resource<pumpkin::plugin::item_stack::ItemStack>,
+) -> ItemStack {
+    let mutex = state
+        .resource_table
+        .delete::<Arc<Mutex<ItemStack>>>(Resource::new_own(item.rep()))
+        .expect("invalid item stack resource handle");
+    mutex.try_lock().expect("lock item stack").clone()
+}
+
+pub(super) fn consume_item_stacks(
+    state: &mut PluginHostState,
+    items: &[Resource<pumpkin::plugin::item_stack::ItemStack>],
+) -> Vec<ItemStack> {
+    let items = items.iter();
+    items.map(|item| consume_item_stack(state, item)).collect()
 }
 
 pub(super) const fn to_wasm_position(position: Vector3<f64>) -> pumpkin::plugin::common::Position {
@@ -1664,13 +1690,9 @@ pub(super) fn to_wasm_entity_type(entity_type: &'static EntityType) -> String {
     format!("minecraft:{}", entity_type.resource_name)
 }
 
-pub(super) fn from_wasm_entity_type(entity_type: &str) -> &'static EntityType {
-    EntityType::from_name(
-        entity_type
-            .strip_prefix("minecraft:")
-            .unwrap_or(entity_type),
-    )
-    .unwrap_or(&EntityType::PLAYER)
+pub(super) fn from_wasm_entity_type(entity_type: &str) -> Option<&'static EntityType> {
+    let name = entity_type.strip_prefix("minecraft:");
+    EntityType::from_name(name.unwrap_or(entity_type))
 }
 
 pub(super) const fn to_wasm_hand(hand: Hand) -> pumpkin::plugin::common::Hand {
@@ -1737,21 +1759,6 @@ pub(super) const fn to_wasm_click_type(click_type: ClickType) -> pumpkin::plugin
         ClickType::DoubleClick => pumpkin::plugin::gui::ClickType::DoubleClick,
         ClickType::NumberKey(_) => pumpkin::plugin::gui::ClickType::NumberKey,
         ClickType::Unknown => pumpkin::plugin::gui::ClickType::Unknown,
-    }
-}
-
-pub(super) const fn from_wasm_click_type(click_type: pumpkin::plugin::gui::ClickType) -> ClickType {
-    match click_type {
-        pumpkin::plugin::gui::ClickType::Left => ClickType::Left,
-        pumpkin::plugin::gui::ClickType::Right => ClickType::Right,
-        pumpkin::plugin::gui::ClickType::ShiftLeft => ClickType::ShiftLeft,
-        pumpkin::plugin::gui::ClickType::ShiftRight => ClickType::ShiftRight,
-        pumpkin::plugin::gui::ClickType::Middle => ClickType::Middle,
-        pumpkin::plugin::gui::ClickType::Drop => ClickType::Drop,
-        pumpkin::plugin::gui::ClickType::ControlDrop => ClickType::ControlDrop,
-        pumpkin::plugin::gui::ClickType::DoubleClick => ClickType::DoubleClick,
-        pumpkin::plugin::gui::ClickType::NumberKey => ClickType::NumberKey(0), // Default to 0
-        pumpkin::plugin::gui::ClickType::Unknown => ClickType::Unknown,
     }
 }
 

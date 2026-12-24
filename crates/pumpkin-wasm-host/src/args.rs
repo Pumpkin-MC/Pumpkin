@@ -6,13 +6,15 @@ use pumpkin_core::{
     command::{
         argument_types::{
             argument_type::JavaClientArgumentType, coordinates::Coordinates,
-            entity_anchor::EntityAnchor, game_profile::GameProfileResult,
+            entity_anchor::EntityAnchor, entity_selector::EntitySelector,
+            game_profile::GameProfileResult,
         },
-        context::command_context::CommandContext,
+        context::command_context::{CommandContext, ParsedArgument},
         node::attached::AttachedNode,
     },
     entity::player::Player,
 };
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::{
     position::BlockPos,
     vector2::Vector2,
@@ -36,9 +38,7 @@ pub enum NotInBounds {
 #[derive(Clone)]
 pub enum OwnedArg {
     Entities(Vec<Arc<dyn pumpkin_core::entity::EntityBase>>),
-    Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
     Players(Vec<Arc<Player>>),
-    GameProfiles(Vec<pumpkin_core::net::GameProfile>),
     BlockPos(pumpkin_util::math::position::BlockPos),
     Pos3D(pumpkin_util::math::vector3::Vector3<f64>),
     Pos2D(pumpkin_util::math::vector2::Vector2<f64>),
@@ -52,7 +52,7 @@ pub enum OwnedArg {
     BlockPredicate(String),
     BossbarColor(pumpkin_core::world::bossbar::BossbarColor),
     BossbarStyle(pumpkin_core::world::bossbar::BossbarDivisions),
-    Particle(pumpkin_data::particle::Particle),
+    Particle(String),
     Msg(String),
     TextComponent(TextComponent),
     Time(i32),
@@ -69,56 +69,90 @@ pub enum OwnedArg {
 
 #[must_use]
 pub fn build_consumed_args_from_context(context: &CommandContext) -> HashMap<String, OwnedArg> {
-    let mut map = HashMap::new();
-    for (name, parsed) in &context.arguments {
-        let res = &parsed.result;
-        if let Some(&b) = res.downcast_ref::<bool>() {
-            map.insert(name.clone(), OwnedArg::Bool(b));
-        } else if let Some(&i) = res.downcast_ref::<i32>() {
-            map.insert(name.clone(), OwnedArg::Num(Ok(Number::I32(i))));
-        } else if let Some(&i) = res.downcast_ref::<i64>() {
-            map.insert(name.clone(), OwnedArg::Num(Ok(Number::I64(i))));
-        } else if let Some(&f) = res.downcast_ref::<f32>() {
-            map.insert(name.clone(), OwnedArg::Num(Ok(Number::F32(f))));
-        } else if let Some(&f) = res.downcast_ref::<f64>() {
-            map.insert(name.clone(), OwnedArg::Num(Ok(Number::F64(f))));
-        } else if let Some(s) = res.downcast_ref::<String>() {
-            map.insert(name.clone(), OwnedArg::Simple(s.clone()));
-        } else if let Some(&pos) = res.downcast_ref::<pumpkin_util::math::position::BlockPos>() {
-            map.insert(name.clone(), OwnedArg::BlockPos(pos));
-        } else if let Some(&v) = res.downcast_ref::<pumpkin_util::math::vector3::Vector3<f64>>() {
-            map.insert(name.clone(), OwnedArg::Pos3D(v));
-        } else if let Some(&v) = res.downcast_ref::<pumpkin_util::math::vector2::Vector2<f64>>() {
-            map.insert(name.clone(), OwnedArg::Pos2D(v));
-        } else if let Some(&mode) = res.downcast_ref::<pumpkin_util::GameMode>() {
-            map.insert(name.clone(), OwnedArg::GameMode(mode));
-        } else if let Some(&diff) = res.downcast_ref::<pumpkin_util::Difficulty>() {
-            map.insert(name.clone(), OwnedArg::Difficulty(diff));
-        } else if let Some(t) = res.downcast_ref::<TextComponent>() {
-            map.insert(name.clone(), OwnedArg::TextComponent(t.clone()));
-        } else if let Some(&anchor) = res.downcast_ref::<EntityAnchor>() {
-            map.insert(name.clone(), OwnedArg::EntityAnchor(anchor));
-        } else if let Some(&coords) = res.downcast_ref::<Coordinates>() {
-            // `block_pos`, `column_pos`, `vec2`, `vec3` and `rotation` all parse
-            // to `Coordinates` and the original type cannot be detected here
-            if let Some(arg) = coordinates_to_owned_arg(context, name, coords) {
-                map.insert(name.clone(), arg);
-            }
-        } else if let Some(selector) =
-            res.downcast_ref::<pumpkin_core::command::argument_types::entity_selector::EntitySelector>()
-        {
-            if let Ok(players) = selector.find_players(&context.source) {
-                map.insert(name.clone(), OwnedArg::Players(players));
-            } else if let Ok(entities) = selector.find_entities(&context.source) {
-                map.insert(name.clone(), OwnedArg::Entities(entities));
-            }
-        } else if let Some(profile) = res.downcast_ref::<GameProfileResult>()
-            && let Some(arg) = game_profile_to_owned_arg(context, profile)
-        {
-            map.insert(name.clone(), arg);
+    context
+        .arguments
+        .iter()
+        .map(|(name, parsed)| {
+            let arg = parsed_to_owned_arg(context, name, parsed)
+                .unwrap_or_else(|| text_to_owned_arg(context, name, parsed));
+            (name.clone(), arg)
+        })
+        .collect()
+}
+
+/// `None` if the plugin API has no type for the parsed value.
+fn parsed_to_owned_arg(
+    context: &CommandContext,
+    name: &str,
+    parsed: &ParsedArgument,
+) -> Option<OwnedArg> {
+    let res = &parsed.result;
+    Some(if let Some(&b) = res.downcast_ref::<bool>() {
+        OwnedArg::Bool(b)
+    } else if let Some(&i) = res.downcast_ref::<i32>() {
+        match declared_parser(context, name) {
+            Some(JavaClientArgumentType::Time { .. }) => OwnedArg::Time(i),
+            _ => OwnedArg::Num(Ok(Number::I32(i))),
         }
+    } else if let Some(&i) = res.downcast_ref::<i64>() {
+        OwnedArg::Num(Ok(Number::I64(i)))
+    } else if let Some(&f) = res.downcast_ref::<f32>() {
+        OwnedArg::Num(Ok(Number::F32(f)))
+    } else if let Some(&f) = res.downcast_ref::<f64>() {
+        OwnedArg::Num(Ok(Number::F64(f)))
+    } else if let Some(s) = res.downcast_ref::<String>() {
+        match declared_parser(context, name) {
+            Some(JavaClientArgumentType::Message) => OwnedArg::Msg(s.clone()),
+            _ => OwnedArg::Simple(s.clone()),
+        }
+    } else if let Some(id) = res.downcast_ref::<Identifier>() {
+        OwnedArg::ResourceLocation(id.to_string())
+    } else if let Some(&pos) = res.downcast_ref::<BlockPos>() {
+        OwnedArg::BlockPos(pos)
+    } else if let Some(&v) = res.downcast_ref::<Vector3<f64>>() {
+        OwnedArg::Pos3D(v)
+    } else if let Some(&v) = res.downcast_ref::<Vector2<f64>>() {
+        OwnedArg::Pos2D(v)
+    } else if let Some(&mode) = res.downcast_ref::<pumpkin_util::GameMode>() {
+        OwnedArg::GameMode(mode)
+    } else if let Some(&diff) = res.downcast_ref::<pumpkin_util::Difficulty>() {
+        OwnedArg::Difficulty(diff)
+    } else if let Some(t) = res.downcast_ref::<TextComponent>() {
+        OwnedArg::TextComponent(t.clone())
+    } else if let Some(&anchor) = res.downcast_ref::<EntityAnchor>() {
+        OwnedArg::EntityAnchor(anchor)
+    } else if let Some(&coords) = res.downcast_ref::<Coordinates>() {
+        // `block_pos`, `column_pos`, `vec2`, `vec3` and `rotation` all parse
+        // to `Coordinates` and the original type cannot be detected here
+        coordinates_to_owned_arg(context, name, coords)?
+    } else if let Some(selector) = res.downcast_ref::<EntitySelector>() {
+        // Plugins see an empty list if nothing matches.
+        match declared_parser(context, name) {
+            Some(JavaClientArgumentType::Entity { flags })
+                if flags & JavaClientArgumentType::ENTITY_FLAG_PLAYERS_ONLY == 0 =>
+            {
+                OwnedArg::Entities(selector.find_entities(&context.source).unwrap_or_default())
+            }
+            _ => OwnedArg::Players(selector.find_players(&context.source).unwrap_or_default()),
+        }
+    } else {
+        let profile = res.downcast_ref::<GameProfileResult>()?;
+        game_profile_to_owned_arg(context, profile)?
+    })
+}
+
+/// The text of the argument as it was typed.
+fn text_to_owned_arg(context: &CommandContext, name: &str, parsed: &ParsedArgument) -> OwnedArg {
+    let text = context.input.get(parsed.range.start..parsed.range.end);
+    let text = text.unwrap_or_default().to_owned();
+    match declared_parser(context, name) {
+        Some(JavaClientArgumentType::ItemStack) => OwnedArg::Item(text),
+        Some(JavaClientArgumentType::ItemPredicate) => OwnedArg::ItemPredicate(text),
+        Some(JavaClientArgumentType::BlockState) => OwnedArg::Block(text),
+        Some(JavaClientArgumentType::BlockPredicate) => OwnedArg::BlockPredicate(text),
+        Some(JavaClientArgumentType::Particle) => OwnedArg::Particle(text),
+        _ => OwnedArg::Simple(text),
     }
-    map
 }
 
 /// The Java client-side parser declared for argument `name`
@@ -238,5 +272,25 @@ mod tests {
         assert!(
             matches!(consumed(&format!("profile {uuid}")), Some(OwnedArg::Simple(text)) if text == uuid)
         );
+    }
+
+    #[test]
+    fn arguments_without_a_plugin_type_arrive_as_text() {
+        use pumpkin_core::command::argument_types::{
+            item::ItemStackArgumentType, time::TimeArgumentType, uuid::UuidArgumentType,
+        };
+
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(command("test", "").then(
+            argument("item", ItemStackArgumentType).then(
+                argument("time", TimeArgumentType::new(0)).then(argument("uuid", UuidArgumentType)),
+            ),
+        ));
+        let input = "test minecraft:stone 2s 069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        let parsed = dispatcher.parse_input(input, &source());
+        let args = build_consumed_args_from_context(&parsed.context.build(input));
+        assert!(matches!(&args["item"], OwnedArg::Item(item) if item == "minecraft:stone"));
+        assert!(matches!(&args["time"], OwnedArg::Time(40)));
+        assert!(matches!(&args["uuid"], OwnedArg::Simple(uuid) if input.ends_with(uuid)));
     }
 }

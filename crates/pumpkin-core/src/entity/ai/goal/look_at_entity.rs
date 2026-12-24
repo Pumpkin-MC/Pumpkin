@@ -61,7 +61,7 @@ pub struct LookAtEntityGoal {
 impl LookAtEntityGoal {
     #[must_use]
     pub fn new(
-        mob_weak: Weak<dyn Mob>,
+        mob_weak: Weak<dyn EntityBase>,
         target_type: &'static EntityType,
         range: f32,
         chance: f32,
@@ -78,7 +78,7 @@ impl LookAtEntityGoal {
 
     #[must_use]
     pub fn matching(
-        mob_weak: Weak<dyn Mob>,
+        mob_weak: Weak<dyn EntityBase>,
         target_match: TargetMatch,
         range: f32,
         chance: f32,
@@ -118,7 +118,7 @@ impl LookAtEntityGoal {
 
     #[must_use]
     pub fn with_default(
-        mob_weak: Weak<dyn Mob>,
+        mob_weak: Weak<dyn EntityBase>,
         target_type: &'static EntityType,
         range: f32,
     ) -> Box<Self> {
@@ -126,7 +126,7 @@ impl LookAtEntityGoal {
     }
 
     fn create_target_predicate(
-        mob_weak: Weak<dyn Mob>,
+        mob_weak: Weak<dyn EntityBase>,
         target_match: TargetMatch,
         range: f32,
     ) -> TargetPredicate {
@@ -285,9 +285,14 @@ mod tests {
         let target = spawn(4.5);
         let mob: Arc<dyn Mob> = looker.clone();
         let slot = Arc::new(LookTargetSlot::default());
-        let mut goal =
-            LookAtEntityGoal::new(Arc::downgrade(&mob), &EntityType::PLAYER, 6.0, 1.0, false)
-                .with_target_slot(slot.clone());
+        let mut goal = LookAtEntityGoal::new(
+            Arc::<dyn Mob>::downgrade(&mob),
+            &EntityType::PLAYER,
+            6.0,
+            1.0,
+            false,
+        )
+        .with_target_slot(slot.clone());
 
         assert!(
             !goal.can_start(looker.as_ref()),

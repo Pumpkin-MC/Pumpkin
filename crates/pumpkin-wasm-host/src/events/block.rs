@@ -5,8 +5,9 @@ use tokio::sync::Mutex;
 use crate::state::PluginHostState;
 use crate::{
     events::{
-        CleanupEvent, ToFromWasmEvent, consume_player, consume_world, from_wasm_block_name,
-        from_wasm_block_position, to_wasm_block_name, to_wasm_block_position,
+        CleanupEvent, ToFromWasmEvent, consume_item_stack, consume_item_stacks, consume_player,
+        consume_world, from_wasm_block_name, from_wasm_block_position, to_wasm_block_name,
+        to_wasm_block_position,
     },
     pumpkin::plugin::event::{
         BellResonateEvent as BellResonateEventData, BellRingEvent as BellRingEventData,
@@ -316,14 +317,10 @@ impl ToFromWasmEvent for BlockDamageEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            block: &pumpkin_data::Block::AIR,
-            block_pos: from_wasm_block_position(data.block_pos),
-            insta_break: data.insta_break,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.insta_break = data.insta_break;
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -337,13 +334,9 @@ impl ToFromWasmEvent for BlockIgniteEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            igniting_block: &pumpkin_data::Block::FIRE,
-            player: None,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -359,16 +352,6 @@ impl ToFromWasmEvent for BlockFromToEvent {
             from_pos: to_wasm_block_position(self.from_pos),
             to_pos: to_wasm_block_position(self.to_pos),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            from_pos: from_wasm_block_position(data.from_pos),
-            to_pos: from_wasm_block_position(data.to_pos),
-            block: &pumpkin_data::Block::WATER,
-            cancelled: data.cancelled,
         }
     }
 
@@ -394,15 +377,6 @@ impl ToFromWasmEvent for BlockFormEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            block_pos: from_wasm_block_position(data.block_pos),
-            block: &pumpkin_data::Block::SNOW,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         self.world = consume_world(state, &data.target_world);
         self.block_pos = from_wasm_block_position(data.block_pos);
@@ -421,15 +395,6 @@ impl ToFromWasmEvent for BlockFadeEvent {
             target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            block_pos: from_wasm_block_position(data.block_pos),
-            block: &pumpkin_data::Block::ICE,
-            cancelled: data.cancelled,
         }
     }
 
@@ -708,14 +673,6 @@ impl ToFromWasmEvent for BellResonateEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for BellRingEvent {
@@ -737,10 +694,6 @@ impl ToFromWasmEvent for BellRingEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BellRingEvent from WASM");
     }
 }
 
@@ -770,10 +723,6 @@ impl ToFromWasmEvent for BlockBrushEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockBrushEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for BlockCookEvent {
@@ -799,12 +748,9 @@ impl ToFromWasmEvent for BlockCookEvent {
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.result = consume_item_stack(state, &data.result);
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockCookEvent from WASM");
     }
 }
 
@@ -832,10 +778,6 @@ impl ToFromWasmEvent for BlockDamageAbortEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockDamageAbortEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for BlockDispenseArmorEvent {
@@ -860,10 +802,6 @@ impl ToFromWasmEvent for BlockDispenseArmorEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockDispenseArmorEvent from WASM");
     }
 }
 
@@ -894,10 +832,6 @@ impl ToFromWasmEvent for BlockDispenseLootEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockDispenseLootEvent from WASM");
     }
 }
 
@@ -931,12 +865,9 @@ impl ToFromWasmEvent for BlockDropItemEvent {
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.items = consume_item_stacks(state, &data.items);
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockDropItemEvent from WASM");
     }
 }
 
@@ -957,14 +888,6 @@ impl ToFromWasmEvent for BlockExpEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.exp = data.exp;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            exp: data.exp,
-        }
     }
 }
 
@@ -997,10 +920,6 @@ impl ToFromWasmEvent for BlockFertilizeEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockFertilizeEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for BlockMultiPlaceEvent {
@@ -1030,10 +949,6 @@ impl ToFromWasmEvent for BlockMultiPlaceEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockMultiPlaceEvent from WASM");
-    }
 }
 impl ToFromWasmEvent for BlockReceiveGameEvent {
     type Wit = BlockReceiveGameEventData;
@@ -1057,10 +972,6 @@ impl ToFromWasmEvent for BlockReceiveGameEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockReceiveGameEvent from WASM");
     }
 }
 
@@ -1087,10 +998,6 @@ impl ToFromWasmEvent for BlockShearEntityEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct BlockShearEntityEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for BlockSpreadEvent {
@@ -1114,16 +1021,6 @@ impl ToFromWasmEvent for BlockSpreadEvent {
         self.new_state_id = BlockStateId::new_or_air(data.new_state_id);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            source_pos: from_wasm_block_position(data.source_pos),
-            target_pos: from_wasm_block_position(data.target_pos),
-            world: consume_world(state, &data.target_world),
-            new_state_id: BlockStateId::new_or_air(data.new_state_id),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for BrewingStartEvent {
@@ -1145,15 +1042,6 @@ impl ToFromWasmEvent for BrewingStartEvent {
         data.cleanup_event(state);
         self.brewing_time = data.brewing_time;
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            brewing_time: data.brewing_time,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1182,10 +1070,6 @@ impl ToFromWasmEvent for CampfireStartEvent {
         self.cooking_time = data.cooking_time;
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CampfireStartEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for CauldronLevelChangeEvent {
@@ -1211,10 +1095,6 @@ impl ToFromWasmEvent for CauldronLevelChangeEvent {
         self.new_level = data.new_level;
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CauldronLevelChangeEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for CrafterCraftEvent {
@@ -1236,12 +1116,9 @@ impl ToFromWasmEvent for CrafterCraftEvent {
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.result = consume_item_stack(state, &data.result);
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CrafterCraftEvent from WASM");
     }
 }
 
@@ -1266,10 +1143,6 @@ impl ToFromWasmEvent for EntityBlockFormEvent {
         self.new_state_id = BlockStateId::new_or_air(data.new_state_id);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EntityBlockFormEvent from WASM");
-    }
 }
 
 impl ToFromWasmEvent for FluidLevelChangeEvent {
@@ -1291,15 +1164,6 @@ impl ToFromWasmEvent for FluidLevelChangeEvent {
         data.cleanup_event(state);
         self.new_state_id = BlockStateId::new_or_air(data.new_state_id);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            new_state_id: BlockStateId::new_or_air(data.new_state_id),
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1342,14 +1206,6 @@ impl ToFromWasmEvent for LeavesDecayEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for MoistureChangeEvent {
@@ -1372,15 +1228,6 @@ impl ToFromWasmEvent for MoistureChangeEvent {
         self.new_moisture = data.new_moisture;
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            new_moisture: data.new_moisture,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for SculkBloomEvent {
@@ -1402,15 +1249,6 @@ impl ToFromWasmEvent for SculkBloomEvent {
         data.cleanup_event(state);
         self.charge = data.charge;
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            world: consume_world(state, &data.target_world),
-            charge: data.charge,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1435,9 +1273,5 @@ impl ToFromWasmEvent for VaultDisplayItemEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct VaultDisplayItemEvent from WASM");
     }
 }

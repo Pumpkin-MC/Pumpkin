@@ -143127,7 +143127,30 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const APPLE : Self = Self { id : 887 , registry_key : "minecraft:apple" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x04\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x05apple\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\x02\x03\x0Cuse_duration@\0\t\titem_tags\x08\x02\x11minecraft:is_food\n\x16minecraft:display_name\x08\x05value\x0Fitem.apple.name\0\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\tnutrition\x08\x05\x13saturation_modifier\x9A\x99\x99>\n\x11using_converts_to\0\0\n\x0Eminecraft:tags\t\x04tags\x08\x02\x11minecraft:is_food\0\n\x17minecraft:use_animation\x08\x05value\x03eat\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\x01\x05\x11movement_modifier33\xB3>\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\xCD\xCC\xCC?\0\0\0" } ;
+    pub const APPLE: Self = Self {
+        id: 887,
+        registry_key: "minecraft:apple",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x04\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x05apple\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\x02\x03\x0cuse_duration@\0\x09\x09item_tags\x08\x02\x11minec\
+            raft:is_food\x0a\x16minecraft:display_name\x08\x05value\x0fitem.apple\
+            .name\0\x0a\x0eminecraft:food\x01\x0ecan_always_eat\0\x03\x09nutr\
+            ition\x08\x05\x13saturation_modifier\x9a\x99\x99>\x0a\x11using_c\
+            onverts_to\0\0\x0a\x0eminecraft:tags\x09\x04tags\x08\x02\x11minec\
+            raft:is_food\0\x0a\x17minecraft:use_animation\x08\x05value\x03ea\
+            t\0\x0a\x17minecraft:use_modifiers\x01\x0femit_vibrations\x01\x05\x11\
+            movement_modifier33\xb3>\x08\x0bstart_using\x06always\x05\x0cuse_d\
+            uration\xcd\xcc\xcc?\0\0\0",
+    };
     pub const ARCHER_POTTERY_SHERD: Self = Self {
         id: 673,
         registry_key: "minecraft:archer_pottery_sherd",
@@ -143212,7 +143235,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BAKED_POTATO : Self = Self { id : 281 , registry_key : "minecraft:baked_potato" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\n\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const BAKED_POTATO: Self = Self {
+        id: 281,
+        registry_key: "minecraft:baked_potato",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0a\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const BALLOON: Self = Self {
         id: 614,
         registry_key: "minecraft:balloon",
@@ -143465,7 +143499,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BEEF : Self = Self { id : 273 , registry_key : "minecraft:beef" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x06\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const BEEF: Self = Self {
+        id: 273,
+        registry_key: "minecraft:beef",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x06\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const BEEHIVE: Self = Self {
         id: -219,
         registry_key: "minecraft:beehive",
@@ -143473,9 +143518,41 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BEETROOT : Self = Self { id : 285 , registry_key : "minecraft:beetroot" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x02\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const BEETROOT_SEEDS : Self = Self { id : 295 , registry_key : "minecraft:beetroot_seeds" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x12minecraft:beetroot\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
-    pub const BEETROOT_SOUP : Self = Self { id : 286 , registry_key : "minecraft:beetroot_soup" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const BEETROOT: Self = Self {
+        id: 285,
+        registry_key: "minecraft:beetroot",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x02\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const BEETROOT_SEEDS: Self = Self {
+        id: 295,
+        registry_key: "minecraft:beetroot_seeds",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x12\
+            minecraft:beetroot\x09\x08plant_at\x08\x02\x12minecraft:farmland\
+            \x01\x1aplant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\0\0",
+    };
+    pub const BEETROOT_SOUP: Self = Self {
+        id: 286,
+        registry_key: "minecraft:beetroot_soup",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16mi\
+            necraft:use_duration@\0\0",
+    };
     pub const BELL: Self = Self {
         id: -206,
         registry_key: "minecraft:bell",
@@ -143637,7 +143714,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BLACK_BUNDLE : Self = Self { id : 866 , registry_key : "minecraft:black_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x16bundle_black_open_back\x08\x11bundle_open_front\x17bundle_black_open_front\x08\x07default\x0Cbundle_black\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const BLACK_BUNDLE: Self = Self {
+        id: 866,
+        registry_key: "minecraft:black_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x16bundle_black_open_back\x08\x11b\
+            undle_open_front\x17bundle_black_open_front\x08\x07default\x0cbu\
+            ndle_black\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const BLACK_CANDLE: Self = Self {
         id: -428,
         registry_key: "minecraft:black_candle",
@@ -143855,7 +143956,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BLUE_BUNDLE : Self = Self { id : 867 , registry_key : "minecraft:blue_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x15bundle_blue_open_back\x08\x11bundle_open_front\x16bundle_blue_open_front\x08\x07default\x0Bbundle_blue\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const BLUE_BUNDLE: Self = Self {
+        id: 867,
+        registry_key: "minecraft:blue_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x15bundle_blue_open_back\x08\x11b\
+            undle_open_front\x16bundle_blue_open_front\x08\x07default\x0bbund\
+            le_blue\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const BLUE_CANDLE: Self = Self {
         id: -424,
         registry_key: "minecraft:blue_candle",
@@ -144136,8 +144261,36 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BREAD : Self = Self { id : 261 , registry_key : "minecraft:bread" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\n\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const BREEZE_ROD : Self = Self { id : 883 , registry_key : "minecraft:breeze_rod" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x08\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\nbreeze_rod\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x16minecraft:display_name\x08\x05value\x14item.breeze_rod.name\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\0\0" } ;
+    pub const BREAD: Self = Self {
+        id: 261,
+        registry_key: "minecraft:bread",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0a\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const BREEZE_ROD: Self = Self {
+        id: 883,
+        registry_key: "minecraft:breeze_rod",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x08\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x0abreeze_rod\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x14item.breeze_rod.name\0\x0a\x17min\
+            ecraft:hand_equipped\x01\x05value\x01\0\0\0",
+    };
     pub const BREEZE_SPAWN_EGG: Self = Self {
         id: 506,
         registry_key: "minecraft:breeze_spawn_egg",
@@ -144208,7 +144361,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BROWN_BUNDLE : Self = Self { id : 868 , registry_key : "minecraft:brown_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x16bundle_brown_open_back\x08\x11bundle_open_front\x17bundle_brown_open_front\x08\x07default\x0Cbundle_brown\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const BROWN_BUNDLE: Self = Self {
+        id: 868,
+        registry_key: "minecraft:brown_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x16bundle_brown_open_back\x08\x11b\
+            undle_open_front\x17bundle_brown_open_front\x08\x07default\x0cbu\
+            ndle_brown\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const BROWN_CANDLE: Self = Self {
         id: -425,
         registry_key: "minecraft:brown_candle",
@@ -144426,7 +144603,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const BUNDLE : Self = Self { id : 869 , registry_key : "minecraft:bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x10bundle_open_back\x08\x11bundle_open_front\x11bundle_open_front\x08\x07default\x06bundle\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const BUNDLE: Self = Self {
+        id: 869,
+        registry_key: "minecraft:bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x10bundle_open_back\x08\x11bundle\
+            _open_front\x11bundle_open_front\x08\x07default\x06bundle\0\0\x05\x0cmi\
+            ning_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_d\
+            ata\0\x03\x0duse_animation\0\x03\x0cuse_duration\0\0\x09\x09item\
+            _tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\x12num_viewable\
+            _slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const BURN_POTTERY_SHERD: Self = Self {
         id: 677,
         registry_key: "minecraft:burn_pottery_sherd",
@@ -144525,7 +144726,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const CAMERA : Self = Self { id : 609 , registry_key : "minecraft:camera" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\x08\x0Fminecraft:block\x10minecraft:camera\n\x10minecraft:camera\x05\x13black_bars_duration\xCD\xCCL>\x05\x17black_bars_screen_ratio\n\xD7\xA3=\x05\x10picture_duration\0\0\x80?\x05\x10shutter_duration\xCD\xCCL>\x05\x14shutter_screen_ratio\0\0\0?\x05\x13slide_away_duration\xCD\xCCL>\0\x03\x16minecraft:use_duration\xC0\x9A\x0C\0\0" } ;
+    pub const CAMERA: Self = Self {
+        id: 609,
+        registry_key: "minecraft:camera",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x08\x0fminecraft:block\x10minecraft:camera\x0a\x10\
+            minecraft:camera\x05\x13black_bars_duration\xcd\xccL>\x05\x17blac\
+            k_bars_screen_ratio\x0a\xd7\xa3=\x05\x10picture_duration\0\0\x80\
+            ?\x05\x10shutter_duration\xcd\xccL>\x05\x14shutter_screen_ratio\0\
+            \0\0?\x05\x13slide_away_duration\xcd\xccL>\0\x03\x16minecraft:us\
+            e_duration\xc0\x9a\x0c\0\0",
+    };
     pub const CAMPFIRE: Self = Self {
         id: 601,
         registry_key: "minecraft:campfire",
@@ -144554,7 +144767,21 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const CARROT : Self = Self { id : 279 , registry_key : "minecraft:carrot" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x06\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\n\x0Eminecraft:seed\x08\x0Bcrop_result\x11minecraft:carrots\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const CARROT: Self = Self {
+        id: 279,
+        registry_key: "minecraft:carrot",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x06\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x0a\x0eminecraft:seed\x08\x0bcrop_result\x11minec\
+            raft:carrots\x09\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1a\
+            plant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\x03\x16\
+            minecraft:use_duration@\0\0",
+    };
     pub const CARROT_ON_A_STICK: Self = Self {
         id: 527,
         registry_key: "minecraft:carrot_on_a_stick",
@@ -144856,7 +145083,20 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const CHICKEN : Self = Self { id : 275 , registry_key : "minecraft:chicken" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x02\x03\tamplifier\0\x05\x06chance\x9A\x99\x99>\x08\rdescriptionId\rpotion.hunger\x03\x08duration<\x03\x02id\"\x08\x04name\x06hunger\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const CHICKEN: Self = Self {
+        id: 275,
+        registry_key: "minecraft:chicken",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effects\x0a\
+            \x02\x03\x09amplifier\0\x05\x06chance\x9a\x99\x99>\x08\x0ddescription\
+            Id\x0dpotion.hunger\x03\x08duration<\x03\x02id\"\x08\x04name\x06hung\
+            er\0\x03\x09nutrition\x04\x03\x0don_use_action\x01\x09\x0con_use_r\
+            ange\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99\
+            >\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const CHICKEN_SPAWN_EGG: Self = Self {
         id: 439,
         registry_key: "minecraft:chicken_spawn_egg",
@@ -144990,7 +145230,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const CHORUS_FRUIT : Self = Self { id : 568 , registry_key : "minecraft:chorus_fruit" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\x01\x03\rcooldown_time(\x08\rcooldown_type\x0Bchorusfruit\x03\tnutrition\x08\x03\ron_use_action\0\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const CHORUS_FRUIT: Self = Self {
+        id: 568,
+        registry_key: "minecraft:chorus_fruit",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\x01\x03\x0dcooldown_time(\x08\x0dcooldown_type\x0bchorusfruit\
+            \x03\x09nutrition\x08\x03\x0don_use_action\0\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const CHORUS_PLANT: Self = Self {
         id: 240,
         registry_key: "minecraft:chorus_plant",
@@ -145215,7 +145466,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const COD : Self = Self { id : 264 , registry_key : "minecraft:cod" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const COD: Self = Self {
+        id: 264,
+        registry_key: "minecraft:cod",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xcc\xcc=\x08\x11using\
+            _converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16min\
+            ecraft:use_duration@\0\0",
+    };
     pub const COD_BUCKET: Self = Self {
         id: 367,
         registry_key: "minecraft:cod_bucket",
@@ -145342,14 +145605,104 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const COOKED_BEEF : Self = Self { id : 274 , registry_key : "minecraft:cooked_beef" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x10\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCCL?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_CHICKEN : Self = Self { id : 276 , registry_key : "minecraft:cooked_chicken" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_COD : Self = Self { id : 268 , registry_key : "minecraft:cooked_cod" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\n\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_MUTTON : Self = Self { id : 561 , registry_key : "minecraft:cooked_mutton" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCCL?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_PORKCHOP : Self = Self { id : 263 , registry_key : "minecraft:cooked_porkchop" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x10\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCCL?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_RABBIT : Self = Self { id : 289 , registry_key : "minecraft:cooked_rabbit" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\n\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKED_SALMON : Self = Self { id : 269 , registry_key : "minecraft:cooked_salmon" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCCL?\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const COOKIE : Self = Self { id : 271 , registry_key : "minecraft:cookie" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const COOKED_BEEF: Self = Self {
+        id: 274,
+        registry_key: "minecraft:cooked_beef",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x10\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xccL?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const COOKED_CHICKEN: Self = Self {
+        id: 276,
+        registry_key: "minecraft:cooked_chicken",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const COOKED_COD: Self = Self {
+        id: 268,
+        registry_key: "minecraft:cooked_cod",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0a\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16min\
+            ecraft:use_duration@\0\0",
+    };
+    pub const COOKED_MUTTON: Self = Self {
+        id: 561,
+        registry_key: "minecraft:cooked_mutton",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xccL?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const COOKED_PORKCHOP: Self = Self {
+        id: 263,
+        registry_key: "minecraft:cooked_porkchop",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x10\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xccL?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const COOKED_RABBIT: Self = Self {
+        id: 289,
+        registry_key: "minecraft:cooked_rabbit",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0a\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const COOKED_SALMON: Self = Self {
+        id: 269,
+        registry_key: "minecraft:cooked_salmon",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xccL?\x08\x11using\
+            _converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16min\
+            ecraft:use_duration@\0\0",
+    };
+    pub const COOKIE: Self = Self {
+        id: 271,
+        registry_key: "minecraft:cookie",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xcc\xcc=\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const COPPER_AXE: Self = Self {
         id: 752,
         registry_key: "minecraft:copper_axe",
@@ -145511,7 +145864,54 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const COPPER_SPEAR : Self = Self { id : 859 , registry_key : "minecraft:copper_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x04\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\x1A\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x0Ccopper_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x15minecraft:copper_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08duration\x9A\x99Y?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x02\0\0\n\x16minecraft:display_name\x08\x05value\x16item.copper_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability\xFC\x02\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\r\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\xFA\0\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier\x85\xEBQ?\x02\x05delay\r\0\n\x13dismount_conditions\x02\x0Cmax_durationP\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0@A\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\xA5\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x16minecraft:copper_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04name\x16minecraft:copper_ingot\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05value\x9A\x99Y?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Citem.copper_spear.attack_hit\x08\x0Battack_miss\x1Ditem.copper_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x15minecraft:copper_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x15item.copper_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const COPPER_SPEAR: Self = Self {
+        id: 859,
+        registry_key: "minecraft:copper_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x04\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x1a\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0ccopper_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x04\x15minecraft:copper_tier\x12minecraft:is_spear\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x05spear\x05\x08duration\x9a\x99Y?\
+            \x08\x04type\x06attack\0\x0a\x10minecraft:damage\x02\x05value\x02\0\0\
+            \x0a\x16minecraft:display_name\x08\x05value\x16item.copper_spear.na\
+            me\0\x0a\x14minecraft:durability\x0a\x0ddamage_chance\x03\x03max\xc8\x01\x03\
+            \x03min\0\0\x03\x0emax_durability\xfc\x02\0\x0a\x15minecraft:enc\
+            hantable\x08\x04slot\x0bmelee_spear\x01\x05value\x0d\0\x0a\x17min\
+            ecraft:hand_equipped\x01\x05value\x01\0\x0a\x18minecraft:kinetic_\
+            weapon\x0a\x18minecraft:kinetic_weapon\x0a\x0ecreative_reach\x05\x03\
+            max\0\0\xf0@\x05\x03min\0\0\0@\0\x0a\x11damage_conditions\x02\x0c\
+            max_duration\xfa\0\x05\x12min_relative_speed33\x93@\x05\x09min_s\
+            peed\0\0\0\0\0\x05\x0fdamage_modifier\0\0\0\0\x05\x11damage_multi\
+            plier\x85\xebQ?\x02\x05delay\x0d\0\x0a\x13dismount_conditions\x02\x0c\
+            max_durationP\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0\
+            @A\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x14knockback_conditions\x02\x0c\
+            max_duration\xa5\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_s\
+            peed33\xa3@\0\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x19min\
+            ecraft:piercing_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\x0a\x14minecraft:repairable\x09\x0cre\
+            pair_items\x0a\x04\x09\x05items\x0a\x02\x08\x04name\x16minecraft:coppe\
+            r_spear\0\x08\x0drepair_amount)context.other->query.remaining_dur\
+            ability\0\x09\x05items\x0a\x02\x08\x04name\x16minecraft:copper_ingo\
+            t\0\x08\x0drepair_amount\x1bquery.max_durability * 0.25\0\0\x0a\x18min\
+            ecraft:swing_duration\x05\x05value\x9a\x99Y?\0\x0a\x16minecraft:swi\
+            ng_sounds\x08\x0aattack_hit\x1citem.copper_spear.attack_hit\x08\x0batt\
+            ack_miss\x1ditem.copper_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\
+            \x04tags\x08\x04\x15minecraft:copper_tier\x12minecraft:is_spear\0\x0a\x17min\
+            ecraft:use_modifiers\x01\x0femit_vibrations\0\x05\x11movement_modif\
+            ier\0\0\x80?\x08\x0bstart_sound\x15item.copper_spear.use\x08\x0bstart_using\
+            \x06always\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const COPPER_SWORD: Self = Self {
         id: 749,
         registry_key: "minecraft:copper_sword",
@@ -145876,7 +146276,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const CYAN_BUNDLE : Self = Self { id : 870 , registry_key : "minecraft:cyan_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x15bundle_cyan_open_back\x08\x11bundle_open_front\x16bundle_cyan_open_front\x08\x07default\x0Bbundle_cyan\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const CYAN_BUNDLE: Self = Self {
+        id: 870,
+        registry_key: "minecraft:cyan_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x15bundle_cyan_open_back\x08\x11b\
+            undle_open_front\x16bundle_cyan_open_front\x08\x07default\x0bbund\
+            le_cyan\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const CYAN_CANDLE: Self = Self {
         id: -422,
         registry_key: "minecraft:cyan_candle",
@@ -146640,7 +147064,55 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const DIAMOND_SPEAR : Self = Self { id : 860 , registry_key : "minecraft:diamond_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x08\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\x14\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\rdiamond_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x06\x16minecraft:diamond_tier\x1Dminecraft:transformable_items\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08durationff\x86?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x04\0\0\n\x16minecraft:display_name\x08\x05value\x17item.diamond_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability\xB0\x18\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\n\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\xC8\0\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier\x9A\x99\x89?\x02\x05delay\n\0\n\x13dismount_conditions\x02\x0Cmax_duration<\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0 A\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\x82\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x17minecraft:diamond_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04name\x11minecraft:diamond\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05valueff\x86?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Ditem.diamond_spear.attack_hit\x08\x0Battack_miss\x1Eitem.diamond_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x06\x16minecraft:diamond_tier\x1Dminecraft:transformable_items\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x16item.diamond_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const DIAMOND_SPEAR: Self = Self {
+        id: 860,
+        registry_key: "minecraft:diamond_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x08\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x14\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0ddiamond_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x06\x16minecraft:diamond_tier\x1dminecraft:tr\
+            ansformable_items\x12minecraft:is_spear\x0a\x12minecraft:cooldown\x08\x08categor\
+            y\x05spear\x05\x08durationff\x86?\x08\x04type\x06attack\0\x0a\x10m\
+            inecraft:damage\x02\x05value\x04\0\0\x0a\x16minecraft:display_name\x08\x05value\x17it\
+            em.diamond_spear.name\0\x0a\x14minecraft:durability\x0a\x0ddamage_c\
+            hance\x03\x03max\xc8\x01\x03\x03min\0\0\x03\x0emax_durability\xb0\x18\0\
+            \x0a\x15minecraft:enchantable\x08\x04slot\x0bmelee_spear\x01\x05value\x0a\0\x0a\x17min\
+            ecraft:hand_equipped\x01\x05value\x01\0\x0a\x18minecraft:kinetic_\
+            weapon\x0a\x18minecraft:kinetic_weapon\x0a\x0ecreative_reach\x05\x03\
+            max\0\0\xf0@\x05\x03min\0\0\0@\0\x0a\x11damage_conditions\x02\x0c\
+            max_duration\xc8\0\x05\x12min_relative_speed33\x93@\x05\x09min_s\
+            peed\0\0\0\0\0\x05\x0fdamage_modifier\0\0\0\0\x05\x11damage_multi\
+            plier\x9a\x99\x89?\x02\x05delay\x0a\0\x0a\x13dismount_conditions\x02\x0c\
+            max_duration<\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0\
+            \x20A\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x14knockback_condition\
+            s\x02\x0cmax_duration\x82\0\x05\x12min_relative_speed\0\0\0\0\x05\x09mi\
+            n_speed33\xa3@\0\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x19min\
+            ecraft:piercing_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\x0a\x14minecraft:repairable\x09\x0cre\
+            pair_items\x0a\x04\x09\x05items\x0a\x02\x08\x04name\x17minecraft:diamond_spear\0\x08\x0dr\
+            epair_amount)context.other->query.remaining_durability\0\x09\x05\
+            items\x0a\x02\x08\x04name\x11minecraft:diamond\0\x08\x0drepair_amo\
+            unt\x1bquery.max_durability * 0.25\0\0\x0a\x18minecraft:swing_dur\
+            ation\x05\x05valueff\x86?\0\x0a\x16minecraft:swing_sounds\x08\x0a\
+            attack_hit\x1ditem.diamond_spear.attack_hit\x08\x0battack_miss\x1ei\
+            tem.diamond_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\x04tags\x08\
+            \x06\x16minecraft:diamond_tier\x1dminecraft:transformable_items\x12min\
+            ecraft:is_spear\0\x0a\x17minecraft:use_modifiers\x01\x0femit_vibr\
+            ations\0\x05\x11movement_modifier\0\0\x80?\x08\x0bstart_sound\x16\
+            item.diamond_spear.use\x08\x0bstart_using\x06always\x05\x0cuse_d\
+            uration\0\xa0\x8cG\0\0\0",
+    };
     pub const DIAMOND_SWORD: Self = Self {
         id: 318,
         registry_key: "minecraft:diamond_sword",
@@ -146795,7 +147267,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const DRIED_KELP : Self = Self { id : 270 , registry_key : "minecraft:dried_kelp" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x02\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration \0\0" } ;
+    pub const DRIED_KELP: Self = Self {
+        id: 270,
+        registry_key: "minecraft:dried_kelp",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x02\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xcc\xcc=\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration \0\0",
+    };
     pub const DRIED_KELP_BLOCK: Self = Self {
         id: -139,
         registry_key: "minecraft:dried_kelp_block",
@@ -147741,7 +148224,28 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const ENCHANTED_GOLDEN_APPLE : Self = Self { id : 259 , registry_key : "minecraft:enchanted_golden_apple" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\x01\x0Eminecraft:foil\x01\n\x0Eminecraft:food\x01\x0Ecan_always_eat\x01\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x08\x03\tamplifier\x02\x05\x06chance\0\0\x80?\x08\rdescriptionId\x13potion.regeneration\x03\x08duration<\x03\x02id\x14\x08\x04name\x0Cregeneration\0\x03\tamplifier\x06\x05\x06chance\0\0\x80?\x08\rdescriptionId\x11potion.absorption\x03\x08duration\xF0\x01\x03\x02id,\x08\x04name\nabsorption\0\x03\tamplifier\0\x05\x06chance\0\0\x80?\x08\rdescriptionId\x11potion.resistance\x03\x08duration\xD8\x04\x03\x02id\x16\x08\x04name\nresistance\0\x03\tamplifier\0\x05\x06chance\0\0\x80?\x08\rdescriptionId\x15potion.fireResistance\x03\x08duration\xD8\x04\x03\x02id\x18\x08\x04name\x0Ffire_resistance\0\x03\tnutrition\x08\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99?\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const ENCHANTED_GOLDEN_APPLE: Self = Self {
+        id: 259,
+        registry_key: "minecraft:enchanted_golden_apple",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x01\x0eminecraft:foil\x01\x0a\x0eminecraf\
+            t:food\x01\x0ecan_always_eat\x01\x03\x0dcooldown_time\0\x08\x0dc\
+            ooldown_type\0\x09\x07effects\x0a\x08\x03\x09amplifier\x02\x05\x06c\
+            hance\0\0\x80?\x08\x0ddescriptionId\x13potion.regeneration\x03\x08\
+            duration<\x03\x02id\x14\x08\x04name\x0cregeneration\0\x03\x09ampl\
+            ifier\x06\x05\x06chance\0\0\x80?\x08\x0ddescriptionId\x11potion.\
+            absorption\x03\x08duration\xf0\x01\x03\x02id,\x08\x04name\x0aabsorption\
+            \0\x03\x09amplifier\0\x05\x06chance\0\0\x80?\x08\x0ddescriptionId\
+            \x11potion.resistance\x03\x08duration\xd8\x04\x03\x02id\x16\x08\x04na\
+            me\x0aresistance\0\x03\x09amplifier\0\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x15potion.fireResistance\x03\x08duration\xd8\x04\x03\x02id\x18\x08\
+            \x04name\x0ffire_resistance\0\x03\x09nutrition\x08\x03\x0don_use_a\
+            ction\x01\x09\x0con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13sat\
+            uration_modifier\x9a\x99\x99?\x08\x11using_converts_to\0\0\x01\x19min\
+            ecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const ENCHANTING_TABLE: Self = Self {
         id: 116,
         registry_key: "minecraft:enchanting_table",
@@ -148323,7 +148827,21 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GLOW_BERRIES : Self = Self { id : 888 , registry_key : "minecraft:glow_berries" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\n\x0Eminecraft:seed\x08\x0Bcrop_result\x14minecraft:cave_vines\t\x08plant_at\x08\x04\ncave_vines\x1Ccave_vines_head_with_berries\x01\x1Aplant_at_any_solid_surface\x01\x08\rplant_at_face\x04down\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const GLOW_BERRIES: Self = Self {
+        id: 888,
+        registry_key: "minecraft:glow_berries",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x0a\x0eminecraft:seed\x08\x0bcrop_result\x14minec\
+            raft:cave_vines\x09\x08plant_at\x08\x04\x0acave_vines\x1ccave_vine\
+            s_head_with_berries\x01\x1aplant_at_any_solid_surface\x01\x08\x0dplant\
+            _at_face\x04down\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const GLOW_FRAME: Self = Self {
         id: 638,
         registry_key: "minecraft:glow_frame",
@@ -148422,7 +148940,23 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GOLDEN_APPLE : Self = Self { id : 258 , registry_key : "minecraft:golden_apple" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\x01\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x04\x03\tamplifier\x02\x05\x06chance\0\0\x80?\x08\rdescriptionId\x13potion.regeneration\x03\x08duration\n\x03\x02id\x14\x08\x04name\x0Cregeneration\0\x03\tamplifier\0\x05\x06chance\0\0\x80?\x08\rdescriptionId\x11potion.absorption\x03\x08duration\xF0\x01\x03\x02id,\x08\x04name\nabsorption\0\x03\tnutrition\x08\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99?\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const GOLDEN_APPLE: Self = Self {
+        id: 258,
+        registry_key: "minecraft:golden_apple",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\x01\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effe\
+            cts\x0a\x04\x03\x09amplifier\x02\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x13potion.regeneration\x03\x08duration\x0a\x03\x02id\x14\x08\x04\
+            name\x0cregeneration\0\x03\x09amplifier\0\x05\x06chance\0\0\x80?\
+            \x08\x0ddescriptionId\x11potion.absorption\x03\x08duration\xf0\x01\x03\x02id\
+            ,\x08\x04name\x0aabsorption\0\x03\x09nutrition\x08\x03\x0don_use_a\
+            ction\x01\x09\x0con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13sat\
+            uration_modifier\x9a\x99\x99?\x08\x11using_converts_to\0\0\x01\x19min\
+            ecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const GOLDEN_AXE: Self = Self {
         id: 328,
         registry_key: "minecraft:golden_axe",
@@ -148437,7 +148971,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GOLDEN_CARROT : Self = Self { id : 283 , registry_key : "minecraft:golden_carrot" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const GOLDEN_CARROT: Self = Self {
+        id: 283,
+        registry_key: "minecraft:golden_carrot",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99?\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const GOLDEN_CHESTPLATE: Self = Self {
         id: 355,
         registry_key: "minecraft:golden_chestplate",
@@ -148508,7 +149053,53 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GOLDEN_SPEAR : Self = Self { id : 861 , registry_key : "minecraft:golden_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x02\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value,\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\ngold_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x15minecraft:golden_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08duration33s?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x01\0\0\n\x16minecraft:display_name\x08\x05value\x16item.golden_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability<\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\x16\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\x13\x01\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier333?\x02\x05delay\x0E\0\n\x13dismount_conditions\x02\x0Cmax_durationF\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0PA\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\xAA\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x16minecraft:golden_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04name\x14minecraft:gold_ingot\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05value33s?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Citem.golden_spear.attack_hit\x08\x0Battack_miss\x1Ditem.golden_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x15minecraft:golden_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x15item.golden_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const GOLDEN_SPEAR: Self = Self {
+        id: 861,
+        registry_key: "minecraft:golden_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x02\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value,\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0agold_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x04\x15minecraft:golden_tier\x12minecraft:is_spear\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x05spear\x05\x08duration33s?\x08\x04ty\
+            pe\x06attack\0\x0a\x10minecraft:damage\x02\x05value\x01\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x16item.golden_spear.name\0\x0a\x14minec\
+            raft:durability\x0a\x0ddamage_chance\x03\x03max\xc8\x01\x03\x03m\
+            in\0\0\x03\x0emax_durability<\0\x0a\x15minecraft:enchantable\x08\x04slot\x0bmel\
+            ee_spear\x01\x05value\x16\0\x0a\x17minecraft:hand_equipped\x01\x05value\x01\0\x0a\x18min\
+            ecraft:kinetic_weapon\x0a\x18minecraft:kinetic_weapon\x0a\x0ecreative_r\
+            each\x05\x03max\0\0\xf0@\x05\x03min\0\0\0@\0\x0a\x11damage_condition\
+            s\x02\x0cmax_duration\x13\x01\x05\x12min_relative_speed33\x93@\x05\x09\
+            min_speed\0\0\0\0\0\x05\x0fdamage_modifier\0\0\0\0\x05\x11damage_m\
+            ultiplier333?\x02\x05delay\x0e\0\x0a\x13dismount_conditions\x02\x0c\
+            max_durationF\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0\
+            PA\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x14knockback_conditions\x02\x0c\
+            max_duration\xaa\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_s\
+            peed33\xa3@\0\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x19min\
+            ecraft:piercing_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\x0a\x14minecraft:repairable\x09\x0cre\
+            pair_items\x0a\x04\x09\x05items\x0a\x02\x08\x04name\x16minecraft:golde\
+            n_spear\0\x08\x0drepair_amount)context.other->query.remaining_dur\
+            ability\0\x09\x05items\x0a\x02\x08\x04name\x14minecraft:gold_ingo\
+            t\0\x08\x0drepair_amount\x1bquery.max_durability * 0.25\0\0\x0a\x18min\
+            ecraft:swing_duration\x05\x05value33s?\0\x0a\x16minecraft:swing_s\
+            ounds\x08\x0aattack_hit\x1citem.golden_spear.attack_hit\x08\x0batt\
+            ack_miss\x1ditem.golden_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\
+            \x04tags\x08\x04\x15minecraft:golden_tier\x12minecraft:is_spear\0\x0a\x17min\
+            ecraft:use_modifiers\x01\x0femit_vibrations\0\x05\x11movement_modif\
+            ier\0\0\x80?\x08\x0bstart_sound\x15item.golden_spear.use\x08\x0bstart_using\
+            \x06always\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const GOLDEN_SWORD: Self = Self {
         id: 325,
         registry_key: "minecraft:golden_sword",
@@ -148572,7 +149163,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GRAY_BUNDLE : Self = Self { id : 871 , registry_key : "minecraft:gray_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x15bundle_gray_open_back\x08\x11bundle_open_front\x16bundle_gray_open_front\x08\x07default\x0Bbundle_gray\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const GRAY_BUNDLE: Self = Self {
+        id: 871,
+        registry_key: "minecraft:gray_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x15bundle_gray_open_back\x08\x11b\
+            undle_open_front\x16bundle_gray_open_front\x08\x07default\x0bbund\
+            le_gray\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const GRAY_CANDLE: Self = Self {
         id: -420,
         registry_key: "minecraft:gray_candle",
@@ -148713,7 +149328,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const GREEN_BUNDLE : Self = Self { id : 872 , registry_key : "minecraft:green_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x16bundle_green_open_back\x08\x11bundle_open_front\x17bundle_green_open_front\x08\x07default\x0Cbundle_green\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const GREEN_BUNDLE: Self = Self {
+        id: 872,
+        registry_key: "minecraft:green_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x16bundle_green_open_back\x08\x11b\
+            undle_open_front\x17bundle_green_open_front\x08\x07default\x0cbu\
+            ndle_green\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const GREEN_CANDLE: Self = Self {
         id: -426,
         registry_key: "minecraft:green_candle",
@@ -149218,7 +149857,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const HONEY_BOTTLE : Self = Self { id : 604 , registry_key : "minecraft:honey_bottle" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\x01\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\t\x0Eremove_effects\x03\x02&\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\x0Cglass_bottle\0\x03\x18minecraft:max_stack_size \x03\x16minecraft:use_durationP\0\0" } ;
+    pub const HONEY_BOTTLE: Self = Self {
+        id: 604,
+        registry_key: "minecraft:honey_bottle",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\x01\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutr\
+            ition\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x09\x0eremove_effects\x03\x02&\x05\x13saturation_m\
+            odifier\xcd\xcc\xcc=\x08\x11using_converts_to\x0cglass_bottle\0\x03\
+            \x18minecraft:max_stack_size \x03\x16minecraft:use_durationP\0\0",
+    };
     pub const HONEYCOMB: Self = Self {
         id: 603,
         registry_key: "minecraft:honeycomb",
@@ -149310,7 +149961,29 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const ICE_BALL : Self = Self { id : 854 , registry_key : "minecraft:ice_ball" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size \n\x0Eminecraft:icon\n\x08textures\x08\x07default\x08ice_ball\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x16minecraft:display_name\x08\x05value\x12item.ice_ball.name\0\n\x18minecraft:max_stack_size\x01\x05value\x10\0\n\x14minecraft:projectile\x05\x16minimum_critical_power\0\0\x80\xBF\x08\x11projectile_entity\x14minecraft:ice_ball<>\0\n\x13minecraft:throwable\x01\x12do_swing_animation\x01\x05\x12launch_power_scale\0\0\x80?\x05\x11max_draw_duration\0\0\0\0\x05\x10max_launch_power\0\0\x80?\x05\x11min_draw_duration\0\0\0\0\x01\x1Cscale_power_by_draw_duration\0\0\0\0" } ;
+    pub const ICE_BALL: Self = Self {
+        id: 854,
+        registry_key: "minecraft:ice_ball",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size \x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x07default\x08ice_ball\0\0\x05\x0cmining_speed\0\0\x80?\
+            \x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse_a\
+            nimation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x12item.ice_ball.name\0\x0a\x18min\
+            ecraft:max_stack_size\x01\x05value\x10\0\x0a\x14minecraft:project\
+            ile\x05\x16minimum_critical_power\0\0\x80\xbf\x08\x11projectile_e\
+            ntity\x14minecraft:ice_ball<>\0\x0a\x13minecraft:throwable\x01\x12d\
+            o_swing_animation\x01\x05\x12launch_power_scale\0\0\x80?\x05\x11max_d\
+            raw_duration\0\0\0\0\x05\x10max_launch_power\0\0\x80?\x05\x11min_d\
+            raw_duration\0\0\0\0\x01\x1cscale_power_by_draw_duration\0\0\0\0",
+    };
     pub const ICE_BOMB: Self = Self {
         id: 611,
         registry_key: "minecraft:ice_bomb",
@@ -149318,8 +149991,49 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const ICE_CRYSTAL : Self = Self { id : 855 , registry_key : "minecraft:ice_crystal" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x04\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x0Bice_crystal\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\x08\x02&minecraft:is_pickaxe_item_destructible\n\x16minecraft:block_placer\x01\x10alignedPlacement\0\x08\x05block\x15minecraft:ice_crystal\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\t\x06use_on\0\0\0\n\x16minecraft:display_name\x08\x05value\x15tile.ice_crystal.name\0\n\x1Dminecraft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\0\0" } ;
-    pub const ICICLE : Self = Self { id : 856 , registry_key : "minecraft:icicle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x04\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x06icicle\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\x08\x02&minecraft:is_pickaxe_item_destructible\n\x16minecraft:block_placer\x01\x10alignedPlacement\0\x08\x05block\x10minecraft:icicle\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\t\x06use_on\0\0\0\n\x16minecraft:display_name\x08\x05value\x10tile.icicle.name\0\n\x1Dminecraft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\0\0" } ;
+    pub const ICE_CRYSTAL: Self = Self {
+        id: 855,
+        registry_key: "minecraft:ice_crystal",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x04\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x0bice_crystal\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\x08\x02&min\
+            ecraft:is_pickaxe_item_destructible\x0a\x16minecraft:block_place\
+            r\x01\x10alignedPlacement\0\x08\x05block\x15minecraft:ice_crysta\
+            l\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\x09\x06u\
+            se_on\0\0\0\x0a\x16minecraft:display_name\x08\x05value\x15tile.ic\
+            e_crystal.name\0\x0a\x1dminecraft:publisher_on_use_on\x01\x13autoSucc\
+            eedOnClient\0\0\0\0",
+    };
+    pub const ICICLE: Self = Self {
+        id: 856,
+        registry_key: "minecraft:icicle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x04\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x06icicle\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\x08\x02&min\
+            ecraft:is_pickaxe_item_destructible\x0a\x16minecraft:block_place\
+            r\x01\x10alignedPlacement\0\x08\x05block\x10minecraft:icicle\x01\x11ca\
+            nUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\x09\x06use_on\0\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x10tile.icicle.name\0\x0a\x1dminec\
+            raft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\0\0",
+    };
     pub const INFESTED_CHISELED_STONE_BRICKS: Self = Self {
         id: -862,
         registry_key: "minecraft:infested_chiseled_stone_bricks",
@@ -149523,7 +150237,54 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const IRON_SPEAR : Self = Self { id : 862 , registry_key : "minecraft:iron_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x06\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\x1C\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\niron_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x13minecraft:iron_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08duration33s?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x03\0\0\n\x16minecraft:display_name\x08\x05value\x14item.iron_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability\xF4\x03\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\x0E\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\xE1\0\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier33s?\x02\x05delay\x0C\0\n\x13dismount_conditions\x02\x0Cmax_duration2\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\x000A\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\x87\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x14minecraft:iron_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04name\x14minecraft:iron_ingot\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05value33s?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Aitem.iron_spear.attack_hit\x08\x0Battack_miss\x1Bitem.iron_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x13minecraft:iron_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x13item.iron_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const IRON_SPEAR: Self = Self {
+        id: 862,
+        registry_key: "minecraft:iron_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x06\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x1c\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0airon_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x04\x13minecraft:iron_tier\x12minecraft:is_spear\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x05spear\x05\x08duration33s?\x08\x04ty\
+            pe\x06attack\0\x0a\x10minecraft:damage\x02\x05value\x03\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x14item.iron_spear.name\0\x0a\x14minec\
+            raft:durability\x0a\x0ddamage_chance\x03\x03max\xc8\x01\x03\x03m\
+            in\0\0\x03\x0emax_durability\xf4\x03\0\x0a\x15minecraft:enchantable\
+            \x08\x04slot\x0bmelee_spear\x01\x05value\x0e\0\x0a\x17minecraft:han\
+            d_equipped\x01\x05value\x01\0\x0a\x18minecraft:kinetic_weapon\x0a\x18min\
+            ecraft:kinetic_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x0a\x11damage_conditions\x02\x0cmax_duration\xe1\
+            \0\x05\x12min_relative_speed33\x93@\x05\x09min_speed\0\0\0\0\0\x05\x0fd\
+            amage_modifier\0\0\0\0\x05\x11damage_multiplier33s?\x02\x05delay\
+            \x0c\0\x0a\x13dismount_conditions\x02\x0cmax_duration2\0\x05\x12min\
+            _relative_speed\0\0\0\0\x05\x09min_speed\0\00A\0\x05\x0dhitbox_m\
+            argin\0\0\x80>\x0a\x14knockback_conditions\x02\x0cmax_duration\x87\0\x05\x12min\
+            _relative_speed\0\0\0\0\x05\x09min_speed33\xa3@\0\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\x0a\x18minecraft:max_stack_\
+            size\x01\x05value\x01\0\x0a\x19minecraft:piercing_weapon\x0a\x0ecr\
+            eative_reach\x05\x03max\0\0\xf0@\x05\x03min\0\0\0@\0\x05\x0dhitbo\
+            x_margin\0\0\x80>\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\x0a\x14minecraft:repairable\x09\x0crepair_items\x0a\x04\x09\
+            \x05items\x0a\x02\x08\x04name\x14minecraft:iron_spear\0\x08\x0dr\
+            epair_amount)context.other->query.remaining_durability\0\x09\x05\
+            items\x0a\x02\x08\x04name\x14minecraft:iron_ingot\0\x08\x0drepair\
+            _amount\x1bquery.max_durability * 0.25\0\0\x0a\x18minecraft:swin\
+            g_duration\x05\x05value33s?\0\x0a\x16minecraft:swing_sounds\x08\x0a\
+            attack_hit\x1aitem.iron_spear.attack_hit\x08\x0battack_miss\x1bitem\
+            .iron_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\x04tags\x08\x04\x13\
+            minecraft:iron_tier\x12minecraft:is_spear\0\x0a\x17minecraft:use_m\
+            odifiers\x01\x0femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\
+            \x08\x0bstart_sound\x13item.iron_spear.use\x08\x0bstart_using\x06alwa\
+            ys\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const IRON_SWORD: Self = Self {
         id: 309,
         registry_key: "minecraft:iron_sword",
@@ -150105,7 +150866,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const LIGHT_BLUE_BUNDLE : Self = Self { id : 873 , registry_key : "minecraft:light_blue_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x1Bbundle_light_blue_open_back\x08\x11bundle_open_front\x1Cbundle_light_blue_open_front\x08\x07default\x11bundle_light_blue\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const LIGHT_BLUE_BUNDLE: Self = Self {
+        id: 873,
+        registry_key: "minecraft:light_blue_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x1bbundle_light_blue_open_back\x08\x11b\
+            undle_open_front\x1cbundle_light_blue_open_front\x08\x07default\x11\
+            bundle_light_blue\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const LIGHT_BLUE_CANDLE: Self = Self {
         id: -416,
         registry_key: "minecraft:light_blue_candle",
@@ -150246,7 +151031,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const LIGHT_GRAY_BUNDLE : Self = Self { id : 874 , registry_key : "minecraft:light_gray_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x1Bbundle_light_gray_open_back\x08\x11bundle_open_front\x1Cbundle_light_gray_open_front\x08\x07default\x11bundle_light_gray\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const LIGHT_GRAY_BUNDLE: Self = Self {
+        id: 874,
+        registry_key: "minecraft:light_gray_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x1bbundle_light_gray_open_back\x08\x11b\
+            undle_open_front\x1cbundle_light_gray_open_front\x08\x07default\x11\
+            bundle_light_gray\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const LIGHT_GRAY_CANDLE: Self = Self {
         id: -421,
         registry_key: "minecraft:light_gray_candle",
@@ -150408,7 +151217,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const LIME_BUNDLE : Self = Self { id : 875 , registry_key : "minecraft:lime_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x15bundle_lime_open_back\x08\x11bundle_open_front\x16bundle_lime_open_front\x08\x07default\x0Bbundle_lime\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const LIME_BUNDLE: Self = Self {
+        id: 875,
+        registry_key: "minecraft:lime_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x15bundle_lime_open_back\x08\x11b\
+            undle_open_front\x16bundle_lime_open_front\x08\x07default\x0bbund\
+            le_lime\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const LIME_CANDLE: Self = Self {
         id: -418,
         registry_key: "minecraft:lime_candle",
@@ -150654,7 +151487,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const MAGENTA_BUNDLE : Self = Self { id : 876 , registry_key : "minecraft:magenta_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x18bundle_magenta_open_back\x08\x11bundle_open_front\x19bundle_magenta_open_front\x08\x07default\x0Ebundle_magenta\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const MAGENTA_BUNDLE: Self = Self {
+        id: 876,
+        registry_key: "minecraft:magenta_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x18bundle_magenta_open_back\x08\x11b\
+            undle_open_front\x19bundle_magenta_open_front\x08\x07default\x0e\
+            bundle_magenta\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const MAGENTA_CANDLE: Self = Self {
         id: -415,
         registry_key: "minecraft:magenta_candle",
@@ -150998,8 +151855,28 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const MELON_SEEDS : Self = Self { id : 293 , registry_key : "minecraft:melon_seeds" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x14minecraft:melon_stem\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
-    pub const MELON_SLICE : Self = Self { id : 272 , registry_key : "minecraft:melon_slice" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const MELON_SEEDS: Self = Self {
+        id: 293,
+        registry_key: "minecraft:melon_seeds",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x14\
+            minecraft:melon_stem\x09\x08plant_at\x08\x02\x12minecraft:farmland\
+            \x01\x1aplant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\0\0",
+    };
+    pub const MELON_SLICE: Self = Self {
+        id: 272,
+        registry_key: "minecraft:melon_slice",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const MELON_STEM: Self = Self {
         id: 105,
         registry_key: "minecraft:melon_stem",
@@ -151217,7 +152094,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const MUSHROOM_STEW : Self = Self { id : 260 , registry_key : "minecraft:mushroom_stew" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const MUSHROOM_STEW: Self = Self {
+        id: 260,
+        registry_key: "minecraft:mushroom_stew",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x0c\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16mi\
+            necraft:use_duration@\0\0",
+    };
     pub const MUSIC_DISC_11: Self = Self {
         id: 554,
         registry_key: "minecraft:music_disc_11",
@@ -151379,7 +152268,18 @@ impl BedrockItem {
         component_based: true,
         definition_components: b"\n\0\0",
     };
-    pub const MUTTON : Self = Self { id : 560 , registry_key : "minecraft:mutton" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const MUTTON: Self = Self {
+        id: 560,
+        registry_key: "minecraft:mutton",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const MYCELIUM: Self = Self {
         id: 110,
         registry_key: "minecraft:mycelium",
@@ -151471,7 +152371,16 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const NETHER_WART : Self = Self { id : 294 , registry_key : "minecraft:nether_wart" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x15minecraft:nether_wart\t\x08plant_at\x08\x02\tsoul_sand\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
+    pub const NETHER_WART: Self = Self {
+        id: 294,
+        registry_key: "minecraft:nether_wart",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x15\
+            minecraft:nether_wart\x09\x08plant_at\x08\x02\x09soul_sand\x01\x1a\
+            plant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\0\0",
+    };
     pub const NETHER_WART_BLOCK: Self = Self {
         id: 214,
         registry_key: "minecraft:nether_wart_block",
@@ -151577,7 +152486,55 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const NETHERITE_SPEAR : Self = Self { id : 863 , registry_key : "minecraft:netherite_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\n\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\x1E\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x0Fnetherite_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x18minecraft:netherite_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08duration33\x93?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x05\0\0\n\x16minecraft:display_name\x08\x05value\x19item.netherite_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability\xDC\x1F\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\x0F\0\n\x18minecraft:fire_resistant\x01\x05value\x01\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\xAF\0\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier\x9A\x99\x99?\x02\x05delay\x08\0\n\x13dismount_conditions\x02\x0Cmax_duration2\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0\x10A\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_durationn\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x19minecraft:netherite_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04name\x19minecraft:netherite_ingot\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05value33\x93?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Fitem.netherite_spear.attack_hit\x08\x0Battack_miss item.netherite_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x18minecraft:netherite_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x18item.netherite_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const NETHERITE_SPEAR: Self = Self {
+        id: 863,
+        registry_key: "minecraft:netherite_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x0a\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x1e\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0fnetherite_s\
+            pear\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fs\
+            tacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\
+            \xaf\x01\0\x09\x09item_tags\x08\x04\x18minecraft:netherite_tier\x12m\
+            inecraft:is_spear\x0a\x12minecraft:cooldown\x08\x08category\x05s\
+            pear\x05\x08duration33\x93?\x08\x04type\x06attack\0\x0a\x10minec\
+            raft:damage\x02\x05value\x05\0\0\x0a\x16minecraft:display_name\x08\x05value\x19item\
+            .netherite_spear.name\0\x0a\x14minecraft:durability\x0a\x0ddamage_c\
+            hance\x03\x03max\xc8\x01\x03\x03min\0\0\x03\x0emax_durability\xdc\x1f\0\x0a\x15\
+            minecraft:enchantable\x08\x04slot\x0bmelee_spear\x01\x05value\x0f\0\
+            \x0a\x18minecraft:fire_resistant\x01\x05value\x01\0\x0a\x17minec\
+            raft:hand_equipped\x01\x05value\x01\0\x0a\x18minecraft:kinetic_weap\
+            on\x0a\x18minecraft:kinetic_weapon\x0a\x0ecreative_reach\x05\x03\
+            max\0\0\xf0@\x05\x03min\0\0\0@\0\x0a\x11damage_conditions\x02\x0c\
+            max_duration\xaf\0\x05\x12min_relative_speed33\x93@\x05\x09min_s\
+            peed\0\0\0\0\0\x05\x0fdamage_modifier\0\0\0\0\x05\x11damage_multi\
+            plier\x9a\x99\x99?\x02\x05delay\x08\0\x0a\x13dismount_conditions\x02\x0c\
+            max_duration2\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0\
+            \x10A\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x14knockback_condition\
+            s\x02\x0cmax_durationn\0\x05\x12min_relative_speed\0\0\0\0\x05\x09mi\
+            n_speed33\xa3@\0\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x19min\
+            ecraft:piercing_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\x0a\x14minecraft:repairable\x09\x0cre\
+            pair_items\x0a\x04\x09\x05items\x0a\x02\x08\x04name\x19minecraft:net\
+            herite_spear\0\x08\x0drepair_amount)context.other->query.remaining\
+            _durability\0\x09\x05items\x0a\x02\x08\x04name\x19minecraft:netherite\
+            _ingot\0\x08\x0drepair_amount\x1bquery.max_durability * 0.25\0\0\x0a\x18min\
+            ecraft:swing_duration\x05\x05value33\x93?\0\x0a\x16minecraft:swi\
+            ng_sounds\x08\x0aattack_hit\x1fitem.netherite_spear.attack_hit\x08\x0batt\
+            ack_miss item.netherite_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\
+            \x04tags\x08\x04\x18minecraft:netherite_tier\x12minecraft:is_spear\0\x0a\x17min\
+            ecraft:use_modifiers\x01\x0femit_vibrations\0\x05\x11movement_modif\
+            ier\0\0\x80?\x08\x0bstart_sound\x18item.netherite_spear.use\x08\x0bstart_using\
+            \x06always\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const NETHERITE_SWORD: Self = Self {
         id: 619,
         registry_key: "minecraft:netherite_sword",
@@ -151774,7 +152731,23 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const OMINOUS_TRIAL_KEY : Self = Self { id : 884 , registry_key : "minecraft:ominous_trial_key" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x08\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x11ominous_trial_key\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x16minecraft:display_name\x08\x05value\x1Bitem.ominous_trial_key.name\0\0\0" } ;
+    pub const OMINOUS_TRIAL_KEY: Self = Self {
+        id: 884,
+        registry_key: "minecraft:ominous_trial_key",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x08\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x11ominous_trial_key\0\0\x05\x0cmini\
+            ng_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x1bitem.ominous_trial_key.name\0\0\0",
+    };
     pub const OPEN_EYEBLOSSOM: Self = Self {
         id: -1018,
         registry_key: "minecraft:open_eyeblossom",
@@ -151782,7 +152755,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const ORANGE_BUNDLE : Self = Self { id : 877 , registry_key : "minecraft:orange_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x17bundle_orange_open_back\x08\x11bundle_open_front\x18bundle_orange_open_front\x08\x07default\rbundle_orange\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const ORANGE_BUNDLE: Self = Self {
+        id: 877,
+        registry_key: "minecraft:orange_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x17bundle_orange_open_back\x08\x11b\
+            undle_open_front\x18bundle_orange_open_front\x08\x07default\x0db\
+            undle_orange\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const ORANGE_CANDLE: Self = Self {
         id: -414,
         registry_key: "minecraft:orange_candle",
@@ -152399,7 +153396,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PINK_BUNDLE : Self = Self { id : 878 , registry_key : "minecraft:pink_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x15bundle_pink_open_back\x08\x11bundle_open_front\x16bundle_pink_open_front\x08\x07default\x0Bbundle_pink\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const PINK_BUNDLE: Self = Self {
+        id: 878,
+        registry_key: "minecraft:pink_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x15bundle_pink_open_back\x08\x11b\
+            undle_open_front\x16bundle_pink_open_front\x08\x07default\x0bbund\
+            le_pink\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const PINK_CANDLE: Self = Self {
         id: -419,
         registry_key: "minecraft:pink_candle",
@@ -152582,7 +153603,17 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PITCHER_POD : Self = Self { id : 297 , registry_key : "minecraft:pitcher_pod" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x16minecraft:pitcher_crop\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
+    pub const PITCHER_POD: Self = Self {
+        id: 297,
+        registry_key: "minecraft:pitcher_pod",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x16\
+            minecraft:pitcher_crop\x09\x08plant_at\x08\x02\x12minecraft:farm\
+            land\x01\x1aplant_at_any_solid_surface\0\x08\x0dplant_at_face\x02u\
+            p\0\0\0",
+    };
     pub const PLANKS: Self = Self {
         id: 817,
         registry_key: "minecraft:planks",
@@ -152618,7 +153649,20 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const POISONOUS_POTATO : Self = Self { id : 282 , registry_key : "minecraft:poisonous_potato" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x02\x03\tamplifier\0\x05\x06chance\x9A\x99\x19?\x08\rdescriptionId\rpotion.poison\x03\x08duration\n\x03\x02id&\x08\x04name\x06poison\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const POISONOUS_POTATO: Self = Self {
+        id: 282,
+        registry_key: "minecraft:poisonous_potato",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effects\x0a\
+            \x02\x03\x09amplifier\0\x05\x06chance\x9a\x99\x19?\x08\x0ddescription\
+            Id\x0dpotion.poison\x03\x08duration\x0a\x03\x02id&\x08\x04name\x06pois\
+            on\0\x03\x09nutrition\x04\x03\x0don_use_action\x01\x09\x0con_use_r\
+            ange\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99\
+            >\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const POLAR_BEAR_SPAWN_EGG: Self = Self {
         id: 477,
         registry_key: "minecraft:polar_bear_spawn_egg",
@@ -153165,7 +154209,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PORKCHOP : Self = Self { id : 262 , registry_key : "minecraft:porkchop" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x06\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const PORKCHOP: Self = Self {
+        id: 262,
+        registry_key: "minecraft:porkchop",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x06\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const PORTAL: Self = Self {
         id: 90,
         registry_key: "minecraft:portal",
@@ -153180,7 +154235,21 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const POTATO : Self = Self { id : 280 , registry_key : "minecraft:potato" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x02\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\n\x0Eminecraft:seed\x08\x0Bcrop_result\x12minecraft:potatoes\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const POTATO: Self = Self {
+        id: 280,
+        registry_key: "minecraft:potato",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x02\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x0a\x0eminecraft:seed\x08\x0bcrop_result\x12min\
+            ecraft:potatoes\x09\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1a\
+            plant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\x03\x16\
+            minecraft:use_duration@\0\0",
+    };
     pub const POTATOES: Self = Self {
         id: 142,
         registry_key: "minecraft:potatoes",
@@ -153314,7 +154383,25 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PUFFERFISH : Self = Self { id : 267 , registry_key : "minecraft:pufferfish" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x06\x03\tamplifier\x02\x05\x06chance\0\0\x80?\x08\rdescriptionId\rpotion.poison\x03\x08durationx\x03\x02id&\x08\x04name\x06poison\0\x03\tamplifier\0\x05\x06chance\0\0\x80?\x08\rdescriptionId\x10potion.confusion\x03\x08duration\x1E\x03\x02id\x12\x08\x04name\x06nausea\0\x03\tamplifier\x04\x05\x06chance\0\0\x80?\x08\rdescriptionId\rpotion.hunger\x03\x08duration\x1E\x03\x02id\"\x08\x04name\x06hunger\0\x03\tnutrition\x02\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const PUFFERFISH: Self = Self {
+        id: 267,
+        registry_key: "minecraft:pufferfish",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effects\x0a\
+            \x06\x03\x09amplifier\x02\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x0dpotion.poison\x03\x08durationx\x03\x02id&\x08\x04name\x06pois\
+            on\0\x03\x09amplifier\0\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x10potion.confusion\x03\x08duration\x1e\x03\x02id\x12\x08\x04\
+            name\x06nausea\0\x03\x09amplifier\x04\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x0dpotion.hunger\x03\x08duration\x1e\x03\x02id\"\x08\x04name\x06hung\
+            er\0\x03\x09nutrition\x02\x03\x0don_use_action\x01\x09\x0con_use_r\
+            ange\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\
+            \xcc\xcc=\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_\
+            by_data\x01\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const PUFFERFISH_BUCKET: Self = Self {
         id: 370,
         registry_key: "minecraft:pufferfish_bucket",
@@ -153336,8 +154423,29 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PUMPKIN_PIE : Self = Self { id : 284 , registry_key : "minecraft:pumpkin_pie" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x10\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const PUMPKIN_SEEDS : Self = Self { id : 292 , registry_key : "minecraft:pumpkin_seeds" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x16minecraft:pumpkin_stem\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
+    pub const PUMPKIN_PIE: Self = Self {
+        id: 284,
+        registry_key: "minecraft:pumpkin_pie",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x10\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
+    pub const PUMPKIN_SEEDS: Self = Self {
+        id: 292,
+        registry_key: "minecraft:pumpkin_seeds",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x16\
+            minecraft:pumpkin_stem\x09\x08plant_at\x08\x02\x12minecraft:farm\
+            land\x01\x1aplant_at_any_solid_surface\0\x08\x0dplant_at_face\x02u\
+            p\0\0\0",
+    };
     pub const PUMPKIN_STEM: Self = Self {
         id: 104,
         registry_key: "minecraft:pumpkin_stem",
@@ -153345,7 +154453,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const PURPLE_BUNDLE : Self = Self { id : 879 , registry_key : "minecraft:purple_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x17bundle_purple_open_back\x08\x11bundle_open_front\x18bundle_purple_open_front\x08\x07default\rbundle_purple\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const PURPLE_BUNDLE: Self = Self {
+        id: 879,
+        registry_key: "minecraft:purple_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x17bundle_purple_open_back\x08\x11b\
+            undle_open_front\x18bundle_purple_open_front\x08\x07default\x0db\
+            undle_purple\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const PURPLE_CANDLE: Self = Self {
         id: -423,
         registry_key: "minecraft:purple_candle",
@@ -153577,7 +154709,18 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const RABBIT : Self = Self { id : 288 , registry_key : "minecraft:rabbit" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x06\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const RABBIT: Self = Self {
+        id: 288,
+        registry_key: "minecraft:rabbit",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x06\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x03\x16minecraft:use_duration@\0\0",
+    };
     pub const RABBIT_FOOT: Self = Self {
         id: 538,
         registry_key: "minecraft:rabbit_foot",
@@ -153599,7 +154742,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const RABBIT_STEW : Self = Self { id : 290 , registry_key : "minecraft:rabbit_stew" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x14\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const RABBIT_STEW: Self = Self {
+        id: 290,
+        registry_key: "minecraft:rabbit_stew",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x14\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16mi\
+            necraft:use_duration@\0\0",
+    };
     pub const RAIL: Self = Self {
         id: 66,
         registry_key: "minecraft:rail",
@@ -153677,7 +154832,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const RED_BUNDLE : Self = Self { id : 880 , registry_key : "minecraft:red_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x14bundle_red_open_back\x08\x11bundle_open_front\x15bundle_red_open_front\x08\x07default\nbundle_red\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const RED_BUNDLE: Self = Self {
+        id: 880,
+        registry_key: "minecraft:red_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x14bundle_red_open_back\x08\x11b\
+            undle_open_front\x15bundle_red_open_front\x08\x07default\x0abund\
+            le_red\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const RED_CANDLE: Self = Self {
         id: -427,
         registry_key: "minecraft:red_candle",
@@ -153867,7 +155046,28 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const RED_SHRUB : Self = Self { id : 857 , registry_key : "minecraft:red_shrub" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x04\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\tred_shrub\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x16minecraft:block_placer\x01\x10alignedPlacement\0\x08\x05block\x13minecraft:red_shrub\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\t\x06use_on\0\0\0\n\x15minecraft:compostable\x01\x11composting_chance\x1E\0\n\x16minecraft:display_name\x08\x05value\x13tile.red_shrub.name\0\n\x1Dminecraft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\0\0" } ;
+    pub const RED_SHRUB: Self = Self {
+        id: 857,
+        registry_key: "minecraft:red_shrub",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x04\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x09red_shrub\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x16min\
+            ecraft:block_placer\x01\x10alignedPlacement\0\x08\x05block\x13min\
+            ecraft:red_shrub\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBloc\
+            kItem\x01\x09\x06use_on\0\0\0\x0a\x15minecraft:compostable\x01\x11co\
+            mposting_chance\x1e\0\x0a\x16minecraft:display_name\x08\x05value\x13tile\
+            .red_shrub.name\0\x0a\x1dminecraft:publisher_on_use_on\x01\x13autoSucc\
+            eedOnClient\0\0\0\0",
+    };
     pub const RED_SHULKER_BOX: Self = Self {
         id: -626,
         registry_key: "minecraft:red_shulker_box",
@@ -154078,7 +155278,21 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const ROTTEN_FLESH : Self = Self { id : 277 , registry_key : "minecraft:rotten_flesh" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x02\x03\tamplifier\0\x05\x06chance\xCD\xCCL?\x08\rdescriptionId\rpotion.hunger\x03\x08duration<\x03\x02id\"\x08\x04name\x06hunger\0\x03\tnutrition\x08\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const ROTTEN_FLESH: Self = Self {
+        id: 277,
+        registry_key: "minecraft:rotten_flesh",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effects\x0a\
+            \x02\x03\x09amplifier\0\x05\x06chance\xcd\xccL?\x08\x0ddescription\
+            Id\x0dpotion.hunger\x03\x08duration<\x03\x02id\"\x08\x04name\x06hung\
+            er\0\x03\x09nutrition\x08\x03\x0don_use_action\x01\x09\x0con_use_r\
+            ange\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\
+            \xcc\xcc=\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration\
+            @\0\0",
+    };
     pub const SADDLE: Self = Self {
         id: 374,
         registry_key: "minecraft:saddle",
@@ -154086,7 +155300,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const SALMON : Self = Self { id : 265 , registry_key : "minecraft:salmon" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const SALMON: Self = Self {
+        id: 265,
+        registry_key: "minecraft:salmon",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xcc\xcc=\x08\x11using\
+            _converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16min\
+            ecraft:use_duration@\0\0",
+    };
     pub const SALMON_BUCKET: Self = Self {
         id: 368,
         registry_key: "minecraft:salmon_bucket",
@@ -154255,7 +155481,28 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const SHELF_MUSHROOM : Self = Self { id : 858 , registry_key : "minecraft:shelf_mushroom" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x04\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\x08\x02\x1Cminecraft:mushrooms_for_stew\n\x16minecraft:block_placer\x01\x10alignedPlacement\0\x08\x05block\x18minecraft:shelf_mushroom\x01\x11canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\t\x06use_on\0\0\0\n\x15minecraft:compostable\x01\x11composting_chanceA\0\n\x16minecraft:display_name\x08\x05value\x18tile.shelf_mushroom.name\0\n\x1Dminecraft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\n\x0Eminecraft:tags\t\x04tags\x08\x02\x1Cminecraft:mushrooms_for_stew\0\0\0" } ;
+    pub const SHELF_MUSHROOM: Self = Self {
+        id: 858,
+        registry_key: "minecraft:shelf_mushroom",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x04\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\x08\x02\x1cminec\
+            raft:mushrooms_for_stew\x0a\x16minecraft:block_placer\x01\x10ali\
+            gnedPlacement\0\x08\x05block\x18minecraft:shelf_mushroom\x01\x11\
+            canUseBlockAsIcon\x01\x01\x10replaceBlockItem\x01\x09\x06use_on\0\0\0\x0a\x15mi\
+            necraft:compostable\x01\x11composting_chanceA\0\x0a\x16minecraft:disp\
+            lay_name\x08\x05value\x18tile.shelf_mushroom.name\0\x0a\x1dminec\
+            raft:publisher_on_use_on\x01\x13autoSucceedOnClient\0\0\x0a\x0eminec\
+            raft:tags\x09\x04tags\x08\x02\x1cminecraft:mushrooms_for_stew\0\0\0",
+    };
     pub const SHELTER_POTTERY_SHERD: Self = Self {
         id: 692,
         registry_key: "minecraft:shelter_pottery_sherd",
@@ -154683,7 +155930,21 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const SPIDER_EYE : Self = Self { id : 278 , registry_key : "minecraft:spider_eye" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\t\x07effects\n\x02\x03\tamplifier\0\x05\x06chance\0\0\x80?\x08\rdescriptionId\rpotion.poison\x03\x08duration\n\x03\x02id&\x08\x04name\x06poison\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCCL?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const SPIDER_EYE: Self = Self {
+        id: 278,
+        registry_key: "minecraft:spider_eye",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x09\x07effects\x0a\
+            \x02\x03\x09amplifier\0\x05\x06chance\0\0\x80?\x08\x0ddescription\
+            Id\x0dpotion.poison\x03\x08duration\x0a\x03\x02id&\x08\x04name\x06pois\
+            on\0\x03\x09nutrition\x04\x03\x0don_use_action\x01\x09\x0con_use_r\
+            ange\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\
+            \xccL?\x08\x11using_converts_to\0\0\x03\x16minecraft:use_duration\
+            @\0\0",
+    };
     pub const SPIDER_SPAWN_EGG: Self = Self {
         id: 450,
         registry_key: "minecraft:spider_spawn_egg",
@@ -155048,7 +156309,54 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const STONE_SPEAR : Self = Self { id : 864 , registry_key : "minecraft:stone_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x04\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\n\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x0Bstone_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x14minecraft:stone_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08duration\0\0@?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x02\0\0\n\x16minecraft:display_name\x08\x05value\x15item.stone_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durability\x84\x02\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\x05\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration\x13\x01\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier\x85\xEBQ?\x02\x05delay\x0E\0\n\x13dismount_conditions\x02\x0Cmax_durationZ\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0PA\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\xB4\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x15minecraft:stone_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04tags,q.all_tags('minecraft:stone_tool_materials')\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05value\0\0@?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Bitem.stone_spear.attack_hit\x08\x0Battack_miss\x1Citem.stone_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x14minecraft:stone_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x14item.stone_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const STONE_SPEAR: Self = Self {
+        id: 864,
+        registry_key: "minecraft:stone_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x04\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x0a\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0bstone_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x04\x14minecraft:stone_tier\x12minecraft:is_spear\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x05spear\x05\x08duration\0\0@?\x08\x04ty\
+            pe\x06attack\0\x0a\x10minecraft:damage\x02\x05value\x02\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x15item.stone_spear.name\0\x0a\x14minec\
+            raft:durability\x0a\x0ddamage_chance\x03\x03max\xc8\x01\x03\x03m\
+            in\0\0\x03\x0emax_durability\x84\x02\0\x0a\x15minecraft:enchantable\
+            \x08\x04slot\x0bmelee_spear\x01\x05value\x05\0\x0a\x17minecraft:han\
+            d_equipped\x01\x05value\x01\0\x0a\x18minecraft:kinetic_weapon\x0a\x18min\
+            ecraft:kinetic_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x0a\x11damage_conditions\x02\x0cmax_duration\x13\
+            \x01\x05\x12min_relative_speed33\x93@\x05\x09min_speed\0\0\0\0\0\x05\x0fd\
+            amage_modifier\0\0\0\0\x05\x11damage_multiplier\x85\xebQ?\x02\x05d\
+            elay\x0e\0\x0a\x13dismount_conditions\x02\x0cmax_durationZ\0\x05\
+            \x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0PA\0\x05\x0dhit\
+            box_margin\0\0\x80>\x0a\x14knockback_conditions\x02\x0cmax_duration\
+            \xb4\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed33\xa3@\0\x0a\x05re\
+            ach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\x0a\x18minecraft:max\
+            _stack_size\x01\x05value\x01\0\x0a\x19minecraft:piercing_weapon\x0a\x0ecr\
+            eative_reach\x05\x03max\0\0\xf0@\x05\x03min\0\0\0@\0\x05\x0dhitbo\
+            x_margin\0\0\x80>\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\x0a\x14minecraft:repairable\x09\x0crepair_items\x0a\x04\x09\
+            \x05items\x0a\x02\x08\x04name\x15minecraft:stone_spear\0\x08\x0dr\
+            epair_amount)context.other->query.remaining_durability\0\x09\x05\
+            items\x0a\x02\x08\x04tags,q.all_tags('minecraft:stone_tool_materi\
+            als')\0\x08\x0drepair_amount\x1bquery.max_durability * 0.25\0\0\x0a\x18min\
+            ecraft:swing_duration\x05\x05value\0\0@?\0\x0a\x16minecraft:swin\
+            g_sounds\x08\x0aattack_hit\x1bitem.stone_spear.attack_hit\x08\x0batt\
+            ack_miss\x1citem.stone_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\
+            \x04tags\x08\x04\x14minecraft:stone_tier\x12minecraft:is_spear\0\x0a\x17min\
+            ecraft:use_modifiers\x01\x0femit_vibrations\0\x05\x11movement_modif\
+            ier\0\0\x80?\x08\x0bstart_sound\x14item.stone_spear.use\x08\x0bstart_using\
+            \x06always\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const STONE_STAIRS: Self = Self {
         id: 67,
         registry_key: "minecraft:stone_stairs",
@@ -155427,8 +156735,36 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const SUSPICIOUS_STEW : Self = Self { id : 602 , registry_key : "minecraft:suspicious_stew" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\x01\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x0C\x03\ron_use_action\x02\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x19?\x08\x11using_converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16minecraft:use_duration@\0\0" } ;
-    pub const SWEET_BERRIES : Self = Self { id : 287 , registry_key : "minecraft:sweet_berries" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x04\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\x9A\x99\x99>\x08\x11using_converts_to\0\0\n\x0Eminecraft:seed\x08\x0Bcrop_result\x1Aminecraft:sweet_berry_bush\t\x08plant_at\x08\x14\x08farmland\x05grass\x04dirt\x0Bcoarse_dirt\x06podzol\nmoss_block\x08mycelium\x03mud\x14muddy_mangrove_roots\x0Fdirt_with_roots\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const SUSPICIOUS_STEW: Self = Self {
+        id: 602,
+        registry_key: "minecraft:suspicious_stew",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\x01\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutr\
+            ition\x0c\x03\x0don_use_action\x02\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x19?\x08\x11using\
+            _converts_to\x04bowl\0\x03\x18minecraft:max_stack_size\x02\x03\x16mi\
+            necraft:use_duration@\0\0",
+    };
+    pub const SWEET_BERRIES: Self = Self {
+        id: 287,
+        registry_key: "minecraft:sweet_berries",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x04\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\x9a\x99\x99>\x08\x11using\
+            _converts_to\0\0\x0a\x0eminecraft:seed\x08\x0bcrop_result\x1aminec\
+            raft:sweet_berry_bush\x09\x08plant_at\x08\x14\x08farmland\x05gra\
+            ss\x04dirt\x0bcoarse_dirt\x06podzol\x0amoss_block\x08mycelium\x03m\
+            ud\x14muddy_mangrove_roots\x0fdirt_with_roots\x01\x1aplant_at_any_so\
+            lid_surface\0\x08\x0dplant_at_face\x02up\0\x03\x16minecraft:use_d\
+            uration@\0\0",
+    };
     pub const SWEET_BERRY_BUSH: Self = Self {
         id: -207,
         registry_key: "minecraft:sweet_berry_bush",
@@ -155527,7 +156863,17 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const TORCHFLOWER_SEEDS : Self = Self { id : 296 , registry_key : "minecraft:torchflower_seeds" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x1Aminecraft:torchflower_crop\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
+    pub const TORCHFLOWER_SEEDS: Self = Self {
+        id: 296,
+        registry_key: "minecraft:torchflower_seeds",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x1a\
+            minecraft:torchflower_crop\x09\x08plant_at\x08\x02\x12minecraft:fa\
+            rmland\x01\x1aplant_at_any_solid_surface\0\x08\x0dplant_at_face\x02u\
+            p\0\0\0",
+    };
     pub const TOTEM_OF_UNDYING: Self = Self {
         id: 578,
         registry_key: "minecraft:totem_of_undying",
@@ -155556,7 +156902,23 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const TRIAL_KEY : Self = Self { id : 885 , registry_key : "minecraft:trial_key" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x08\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\ttrial_key\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x16minecraft:display_name\x08\x05value\x13item.trial_key.name\0\0\0" } ;
+    pub const TRIAL_KEY: Self = Self {
+        id: 885,
+        registry_key: "minecraft:trial_key",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x08\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x09trial_key\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x13item.trial_key.name\0\0\0",
+    };
     pub const TRIAL_SPAWNER: Self = Self {
         id: -315,
         registry_key: "minecraft:trial_spawner",
@@ -155585,7 +156947,19 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const TROPICAL_FISH : Self = Self { id : 266 , registry_key : "minecraft:tropical_fish" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:food\x01\x0Ecan_always_eat\0\x03\rcooldown_time\0\x08\rcooldown_type\0\x03\tnutrition\x02\x03\ron_use_action\x01\t\x0Con_use_range\x05\x06\0\0\0A\0\0\0A\0\0\0A\x05\x13saturation_modifier\xCD\xCC\xCC=\x08\x11using_converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16minecraft:use_duration@\0\0" } ;
+    pub const TROPICAL_FISH: Self = Self {
+        id: 266,
+        registry_key: "minecraft:tropical_fish",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:food\x01\x0ecan_always_e\
+            at\0\x03\x0dcooldown_time\0\x08\x0dcooldown_type\0\x03\x09nutrit\
+            ion\x02\x03\x0don_use_action\x01\x09\x0con_use_range\x05\x06\0\0\0A\
+            \0\0\0A\0\0\0A\x05\x13saturation_modifier\xcd\xcc\xcc=\x08\x11using\
+            _converts_to\0\0\x01\x19minecraft:stacked_by_data\x01\x03\x16min\
+            ecraft:use_duration@\0\0",
+    };
     pub const TROPICAL_FISH_BUCKET: Self = Self {
         id: 369,
         registry_key: "minecraft:tropical_fish_bucket",
@@ -156636,8 +158010,41 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const WHEAT_SEEDS : Self = Self { id : 291 , registry_key : "minecraft:wheat_seeds" , version : BedrockItemVersion :: Legacy , component_based : false , definition_components : b"\n\0\n\ncomponents\n\x0Eminecraft:seed\x08\x0Bcrop_result\x0Fminecraft:wheat\t\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1Aplant_at_any_solid_surface\0\x08\rplant_at_face\x02up\0\0\0" } ;
-    pub const WHITE_BUNDLE : Self = Self { id : 881 , registry_key : "minecraft:white_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x16bundle_white_open_back\x08\x11bundle_open_front\x17bundle_white_open_front\x08\x07default\x0Cbundle_white\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const WHEAT_SEEDS: Self = Self {
+        id: 291,
+        registry_key: "minecraft:wheat_seeds",
+        version: BedrockItemVersion::Legacy,
+        component_based: false,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0eminecraft:seed\x08\x0bcrop_result\x0f\
+            minecraft:wheat\x09\x08plant_at\x08\x02\x12minecraft:farmland\x01\x1a\
+            plant_at_any_solid_surface\0\x08\x0dplant_at_face\x02up\0\0\0",
+    };
+    pub const WHITE_BUNDLE: Self = Self {
+        id: 881,
+        registry_key: "minecraft:white_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x16bundle_white_open_back\x08\x11b\
+            undle_open_front\x17bundle_white_open_front\x08\x07default\x0cbu\
+            ndle_white\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\
+            \x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\
+            \0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interaction\x03\
+            \x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x16min\
+            ecraft:storage_item\x01\x1aallow_nested_storage_items\x01\x09\x0dal\
+            lowed_items\0\0\x09\x0cbanned_items\x0a\x04\x08\x04name\x15minec\
+            raft:shulker_box\0\x08\x04name\x1cminecraft:undyed_shulker_box\0\x03\x09m\
+            ax_slots\x80\x01\0\x0a\x1eminecraft:storage_weight_limit\x03\x10m\
+            ax_weight_limit\x80\x01\0\x0a!minecraft:storage_weight_modifier\x03\x16weig\
+            ht_in_storage_item\x08\0\0\0",
+    };
     pub const WHITE_CANDLE: Self = Self {
         id: -413,
         registry_key: "minecraft:white_candle",
@@ -156799,7 +158206,30 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const WIND_CHARGE : Self = Self { id : 886 , registry_key : "minecraft:wind_charge" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x80\x01\n\x0Eminecraft:icon\n\x08textures\x08\x07default\x0Bwind_charge\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x12minecraft:cooldown\x08\x08category\x0Bwind_charge\x05\x08duration\0\0\0?\x08\x04type\x03use\0\n\x16minecraft:display_name\x08\x05value\x15item.wind_charge.name\0\n\x14minecraft:projectile\x05\x16minimum_critical_power\0\0\0\0\x08\x11projectile_entity\"minecraft:wind_charge_projectile<>\0\n\x13minecraft:throwable\x01\x12do_swing_animation\x01\x05\x12launch_power_scale\0\0\xC0?\x05\x11max_draw_duration\0\0\0\0\x05\x10max_launch_power\0\0\xC0?\x05\x11min_draw_duration\0\0\0\0\x01\x1Cscale_power_by_draw_duration\0\0\0\0" } ;
+    pub const WIND_CHARGE: Self = Self {
+        id: 886,
+        registry_key: "minecraft:wind_charge",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x80\x01\x0a\x0eminecraft:icon\x0a\
+            \x08textures\x08\x07default\x0bwind_charge\0\0\x05\x0cmining_speed\0\0\
+            \x80?\x01\x0eshould_despawn\x01\x01\x0fstacked_by_data\0\x03\x0duse\
+            _animation\0\x03\x0cuse_duration\0\0\x09\x09item_tags\0\0\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x0bwind_charge\x05\x08duration\0\
+            \0\0?\x08\x04type\x03use\0\x0a\x16minecraft:display_name\x08\x05value\x15ite\
+            m.wind_charge.name\0\x0a\x14minecraft:projectile\x05\x16minimum_c\
+            ritical_power\0\0\0\0\x08\x11projectile_entity\"minecraft:wind_char\
+            ge_projectile<>\0\x0a\x13minecraft:throwable\x01\x12do_swing_ani\
+            mation\x01\x05\x12launch_power_scale\0\0\xc0?\x05\x11max_draw_dur\
+            ation\0\0\0\0\x05\x10max_launch_power\0\0\xc0?\x05\x11min_draw_d\
+            uration\0\0\0\0\x01\x1cscale_power_by_draw_duration\0\0\0\0",
+    };
     pub const WITCH_SPAWN_EGG: Self = Self {
         id: 456,
         registry_key: "minecraft:witch_spawn_egg",
@@ -156912,7 +158342,54 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const WOODEN_SPEAR : Self = Self { id : 865 , registry_key : "minecraft:wooden_spear" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\x02\x08\x10enchantable_slot\x0Bmelee_spear\x03\x11enchantable_value\x1E\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\x01\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x07default\nwood_spear\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\x80\xE4\xAF\x01\0\t\titem_tags\x08\x04\x15minecraft:wooden_tier\x12minecraft:is_spear\n\x12minecraft:cooldown\x08\x08category\x05spear\x05\x08durationff&?\x08\x04type\x06attack\0\n\x10minecraft:damage\x02\x05value\x01\0\0\n\x16minecraft:display_name\x08\x05value\x16item.wooden_spear.name\0\n\x14minecraft:durability\n\rdamage_chance\x03\x03max\xC8\x01\x03\x03min\0\0\x03\x0Emax_durabilityx\0\n\x15minecraft:enchantable\x08\x04slot\x0Bmelee_spear\x01\x05value\x0F\0\n\x0Eminecraft:fuel\x05\x08duration\0\0 A\0\n\x17minecraft:hand_equipped\x01\x05value\x01\0\n\x18minecraft:kinetic_weapon\n\x18minecraft:kinetic_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\n\x11damage_conditions\x02\x0Cmax_duration,\x01\x05\x12min_relative_speed33\x93@\x05\tmin_speed\0\0\0\0\0\x05\x0Fdamage_modifier\0\0\0\0\x05\x11damage_multiplier333?\x02\x05delay\x0F\0\n\x13dismount_conditions\x02\x0Cmax_durationd\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed\0\0`A\0\x05\rhitbox_margin\0\0\x80>\n\x14knockback_conditions\x02\x0Cmax_duration\xC8\0\x05\x12min_relative_speed\0\0\0\0\x05\tmin_speed33\xA3@\0\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x19minecraft:piercing_weapon\n\x0Ecreative_reach\x05\x03max\0\0\xF0@\x05\x03min\0\0\0@\0\x05\rhitbox_margin\0\0\x80>\n\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\0\0\n\x14minecraft:repairable\t\x0Crepair_items\n\x04\t\x05items\n\x02\x08\x04name\x16minecraft:wooden_spear\0\x08\rrepair_amount)context.other->query.remaining_durability\0\t\x05items\n\x02\x08\x04tags\x1Eq.all_tags('minecraft:planks')\0\x08\rrepair_amount\x1Bquery.max_durability * 0.25\0\0\n\x18minecraft:swing_duration\x05\x05valueff&?\0\n\x16minecraft:swing_sounds\x08\nattack_hit\x1Citem.wooden_spear.attack_hit\x08\x0Battack_miss\x1Ditem.wooden_spear.attack_miss\0\n\x0Eminecraft:tags\t\x04tags\x08\x04\x15minecraft:wooden_tier\x12minecraft:is_spear\0\n\x17minecraft:use_modifiers\x01\x0Femit_vibrations\0\x05\x11movement_modifier\0\0\x80?\x08\x0Bstart_sound\x15item.wooden_spear.use\x08\x0Bstart_using\x06always\x05\x0Cuse_duration\0\xA0\x8CG\0\0\0" } ;
+    pub const WOODEN_SPEAR: Self = Self {
+        id: 865,
+        registry_key: "minecraft:wooden_spear",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\x02\x08\x10enchantable\
+            _slot\x0bmelee_spear\x03\x11enchantable_value\x1e\x01\x04foil\0\x03\
+            \x0bframe_count\x02\x01\x0dhand_equipped\x01\x01\x12hidden_in_co\
+            mmands\x02\x01\x0eliquid_clipped\0\x03\x0emax_stack_size\x02\x0a\
+            \x0eminecraft:icon\x0a\x08textures\x08\x07default\x0awood_spear\0\0\x05\
+            \x0cmining_speed\0\0\x80?\x01\x0eshould_despawn\x01\x01\x0fstack\
+            ed_by_data\0\x03\x0duse_animation\0\x03\x0cuse_duration\x80\xe4\xaf\x01\0\
+            \x09\x09item_tags\x08\x04\x15minecraft:wooden_tier\x12minecraft:is_spear\x0a\x12min\
+            ecraft:cooldown\x08\x08category\x05spear\x05\x08durationff&?\x08\x04\
+            type\x06attack\0\x0a\x10minecraft:damage\x02\x05value\x01\0\0\x0a\x16min\
+            ecraft:display_name\x08\x05value\x16item.wooden_spear.name\0\x0a\x14minec\
+            raft:durability\x0a\x0ddamage_chance\x03\x03max\xc8\x01\x03\x03m\
+            in\0\0\x03\x0emax_durabilityx\0\x0a\x15minecraft:enchantable\x08\x04slot\x0bmel\
+            ee_spear\x01\x05value\x0f\0\x0a\x0eminecraft:fuel\x05\x08duration\
+            \0\0 A\0\x0a\x17minecraft:hand_equipped\x01\x05value\x01\0\x0a\x18min\
+            ecraft:kinetic_weapon\x0a\x18minecraft:kinetic_weapon\x0a\x0ecreative_r\
+            each\x05\x03max\0\0\xf0@\x05\x03min\0\0\0@\0\x0a\x11damage_condition\
+            s\x02\x0cmax_duration,\x01\x05\x12min_relative_speed33\x93@\x05\x09\
+            min_speed\0\0\0\0\0\x05\x0fdamage_modifier\0\0\0\0\x05\x11damage_m\
+            ultiplier333?\x02\x05delay\x0f\0\x0a\x13dismount_conditions\x02\x0c\
+            max_durationd\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_speed\0\0\
+            `A\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x14knockback_conditions\x02\x0c\
+            max_duration\xc8\0\x05\x12min_relative_speed\0\0\0\0\x05\x09min_s\
+            peed33\xa3@\0\x0a\x05reach\x05\x03max\0\0\x90@\x05\x03min\0\0\0@\
+            \0\0\0\x0a\x18minecraft:max_stack_size\x01\x05value\x01\0\x0a\x19min\
+            ecraft:piercing_weapon\x0a\x0ecreative_reach\x05\x03max\0\0\xf0@\x05\
+            \x03min\0\0\0@\0\x05\x0dhitbox_margin\0\0\x80>\x0a\x05reach\x05\x03\
+            max\0\0\x90@\x05\x03min\0\0\0@\0\0\x0a\x14minecraft:repairable\x09\x0cre\
+            pair_items\x0a\x04\x09\x05items\x0a\x02\x08\x04name\x16minecraft:woode\
+            n_spear\0\x08\x0drepair_amount)context.other->query.remaining_dur\
+            ability\0\x09\x05items\x0a\x02\x08\x04tags\x1eq.all_tags('minecraf\
+            t:planks')\0\x08\x0drepair_amount\x1bquery.max_durability * 0.25\0\0\x0a\x18min\
+            ecraft:swing_duration\x05\x05valueff&?\0\x0a\x16minecraft:swing_s\
+            ounds\x08\x0aattack_hit\x1citem.wooden_spear.attack_hit\x08\x0batt\
+            ack_miss\x1ditem.wooden_spear.attack_miss\0\x0a\x0eminecraft:tags\x09\
+            \x04tags\x08\x04\x15minecraft:wooden_tier\x12minecraft:is_spear\0\x0a\x17min\
+            ecraft:use_modifiers\x01\x0femit_vibrations\0\x05\x11movement_modif\
+            ier\0\0\x80?\x08\x0bstart_sound\x15item.wooden_spear.use\x08\x0bstart_using\
+            \x06always\x05\x0cuse_duration\0\xa0\x8cG\0\0\0",
+    };
     pub const WOODEN_SWORD: Self = Self {
         id: 310,
         registry_key: "minecraft:wooden_sword",
@@ -156941,7 +158418,31 @@ impl BedrockItem {
         component_based: false,
         definition_components: b"\n\0\0",
     };
-    pub const YELLOW_BUNDLE : Self = Self { id : 882 , registry_key : "minecraft:yellow_bundle" , version : BedrockItemVersion :: DataDriven , component_based : true , definition_components : b"\n\0\n\ncomponents\n\x0Fitem_properties\x01\x0Eallow_off_hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_category\x06\x08\x0Ecreative_group\0\x03\x06damage\0\x08\x10enchantable_slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0Bframe_count\x02\x01\rhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0Eliquid_clipped\0\x03\x0Emax_stack_size\x02\n\x0Eminecraft:icon\n\x08textures\x08\x10bundle_open_back\x17bundle_yellow_open_back\x08\x11bundle_open_front\x18bundle_yellow_open_front\x08\x07default\rbundle_yellow\0\0\x05\x0Cmining_speed\0\0\x80?\x01\x0Eshould_despawn\x01\x01\x0Fstacked_by_data\0\x03\ruse_animation\0\x03\x0Cuse_duration\0\0\t\titem_tags\0\0\n\x1Cminecraft:bundle_interaction\x03\x12num_viewable_slots\x18\0\n\x18minecraft:max_stack_size\x01\x05value\x01\0\n\x16minecraft:storage_item\x01\x1Aallow_nested_storage_items\x01\t\rallowed_items\0\0\t\x0Cbanned_items\n\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1Cminecraft:undyed_shulker_box\0\x03\tmax_slots\x80\x01\0\n\x1Eminecraft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\n!minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0" } ;
+    pub const YELLOW_BUNDLE: Self = Self {
+        id: 882,
+        registry_key: "minecraft:yellow_bundle",
+        version: BedrockItemVersion::DataDriven,
+        component_based: true,
+        definition_components: b"\
+            \x0a\0\x0a\x0acomponents\x0a\x0fitem_properties\x01\x0eallow_off\
+            _hand\0\x01\x17can_destroy_in_creative\x01\x03\x11creative_categor\
+            y\x06\x08\x0ecreative_group\0\x03\x06damage\0\x08\x10enchantable\
+            _slot\x04none\x03\x11enchantable_value\0\x01\x04foil\0\x03\x0bframe_coun\
+            t\x02\x01\x0dhand_equipped\0\x01\x12hidden_in_commands\x02\x01\x0eliqui\
+            d_clipped\0\x03\x0emax_stack_size\x02\x0a\x0eminecraft:icon\x0a\x08t\
+            extures\x08\x10bundle_open_back\x17bundle_yellow_open_back\x08\x11b\
+            undle_open_front\x18bundle_yellow_open_front\x08\x07default\x0db\
+            undle_yellow\0\0\x05\x0cmining_speed\0\0\x80?\x01\x0eshould_despa\
+            wn\x01\x01\x0fstacked_by_data\0\x03\x0duse_animation\0\x03\x0cuse_d\
+            uration\0\0\x09\x09item_tags\0\0\x0a\x1cminecraft:bundle_interacti\
+            on\x03\x12num_viewable_slots\x18\0\x0a\x18minecraft:max_stack_si\
+            ze\x01\x05value\x01\0\x0a\x16minecraft:storage_item\x01\x1aallow\
+            _nested_storage_items\x01\x09\x0dallowed_items\0\0\x09\x0cbanned_it\
+            ems\x0a\x04\x08\x04name\x15minecraft:shulker_box\0\x08\x04name\x1cm\
+            inecraft:undyed_shulker_box\0\x03\x09max_slots\x80\x01\0\x0a\x1eminec\
+            raft:storage_weight_limit\x03\x10max_weight_limit\x80\x01\0\x0a!\
+            minecraft:storage_weight_modifier\x03\x16weight_in_storage_item\x08\0\0\0",
+    };
     pub const YELLOW_CANDLE: Self = Self {
         id: -417,
         registry_key: "minecraft:yellow_candle",
@@ -159284,7 +160785,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_FENCE: Self = Self {
         java_item: &Item::ACACIA_FENCE,
         bedrock_item: &BedrockItem::ACACIA_FENCE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACACIA_FENCE_GATE: Self = Self {
@@ -159314,7 +160815,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_PLANKS: Self = Self {
         java_item: &Item::ACACIA_PLANKS,
         bedrock_item: &BedrockItem::ACACIA_PLANKS,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACACIA_PRESSURE_PLATE: Self = Self {
@@ -159362,7 +160863,7 @@ impl JavaToBedrockItemMapping {
     pub const ACACIA_WOOD: Self = Self {
         java_item: &Item::ACACIA_WOOD,
         bedrock_item: &BedrockItem::ACACIA_WOOD,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ACTIVATOR_RAIL: Self = Self {
@@ -159416,7 +160917,7 @@ impl JavaToBedrockItemMapping {
     pub const ANDESITE: Self = Self {
         java_item: &Item::ANDESITE,
         bedrock_item: &BedrockItem::ANDESITE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ANDESITE_SLAB: Self = Self {
@@ -159434,7 +160935,7 @@ impl JavaToBedrockItemMapping {
     pub const ANDESITE_WALL: Self = Self {
         java_item: &Item::ANDESITE_WALL,
         bedrock_item: &BedrockItem::ANDESITE_WALL,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ANGLER_POTTERY_SHERD: Self = Self {
@@ -159758,7 +161259,7 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_FENCE: Self = Self {
         java_item: &Item::BIRCH_FENCE,
         bedrock_item: &BedrockItem::BIRCH_FENCE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_FENCE_GATE: Self = Self {
@@ -159776,19 +161277,19 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_LEAVES: Self = Self {
         java_item: &Item::BIRCH_LEAVES,
         bedrock_item: &BedrockItem::BIRCH_LEAVES,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_LOG: Self = Self {
         java_item: &Item::BIRCH_LOG,
         bedrock_item: &BedrockItem::BIRCH_LOG,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_PLANKS: Self = Self {
         java_item: &Item::BIRCH_PLANKS,
         bedrock_item: &BedrockItem::BIRCH_PLANKS,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BIRCH_PRESSURE_PLATE: Self = Self {
@@ -159836,7 +161337,7 @@ impl JavaToBedrockItemMapping {
     pub const BIRCH_WOOD: Self = Self {
         java_item: &Item::BIRCH_WOOD,
         bedrock_item: &BedrockItem::BIRCH_WOOD,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_BANNER: Self = Self {
@@ -159866,19 +161367,19 @@ impl JavaToBedrockItemMapping {
     pub const BLACK_CARPET: Self = Self {
         java_item: &Item::BLACK_CARPET,
         bedrock_item: &BedrockItem::BLACK_CARPET,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE: Self = Self {
         java_item: &Item::BLACK_CONCRETE,
         bedrock_item: &BedrockItem::BLACK_CONCRETE,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BLACK_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BLACK_CONCRETE_POWDER,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_CONCRETE_SLAB: Self = Self {
@@ -159920,25 +161421,25 @@ impl JavaToBedrockItemMapping {
     pub const BLACK_SHULKER_BOX: Self = Self {
         java_item: &Item::BLACK_SHULKER_BOX,
         bedrock_item: &BedrockItem::BLACK_SHULKER_BOX,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_STAINED_GLASS: Self = Self {
         java_item: &Item::BLACK_STAINED_GLASS,
         bedrock_item: &BedrockItem::BLACK_STAINED_GLASS,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BLACK_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BLACK_STAINED_GLASS_PANE,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_TERRACOTTA: Self = Self {
         java_item: &Item::BLACK_TERRACOTTA,
         bedrock_item: &BedrockItem::BLACK_TERRACOTTA,
-        bedrock_data: 15,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLACK_WOOL: Self = Self {
@@ -160040,19 +161541,19 @@ impl JavaToBedrockItemMapping {
     pub const BLUE_CARPET: Self = Self {
         java_item: &Item::BLUE_CARPET,
         bedrock_item: &BedrockItem::BLUE_CARPET,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE: Self = Self {
         java_item: &Item::BLUE_CONCRETE,
         bedrock_item: &BedrockItem::BLUE_CONCRETE,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BLUE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BLUE_CONCRETE_POWDER,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_CONCRETE_SLAB: Self = Self {
@@ -160112,25 +161613,25 @@ impl JavaToBedrockItemMapping {
     pub const BLUE_SHULKER_BOX: Self = Self {
         java_item: &Item::BLUE_SHULKER_BOX,
         bedrock_item: &BedrockItem::BLUE_SHULKER_BOX,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_STAINED_GLASS: Self = Self {
         java_item: &Item::BLUE_STAINED_GLASS,
         bedrock_item: &BedrockItem::BLUE_STAINED_GLASS,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BLUE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BLUE_STAINED_GLASS_PANE,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_TERRACOTTA: Self = Self {
         java_item: &Item::BLUE_TERRACOTTA,
         bedrock_item: &BedrockItem::BLUE_TERRACOTTA,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BLUE_WOOL: Self = Self {
@@ -160214,7 +161715,7 @@ impl JavaToBedrockItemMapping {
     pub const BRAIN_CORAL: Self = Self {
         java_item: &Item::BRAIN_CORAL,
         bedrock_item: &BedrockItem::BRAIN_CORAL,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BRAIN_CORAL_BLOCK: Self = Self {
@@ -160280,7 +161781,7 @@ impl JavaToBedrockItemMapping {
     pub const BRICK_WALL: Self = Self {
         java_item: &Item::BRICK_WALL,
         bedrock_item: &BedrockItem::BRICK_WALL,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BRICKS: Self = Self {
@@ -160322,19 +161823,19 @@ impl JavaToBedrockItemMapping {
     pub const BROWN_CARPET: Self = Self {
         java_item: &Item::BROWN_CARPET,
         bedrock_item: &BedrockItem::BROWN_CARPET,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE: Self = Self {
         java_item: &Item::BROWN_CONCRETE,
         bedrock_item: &BedrockItem::BROWN_CONCRETE,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::BROWN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::BROWN_CONCRETE_POWDER,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_CONCRETE_SLAB: Self = Self {
@@ -160388,31 +161889,31 @@ impl JavaToBedrockItemMapping {
     pub const BROWN_MUSHROOM_BLOCK: Self = Self {
         java_item: &Item::BROWN_MUSHROOM_BLOCK,
         bedrock_item: &BedrockItem::BROWN_MUSHROOM_BLOCK,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_SHULKER_BOX: Self = Self {
         java_item: &Item::BROWN_SHULKER_BOX,
         bedrock_item: &BedrockItem::BROWN_SHULKER_BOX,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_STAINED_GLASS: Self = Self {
         java_item: &Item::BROWN_STAINED_GLASS,
         bedrock_item: &BedrockItem::BROWN_STAINED_GLASS,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::BROWN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::BROWN_STAINED_GLASS_PANE,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_TERRACOTTA: Self = Self {
         java_item: &Item::BROWN_TERRACOTTA,
         bedrock_item: &BedrockItem::BROWN_TERRACOTTA,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BROWN_WOOL: Self = Self {
@@ -160442,7 +161943,7 @@ impl JavaToBedrockItemMapping {
     pub const BUBBLE_CORAL: Self = Self {
         java_item: &Item::BUBBLE_CORAL,
         bedrock_item: &BedrockItem::BUBBLE_CORAL,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const BUBBLE_CORAL_BLOCK: Self = Self {
@@ -161078,7 +162579,7 @@ impl JavaToBedrockItemMapping {
     pub const COCOA_BEANS: Self = Self {
         java_item: &Item::COCOA_BEANS,
         bedrock_item: &BedrockItem::COCOA_BEANS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const COD: Self = Self {
@@ -161612,19 +163113,19 @@ impl JavaToBedrockItemMapping {
     pub const CYAN_CARPET: Self = Self {
         java_item: &Item::CYAN_CARPET,
         bedrock_item: &BedrockItem::CYAN_CARPET,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE: Self = Self {
         java_item: &Item::CYAN_CONCRETE,
         bedrock_item: &BedrockItem::CYAN_CONCRETE,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::CYAN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::CYAN_CONCRETE_POWDER,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_CONCRETE_SLAB: Self = Self {
@@ -161666,25 +163167,25 @@ impl JavaToBedrockItemMapping {
     pub const CYAN_SHULKER_BOX: Self = Self {
         java_item: &Item::CYAN_SHULKER_BOX,
         bedrock_item: &BedrockItem::CYAN_SHULKER_BOX,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_STAINED_GLASS: Self = Self {
         java_item: &Item::CYAN_STAINED_GLASS,
         bedrock_item: &BedrockItem::CYAN_STAINED_GLASS,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::CYAN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::CYAN_STAINED_GLASS_PANE,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_TERRACOTTA: Self = Self {
         java_item: &Item::CYAN_TERRACOTTA,
         bedrock_item: &BedrockItem::CYAN_TERRACOTTA,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const CYAN_WOOL: Self = Self {
@@ -161750,7 +163251,7 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_FENCE: Self = Self {
         java_item: &Item::DARK_OAK_FENCE,
         bedrock_item: &BedrockItem::DARK_OAK_FENCE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_FENCE_GATE: Self = Self {
@@ -161768,19 +163269,19 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_LEAVES: Self = Self {
         java_item: &Item::DARK_OAK_LEAVES,
         bedrock_item: &BedrockItem::DARK_OAK_LEAVES,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_LOG: Self = Self {
         java_item: &Item::DARK_OAK_LOG,
         bedrock_item: &BedrockItem::DARK_OAK_LOG,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_PLANKS: Self = Self {
         java_item: &Item::DARK_OAK_PLANKS,
         bedrock_item: &BedrockItem::DARK_OAK_PLANKS,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_OAK_PRESSURE_PLATE: Self = Self {
@@ -161828,7 +163329,7 @@ impl JavaToBedrockItemMapping {
     pub const DARK_OAK_WOOD: Self = Self {
         java_item: &Item::DARK_OAK_WOOD,
         bedrock_item: &BedrockItem::DARK_OAK_WOOD,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DARK_PRISMARINE: Self = Self {
@@ -161858,7 +163359,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_BRAIN_CORAL: Self = Self {
         java_item: &Item::DEAD_BRAIN_CORAL,
         bedrock_item: &BedrockItem::DEAD_BRAIN_CORAL,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_BRAIN_CORAL_BLOCK: Self = Self {
@@ -161876,7 +163377,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_BUBBLE_CORAL: Self = Self {
         java_item: &Item::DEAD_BUBBLE_CORAL,
         bedrock_item: &BedrockItem::DEAD_BUBBLE_CORAL,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_BUBBLE_CORAL_BLOCK: Self = Self {
@@ -161900,7 +163401,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_FIRE_CORAL: Self = Self {
         java_item: &Item::DEAD_FIRE_CORAL,
         bedrock_item: &BedrockItem::DEAD_FIRE_CORAL,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_FIRE_CORAL_BLOCK: Self = Self {
@@ -161918,7 +163419,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_HORN_CORAL: Self = Self {
         java_item: &Item::DEAD_HORN_CORAL,
         bedrock_item: &BedrockItem::DEAD_HORN_CORAL,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_HORN_CORAL_BLOCK: Self = Self {
@@ -161936,7 +163437,7 @@ impl JavaToBedrockItemMapping {
     pub const DEAD_TUBE_CORAL: Self = Self {
         java_item: &Item::DEAD_TUBE_CORAL,
         bedrock_item: &BedrockItem::DEAD_TUBE_CORAL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DEAD_TUBE_CORAL_BLOCK: Self = Self {
@@ -162176,7 +163677,7 @@ impl JavaToBedrockItemMapping {
     pub const DIORITE: Self = Self {
         java_item: &Item::DIORITE,
         bedrock_item: &BedrockItem::DIORITE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DIORITE_SLAB: Self = Self {
@@ -162194,7 +163695,7 @@ impl JavaToBedrockItemMapping {
     pub const DIORITE_WALL: Self = Self {
         java_item: &Item::DIORITE_WALL,
         bedrock_item: &BedrockItem::DIORITE_WALL,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DIRT: Self = Self {
@@ -162218,7 +163719,7 @@ impl JavaToBedrockItemMapping {
     pub const DISPENSER: Self = Self {
         java_item: &Item::DISPENSER,
         bedrock_item: &BedrockItem::DISPENSER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DOLPHIN_SPAWN_EGG: Self = Self {
@@ -162278,7 +163779,7 @@ impl JavaToBedrockItemMapping {
     pub const DROPPER: Self = Self {
         java_item: &Item::DROPPER,
         bedrock_item: &BedrockItem::DROPPER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const DROWNED_SPAWN_EGG: Self = Self {
@@ -162392,7 +163893,7 @@ impl JavaToBedrockItemMapping {
     pub const END_STONE_BRICK_WALL: Self = Self {
         java_item: &Item::END_STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::END_STONE_BRICK_WALL,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const END_STONE_BRICKS: Self = Self {
@@ -162596,7 +164097,7 @@ impl JavaToBedrockItemMapping {
     pub const FIRE_CORAL: Self = Self {
         java_item: &Item::FIRE_CORAL,
         bedrock_item: &BedrockItem::FIRE_CORAL,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const FIRE_CORAL_BLOCK: Self = Self {
@@ -162956,7 +164457,7 @@ impl JavaToBedrockItemMapping {
     pub const GRANITE: Self = Self {
         java_item: &Item::GRANITE,
         bedrock_item: &BedrockItem::GRANITE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRANITE_SLAB: Self = Self {
@@ -162974,7 +164475,7 @@ impl JavaToBedrockItemMapping {
     pub const GRANITE_WALL: Self = Self {
         java_item: &Item::GRANITE_WALL,
         bedrock_item: &BedrockItem::GRANITE_WALL,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRASS_BLOCK: Self = Self {
@@ -163016,19 +164517,19 @@ impl JavaToBedrockItemMapping {
     pub const GRAY_CARPET: Self = Self {
         java_item: &Item::GRAY_CARPET,
         bedrock_item: &BedrockItem::GRAY_CARPET,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE: Self = Self {
         java_item: &Item::GRAY_CONCRETE,
         bedrock_item: &BedrockItem::GRAY_CONCRETE,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE_POWDER: Self = Self {
         java_item: &Item::GRAY_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::GRAY_CONCRETE_POWDER,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_CONCRETE_SLAB: Self = Self {
@@ -163070,25 +164571,25 @@ impl JavaToBedrockItemMapping {
     pub const GRAY_SHULKER_BOX: Self = Self {
         java_item: &Item::GRAY_SHULKER_BOX,
         bedrock_item: &BedrockItem::GRAY_SHULKER_BOX,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_STAINED_GLASS: Self = Self {
         java_item: &Item::GRAY_STAINED_GLASS,
         bedrock_item: &BedrockItem::GRAY_STAINED_GLASS,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::GRAY_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::GRAY_STAINED_GLASS_PANE,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_TERRACOTTA: Self = Self {
         java_item: &Item::GRAY_TERRACOTTA,
         bedrock_item: &BedrockItem::GRAY_TERRACOTTA,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GRAY_WOOL: Self = Self {
@@ -163136,19 +164637,19 @@ impl JavaToBedrockItemMapping {
     pub const GREEN_CARPET: Self = Self {
         java_item: &Item::GREEN_CARPET,
         bedrock_item: &BedrockItem::GREEN_CARPET,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE: Self = Self {
         java_item: &Item::GREEN_CONCRETE,
         bedrock_item: &BedrockItem::GREEN_CONCRETE,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE_POWDER: Self = Self {
         java_item: &Item::GREEN_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::GREEN_CONCRETE_POWDER,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_CONCRETE_SLAB: Self = Self {
@@ -163190,25 +164691,25 @@ impl JavaToBedrockItemMapping {
     pub const GREEN_SHULKER_BOX: Self = Self {
         java_item: &Item::GREEN_SHULKER_BOX,
         bedrock_item: &BedrockItem::GREEN_SHULKER_BOX,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_STAINED_GLASS: Self = Self {
         java_item: &Item::GREEN_STAINED_GLASS,
         bedrock_item: &BedrockItem::GREEN_STAINED_GLASS,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::GREEN_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::GREEN_STAINED_GLASS_PANE,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_TERRACOTTA: Self = Self {
         java_item: &Item::GREEN_TERRACOTTA,
         bedrock_item: &BedrockItem::GREEN_TERRACOTTA,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const GREEN_WOOL: Self = Self {
@@ -163352,7 +164853,7 @@ impl JavaToBedrockItemMapping {
     pub const HORN_CORAL: Self = Self {
         java_item: &Item::HORN_CORAL,
         bedrock_item: &BedrockItem::HORN_CORAL,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const HORN_CORAL_BLOCK: Self = Self {
@@ -163640,7 +165141,7 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_FENCE: Self = Self {
         java_item: &Item::JUNGLE_FENCE,
         bedrock_item: &BedrockItem::JUNGLE_FENCE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_FENCE_GATE: Self = Self {
@@ -163658,19 +165159,19 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_LEAVES: Self = Self {
         java_item: &Item::JUNGLE_LEAVES,
         bedrock_item: &BedrockItem::JUNGLE_LEAVES,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_LOG: Self = Self {
         java_item: &Item::JUNGLE_LOG,
         bedrock_item: &BedrockItem::JUNGLE_LOG,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_PLANKS: Self = Self {
         java_item: &Item::JUNGLE_PLANKS,
         bedrock_item: &BedrockItem::JUNGLE_PLANKS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const JUNGLE_PRESSURE_PLATE: Self = Self {
@@ -163724,7 +165225,7 @@ impl JavaToBedrockItemMapping {
     pub const JUNGLE_WOOD: Self = Self {
         java_item: &Item::JUNGLE_WOOD,
         bedrock_item: &BedrockItem::JUNGLE_WOOD,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const KELP: Self = Self {
@@ -163880,19 +165381,19 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_BLUE_CARPET: Self = Self {
         java_item: &Item::LIGHT_BLUE_CARPET,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CARPET,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE: Self = Self {
         java_item: &Item::LIGHT_BLUE_CONCRETE,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CONCRETE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIGHT_BLUE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIGHT_BLUE_CONCRETE_POWDER,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_CONCRETE_SLAB: Self = Self {
@@ -163934,25 +165435,25 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_BLUE_SHULKER_BOX: Self = Self {
         java_item: &Item::LIGHT_BLUE_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIGHT_BLUE_SHULKER_BOX,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_STAINED_GLASS: Self = Self {
         java_item: &Item::LIGHT_BLUE_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIGHT_BLUE_STAINED_GLASS,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIGHT_BLUE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIGHT_BLUE_STAINED_GLASS_PANE,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_TERRACOTTA: Self = Self {
         java_item: &Item::LIGHT_BLUE_TERRACOTTA,
         bedrock_item: &BedrockItem::LIGHT_BLUE_TERRACOTTA,
-        bedrock_data: 3,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_BLUE_WOOL: Self = Self {
@@ -164000,19 +165501,19 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_GRAY_CARPET: Self = Self {
         java_item: &Item::LIGHT_GRAY_CARPET,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CARPET,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE: Self = Self {
         java_item: &Item::LIGHT_GRAY_CONCRETE,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CONCRETE,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIGHT_GRAY_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIGHT_GRAY_CONCRETE_POWDER,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_CONCRETE_SLAB: Self = Self {
@@ -164054,31 +165555,31 @@ impl JavaToBedrockItemMapping {
     pub const LIGHT_GRAY_SHULKER_BOX: Self = Self {
         java_item: &Item::LIGHT_GRAY_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIGHT_GRAY_SHULKER_BOX,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_STAINED_GLASS: Self = Self {
         java_item: &Item::LIGHT_GRAY_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIGHT_GRAY_STAINED_GLASS,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIGHT_GRAY_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIGHT_GRAY_STAINED_GLASS_PANE,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_TERRACOTTA: Self = Self {
         java_item: &Item::LIGHT_GRAY_TERRACOTTA,
         bedrock_item: &BedrockItem::LIGHT_GRAY_TERRACOTTA,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_WOOL: Self = Self {
         java_item: &Item::LIGHT_GRAY_WOOL,
         bedrock_item: &BedrockItem::LIGHT_GRAY_WOOL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIGHT_GRAY_WOOL_SLAB: Self = Self {
@@ -164150,19 +165651,19 @@ impl JavaToBedrockItemMapping {
     pub const LIME_CARPET: Self = Self {
         java_item: &Item::LIME_CARPET,
         bedrock_item: &BedrockItem::LIME_CARPET,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE: Self = Self {
         java_item: &Item::LIME_CONCRETE,
         bedrock_item: &BedrockItem::LIME_CONCRETE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE_POWDER: Self = Self {
         java_item: &Item::LIME_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::LIME_CONCRETE_POWDER,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_CONCRETE_SLAB: Self = Self {
@@ -164204,25 +165705,25 @@ impl JavaToBedrockItemMapping {
     pub const LIME_SHULKER_BOX: Self = Self {
         java_item: &Item::LIME_SHULKER_BOX,
         bedrock_item: &BedrockItem::LIME_SHULKER_BOX,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_STAINED_GLASS: Self = Self {
         java_item: &Item::LIME_STAINED_GLASS,
         bedrock_item: &BedrockItem::LIME_STAINED_GLASS,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::LIME_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::LIME_STAINED_GLASS_PANE,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_TERRACOTTA: Self = Self {
         java_item: &Item::LIME_TERRACOTTA,
         bedrock_item: &BedrockItem::LIME_TERRACOTTA,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const LIME_WOOL: Self = Self {
@@ -164300,19 +165801,19 @@ impl JavaToBedrockItemMapping {
     pub const MAGENTA_CARPET: Self = Self {
         java_item: &Item::MAGENTA_CARPET,
         bedrock_item: &BedrockItem::MAGENTA_CARPET,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE: Self = Self {
         java_item: &Item::MAGENTA_CONCRETE,
         bedrock_item: &BedrockItem::MAGENTA_CONCRETE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE_POWDER: Self = Self {
         java_item: &Item::MAGENTA_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::MAGENTA_CONCRETE_POWDER,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_CONCRETE_SLAB: Self = Self {
@@ -164354,25 +165855,25 @@ impl JavaToBedrockItemMapping {
     pub const MAGENTA_SHULKER_BOX: Self = Self {
         java_item: &Item::MAGENTA_SHULKER_BOX,
         bedrock_item: &BedrockItem::MAGENTA_SHULKER_BOX,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_STAINED_GLASS: Self = Self {
         java_item: &Item::MAGENTA_STAINED_GLASS,
         bedrock_item: &BedrockItem::MAGENTA_STAINED_GLASS,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::MAGENTA_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::MAGENTA_STAINED_GLASS_PANE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_TERRACOTTA: Self = Self {
         java_item: &Item::MAGENTA_TERRACOTTA,
         bedrock_item: &BedrockItem::MAGENTA_TERRACOTTA,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MAGENTA_WOOL: Self = Self {
@@ -164618,7 +166119,7 @@ impl JavaToBedrockItemMapping {
     pub const MOSSY_COBBLESTONE_WALL: Self = Self {
         java_item: &Item::MOSSY_COBBLESTONE_WALL,
         bedrock_item: &BedrockItem::MOSSY_COBBLESTONE_WALL,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MOSSY_STONE_BRICK_SLAB: Self = Self {
@@ -164636,7 +166137,7 @@ impl JavaToBedrockItemMapping {
     pub const MOSSY_STONE_BRICK_WALL: Self = Self {
         java_item: &Item::MOSSY_STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::MOSSY_STONE_BRICK_WALL,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const MOSSY_STONE_BRICKS: Self = Self {
@@ -164900,7 +166401,7 @@ impl JavaToBedrockItemMapping {
     pub const NETHER_BRICK_WALL: Self = Self {
         java_item: &Item::NETHER_BRICK_WALL,
         bedrock_item: &BedrockItem::NETHER_BRICK_WALL,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const NETHER_BRICKS: Self = Self {
@@ -165236,19 +166737,19 @@ impl JavaToBedrockItemMapping {
     pub const ORANGE_CARPET: Self = Self {
         java_item: &Item::ORANGE_CARPET,
         bedrock_item: &BedrockItem::ORANGE_CARPET,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE: Self = Self {
         java_item: &Item::ORANGE_CONCRETE,
         bedrock_item: &BedrockItem::ORANGE_CONCRETE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::ORANGE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::ORANGE_CONCRETE_POWDER,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_CONCRETE_SLAB: Self = Self {
@@ -165296,25 +166797,25 @@ impl JavaToBedrockItemMapping {
     pub const ORANGE_SHULKER_BOX: Self = Self {
         java_item: &Item::ORANGE_SHULKER_BOX,
         bedrock_item: &BedrockItem::ORANGE_SHULKER_BOX,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_STAINED_GLASS: Self = Self {
         java_item: &Item::ORANGE_STAINED_GLASS,
         bedrock_item: &BedrockItem::ORANGE_STAINED_GLASS,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::ORANGE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::ORANGE_STAINED_GLASS_PANE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_TERRACOTTA: Self = Self {
         java_item: &Item::ORANGE_TERRACOTTA,
         bedrock_item: &BedrockItem::ORANGE_TERRACOTTA,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const ORANGE_TULIP: Self = Self {
@@ -165722,19 +167223,19 @@ impl JavaToBedrockItemMapping {
     pub const PINK_CARPET: Self = Self {
         java_item: &Item::PINK_CARPET,
         bedrock_item: &BedrockItem::PINK_CARPET,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE: Self = Self {
         java_item: &Item::PINK_CONCRETE,
         bedrock_item: &BedrockItem::PINK_CONCRETE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE_POWDER: Self = Self {
         java_item: &Item::PINK_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::PINK_CONCRETE_POWDER,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_CONCRETE_SLAB: Self = Self {
@@ -165782,25 +167283,25 @@ impl JavaToBedrockItemMapping {
     pub const PINK_SHULKER_BOX: Self = Self {
         java_item: &Item::PINK_SHULKER_BOX,
         bedrock_item: &BedrockItem::PINK_SHULKER_BOX,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_STAINED_GLASS: Self = Self {
         java_item: &Item::PINK_STAINED_GLASS,
         bedrock_item: &BedrockItem::PINK_STAINED_GLASS,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::PINK_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::PINK_STAINED_GLASS_PANE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_TERRACOTTA: Self = Self {
         java_item: &Item::PINK_TERRACOTTA,
         bedrock_item: &BedrockItem::PINK_TERRACOTTA,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PINK_TULIP: Self = Self {
@@ -165830,7 +167331,7 @@ impl JavaToBedrockItemMapping {
     pub const PISTON: Self = Self {
         java_item: &Item::PISTON,
         bedrock_item: &BedrockItem::PISTON,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PITCHER_PLANT: Self = Self {
@@ -165890,7 +167391,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_ANDESITE: Self = Self {
         java_item: &Item::POLISHED_ANDESITE,
         bedrock_item: &BedrockItem::POLISHED_ANDESITE,
-        bedrock_data: 6,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_ANDESITE_SLAB: Self = Self {
@@ -166070,7 +167571,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_DIORITE: Self = Self {
         java_item: &Item::POLISHED_DIORITE,
         bedrock_item: &BedrockItem::POLISHED_DIORITE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_DIORITE_SLAB: Self = Self {
@@ -166088,7 +167589,7 @@ impl JavaToBedrockItemMapping {
     pub const POLISHED_GRANITE: Self = Self {
         java_item: &Item::POLISHED_GRANITE,
         bedrock_item: &BedrockItem::POLISHED_GRANITE,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const POLISHED_GRANITE_SLAB: Self = Self {
@@ -166352,7 +167853,7 @@ impl JavaToBedrockItemMapping {
     pub const PRISMARINE_WALL: Self = Self {
         java_item: &Item::PRISMARINE_WALL,
         bedrock_item: &BedrockItem::PRISMARINE_WALL,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PRIZE_POTTERY_SHERD: Self = Self {
@@ -166424,19 +167925,19 @@ impl JavaToBedrockItemMapping {
     pub const PURPLE_CARPET: Self = Self {
         java_item: &Item::PURPLE_CARPET,
         bedrock_item: &BedrockItem::PURPLE_CARPET,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE: Self = Self {
         java_item: &Item::PURPLE_CONCRETE,
         bedrock_item: &BedrockItem::PURPLE_CONCRETE,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE_POWDER: Self = Self {
         java_item: &Item::PURPLE_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::PURPLE_CONCRETE_POWDER,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_CONCRETE_SLAB: Self = Self {
@@ -166478,25 +167979,25 @@ impl JavaToBedrockItemMapping {
     pub const PURPLE_SHULKER_BOX: Self = Self {
         java_item: &Item::PURPLE_SHULKER_BOX,
         bedrock_item: &BedrockItem::PURPLE_SHULKER_BOX,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_STAINED_GLASS: Self = Self {
         java_item: &Item::PURPLE_STAINED_GLASS,
         bedrock_item: &BedrockItem::PURPLE_STAINED_GLASS,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::PURPLE_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::PURPLE_STAINED_GLASS_PANE,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_TERRACOTTA: Self = Self {
         java_item: &Item::PURPLE_TERRACOTTA,
         bedrock_item: &BedrockItem::PURPLE_TERRACOTTA,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPLE_WOOL: Self = Self {
@@ -166526,7 +168027,7 @@ impl JavaToBedrockItemMapping {
     pub const PURPUR_PILLAR: Self = Self {
         java_item: &Item::PURPUR_PILLAR,
         bedrock_item: &BedrockItem::PURPUR_PILLAR,
-        bedrock_data: 2,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const PURPUR_SLAB: Self = Self {
@@ -166694,19 +168195,19 @@ impl JavaToBedrockItemMapping {
     pub const RED_CARPET: Self = Self {
         java_item: &Item::RED_CARPET,
         bedrock_item: &BedrockItem::RED_CARPET,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE: Self = Self {
         java_item: &Item::RED_CONCRETE,
         bedrock_item: &BedrockItem::RED_CONCRETE,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE_POWDER: Self = Self {
         java_item: &Item::RED_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::RED_CONCRETE_POWDER,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_CONCRETE_SLAB: Self = Self {
@@ -166754,7 +168255,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_MUSHROOM_BLOCK: Self = Self {
         java_item: &Item::RED_MUSHROOM_BLOCK,
         bedrock_item: &BedrockItem::RED_MUSHROOM_BLOCK,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_NETHER_BRICK_SLAB: Self = Self {
@@ -166772,7 +168273,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_NETHER_BRICK_WALL: Self = Self {
         java_item: &Item::RED_NETHER_BRICK_WALL,
         bedrock_item: &BedrockItem::RED_NETHER_BRICK_WALL,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_NETHER_BRICKS: Self = Self {
@@ -166814,7 +168315,7 @@ impl JavaToBedrockItemMapping {
     pub const RED_SANDSTONE_WALL: Self = Self {
         java_item: &Item::RED_SANDSTONE_WALL,
         bedrock_item: &BedrockItem::RED_SANDSTONE_WALL,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_SHRUB: Self = Self {
@@ -166826,25 +168327,25 @@ impl JavaToBedrockItemMapping {
     pub const RED_SHULKER_BOX: Self = Self {
         java_item: &Item::RED_SHULKER_BOX,
         bedrock_item: &BedrockItem::RED_SHULKER_BOX,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_STAINED_GLASS: Self = Self {
         java_item: &Item::RED_STAINED_GLASS,
         bedrock_item: &BedrockItem::RED_STAINED_GLASS,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::RED_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::RED_STAINED_GLASS_PANE,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_TERRACOTTA: Self = Self {
         java_item: &Item::RED_TERRACOTTA,
         bedrock_item: &BedrockItem::RED_TERRACOTTA,
-        bedrock_data: 14,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const RED_TULIP: Self = Self {
@@ -167042,7 +168543,7 @@ impl JavaToBedrockItemMapping {
     pub const SANDSTONE_WALL: Self = Self {
         java_item: &Item::SANDSTONE_WALL,
         bedrock_item: &BedrockItem::SANDSTONE_WALL,
-        bedrock_data: 5,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SAVANNA_VILLAGE_MAP: Self = Self {
@@ -167534,7 +169035,7 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_FENCE: Self = Self {
         java_item: &Item::SPRUCE_FENCE,
         bedrock_item: &BedrockItem::SPRUCE_FENCE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_FENCE_GATE: Self = Self {
@@ -167552,19 +169053,19 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_LEAVES: Self = Self {
         java_item: &Item::SPRUCE_LEAVES,
         bedrock_item: &BedrockItem::SPRUCE_LEAVES,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_LOG: Self = Self {
         java_item: &Item::SPRUCE_LOG,
         bedrock_item: &BedrockItem::SPRUCE_LOG,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_PLANKS: Self = Self {
         java_item: &Item::SPRUCE_PLANKS,
         bedrock_item: &BedrockItem::SPRUCE_PLANKS,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPRUCE_PRESSURE_PLATE: Self = Self {
@@ -167612,7 +169113,7 @@ impl JavaToBedrockItemMapping {
     pub const SPRUCE_WOOD: Self = Self {
         java_item: &Item::SPRUCE_WOOD,
         bedrock_item: &BedrockItem::SPRUCE_WOOD,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const SPYGLASS: Self = Self {
@@ -167636,7 +169137,7 @@ impl JavaToBedrockItemMapping {
     pub const STICKY_PISTON: Self = Self {
         java_item: &Item::STICKY_PISTON,
         bedrock_item: &BedrockItem::STICKY_PISTON,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STONE: Self = Self {
@@ -167666,7 +169167,7 @@ impl JavaToBedrockItemMapping {
     pub const STONE_BRICK_WALL: Self = Self {
         java_item: &Item::STONE_BRICK_WALL,
         bedrock_item: &BedrockItem::STONE_BRICK_WALL,
-        bedrock_data: 7,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STONE_BRICKS: Self = Self {
@@ -167768,7 +169269,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_ACACIA_WOOD: Self = Self {
         java_item: &Item::STRIPPED_ACACIA_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_ACACIA_WOOD,
-        bedrock_data: 12,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_BAMBOO_BLOCK: Self = Self {
@@ -167786,7 +169287,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_BIRCH_WOOD: Self = Self {
         java_item: &Item::STRIPPED_BIRCH_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_BIRCH_WOOD,
-        bedrock_data: 10,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_CHERRY_LOG: Self = Self {
@@ -167822,7 +169323,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_DARK_OAK_WOOD: Self = Self {
         java_item: &Item::STRIPPED_DARK_OAK_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_DARK_OAK_WOOD,
-        bedrock_data: 13,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_JUNGLE_LOG: Self = Self {
@@ -167834,7 +169335,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_JUNGLE_WOOD: Self = Self {
         java_item: &Item::STRIPPED_JUNGLE_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_JUNGLE_WOOD,
-        bedrock_data: 11,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_MANGROVE_LOG: Self = Self {
@@ -167858,7 +169359,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_OAK_WOOD: Self = Self {
         java_item: &Item::STRIPPED_OAK_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_OAK_WOOD,
-        bedrock_data: 8,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_PALE_OAK_LOG: Self = Self {
@@ -167894,7 +169395,7 @@ impl JavaToBedrockItemMapping {
     pub const STRIPPED_SPRUCE_WOOD: Self = Self {
         java_item: &Item::STRIPPED_SPRUCE_WOOD,
         bedrock_item: &BedrockItem::STRIPPED_SPRUCE_WOOD,
-        bedrock_data: 9,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const STRIPPED_WARPED_HYPHAE: Self = Self {
@@ -168944,7 +170445,7 @@ impl JavaToBedrockItemMapping {
     pub const WET_SPONGE: Self = Self {
         java_item: &Item::WET_SPONGE,
         bedrock_item: &BedrockItem::WET_SPONGE,
-        bedrock_data: 1,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const WHEAT: Self = Self {
@@ -169226,19 +170727,19 @@ impl JavaToBedrockItemMapping {
     pub const YELLOW_CARPET: Self = Self {
         java_item: &Item::YELLOW_CARPET,
         bedrock_item: &BedrockItem::YELLOW_CARPET,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE: Self = Self {
         java_item: &Item::YELLOW_CONCRETE,
         bedrock_item: &BedrockItem::YELLOW_CONCRETE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE_POWDER: Self = Self {
         java_item: &Item::YELLOW_CONCRETE_POWDER,
         bedrock_item: &BedrockItem::YELLOW_CONCRETE_POWDER,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_CONCRETE_SLAB: Self = Self {
@@ -169286,25 +170787,25 @@ impl JavaToBedrockItemMapping {
     pub const YELLOW_SHULKER_BOX: Self = Self {
         java_item: &Item::YELLOW_SHULKER_BOX,
         bedrock_item: &BedrockItem::YELLOW_SHULKER_BOX,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_STAINED_GLASS: Self = Self {
         java_item: &Item::YELLOW_STAINED_GLASS,
         bedrock_item: &BedrockItem::YELLOW_STAINED_GLASS,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_STAINED_GLASS_PANE: Self = Self {
         java_item: &Item::YELLOW_STAINED_GLASS_PANE,
         bedrock_item: &BedrockItem::YELLOW_STAINED_GLASS_PANE,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_TERRACOTTA: Self = Self {
         java_item: &Item::YELLOW_TERRACOTTA,
         bedrock_item: &BedrockItem::YELLOW_TERRACOTTA,
-        bedrock_data: 4,
+        bedrock_data: 0,
         bedrock_block_state: 0,
     };
     pub const YELLOW_WOOL: Self = Self {
@@ -171067,12 +172568,12 @@ impl JavaToBedrockItemMapping {
             (-140, 0) => Some(&Self::ACACIA_BUTTON),
             (657, 0) => Some(&Self::ACACIA_CHEST_BOAT),
             (566, 0) => Some(&Self::ACACIA_DOOR),
-            (-575, 4) => Some(&Self::ACACIA_FENCE),
+            (-575, 0) => Some(&Self::ACACIA_FENCE),
             (187, 0) => Some(&Self::ACACIA_FENCE_GATE),
             (-504, 0) => Some(&Self::ACACIA_HANGING_SIGN),
             (161, 0) => Some(&Self::ACACIA_LEAVES),
             (162, 0) => Some(&Self::ACACIA_LOG),
-            (-742, 4) => Some(&Self::ACACIA_PLANKS),
+            (-742, 0) => Some(&Self::ACACIA_PLANKS),
             (-150, 0) => Some(&Self::ACACIA_PRESSURE_PLATE),
             (-828, 0) => Some(&Self::ACACIA_SAPLING),
             (-1051, 0) => Some(&Self::ACACIA_SHELF),
@@ -171080,7 +172581,7 @@ impl JavaToBedrockItemMapping {
             (-807, 0) => Some(&Self::ACACIA_SLAB),
             (163, 0) => Some(&Self::ACACIA_STAIRS),
             (-145, 0) => Some(&Self::ACACIA_TRAPDOOR),
-            (-817, 4) => Some(&Self::ACACIA_WOOD),
+            (-817, 0) => Some(&Self::ACACIA_WOOD),
             (126, 0) => Some(&Self::ACTIVATOR_RAIL),
             (-158, 0) => Some(&Self::AIR),
             (646, 0) => Some(&Self::ALLAY_SPAWN_EGG),
@@ -171089,10 +172590,10 @@ impl JavaToBedrockItemMapping {
             (-329, 0) => Some(&Self::AMETHYST_CLUSTER),
             (639, 0) => Some(&Self::AMETHYST_SHARD),
             (-271, 0) => Some(&Self::ANCIENT_DEBRIS),
-            (-594, 5) => Some(&Self::ANDESITE),
+            (-594, 0) => Some(&Self::ANDESITE),
             (-893, 0) => Some(&Self::ANDESITE_SLAB),
             (-171, 0) => Some(&Self::ANDESITE_STAIRS),
-            (-974, 4) => Some(&Self::ANDESITE_WALL),
+            (-974, 0) => Some(&Self::ANDESITE_WALL),
             (672, 0) => Some(&Self::ANGLER_POTTERY_SHERD),
             (145, 0) => Some(&Self::ANVIL),
             (887, 0) => Some(&Self::APPLE),
@@ -171146,12 +172647,12 @@ impl JavaToBedrockItemMapping {
             (-141, 0) => Some(&Self::BIRCH_BUTTON),
             (654, 0) => Some(&Self::BIRCH_CHEST_BOAT),
             (564, 0) => Some(&Self::BIRCH_DOOR),
-            (-576, 2) => Some(&Self::BIRCH_FENCE),
+            (-576, 0) => Some(&Self::BIRCH_FENCE),
             (184, 0) => Some(&Self::BIRCH_FENCE_GATE),
             (-502, 0) => Some(&Self::BIRCH_HANGING_SIGN),
-            (-801, 2) => Some(&Self::BIRCH_LEAVES),
-            (-570, 2) => Some(&Self::BIRCH_LOG),
-            (-740, 2) => Some(&Self::BIRCH_PLANKS),
+            (-801, 0) => Some(&Self::BIRCH_LEAVES),
+            (-570, 0) => Some(&Self::BIRCH_LOG),
+            (-740, 0) => Some(&Self::BIRCH_PLANKS),
             (-151, 0) => Some(&Self::BIRCH_PRESSURE_PLATE),
             (-826, 0) => Some(&Self::BIRCH_SAPLING),
             (-1049, 0) => Some(&Self::BIRCH_SHELF),
@@ -171159,24 +172660,24 @@ impl JavaToBedrockItemMapping {
             (-805, 0) => Some(&Self::BIRCH_SLAB),
             (135, 0) => Some(&Self::BIRCH_STAIRS),
             (-146, 0) => Some(&Self::BIRCH_TRAPDOOR),
-            (-815, 2) => Some(&Self::BIRCH_WOOD),
+            (-815, 0) => Some(&Self::BIRCH_WOOD),
             (577, 0) => Some(&Self::BLACK_BANNER),
             (421, 15) => Some(&Self::BLACK_BED),
             (866, 0) => Some(&Self::BLACK_BUNDLE),
             (-428, 0) => Some(&Self::BLACK_CANDLE),
-            (-611, 15) => Some(&Self::BLACK_CARPET),
-            (-642, 15) => Some(&Self::BLACK_CONCRETE),
-            (-723, 15) => Some(&Self::BLACK_CONCRETE_POWDER),
+            (-611, 0) => Some(&Self::BLACK_CARPET),
+            (-642, 0) => Some(&Self::BLACK_CONCRETE),
+            (-723, 0) => Some(&Self::BLACK_CONCRETE_POWDER),
             (-1218, 0) => Some(&Self::BLACK_CONCRETE_SLAB),
             (-1214, 0) => Some(&Self::BLACK_CONCRETE_STAIRS),
             (775, 0) => Some(&Self::BLACK_CUSHION),
             (398, 0) => Some(&Self::BLACK_DYE),
             (235, 0) => Some(&Self::BLACK_GLAZED_TERRACOTTA),
             (732, 0) => Some(&Self::BLACK_HARNESS),
-            (-627, 15) => Some(&Self::BLACK_SHULKER_BOX),
-            (-687, 15) => Some(&Self::BLACK_STAINED_GLASS),
-            (-657, 15) => Some(&Self::BLACK_STAINED_GLASS_PANE),
-            (-738, 15) => Some(&Self::BLACK_TERRACOTTA),
+            (-627, 0) => Some(&Self::BLACK_SHULKER_BOX),
+            (-687, 0) => Some(&Self::BLACK_STAINED_GLASS),
+            (-657, 0) => Some(&Self::BLACK_STAINED_GLASS_PANE),
+            (-738, 0) => Some(&Self::BLACK_TERRACOTTA),
             (-554, 0) => Some(&Self::BLACK_WOOL),
             (-1168, 0) => Some(&Self::BLACK_WOOL_SLAB),
             (-1164, 0) => Some(&Self::BLACK_WOOL_STAIRS),
@@ -171193,9 +172694,9 @@ impl JavaToBedrockItemMapping {
             (421, 11) => Some(&Self::BLUE_BED),
             (867, 0) => Some(&Self::BLUE_BUNDLE),
             (-424, 0) => Some(&Self::BLUE_CANDLE),
-            (-607, 11) => Some(&Self::BLUE_CARPET),
-            (-638, 11) => Some(&Self::BLUE_CONCRETE),
-            (-719, 11) => Some(&Self::BLUE_CONCRETE_POWDER),
+            (-607, 0) => Some(&Self::BLUE_CARPET),
+            (-638, 0) => Some(&Self::BLUE_CONCRETE),
+            (-719, 0) => Some(&Self::BLUE_CONCRETE_POWDER),
             (-1227, 0) => Some(&Self::BLUE_CONCRETE_SLAB),
             (-1201, 0) => Some(&Self::BLUE_CONCRETE_STAIRS),
             (776, 0) => Some(&Self::BLUE_CUSHION),
@@ -171205,10 +172706,10 @@ impl JavaToBedrockItemMapping {
             (733, 0) => Some(&Self::BLUE_HARNESS),
             (-11, 0) => Some(&Self::BLUE_ICE),
             (-830, 0) => Some(&Self::BLUE_ORCHID),
-            (-623, 11) => Some(&Self::BLUE_SHULKER_BOX),
-            (-683, 11) => Some(&Self::BLUE_STAINED_GLASS),
-            (-653, 11) => Some(&Self::BLUE_STAINED_GLASS_PANE),
-            (-734, 11) => Some(&Self::BLUE_TERRACOTTA),
+            (-623, 0) => Some(&Self::BLUE_SHULKER_BOX),
+            (-683, 0) => Some(&Self::BLUE_STAINED_GLASS),
+            (-653, 0) => Some(&Self::BLUE_STAINED_GLASS_PANE),
+            (-734, 0) => Some(&Self::BLUE_TERRACOTTA),
             (-563, 0) => Some(&Self::BLUE_WOOL),
             (-1177, 0) => Some(&Self::BLUE_WOOL_SLAB),
             (-1151, 0) => Some(&Self::BLUE_WOOL_STAIRS),
@@ -171222,7 +172723,7 @@ impl JavaToBedrockItemMapping {
             (596, 0) => Some(&Self::BORDURE_INDENTED_BANNER_PATTERN),
             (302, 0) => Some(&Self::BOW),
             (324, 0) => Some(&Self::BOWL),
-            (-581, 1) => Some(&Self::BRAIN_CORAL),
+            (-581, 0) => Some(&Self::BRAIN_CORAL),
             (-849, 0) => Some(&Self::BRAIN_CORAL_BLOCK),
             (-840, 0) => Some(&Self::BRAIN_CORAL_FAN),
             (261, 0) => Some(&Self::BREAD),
@@ -171233,16 +172734,16 @@ impl JavaToBedrockItemMapping {
             (386, 0) => Some(&Self::BRICK),
             (-874, 0) => Some(&Self::BRICK_SLAB),
             (108, 0) => Some(&Self::BRICK_STAIRS),
-            (-976, 6) => Some(&Self::BRICK_WALL),
+            (-976, 0) => Some(&Self::BRICK_WALL),
             (45, 0) => Some(&Self::BRICKS),
             (-1249, 0) => Some(&Self::BRITTLE_ICE),
             (577, 3) => Some(&Self::BROWN_BANNER),
             (421, 12) => Some(&Self::BROWN_BED),
             (868, 0) => Some(&Self::BROWN_BUNDLE),
             (-425, 0) => Some(&Self::BROWN_CANDLE),
-            (-608, 12) => Some(&Self::BROWN_CARPET),
-            (-639, 12) => Some(&Self::BROWN_CONCRETE),
-            (-720, 12) => Some(&Self::BROWN_CONCRETE_POWDER),
+            (-608, 0) => Some(&Self::BROWN_CARPET),
+            (-639, 0) => Some(&Self::BROWN_CONCRETE),
+            (-720, 0) => Some(&Self::BROWN_CONCRETE_POWDER),
             (-1219, 0) => Some(&Self::BROWN_CONCRETE_SLAB),
             (-1213, 0) => Some(&Self::BROWN_CONCRETE_STAIRS),
             (777, 0) => Some(&Self::BROWN_CUSHION),
@@ -171251,16 +172752,16 @@ impl JavaToBedrockItemMapping {
             (232, 0) => Some(&Self::BROWN_GLAZED_TERRACOTTA),
             (734, 0) => Some(&Self::BROWN_HARNESS),
             (39, 0) => Some(&Self::BROWN_MUSHROOM),
-            (99, 14) => Some(&Self::BROWN_MUSHROOM_BLOCK),
-            (-624, 12) => Some(&Self::BROWN_SHULKER_BOX),
-            (-684, 12) => Some(&Self::BROWN_STAINED_GLASS),
-            (-654, 12) => Some(&Self::BROWN_STAINED_GLASS_PANE),
-            (-735, 12) => Some(&Self::BROWN_TERRACOTTA),
+            (99, 0) => Some(&Self::BROWN_MUSHROOM_BLOCK),
+            (-624, 0) => Some(&Self::BROWN_SHULKER_BOX),
+            (-684, 0) => Some(&Self::BROWN_STAINED_GLASS),
+            (-654, 0) => Some(&Self::BROWN_STAINED_GLASS_PANE),
+            (-735, 0) => Some(&Self::BROWN_TERRACOTTA),
             (-555, 0) => Some(&Self::BROWN_WOOL),
             (-1169, 0) => Some(&Self::BROWN_WOOL_SLAB),
             (-1163, 0) => Some(&Self::BROWN_WOOL_STAIRS),
             (695, 0) => Some(&Self::BRUSH),
-            (-582, 2) => Some(&Self::BUBBLE_CORAL),
+            (-582, 0) => Some(&Self::BUBBLE_CORAL),
             (-850, 0) => Some(&Self::BUBBLE_CORAL_BLOCK),
             (-841, 0) => Some(&Self::BUBBLE_CORAL_FAN),
             (363, 0) => Some(&Self::BUCKET),
@@ -171362,7 +172863,7 @@ impl JavaToBedrockItemMapping {
             (67, 0) => Some(&Self::COBBLESTONE_STAIRS),
             (139, 0) => Some(&Self::COBBLESTONE_WALL),
             (30, 0) => Some(&Self::COBWEB),
-            (415, 3) => Some(&Self::COCOA_BEANS),
+            (415, 0) => Some(&Self::COCOA_BEANS),
             (264, 0) => Some(&Self::COD),
             (367, 0) => Some(&Self::COD_BUCKET),
             (485, 0) => Some(&Self::COD_SPAWN_EGG),
@@ -171451,19 +172952,19 @@ impl JavaToBedrockItemMapping {
             (421, 9) => Some(&Self::CYAN_BED),
             (870, 0) => Some(&Self::CYAN_BUNDLE),
             (-422, 0) => Some(&Self::CYAN_CANDLE),
-            (-605, 9) => Some(&Self::CYAN_CARPET),
-            (-636, 9) => Some(&Self::CYAN_CONCRETE),
-            (-717, 9) => Some(&Self::CYAN_CONCRETE_POWDER),
+            (-605, 0) => Some(&Self::CYAN_CARPET),
+            (-636, 0) => Some(&Self::CYAN_CONCRETE),
+            (-717, 0) => Some(&Self::CYAN_CONCRETE_POWDER),
             (-1225, 0) => Some(&Self::CYAN_CONCRETE_SLAB),
             (-1210, 0) => Some(&Self::CYAN_CONCRETE_STAIRS),
             (778, 0) => Some(&Self::CYAN_CUSHION),
             (404, 0) => Some(&Self::CYAN_DYE),
             (229, 0) => Some(&Self::CYAN_GLAZED_TERRACOTTA),
             (735, 0) => Some(&Self::CYAN_HARNESS),
-            (-621, 9) => Some(&Self::CYAN_SHULKER_BOX),
-            (-681, 9) => Some(&Self::CYAN_STAINED_GLASS),
-            (-651, 9) => Some(&Self::CYAN_STAINED_GLASS_PANE),
-            (-732, 9) => Some(&Self::CYAN_TERRACOTTA),
+            (-621, 0) => Some(&Self::CYAN_SHULKER_BOX),
+            (-681, 0) => Some(&Self::CYAN_STAINED_GLASS),
+            (-651, 0) => Some(&Self::CYAN_STAINED_GLASS_PANE),
+            (-732, 0) => Some(&Self::CYAN_TERRACOTTA),
             (-561, 0) => Some(&Self::CYAN_WOOL),
             (-1175, 0) => Some(&Self::CYAN_WOOL_SLAB),
             (-1160, 0) => Some(&Self::CYAN_WOOL_STAIRS),
@@ -171474,12 +172975,12 @@ impl JavaToBedrockItemMapping {
             (-142, 0) => Some(&Self::DARK_OAK_BUTTON),
             (658, 0) => Some(&Self::DARK_OAK_CHEST_BOAT),
             (567, 0) => Some(&Self::DARK_OAK_DOOR),
-            (-577, 5) => Some(&Self::DARK_OAK_FENCE),
+            (-577, 0) => Some(&Self::DARK_OAK_FENCE),
             (186, 0) => Some(&Self::DARK_OAK_FENCE_GATE),
             (-505, 0) => Some(&Self::DARK_OAK_HANGING_SIGN),
-            (-803, 1) => Some(&Self::DARK_OAK_LEAVES),
-            (-572, 1) => Some(&Self::DARK_OAK_LOG),
-            (-743, 5) => Some(&Self::DARK_OAK_PLANKS),
+            (-803, 0) => Some(&Self::DARK_OAK_LEAVES),
+            (-572, 0) => Some(&Self::DARK_OAK_LOG),
+            (-743, 0) => Some(&Self::DARK_OAK_PLANKS),
             (-152, 0) => Some(&Self::DARK_OAK_PRESSURE_PLATE),
             (-829, 0) => Some(&Self::DARK_OAK_SAPLING),
             (-1052, 0) => Some(&Self::DARK_OAK_SHELF),
@@ -171487,25 +172988,25 @@ impl JavaToBedrockItemMapping {
             (-808, 0) => Some(&Self::DARK_OAK_SLAB),
             (164, 0) => Some(&Self::DARK_OAK_STAIRS),
             (-147, 0) => Some(&Self::DARK_OAK_TRAPDOOR),
-            (-818, 5) => Some(&Self::DARK_OAK_WOOD),
+            (-818, 0) => Some(&Self::DARK_OAK_WOOD),
             (-947, 0) => Some(&Self::DARK_PRISMARINE),
             (-886, 0) => Some(&Self::DARK_PRISMARINE_SLAB),
             (-3, 0) => Some(&Self::DARK_PRISMARINE_STAIRS),
             (151, 0) => Some(&Self::DAYLIGHT_DETECTOR),
-            (-586, 9) => Some(&Self::DEAD_BRAIN_CORAL),
+            (-586, 0) => Some(&Self::DEAD_BRAIN_CORAL),
             (-854, 0) => Some(&Self::DEAD_BRAIN_CORAL_BLOCK),
             (-844, 0) => Some(&Self::DEAD_BRAIN_CORAL_FAN),
-            (-587, 10) => Some(&Self::DEAD_BUBBLE_CORAL),
+            (-587, 0) => Some(&Self::DEAD_BUBBLE_CORAL),
             (-855, 0) => Some(&Self::DEAD_BUBBLE_CORAL_BLOCK),
             (-845, 0) => Some(&Self::DEAD_BUBBLE_CORAL_FAN),
             (32, 0) => Some(&Self::DEAD_BUSH),
-            (-588, 11) => Some(&Self::DEAD_FIRE_CORAL),
+            (-588, 0) => Some(&Self::DEAD_FIRE_CORAL),
             (-856, 0) => Some(&Self::DEAD_FIRE_CORAL_BLOCK),
             (-846, 0) => Some(&Self::DEAD_FIRE_CORAL_FAN),
-            (-589, 12) => Some(&Self::DEAD_HORN_CORAL),
+            (-589, 0) => Some(&Self::DEAD_HORN_CORAL),
             (-857, 0) => Some(&Self::DEAD_HORN_CORAL_BLOCK),
             (-847, 0) => Some(&Self::DEAD_HORN_CORAL_FAN),
-            (-585, 8) => Some(&Self::DEAD_TUBE_CORAL),
+            (-585, 0) => Some(&Self::DEAD_TUBE_CORAL),
             (-853, 0) => Some(&Self::DEAD_TUBE_CORAL_BLOCK),
             (-134, 0) => Some(&Self::DEAD_TUBE_CORAL_FAN),
             (323, 0) => Some(&Self::DEBUG_STICK),
@@ -171543,14 +173044,14 @@ impl JavaToBedrockItemMapping {
             (319, 0) => Some(&Self::DIAMOND_SHOVEL),
             (860, 0) => Some(&Self::DIAMOND_SPEAR),
             (318, 0) => Some(&Self::DIAMOND_SWORD),
-            (-592, 3) => Some(&Self::DIORITE),
+            (-592, 0) => Some(&Self::DIORITE),
             (-894, 0) => Some(&Self::DIORITE_SLAB),
             (-170, 0) => Some(&Self::DIORITE_STAIRS),
-            (-973, 3) => Some(&Self::DIORITE_WALL),
+            (-973, 0) => Some(&Self::DIORITE_WALL),
             (3, 0) => Some(&Self::DIRT),
             (198, 0) => Some(&Self::DIRT_PATH),
             (652, 0) => Some(&Self::DISC_FRAGMENT_5),
-            (23, 3) => Some(&Self::DISPENSER),
+            (23, 0) => Some(&Self::DISPENSER),
             (489, 0) => Some(&Self::DOLPHIN_SPAWN_EGG),
             (470, 0) => Some(&Self::DONKEY_SPAWN_EGG),
             (570, 0) => Some(&Self::DRAGON_BREATH),
@@ -171560,7 +173061,7 @@ impl JavaToBedrockItemMapping {
             (270, 0) => Some(&Self::DRIED_KELP),
             (-139, 0) => Some(&Self::DRIED_KELP_BLOCK),
             (-317, 0) => Some(&Self::DRIPSTONE_BLOCK),
-            (125, 3) => Some(&Self::DROPPER),
+            (125, 0) => Some(&Self::DROPPER),
             (488, 0) => Some(&Self::DROWNED_SPAWN_EGG),
             (698, 0) => Some(&Self::DUNE_ARMOR_TRIM_SMITHING_TEMPLATE),
             (662, 0) => Some(&Self::ECHO_SHARD),
@@ -171579,7 +173080,7 @@ impl JavaToBedrockItemMapping {
             (121, 0) => Some(&Self::END_STONE),
             (-162, 0) => Some(&Self::END_STONE_BRICK_SLAB),
             (-178, 0) => Some(&Self::END_STONE_BRICK_STAIRS),
-            (-980, 10) => Some(&Self::END_STONE_BRICK_WALL),
+            (-980, 0) => Some(&Self::END_STONE_BRICK_WALL),
             (206, 0) => Some(&Self::END_STONE_BRICKS),
             (130, 0) => Some(&Self::ENDER_CHEST),
             (512, 0) => Some(&Self::ENDER_DRAGON_SPAWN_EGG),
@@ -171612,7 +173113,7 @@ impl JavaToBedrockItemMapping {
             (-848, 0) => Some(&Self::FERN),
             (595, 0) => Some(&Self::FIELD_MASONED_BANNER_PATTERN),
             (520, 0) => Some(&Self::FIRE_CHARGE),
-            (-583, 3) => Some(&Self::FIRE_CORAL),
+            (-583, 0) => Some(&Self::FIRE_CORAL),
             (-851, 0) => Some(&Self::FIRE_CORAL_BLOCK),
             (-842, 0) => Some(&Self::FIRE_CORAL_FAN),
             (-1025, 0) => Some(&Self::FIREFLY_BUSH),
@@ -171672,29 +173173,29 @@ impl JavaToBedrockItemMapping {
             (326, 0) => Some(&Self::GOLDEN_SHOVEL),
             (861, 0) => Some(&Self::GOLDEN_SPEAR),
             (325, 0) => Some(&Self::GOLDEN_SWORD),
-            (-590, 1) => Some(&Self::GRANITE),
+            (-590, 0) => Some(&Self::GRANITE),
             (-896, 0) => Some(&Self::GRANITE_SLAB),
             (-169, 0) => Some(&Self::GRANITE_STAIRS),
-            (-972, 2) => Some(&Self::GRANITE_WALL),
+            (-972, 0) => Some(&Self::GRANITE_WALL),
             (2, 0) => Some(&Self::GRASS_BLOCK),
             (13, 0) => Some(&Self::GRAVEL),
             (577, 8) => Some(&Self::GRAY_BANNER),
             (421, 7) => Some(&Self::GRAY_BED),
             (871, 0) => Some(&Self::GRAY_BUNDLE),
             (-420, 0) => Some(&Self::GRAY_CANDLE),
-            (-603, 7) => Some(&Self::GRAY_CARPET),
-            (-634, 7) => Some(&Self::GRAY_CONCRETE),
-            (-715, 7) => Some(&Self::GRAY_CONCRETE_POWDER),
+            (-603, 0) => Some(&Self::GRAY_CARPET),
+            (-634, 0) => Some(&Self::GRAY_CONCRETE),
+            (-715, 0) => Some(&Self::GRAY_CONCRETE_POWDER),
             (-1217, 0) => Some(&Self::GRAY_CONCRETE_SLAB),
             (-1208, 0) => Some(&Self::GRAY_CONCRETE_STAIRS),
             (779, 0) => Some(&Self::GRAY_CUSHION),
             (406, 0) => Some(&Self::GRAY_DYE),
             (227, 0) => Some(&Self::GRAY_GLAZED_TERRACOTTA),
             (736, 0) => Some(&Self::GRAY_HARNESS),
-            (-619, 7) => Some(&Self::GRAY_SHULKER_BOX),
-            (-679, 7) => Some(&Self::GRAY_STAINED_GLASS),
-            (-649, 7) => Some(&Self::GRAY_STAINED_GLASS_PANE),
-            (-730, 7) => Some(&Self::GRAY_TERRACOTTA),
+            (-619, 0) => Some(&Self::GRAY_SHULKER_BOX),
+            (-679, 0) => Some(&Self::GRAY_STAINED_GLASS),
+            (-649, 0) => Some(&Self::GRAY_STAINED_GLASS_PANE),
+            (-730, 0) => Some(&Self::GRAY_TERRACOTTA),
             (-553, 0) => Some(&Self::GRAY_WOOL),
             (-1167, 0) => Some(&Self::GRAY_WOOL_SLAB),
             (-1158, 0) => Some(&Self::GRAY_WOOL_STAIRS),
@@ -171702,19 +173203,19 @@ impl JavaToBedrockItemMapping {
             (421, 13) => Some(&Self::GREEN_BED),
             (872, 0) => Some(&Self::GREEN_BUNDLE),
             (-426, 0) => Some(&Self::GREEN_CANDLE),
-            (-609, 13) => Some(&Self::GREEN_CARPET),
-            (-640, 13) => Some(&Self::GREEN_CONCRETE),
-            (-721, 13) => Some(&Self::GREEN_CONCRETE_POWDER),
+            (-609, 0) => Some(&Self::GREEN_CARPET),
+            (-640, 0) => Some(&Self::GREEN_CONCRETE),
+            (-721, 0) => Some(&Self::GREEN_CONCRETE_POWDER),
             (-1224, 0) => Some(&Self::GREEN_CONCRETE_SLAB),
             (-1212, 0) => Some(&Self::GREEN_CONCRETE_STAIRS),
             (780, 0) => Some(&Self::GREEN_CUSHION),
             (400, 0) => Some(&Self::GREEN_DYE),
             (233, 0) => Some(&Self::GREEN_GLAZED_TERRACOTTA),
             (737, 0) => Some(&Self::GREEN_HARNESS),
-            (-625, 13) => Some(&Self::GREEN_SHULKER_BOX),
-            (-685, 13) => Some(&Self::GREEN_STAINED_GLASS),
-            (-655, 13) => Some(&Self::GREEN_STAINED_GLASS_PANE),
-            (-736, 13) => Some(&Self::GREEN_TERRACOTTA),
+            (-625, 0) => Some(&Self::GREEN_SHULKER_BOX),
+            (-685, 0) => Some(&Self::GREEN_STAINED_GLASS),
+            (-655, 0) => Some(&Self::GREEN_STAINED_GLASS_PANE),
+            (-736, 0) => Some(&Self::GREEN_TERRACOTTA),
             (-560, 0) => Some(&Self::GREEN_WOOL),
             (-1174, 0) => Some(&Self::GREEN_WOOL_SLAB),
             (-1162, 0) => Some(&Self::GREEN_WOOL_STAIRS),
@@ -171737,7 +173238,7 @@ impl JavaToBedrockItemMapping {
             (603, 0) => Some(&Self::HONEYCOMB),
             (-221, 0) => Some(&Self::HONEYCOMB_BLOCK),
             (537, 0) => Some(&Self::HOPPER),
-            (-584, 4) => Some(&Self::HORN_CORAL),
+            (-584, 0) => Some(&Self::HORN_CORAL),
             (-852, 0) => Some(&Self::HORN_CORAL_BLOCK),
             (-843, 0) => Some(&Self::HORN_CORAL_FAN),
             (462, 0) => Some(&Self::HORSE_SPAWN_EGG),
@@ -171785,12 +173286,12 @@ impl JavaToBedrockItemMapping {
             (-143, 0) => Some(&Self::JUNGLE_BUTTON),
             (655, 0) => Some(&Self::JUNGLE_CHEST_BOAT),
             (565, 0) => Some(&Self::JUNGLE_DOOR),
-            (-578, 3) => Some(&Self::JUNGLE_FENCE),
+            (-578, 0) => Some(&Self::JUNGLE_FENCE),
             (185, 0) => Some(&Self::JUNGLE_FENCE_GATE),
             (-503, 0) => Some(&Self::JUNGLE_HANGING_SIGN),
-            (-802, 3) => Some(&Self::JUNGLE_LEAVES),
-            (-571, 3) => Some(&Self::JUNGLE_LOG),
-            (-741, 3) => Some(&Self::JUNGLE_PLANKS),
+            (-802, 0) => Some(&Self::JUNGLE_LEAVES),
+            (-571, 0) => Some(&Self::JUNGLE_LOG),
+            (-741, 0) => Some(&Self::JUNGLE_PLANKS),
             (-153, 0) => Some(&Self::JUNGLE_PRESSURE_PLATE),
             (-827, 0) => Some(&Self::JUNGLE_SAPLING),
             (-1050, 0) => Some(&Self::JUNGLE_SHELF),
@@ -171798,7 +173299,7 @@ impl JavaToBedrockItemMapping {
             (-806, 0) => Some(&Self::JUNGLE_SLAB),
             (136, 0) => Some(&Self::JUNGLE_STAIRS),
             (-148, 0) => Some(&Self::JUNGLE_TRAPDOOR),
-            (-816, 3) => Some(&Self::JUNGLE_WOOD),
+            (-816, 0) => Some(&Self::JUNGLE_WOOD),
             (385, 0) => Some(&Self::KELP),
             (65, 0) => Some(&Self::LADDER),
             (-208, 0) => Some(&Self::LANTERN),
@@ -171823,19 +173324,19 @@ impl JavaToBedrockItemMapping {
             (421, 3) => Some(&Self::LIGHT_BLUE_BED),
             (873, 0) => Some(&Self::LIGHT_BLUE_BUNDLE),
             (-416, 0) => Some(&Self::LIGHT_BLUE_CANDLE),
-            (-599, 3) => Some(&Self::LIGHT_BLUE_CARPET),
-            (-630, 3) => Some(&Self::LIGHT_BLUE_CONCRETE),
-            (-711, 3) => Some(&Self::LIGHT_BLUE_CONCRETE_POWDER),
+            (-599, 0) => Some(&Self::LIGHT_BLUE_CARPET),
+            (-630, 0) => Some(&Self::LIGHT_BLUE_CONCRETE),
+            (-711, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_POWDER),
             (-1226, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_SLAB),
             (-1204, 0) => Some(&Self::LIGHT_BLUE_CONCRETE_STAIRS),
             (781, 0) => Some(&Self::LIGHT_BLUE_CUSHION),
             (410, 0) => Some(&Self::LIGHT_BLUE_DYE),
             (223, 0) => Some(&Self::LIGHT_BLUE_GLAZED_TERRACOTTA),
             (738, 0) => Some(&Self::LIGHT_BLUE_HARNESS),
-            (-615, 3) => Some(&Self::LIGHT_BLUE_SHULKER_BOX),
-            (-675, 3) => Some(&Self::LIGHT_BLUE_STAINED_GLASS),
-            (-645, 3) => Some(&Self::LIGHT_BLUE_STAINED_GLASS_PANE),
-            (-726, 3) => Some(&Self::LIGHT_BLUE_TERRACOTTA),
+            (-615, 0) => Some(&Self::LIGHT_BLUE_SHULKER_BOX),
+            (-675, 0) => Some(&Self::LIGHT_BLUE_STAINED_GLASS),
+            (-645, 0) => Some(&Self::LIGHT_BLUE_STAINED_GLASS_PANE),
+            (-726, 0) => Some(&Self::LIGHT_BLUE_TERRACOTTA),
             (-562, 0) => Some(&Self::LIGHT_BLUE_WOOL),
             (-1176, 0) => Some(&Self::LIGHT_BLUE_WOOL_SLAB),
             (-1154, 0) => Some(&Self::LIGHT_BLUE_WOOL_STAIRS),
@@ -171843,20 +173344,20 @@ impl JavaToBedrockItemMapping {
             (421, 8) => Some(&Self::LIGHT_GRAY_BED),
             (874, 0) => Some(&Self::LIGHT_GRAY_BUNDLE),
             (-421, 0) => Some(&Self::LIGHT_GRAY_CANDLE),
-            (-604, 8) => Some(&Self::LIGHT_GRAY_CARPET),
-            (-635, 8) => Some(&Self::LIGHT_GRAY_CONCRETE),
-            (-716, 8) => Some(&Self::LIGHT_GRAY_CONCRETE_POWDER),
+            (-604, 0) => Some(&Self::LIGHT_GRAY_CARPET),
+            (-635, 0) => Some(&Self::LIGHT_GRAY_CONCRETE),
+            (-716, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_POWDER),
             (-1216, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_SLAB),
             (-1209, 0) => Some(&Self::LIGHT_GRAY_CONCRETE_STAIRS),
             (782, 0) => Some(&Self::LIGHT_GRAY_CUSHION),
             (405, 0) => Some(&Self::LIGHT_GRAY_DYE),
             (228, 0) => Some(&Self::LIGHT_GRAY_GLAZED_TERRACOTTA),
             (739, 0) => Some(&Self::LIGHT_GRAY_HARNESS),
-            (-620, 8) => Some(&Self::LIGHT_GRAY_SHULKER_BOX),
-            (-680, 8) => Some(&Self::LIGHT_GRAY_STAINED_GLASS),
-            (-650, 8) => Some(&Self::LIGHT_GRAY_STAINED_GLASS_PANE),
-            (-731, 8) => Some(&Self::LIGHT_GRAY_TERRACOTTA),
-            (-552, 8) => Some(&Self::LIGHT_GRAY_WOOL),
+            (-620, 0) => Some(&Self::LIGHT_GRAY_SHULKER_BOX),
+            (-680, 0) => Some(&Self::LIGHT_GRAY_STAINED_GLASS),
+            (-650, 0) => Some(&Self::LIGHT_GRAY_STAINED_GLASS_PANE),
+            (-731, 0) => Some(&Self::LIGHT_GRAY_TERRACOTTA),
+            (-552, 0) => Some(&Self::LIGHT_GRAY_WOOL),
             (-1166, 0) => Some(&Self::LIGHT_GRAY_WOOL_SLAB),
             (-1159, 0) => Some(&Self::LIGHT_GRAY_WOOL_STAIRS),
             (147, 0) => Some(&Self::LIGHT_WEIGHTED_PRESSURE_PLATE),
@@ -171868,19 +173369,19 @@ impl JavaToBedrockItemMapping {
             (421, 5) => Some(&Self::LIME_BED),
             (875, 0) => Some(&Self::LIME_BUNDLE),
             (-418, 0) => Some(&Self::LIME_CANDLE),
-            (-601, 5) => Some(&Self::LIME_CARPET),
-            (-632, 5) => Some(&Self::LIME_CONCRETE),
-            (-713, 5) => Some(&Self::LIME_CONCRETE_POWDER),
+            (-601, 0) => Some(&Self::LIME_CARPET),
+            (-632, 0) => Some(&Self::LIME_CONCRETE),
+            (-713, 0) => Some(&Self::LIME_CONCRETE_POWDER),
             (-1223, 0) => Some(&Self::LIME_CONCRETE_SLAB),
             (-1206, 0) => Some(&Self::LIME_CONCRETE_STAIRS),
             (783, 0) => Some(&Self::LIME_CUSHION),
             (408, 0) => Some(&Self::LIME_DYE),
             (225, 0) => Some(&Self::LIME_GLAZED_TERRACOTTA),
             (740, 0) => Some(&Self::LIME_HARNESS),
-            (-617, 5) => Some(&Self::LIME_SHULKER_BOX),
-            (-677, 5) => Some(&Self::LIME_STAINED_GLASS),
-            (-647, 5) => Some(&Self::LIME_STAINED_GLASS_PANE),
-            (-728, 5) => Some(&Self::LIME_TERRACOTTA),
+            (-617, 0) => Some(&Self::LIME_SHULKER_BOX),
+            (-677, 0) => Some(&Self::LIME_STAINED_GLASS),
+            (-647, 0) => Some(&Self::LIME_STAINED_GLASS_PANE),
+            (-728, 0) => Some(&Self::LIME_TERRACOTTA),
             (-559, 0) => Some(&Self::LIME_WOOL),
             (-1173, 0) => Some(&Self::LIME_WOOL_SLAB),
             (-1156, 0) => Some(&Self::LIME_WOOL_STAIRS),
@@ -171893,19 +173394,19 @@ impl JavaToBedrockItemMapping {
             (421, 2) => Some(&Self::MAGENTA_BED),
             (876, 0) => Some(&Self::MAGENTA_BUNDLE),
             (-415, 0) => Some(&Self::MAGENTA_CANDLE),
-            (-598, 2) => Some(&Self::MAGENTA_CARPET),
-            (-629, 2) => Some(&Self::MAGENTA_CONCRETE),
-            (-710, 2) => Some(&Self::MAGENTA_CONCRETE_POWDER),
+            (-598, 0) => Some(&Self::MAGENTA_CARPET),
+            (-629, 0) => Some(&Self::MAGENTA_CONCRETE),
+            (-710, 0) => Some(&Self::MAGENTA_CONCRETE_POWDER),
             (-1229, 0) => Some(&Self::MAGENTA_CONCRETE_SLAB),
             (-1203, 0) => Some(&Self::MAGENTA_CONCRETE_STAIRS),
             (784, 0) => Some(&Self::MAGENTA_CUSHION),
             (411, 0) => Some(&Self::MAGENTA_DYE),
             (222, 0) => Some(&Self::MAGENTA_GLAZED_TERRACOTTA),
             (741, 0) => Some(&Self::MAGENTA_HARNESS),
-            (-614, 2) => Some(&Self::MAGENTA_SHULKER_BOX),
-            (-674, 2) => Some(&Self::MAGENTA_STAINED_GLASS),
-            (-644, 2) => Some(&Self::MAGENTA_STAINED_GLASS_PANE),
-            (-725, 2) => Some(&Self::MAGENTA_TERRACOTTA),
+            (-614, 0) => Some(&Self::MAGENTA_SHULKER_BOX),
+            (-674, 0) => Some(&Self::MAGENTA_STAINED_GLASS),
+            (-644, 0) => Some(&Self::MAGENTA_STAINED_GLASS_PANE),
+            (-725, 0) => Some(&Self::MAGENTA_TERRACOTTA),
             (-565, 0) => Some(&Self::MAGENTA_WOOL),
             (-1179, 0) => Some(&Self::MAGENTA_WOOL_SLAB),
             (-1153, 0) => Some(&Self::MAGENTA_WOOL_STAIRS),
@@ -171946,10 +173447,10 @@ impl JavaToBedrockItemMapping {
             (48, 0) => Some(&Self::MOSSY_COBBLESTONE),
             (-888, 0) => Some(&Self::MOSSY_COBBLESTONE_SLAB),
             (-179, 0) => Some(&Self::MOSSY_COBBLESTONE_STAIRS),
-            (-971, 1) => Some(&Self::MOSSY_COBBLESTONE_WALL),
+            (-971, 0) => Some(&Self::MOSSY_COBBLESTONE_WALL),
             (-166, 0) => Some(&Self::MOSSY_STONE_BRICK_SLAB),
             (-175, 0) => Some(&Self::MOSSY_STONE_BRICK_STAIRS),
-            (-978, 8) => Some(&Self::MOSSY_STONE_BRICK_WALL),
+            (-978, 0) => Some(&Self::MOSSY_STONE_BRICK_WALL),
             (-868, 0) => Some(&Self::MOSSY_STONE_BRICKS),
             (687, 0) => Some(&Self::MOURNER_POTTERY_SHERD),
             (-473, 0) => Some(&Self::MUD),
@@ -171993,7 +173494,7 @@ impl JavaToBedrockItemMapping {
             (113, 0) => Some(&Self::NETHER_BRICK_FENCE),
             (-877, 0) => Some(&Self::NETHER_BRICK_SLAB),
             (114, 0) => Some(&Self::NETHER_BRICK_STAIRS),
-            (-979, 9) => Some(&Self::NETHER_BRICK_WALL),
+            (-979, 0) => Some(&Self::NETHER_BRICK_WALL),
             (112, 0) => Some(&Self::NETHER_BRICKS),
             (-288, 0) => Some(&Self::NETHER_GOLD_ORE),
             (153, 0) => Some(&Self::NETHER_QUARTZ_ORE),
@@ -172048,9 +173549,9 @@ impl JavaToBedrockItemMapping {
             (421, 1) => Some(&Self::ORANGE_BED),
             (877, 0) => Some(&Self::ORANGE_BUNDLE),
             (-414, 0) => Some(&Self::ORANGE_CANDLE),
-            (-597, 1) => Some(&Self::ORANGE_CARPET),
-            (-628, 1) => Some(&Self::ORANGE_CONCRETE),
-            (-709, 1) => Some(&Self::ORANGE_CONCRETE_POWDER),
+            (-597, 0) => Some(&Self::ORANGE_CARPET),
+            (-628, 0) => Some(&Self::ORANGE_CONCRETE),
+            (-709, 0) => Some(&Self::ORANGE_CONCRETE_POWDER),
             (-1221, 0) => Some(&Self::ORANGE_CONCRETE_SLAB),
             (-1202, 0) => Some(&Self::ORANGE_CONCRETE_STAIRS),
             (785, 0) => Some(&Self::ORANGE_CUSHION),
@@ -172058,10 +173559,10 @@ impl JavaToBedrockItemMapping {
             (221, 0) => Some(&Self::ORANGE_GLAZED_TERRACOTTA),
             (742, 0) => Some(&Self::ORANGE_HARNESS),
             (-1144, 0) => Some(&Self::ORANGE_POPLAR_LEAVES),
-            (-613, 1) => Some(&Self::ORANGE_SHULKER_BOX),
-            (-673, 1) => Some(&Self::ORANGE_STAINED_GLASS),
-            (-643, 1) => Some(&Self::ORANGE_STAINED_GLASS_PANE),
-            (-724, 1) => Some(&Self::ORANGE_TERRACOTTA),
+            (-613, 0) => Some(&Self::ORANGE_SHULKER_BOX),
+            (-673, 0) => Some(&Self::ORANGE_STAINED_GLASS),
+            (-643, 0) => Some(&Self::ORANGE_STAINED_GLASS_PANE),
+            (-724, 0) => Some(&Self::ORANGE_TERRACOTTA),
             (-834, 0) => Some(&Self::ORANGE_TULIP),
             (-557, 0) => Some(&Self::ORANGE_WOOL),
             (-1171, 0) => Some(&Self::ORANGE_WOOL_SLAB),
@@ -172129,9 +173630,9 @@ impl JavaToBedrockItemMapping {
             (421, 6) => Some(&Self::PINK_BED),
             (878, 0) => Some(&Self::PINK_BUNDLE),
             (-419, 0) => Some(&Self::PINK_CANDLE),
-            (-602, 6) => Some(&Self::PINK_CARPET),
-            (-633, 6) => Some(&Self::PINK_CONCRETE),
-            (-714, 6) => Some(&Self::PINK_CONCRETE_POWDER),
+            (-602, 0) => Some(&Self::PINK_CARPET),
+            (-633, 0) => Some(&Self::PINK_CONCRETE),
+            (-714, 0) => Some(&Self::PINK_CONCRETE_POWDER),
             (-1230, 0) => Some(&Self::PINK_CONCRETE_SLAB),
             (-1207, 0) => Some(&Self::PINK_CONCRETE_STAIRS),
             (786, 0) => Some(&Self::PINK_CUSHION),
@@ -172139,15 +173640,15 @@ impl JavaToBedrockItemMapping {
             (226, 0) => Some(&Self::PINK_GLAZED_TERRACOTTA),
             (743, 0) => Some(&Self::PINK_HARNESS),
             (-549, 0) => Some(&Self::PINK_PETALS),
-            (-618, 6) => Some(&Self::PINK_SHULKER_BOX),
-            (-678, 6) => Some(&Self::PINK_STAINED_GLASS),
-            (-648, 6) => Some(&Self::PINK_STAINED_GLASS_PANE),
-            (-729, 6) => Some(&Self::PINK_TERRACOTTA),
+            (-618, 0) => Some(&Self::PINK_SHULKER_BOX),
+            (-678, 0) => Some(&Self::PINK_STAINED_GLASS),
+            (-648, 0) => Some(&Self::PINK_STAINED_GLASS_PANE),
+            (-729, 0) => Some(&Self::PINK_TERRACOTTA),
             (-836, 0) => Some(&Self::PINK_TULIP),
             (-566, 0) => Some(&Self::PINK_WOOL),
             (-1180, 0) => Some(&Self::PINK_WOOL_SLAB),
             (-1157, 0) => Some(&Self::PINK_WOOL_STAIRS),
-            (33, 1) => Some(&Self::PISTON),
+            (33, 0) => Some(&Self::PISTON),
             (-612, 0) => Some(&Self::PITCHER_PLANT),
             (297, 0) => Some(&Self::PITCHER_POD),
             (-967, 0) => Some(&Self::PLAYER_HEAD),
@@ -172156,7 +173657,7 @@ impl JavaToBedrockItemMapping {
             (-308, 0) => Some(&Self::POINTED_DRIPSTONE),
             (282, 0) => Some(&Self::POISONOUS_POTATO),
             (477, 0) => Some(&Self::POLAR_BEAR_SPAWN_EGG),
-            (-595, 6) => Some(&Self::POLISHED_ANDESITE),
+            (-595, 0) => Some(&Self::POLISHED_ANDESITE),
             (-892, 0) => Some(&Self::POLISHED_ANDESITE_SLAB),
             (-174, 0) => Some(&Self::POLISHED_ANDESITE_STAIRS),
             (-235, 0) => Some(&Self::POLISHED_BASALT),
@@ -172186,10 +173687,10 @@ impl JavaToBedrockItemMapping {
             (-384, 0) => Some(&Self::POLISHED_DEEPSLATE_SLAB),
             (-385, 0) => Some(&Self::POLISHED_DEEPSLATE_STAIRS),
             (-386, 0) => Some(&Self::POLISHED_DEEPSLATE_WALL),
-            (-593, 4) => Some(&Self::POLISHED_DIORITE),
+            (-593, 0) => Some(&Self::POLISHED_DIORITE),
             (-895, 0) => Some(&Self::POLISHED_DIORITE_SLAB),
             (-173, 0) => Some(&Self::POLISHED_DIORITE_STAIRS),
-            (-591, 2) => Some(&Self::POLISHED_GRANITE),
+            (-591, 0) => Some(&Self::POLISHED_GRANITE),
             (-897, 0) => Some(&Self::POLISHED_GRANITE_SLAB),
             (-172, 0) => Some(&Self::POLISHED_GRANITE_STAIRS),
             (-1097, 0) => Some(&Self::POLISHED_SULFUR),
@@ -172233,7 +173734,7 @@ impl JavaToBedrockItemMapping {
             (575, 0) => Some(&Self::PRISMARINE_SHARD),
             (-885, 0) => Some(&Self::PRISMARINE_SLAB),
             (-2, 0) => Some(&Self::PRISMARINE_STAIRS),
-            (-981, 11) => Some(&Self::PRISMARINE_WALL),
+            (-981, 0) => Some(&Self::PRISMARINE_WALL),
             (689, 0) => Some(&Self::PRIZE_POTTERY_SHERD),
             (267, 0) => Some(&Self::PUFFERFISH),
             (370, 0) => Some(&Self::PUFFERFISH_BUCKET),
@@ -172245,24 +173746,24 @@ impl JavaToBedrockItemMapping {
             (421, 10) => Some(&Self::PURPLE_BED),
             (879, 0) => Some(&Self::PURPLE_BUNDLE),
             (-423, 0) => Some(&Self::PURPLE_CANDLE),
-            (-606, 10) => Some(&Self::PURPLE_CARPET),
-            (-637, 10) => Some(&Self::PURPLE_CONCRETE),
-            (-718, 10) => Some(&Self::PURPLE_CONCRETE_POWDER),
+            (-606, 0) => Some(&Self::PURPLE_CARPET),
+            (-637, 0) => Some(&Self::PURPLE_CONCRETE),
+            (-718, 0) => Some(&Self::PURPLE_CONCRETE_POWDER),
             (-1228, 0) => Some(&Self::PURPLE_CONCRETE_SLAB),
             (-1211, 0) => Some(&Self::PURPLE_CONCRETE_STAIRS),
             (787, 0) => Some(&Self::PURPLE_CUSHION),
             (403, 0) => Some(&Self::PURPLE_DYE),
             (219, 0) => Some(&Self::PURPLE_GLAZED_TERRACOTTA),
             (744, 0) => Some(&Self::PURPLE_HARNESS),
-            (-622, 10) => Some(&Self::PURPLE_SHULKER_BOX),
-            (-682, 10) => Some(&Self::PURPLE_STAINED_GLASS),
-            (-652, 10) => Some(&Self::PURPLE_STAINED_GLASS_PANE),
-            (-733, 10) => Some(&Self::PURPLE_TERRACOTTA),
+            (-622, 0) => Some(&Self::PURPLE_SHULKER_BOX),
+            (-682, 0) => Some(&Self::PURPLE_STAINED_GLASS),
+            (-652, 0) => Some(&Self::PURPLE_STAINED_GLASS_PANE),
+            (-733, 0) => Some(&Self::PURPLE_TERRACOTTA),
             (-564, 0) => Some(&Self::PURPLE_WOOL),
             (-1178, 0) => Some(&Self::PURPLE_WOOL_SLAB),
             (-1161, 0) => Some(&Self::PURPLE_WOOL_STAIRS),
             (201, 0) => Some(&Self::PURPUR_BLOCK),
-            (-951, 2) => Some(&Self::PURPUR_PILLAR),
+            (-951, 0) => Some(&Self::PURPUR_PILLAR),
             (-884, 0) => Some(&Self::PURPUR_SLAB),
             (203, 0) => Some(&Self::PURPUR_STAIRS),
             (534, 0) => Some(&Self::QUARTZ),
@@ -172290,9 +173791,9 @@ impl JavaToBedrockItemMapping {
             (421, 14) => Some(&Self::RED_BED),
             (880, 0) => Some(&Self::RED_BUNDLE),
             (-427, 0) => Some(&Self::RED_CANDLE),
-            (-610, 14) => Some(&Self::RED_CARPET),
-            (-641, 14) => Some(&Self::RED_CONCRETE),
-            (-722, 14) => Some(&Self::RED_CONCRETE_POWDER),
+            (-610, 0) => Some(&Self::RED_CARPET),
+            (-641, 0) => Some(&Self::RED_CONCRETE),
+            (-722, 0) => Some(&Self::RED_CONCRETE_POWDER),
             (-1220, 0) => Some(&Self::RED_CONCRETE_SLAB),
             (-1199, 0) => Some(&Self::RED_CONCRETE_STAIRS),
             (788, 0) => Some(&Self::RED_CUSHION),
@@ -172300,22 +173801,22 @@ impl JavaToBedrockItemMapping {
             (234, 0) => Some(&Self::RED_GLAZED_TERRACOTTA),
             (745, 0) => Some(&Self::RED_HARNESS),
             (40, 0) => Some(&Self::RED_MUSHROOM),
-            (100, 14) => Some(&Self::RED_MUSHROOM_BLOCK),
+            (100, 0) => Some(&Self::RED_MUSHROOM_BLOCK),
             (-890, 0) => Some(&Self::RED_NETHER_BRICK_SLAB),
             (-184, 0) => Some(&Self::RED_NETHER_BRICK_STAIRS),
-            (-983, 13) => Some(&Self::RED_NETHER_BRICK_WALL),
+            (-983, 0) => Some(&Self::RED_NETHER_BRICK_WALL),
             (215, 0) => Some(&Self::RED_NETHER_BRICKS),
             (-1145, 0) => Some(&Self::RED_POPLAR_LEAVES),
             (-949, 0) => Some(&Self::RED_SAND),
             (179, 0) => Some(&Self::RED_SANDSTONE),
             (182, 0) => Some(&Self::RED_SANDSTONE_SLAB),
             (180, 0) => Some(&Self::RED_SANDSTONE_STAIRS),
-            (-982, 12) => Some(&Self::RED_SANDSTONE_WALL),
+            (-982, 0) => Some(&Self::RED_SANDSTONE_WALL),
             (857, 0) => Some(&Self::RED_SHRUB),
-            (-626, 14) => Some(&Self::RED_SHULKER_BOX),
-            (-686, 14) => Some(&Self::RED_STAINED_GLASS),
-            (-656, 14) => Some(&Self::RED_STAINED_GLASS_PANE),
-            (-737, 14) => Some(&Self::RED_TERRACOTTA),
+            (-626, 0) => Some(&Self::RED_SHULKER_BOX),
+            (-686, 0) => Some(&Self::RED_STAINED_GLASS),
+            (-656, 0) => Some(&Self::RED_STAINED_GLASS_PANE),
+            (-737, 0) => Some(&Self::RED_TERRACOTTA),
             (-833, 0) => Some(&Self::RED_TULIP),
             (-556, 0) => Some(&Self::RED_WOOL),
             (-1170, 0) => Some(&Self::RED_WOOL_SLAB),
@@ -172348,7 +173849,7 @@ impl JavaToBedrockItemMapping {
             (24, 0) => Some(&Self::SANDSTONE),
             (-872, 0) => Some(&Self::SANDSTONE_SLAB),
             (128, 0) => Some(&Self::SANDSTONE_STAIRS),
-            (-975, 5) => Some(&Self::SANDSTONE_WALL),
+            (-975, 0) => Some(&Self::SANDSTONE_WALL),
             (-165, 0) => Some(&Self::SCAFFOLDING),
             (690, 0) => Some(&Self::SCRAPE_POTTERY_SHERD),
             (-458, 0) => Some(&Self::SCULK),
@@ -172427,12 +173928,12 @@ impl JavaToBedrockItemMapping {
             (-144, 0) => Some(&Self::SPRUCE_BUTTON),
             (656, 0) => Some(&Self::SPRUCE_CHEST_BOAT),
             (563, 0) => Some(&Self::SPRUCE_DOOR),
-            (-579, 1) => Some(&Self::SPRUCE_FENCE),
+            (-579, 0) => Some(&Self::SPRUCE_FENCE),
             (183, 0) => Some(&Self::SPRUCE_FENCE_GATE),
             (-501, 0) => Some(&Self::SPRUCE_HANGING_SIGN),
-            (-800, 1) => Some(&Self::SPRUCE_LEAVES),
-            (-569, 1) => Some(&Self::SPRUCE_LOG),
-            (-739, 1) => Some(&Self::SPRUCE_PLANKS),
+            (-800, 0) => Some(&Self::SPRUCE_LEAVES),
+            (-569, 0) => Some(&Self::SPRUCE_LOG),
+            (-739, 0) => Some(&Self::SPRUCE_PLANKS),
             (-154, 0) => Some(&Self::SPRUCE_PRESSURE_PLATE),
             (-825, 0) => Some(&Self::SPRUCE_SAPLING),
             (-1048, 0) => Some(&Self::SPRUCE_SHELF),
@@ -172440,15 +173941,15 @@ impl JavaToBedrockItemMapping {
             (-804, 0) => Some(&Self::SPRUCE_SLAB),
             (134, 0) => Some(&Self::SPRUCE_STAIRS),
             (-149, 0) => Some(&Self::SPRUCE_TRAPDOOR),
-            (-814, 1) => Some(&Self::SPRUCE_WOOD),
+            (-814, 0) => Some(&Self::SPRUCE_WOOD),
             (640, 0) => Some(&Self::SPYGLASS),
             (454, 0) => Some(&Self::SQUID_SPAWN_EGG),
-            (29, 1) => Some(&Self::STICKY_PISTON),
+            (29, 0) => Some(&Self::STICKY_PISTON),
             (1, 0) => Some(&Self::STONE),
             (317, 0) => Some(&Self::STONE_AXE),
             (-875, 0) => Some(&Self::STONE_BRICK_SLAB),
             (109, 0) => Some(&Self::STONE_BRICK_STAIRS),
-            (-977, 7) => Some(&Self::STONE_BRICK_WALL),
+            (-977, 0) => Some(&Self::STONE_BRICK_WALL),
             (98, 0) => Some(&Self::STONE_BRICKS),
             (77, 0) => Some(&Self::STONE_BUTTON),
             (333, 0) => Some(&Self::STONE_HOE),
@@ -172465,28 +173966,28 @@ impl JavaToBedrockItemMapping {
             (500, 0) => Some(&Self::STRIDER_SPAWN_EGG),
             (329, 0) => Some(&Self::STRING),
             (-8, 0) => Some(&Self::STRIPPED_ACACIA_LOG),
-            (-823, 12) => Some(&Self::STRIPPED_ACACIA_WOOD),
+            (-823, 0) => Some(&Self::STRIPPED_ACACIA_WOOD),
             (-528, 0) => Some(&Self::STRIPPED_BAMBOO_BLOCK),
             (-6, 0) => Some(&Self::STRIPPED_BIRCH_LOG),
-            (-821, 10) => Some(&Self::STRIPPED_BIRCH_WOOD),
+            (-821, 0) => Some(&Self::STRIPPED_BIRCH_WOOD),
             (-535, 0) => Some(&Self::STRIPPED_CHERRY_LOG),
             (-545, 0) => Some(&Self::STRIPPED_CHERRY_WOOD),
             (-300, 0) => Some(&Self::STRIPPED_CRIMSON_HYPHAE),
             (-240, 0) => Some(&Self::STRIPPED_CRIMSON_STEM),
             (-9, 0) => Some(&Self::STRIPPED_DARK_OAK_LOG),
-            (-824, 13) => Some(&Self::STRIPPED_DARK_OAK_WOOD),
+            (-824, 0) => Some(&Self::STRIPPED_DARK_OAK_WOOD),
             (-7, 0) => Some(&Self::STRIPPED_JUNGLE_LOG),
-            (-822, 11) => Some(&Self::STRIPPED_JUNGLE_WOOD),
+            (-822, 0) => Some(&Self::STRIPPED_JUNGLE_WOOD),
             (-485, 0) => Some(&Self::STRIPPED_MANGROVE_LOG),
             (-498, 0) => Some(&Self::STRIPPED_MANGROVE_WOOD),
             (-10, 0) => Some(&Self::STRIPPED_OAK_LOG),
-            (-819, 8) => Some(&Self::STRIPPED_OAK_WOOD),
+            (-819, 0) => Some(&Self::STRIPPED_OAK_WOOD),
             (-994, 0) => Some(&Self::STRIPPED_PALE_OAK_LOG),
             (-1004, 0) => Some(&Self::STRIPPED_PALE_OAK_WOOD),
             (-1131, 0) => Some(&Self::STRIPPED_POPLAR_LOG),
             (-1141, 0) => Some(&Self::STRIPPED_POPLAR_WOOD),
             (-5, 0) => Some(&Self::STRIPPED_SPRUCE_LOG),
-            (-820, 9) => Some(&Self::STRIPPED_SPRUCE_WOOD),
+            (-820, 0) => Some(&Self::STRIPPED_SPRUCE_WOOD),
             (-301, 0) => Some(&Self::STRIPPED_WARPED_HYPHAE),
             (-241, 0) => Some(&Self::STRIPPED_WARPED_STEM),
             (252, 0) => Some(&Self::STRUCTURE_BLOCK),
@@ -172656,7 +174157,7 @@ impl JavaToBedrockItemMapping {
             (-356, 0) => Some(&Self::WEATHERED_CUT_COPPER_STAIRS),
             (-1060, 0) => Some(&Self::WEATHERED_LIGHTNING_ROD),
             (-231, 0) => Some(&Self::WEEPING_VINES),
-            (-984, 1) => Some(&Self::WET_SPONGE),
+            (-984, 0) => Some(&Self::WET_SPONGE),
             (337, 0) => Some(&Self::WHEAT),
             (291, 0) => Some(&Self::WHEAT_SEEDS),
             (577, 15) => Some(&Self::WHITE_BANNER),
@@ -172702,9 +174203,9 @@ impl JavaToBedrockItemMapping {
             (421, 4) => Some(&Self::YELLOW_BED),
             (882, 0) => Some(&Self::YELLOW_BUNDLE),
             (-417, 0) => Some(&Self::YELLOW_CANDLE),
-            (-600, 4) => Some(&Self::YELLOW_CARPET),
-            (-631, 4) => Some(&Self::YELLOW_CONCRETE),
-            (-712, 4) => Some(&Self::YELLOW_CONCRETE_POWDER),
+            (-600, 0) => Some(&Self::YELLOW_CARPET),
+            (-631, 0) => Some(&Self::YELLOW_CONCRETE),
+            (-712, 0) => Some(&Self::YELLOW_CONCRETE_POWDER),
             (-1222, 0) => Some(&Self::YELLOW_CONCRETE_SLAB),
             (-1205, 0) => Some(&Self::YELLOW_CONCRETE_STAIRS),
             (790, 0) => Some(&Self::YELLOW_CUSHION),
@@ -172712,10 +174213,10 @@ impl JavaToBedrockItemMapping {
             (224, 0) => Some(&Self::YELLOW_GLAZED_TERRACOTTA),
             (747, 0) => Some(&Self::YELLOW_HARNESS),
             (-1146, 0) => Some(&Self::YELLOW_POPLAR_LEAVES),
-            (-616, 4) => Some(&Self::YELLOW_SHULKER_BOX),
-            (-676, 4) => Some(&Self::YELLOW_STAINED_GLASS),
-            (-646, 4) => Some(&Self::YELLOW_STAINED_GLASS_PANE),
-            (-727, 4) => Some(&Self::YELLOW_TERRACOTTA),
+            (-616, 0) => Some(&Self::YELLOW_SHULKER_BOX),
+            (-676, 0) => Some(&Self::YELLOW_STAINED_GLASS),
+            (-646, 0) => Some(&Self::YELLOW_STAINED_GLASS_PANE),
+            (-727, 0) => Some(&Self::YELLOW_TERRACOTTA),
             (-558, 0) => Some(&Self::YELLOW_WOOL),
             (-1172, 0) => Some(&Self::YELLOW_WOOL_SLAB),
             (-1155, 0) => Some(&Self::YELLOW_WOOL_STAIRS),

@@ -1,4 +1,6 @@
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+use pumpkin_protocol::java::client::play::{
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CUpdateRecipes,
+};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -28,7 +30,7 @@ use pumpkin_protocol::java::server::play::{
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
-    codec::var_int::VarInt,
+    codec::{recipe::DynamicRecipe, var_int::VarInt},
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
@@ -1098,6 +1100,16 @@ impl JavaClient {
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
+    }
+
+    /// Sends the item sets of the crafting stations and the stonecutter recipes.
+    pub fn send_recipe_data(&self, dynamic: &[DynamicRecipe]) {
+        match CUpdateRecipes::encode(dynamic, CURRENT_MC_VERSION) {
+            Ok(data) => {
+                self.try_send_packet(&CUpdateRecipes::new(&data));
+            }
+            Err(error) => error!("Failed to encode the recipes: {error}"),
+        }
     }
 
     pub async fn send_packet<P: ClientPacket>(&self, packet: &P) {

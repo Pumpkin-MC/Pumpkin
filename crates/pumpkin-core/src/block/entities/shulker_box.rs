@@ -214,6 +214,11 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
 }
 
 impl ShulkerBoxBlockEntity {
+    /// Returns the number of players currently viewing this container.
+    pub fn get_viewer_count(&self) -> u16 {
+        self.viewers.get_viewer_count()
+    }
+
     pub const INVENTORY_SIZE: usize = 27;
     pub const OPEN_ANIMATION_EVENT_TYPE: u8 = 1;
     pub const ID: &'static str = "minecraft:shulker_box";

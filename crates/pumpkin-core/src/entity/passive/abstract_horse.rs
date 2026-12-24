@@ -966,7 +966,7 @@ pub fn register_horse_goals(horse: &Arc<dyn Mob>) {
     goals.add_goal(6, Box::new(WanderAroundGoal::water_avoiding(0.7)));
     goals.add_goal(
         7,
-        LookAtEntityGoal::with_default(Arc::downgrade(horse), &EntityType::PLAYER, 6.0),
+        LookAtEntityGoal::with_default(Arc::<dyn Mob>::downgrade(horse), &EntityType::PLAYER, 6.0),
     );
     goals.add_goal(8, Box::new(RandomLookAroundGoal::default()));
     if horse

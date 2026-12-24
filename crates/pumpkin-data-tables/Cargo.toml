@@ -1,0 +1,22 @@
+[package]
+name = "pumpkin-data-tables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+phf = { workspace = true, features = ["macros"] }
+pumpkin-util.workspace = true
+serde = { workspace = true }
+
+[build-dependencies]
+flate2.workspace = true
+reqwest = { workspace = true, features = ["blocking", "json"] }
+rustls.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

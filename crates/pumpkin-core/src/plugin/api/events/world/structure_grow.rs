@@ -10,6 +10,7 @@ pub enum TreeType {
     Jungle,
     Acacia,
     DarkOak,
+    PaleOak,
     Mangrove,
     Cherry,
     Poplar,

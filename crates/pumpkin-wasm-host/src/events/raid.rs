@@ -1,6 +1,6 @@
 use crate::state::PluginHostState;
 use crate::{
-    events::{CleanupEvent, ToFromWasmEvent, from_wasm_block_position, to_wasm_block_position},
+    events::{CleanupEvent, ToFromWasmEvent, to_wasm_block_position},
     pumpkin::plugin::event::{
         RaidFinishEvent as RaidFinishEventData, RaidSpawnWaveEvent as RaidSpawnWaveEventData,
         RaidStopEvent as RaidStopEventData, RaidTriggerEvent as RaidTriggerEventData,
@@ -25,13 +25,6 @@ impl ToFromWasmEvent for RaidFinishEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            victory: data.victory,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for RaidSpawnWaveEvent {
@@ -48,14 +41,6 @@ impl ToFromWasmEvent for RaidSpawnWaveEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            wave: data.wave,
-            pos: from_wasm_block_position(data.pos),
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -74,13 +59,6 @@ impl ToFromWasmEvent for RaidStopEvent {
         self.cancelled = data.cancelled;
         self.reason = data.reason;
     }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            reason: data.reason,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for RaidTriggerEvent {
@@ -96,12 +74,5 @@ impl ToFromWasmEvent for RaidTriggerEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            pos: from_wasm_block_position(data.pos),
-            cancelled: data.cancelled,
-        }
     }
 }

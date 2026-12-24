@@ -3214,16 +3214,27 @@ version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "crc32c",
  "criterion",
- "flate2",
  "phf",
+ "pumpkin-data-tables",
  "pumpkin-nbt",
  "pumpkin-util",
  "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "pumpkin-data-tables"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "flate2",
+ "phf",
+ "pumpkin-util",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
- "tracing",
  "zip",
 ]
 

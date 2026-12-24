@@ -342,6 +342,7 @@ const fn to_wasm_bedrock_input_mode(mode: i32) -> pumpkin::plugin::player::Bedro
         2 => pumpkin::plugin::player::BedrockInputMode::Touch,
         3 => pumpkin::plugin::player::BedrockInputMode::GamePad,
         4 => pumpkin::plugin::player::BedrockInputMode::MotionController,
+        5 => pumpkin::plugin::player::BedrockInputMode::GamePadAndMouse,
         _ => pumpkin::plugin::player::BedrockInputMode::Unknown,
     }
 }
@@ -358,7 +359,8 @@ const fn to_wasm_bedrock_graphics_mode(mode: i32) -> pumpkin::plugin::player::Be
     match mode {
         0 => pumpkin::plugin::player::BedrockGraphicsMode::Simple,
         1 => pumpkin::plugin::player::BedrockGraphicsMode::Fancy,
-        2 => pumpkin::plugin::player::BedrockGraphicsMode::RayTraced,
+        2 => pumpkin::plugin::player::BedrockGraphicsMode::Advanced,
+        3 => pumpkin::plugin::player::BedrockGraphicsMode::RayTraced,
         _ => pumpkin::plugin::player::BedrockGraphicsMode::Unknown,
     }
 }
@@ -690,438 +692,64 @@ pub(crate) fn parse_ban_expiry(
     None
 }
 
-#[allow(clippy::too_many_lines)]
-const fn from_wasm_bedrock_disconnect_reason(
-    reason: pumpkin::plugin::player::BedrockDisconnectReason,
-) -> DisconnectReason {
-    match reason {
-        pumpkin::plugin::player::BedrockDisconnectReason::Unknown => DisconnectReason::Unknown,
-        pumpkin::plugin::player::BedrockDisconnectReason::CantConnectNoInternet => {
-            DisconnectReason::CantConnectNoInternet
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoPermissions => {
-            DisconnectReason::NoPermissions
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UnrecoverableError => {
-            DisconnectReason::UnrecoverableError
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ThirdPartyBlocked => {
-            DisconnectReason::ThirdPartyBlocked
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ThirdPartyNoInternet => {
-            DisconnectReason::ThirdPartyNoInternet
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ThirdPartyBadIp => {
-            DisconnectReason::ThirdPartyBadIP
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ThirdPartyNoServerOrServerLocked => {
-            DisconnectReason::ThirdPartyNoServerOrServerLocked
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::VersionMismatch => {
-            DisconnectReason::VersionMismatch
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SkinIssue => DisconnectReason::SkinIssue,
-        pumpkin::plugin::player::BedrockDisconnectReason::InviteSessionNotFound => {
-            DisconnectReason::InviteSessionNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EduLevelSettingsMissing => {
-            DisconnectReason::EduLevelSettingsMissing
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LocalServerNotFound => {
-            DisconnectReason::LocalServerNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LegacyDisconnect => {
-            DisconnectReason::LegacyDisconnect
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UserLeaveGameAttempted => {
-            DisconnectReason::UserLeaveGameAttempted
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::PlatformLockedSkinsError => {
-            DisconnectReason::PlatformLockedSkinsError
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsWorldUnassigned => {
-            DisconnectReason::RealmsWorldUnassigned
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsServerCantConnect => {
-            DisconnectReason::RealmsServerCantConnect
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsServerHidden => {
-            DisconnectReason::RealmsServerHidden
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsServerDisabledBeta => {
-            DisconnectReason::RealmsServerDisabledBeta
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsServerDisabled => {
-            DisconnectReason::RealmsServerDisabled
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::CrossPlatformDisabled => {
-            DisconnectReason::CrossPlatformDisabled
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::CantConnect => {
-            DisconnectReason::CantConnect
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SessionNotFound => {
-            DisconnectReason::SessionNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ClientSettingsIncompatibleWithServer => {
-            DisconnectReason::ClientSettingsIncompatibleWithServer
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ServerFull => {
-            DisconnectReason::ServerFull
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidPlatformSkin => {
-            DisconnectReason::InvalidPlatformSkin
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditionVersionMismatch => {
-            DisconnectReason::EditionVersionMismatch
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditionMismatch => {
-            DisconnectReason::EditionMismatch
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LevelNewerThanExeVersion => {
-            DisconnectReason::LevelNewerThanExeVersion
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoFailOccurred => {
-            DisconnectReason::NoFailOccurred
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::BannedSkin => {
-            DisconnectReason::BannedSkin
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::Timeout => DisconnectReason::Timeout,
-        pumpkin::plugin::player::BedrockDisconnectReason::ServerNotFound => {
-            DisconnectReason::ServerNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::OutdatedServer => {
-            DisconnectReason::OutdatedServer
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::OutdatedClient => {
-            DisconnectReason::OutdatedClient
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoPremiumPlatform => {
-            DisconnectReason::NoPremiumPlatform
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::MultiplayerDisabled => {
-            DisconnectReason::MultiplayerDisabled
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoWifi => DisconnectReason::NoWiFi,
-        pumpkin::plugin::player::BedrockDisconnectReason::WorldCorruption => {
-            DisconnectReason::WorldCorruption
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoReason => DisconnectReason::NoReason,
-        pumpkin::plugin::player::BedrockDisconnectReason::Disconnected => {
-            DisconnectReason::Disconnected
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidPlayer => {
-            DisconnectReason::InvalidPlayer
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LoggedInOtherLocation => {
-            DisconnectReason::LoggedInOtherLocation
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ServerIdConflict => {
-            DisconnectReason::ServerIdConflict
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NotAllowed => {
-            DisconnectReason::NotAllowed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NotAuthenticated => {
-            DisconnectReason::NotAuthenticated
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidTenant => {
-            DisconnectReason::InvalidTenant
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UnknownPacket => {
-            DisconnectReason::UnknownPacket
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UnexpectedPacket => {
-            DisconnectReason::UnexpectedPacket
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidCommandRequestPacket => {
-            DisconnectReason::InvalidCommandRequestPacket
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::HostSuspended => {
-            DisconnectReason::HostSuspended
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LoginPacketNoRequest => {
-            DisconnectReason::LoginPacketNoRequest
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LoginPacketNoCert => {
-            DisconnectReason::LoginPacketNoCert
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::MissingClient => {
-            DisconnectReason::MissingClient
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::Kicked => DisconnectReason::Kicked,
-        pumpkin::plugin::player::BedrockDisconnectReason::KickedForExploit => {
-            DisconnectReason::KickedForExploit
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::KickedForIdle => {
-            DisconnectReason::KickedForIdle
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ResourcePackProblem => {
-            DisconnectReason::ResourcePackProblem
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::IncompatiblePack => {
-            DisconnectReason::IncompatiblePack
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::OutOfStorage => {
-            DisconnectReason::OutOfStorage
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidLevel => {
-            DisconnectReason::InvalidLevel
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::DisconnectPacket => {
-            DisconnectReason::DisconnectPacket
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::BlockMismatch => {
-            DisconnectReason::BlockMismatch
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidHeights => {
-            DisconnectReason::InvalidHeights
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidWidths => {
-            DisconnectReason::InvalidWidths
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ConnectionLost => {
-            DisconnectReason::ConnectionLost
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ZombieConnection => {
-            DisconnectReason::ZombieConnection
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::Shutdown => DisconnectReason::Shutdown,
-        pumpkin::plugin::player::BedrockDisconnectReason::ReasonNotSet => {
-            DisconnectReason::ReasonNotSet
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LoadingStateTimeout => {
-            DisconnectReason::LoadingStateTimeout
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ResourcePackLoadingFailed => {
-            DisconnectReason::ResourcePackLoadingFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SearchingForSessionLoadingScreenFailed => {
-            DisconnectReason::SearchingForSessionLoadingScreenFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetProtocolVersion => {
-            DisconnectReason::NetherNetProtocolVersion
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SubsystemStatusError => {
-            DisconnectReason::SubsystemStatusError
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EmptyAuthFromDiscovery => {
-            DisconnectReason::EmptyAuthFromDiscovery
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EmptyUrlFromDiscovery => {
-            DisconnectReason::EmptyUrlFromDiscovery
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ExpiredAuthFromDiscovery => {
-            DisconnectReason::ExpiredAuthFromDiscovery
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UnknownSignalServiceSignInFailure => {
-            DisconnectReason::UnknownSignalServiceSignInFailure
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::XblJoinLobbyFailure => {
-            DisconnectReason::XBLJoinLobbyFailure
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::UnspecifiedClientInstanceDisconnection => {
-            DisconnectReason::UnspecifiedClientInstanceDisconnection
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSessionNotFound => {
-            DisconnectReason::NetherNetSessionNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetCreatePeerConnection => {
-            DisconnectReason::NetherNetCreatePeerConnection
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetIce => {
-            DisconnectReason::NetherNetICE
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetConnectRequest => {
-            DisconnectReason::NetherNetConnectRequest
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetConnectResponse => {
-            DisconnectReason::NetherNetConnectResponse
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetNegotiationTimeout => {
-            DisconnectReason::NetherNetNegotiationTimeout
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetInactivityTimeout => {
-            DisconnectReason::NetherNetInactivityTimeout
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::StaleConnectionBeingReplaced => {
-            DisconnectReason::StaleConnectionBeingReplaced
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsSessionNotFound => {
-            DisconnectReason::RealmsSessionNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::BadPacket => DisconnectReason::BadPacket,
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetFailedToCreateOffer => {
-            DisconnectReason::NetherNetFailedToCreateOffer
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetFailedToCreateAnswer => {
-            DisconnectReason::NetherNetFailedToCreateAnswer
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetFailedToSetLocalDescription => {
-            DisconnectReason::NetherNetFailedToSetLocalDescription
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetFailedToSetRemoteDescription => {
-            DisconnectReason::NetherNetFailedToSetRemoteDescription
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetNegotiationTimeoutWaitingForResponse => {
-            DisconnectReason::NetherNetNegotiationTimeoutWaitingForResponse
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetNegotiationTimeoutWaitingForAccept => {
-            DisconnectReason::NetherNetNegotiationTimeoutWaitingForAccept
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetIncomingConnectionIgnored => {
-            DisconnectReason::NetherNetIncomingConnectionIgnored
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingParsingFailure => {
-            DisconnectReason::NetherNetSignalingParsingFailure
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingUnknownError => {
-            DisconnectReason::NetherNetSignalingUnknownError
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingUnicastDeliveryFailed => {
-            DisconnectReason::NetherNetSignalingUnicastDeliveryFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingBroadcastDeliveryFailed => {
-            DisconnectReason::NetherNetSignalingBroadcastDeliveryFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingGenericDeliveryFailed => {
-            DisconnectReason::NetherNetSignalingGenericDeliveryFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorMismatchEditorWorld => {
-            DisconnectReason::EditorMismatchEditorWorld
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorMismatchVanillaWorld => {
-            DisconnectReason::EditorMismatchVanillaWorld
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::WorldTransferNotPrimaryClient => {
-            DisconnectReason::WorldTransferNotPrimaryClient
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RequestServerShutdown => {
-            DisconnectReason::RequestServerShutdown
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ClientGameSetupCancelled => {
-            DisconnectReason::ClientGameSetupCancelled
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ClientGameSetupFailed => {
-            DisconnectReason::ClientGameSetupFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NoVenue => DisconnectReason::NoVenue,
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetSignalingSigninFailed => {
-            DisconnectReason::NetherNetSignalingSigninFailed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SessionAccessDenied => {
-            DisconnectReason::SessionAccessDenied
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ServiceSigninIssue => {
-            DisconnectReason::ServiceSigninIssue
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetNoSignalingChannel => {
-            DisconnectReason::NetherNetNoSignalingChannel
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetNotLoggedIn => {
-            DisconnectReason::NetherNetNotLoggedIn
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetClientSignalingError => {
-            DisconnectReason::NetherNetClientSignalingError
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::SubClientLoginDisabled => {
-            DisconnectReason::SubClientLoginDisabled
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::DeepLinkTryingToOpenDemoWorldWhileSignedIn => {
-            DisconnectReason::DeepLinkTryingToOpenDemoWorldWhileSignedIn
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::AsyncJoinTaskDenied => {
-            DisconnectReason::AsyncJoinTaskDenied
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::RealmsTimelineRequired => {
-            DisconnectReason::RealmsTimelineRequired
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::GuestWithoutHost => {
-            DisconnectReason::GuestWithoutHost
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::FailedToJoinExperience => {
-            DisconnectReason::FailedToJoinExperience
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetDataChannelClosed => {
-            DisconnectReason::NetherNetDataChannelClosed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::DiscoveryEnvironmentMismatch => {
-            DisconnectReason::DiscoveryEnvironmentMismatch
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::HostWithoutKeys => {
-            DisconnectReason::HostWithoutKeys
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::HostSignedOut => {
-            DisconnectReason::HostSignedOut
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ScriptWatchdogException => {
-            DisconnectReason::ScriptWatchdogException
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ScriptMemoryLimitExceeded => {
-            DisconnectReason::ScriptMemoryLimitExceeded
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::StorageLowDuringGameplay => {
-            DisconnectReason::StorageLowDuringGameplay
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::StorageFullDuringGameplay => {
-            DisconnectReason::StorageFullDuringGameplay
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::LevelStorageCorruption => {
-            DisconnectReason::LevelStorageCorruption
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditionMismatchVanillaToEdu => {
-            DisconnectReason::EditionMismatchVanillaToEdu
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditionMismatchEduToVanilla => {
-            DisconnectReason::EditionMismatchEduToVanilla
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorMismatchEditorToVanilla => {
-            DisconnectReason::EditorMismatchEditorToVanilla
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorMismatchVanillaToEditor => {
-            DisconnectReason::EditorMismatchVanillaToEditor
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::DenyListed => {
-            DisconnectReason::DenyListed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NonceMissing => {
-            DisconnectReason::NonceMissing
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NonceNotFound => {
-            DisconnectReason::NonceNotFound
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NonceExpired => {
-            DisconnectReason::NonceExpired
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NonceNotValid => {
-            DisconnectReason::NonceNotValid
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::HostDisconnected => {
-            DisconnectReason::HostDisconnected
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorJoinIntentPolicyFailure => {
-            DisconnectReason::EditorJoinIntentPolicyFailure
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NetherNetIdentityNotAllowed => {
-            DisconnectReason::NetherNetIdentityNotAllowed
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::InvalidName => {
-            DisconnectReason::InvalidName
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::ExpiredToken => {
-            DisconnectReason::ExpiredToken
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::HostAcceptsNoTypeOfAuth => {
-            DisconnectReason::HostAcceptsNoTypeOfAuth
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::NotAuthenticatedFastFail => {
-            DisconnectReason::NotAuthenticatedFastFail
-        }
-        pumpkin::plugin::player::BedrockDisconnectReason::EditorNotAllowed => {
-            DisconnectReason::EditorNotAllowed
-        }
-    }
+macro_rules! disconnect_reasons {
+    ($($name:ident,)*) => {
+        const fn from_wasm_bedrock_disconnect_reason(
+            reason: pumpkin::plugin::player::BedrockDisconnectReason,
+        ) -> DisconnectReason {
+            use pumpkin::plugin::player::BedrockDisconnectReason as Wit;
+            match reason { $(Wit::$name => DisconnectReason::$name,)* }
+        }
+    };
+}
+disconnect_reasons! {
+    Unknown, CantConnectNoInternet, NoPermissions, UnrecoverableError, ThirdPartyBlocked,
+    ThirdPartyNoInternet, ThirdPartyBadIp, ThirdPartyNoServerOrServerLocked,
+    VersionMismatch, SkinIssue, InviteSessionNotFound, EduLevelSettingsMissing,
+    LocalServerNotFound, LegacyDisconnect, UserLeaveGameAttempted, PlatformLockedSkinsError,
+    RealmsWorldUnassigned, RealmsServerCantConnect, RealmsServerHidden,
+    RealmsServerDisabledBeta, RealmsServerDisabled, CrossPlatformDisabled, CantConnect,
+    SessionNotFound, ClientSettingsIncompatibleWithServer, ServerFull, InvalidPlatformSkin,
+    EditionVersionMismatch, EditionMismatch, LevelNewerThanExeVersion, NoFailOccurred,
+    BannedSkin, Timeout, ServerNotFound, OutdatedServer, OutdatedClient, NoPremiumPlatform,
+    MultiplayerDisabled, NoWifi, WorldCorruption, NoReason, Disconnected, InvalidPlayer,
+    LoggedInOtherLocation, ServerIdConflict, NotAllowed, NotAuthenticated, InvalidTenant,
+    UnknownPacket, UnexpectedPacket, InvalidCommandRequestPacket, HostSuspended,
+    LoginPacketNoRequest, LoginPacketNoCert, MissingClient, Kicked, KickedForExploit,
+    KickedForIdle, ResourcePackProblem, IncompatiblePack, OutOfStorage, InvalidLevel,
+    DisconnectPacket, BlockMismatch, InvalidHeights, InvalidWidths, ConnectionLost,
+    ZombieConnection, Shutdown, ReasonNotSet, LoadingStateTimeout,
+    ResourcePackLoadingFailed, SearchingForSessionLoadingScreenFailed,
+    NetherNetProtocolVersion, SubsystemStatusError, EmptyAuthFromDiscovery,
+    EmptyUrlFromDiscovery, ExpiredAuthFromDiscovery, UnknownSignalServiceSignInFailure,
+    XblJoinLobbyFailure, UnspecifiedClientInstanceDisconnection, NetherNetSessionNotFound,
+    NetherNetCreatePeerConnection, NetherNetIce, NetherNetConnectRequest,
+    NetherNetConnectResponse, NetherNetNegotiationTimeout, NetherNetInactivityTimeout,
+    StaleConnectionBeingReplaced, RealmsSessionNotFound, BadPacket,
+    NetherNetFailedToCreateOffer, NetherNetFailedToCreateAnswer,
+    NetherNetFailedToSetLocalDescription, NetherNetFailedToSetRemoteDescription,
+    NetherNetNegotiationTimeoutWaitingForResponse,
+    NetherNetNegotiationTimeoutWaitingForAccept, NetherNetIncomingConnectionIgnored,
+    NetherNetSignalingParsingFailure, NetherNetSignalingUnknownError,
+    NetherNetSignalingUnicastDeliveryFailed, NetherNetSignalingBroadcastDeliveryFailed,
+    NetherNetSignalingGenericDeliveryFailed, EditorMismatchEditorWorld,
+    EditorMismatchVanillaWorld, WorldTransferNotPrimaryClient, RequestServerShutdown,
+    ClientGameSetupCancelled, ClientGameSetupFailed, NoVenue,
+    NetherNetSignalingSigninFailed, SessionAccessDenied, ServiceSigninIssue,
+    NetherNetNoSignalingChannel, NetherNetNotLoggedIn, NetherNetClientSignalingError,
+    SubClientLoginDisabled, DeepLinkTryingToOpenDemoWorldWhileSignedIn, AsyncJoinTaskDenied,
+    RealmsTimelineRequired, GuestWithoutHost, FailedToJoinExperience,
+    NetherNetDataChannelClosed, DiscoveryEnvironmentMismatch, HostWithoutKeys,
+    HostSignedOut, ScriptWatchdogException, ScriptMemoryLimitExceeded,
+    StorageLowDuringGameplay, StorageFullDuringGameplay, LevelStorageCorruption,
+    EditionMismatchVanillaToEdu, EditionMismatchEduToVanilla, EditorMismatchEditorToVanilla,
+    EditorMismatchVanillaToEditor, DenyListed, NonceMissing, NonceNotFound, NonceExpired,
+    NonceNotValid, HostDisconnected, EditorJoinIntentPolicyFailure,
+    NetherNetIdentityNotAllowed, InvalidName, ExpiredToken, HostAcceptsNoTypeOfAuth,
+    NotAuthenticatedFastFail, EditorNotAllowed, MissingStructureData, UnsupportedTransport,
+    SubClientLoginNotBound, SessionRuntimeError, SessionInvalidResponse,
+    SessionNetworkError, SessionServiceError, SessionServiceUnavailable, SessionThrottled,
+    SessionRequestRejected, SessionUnknownError, BrokenData,
 }
 
 impl pumpkin::plugin::player::Host for PluginHostState {
@@ -1840,12 +1468,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        if let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        {
-            player.remove_effect(status_effect);
-        }
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
+        player.remove_effect(status_effect);
         Ok(())
     }
 
@@ -1861,11 +1485,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        Ok(
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-                .is_some_and(|status_effect| player.has_effect(status_effect)),
-        )
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
+        Ok(player.has_effect(status_effect))
     }
 
     fn get_effect(
@@ -1874,12 +1495,11 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         effect: pumpkin::plugin::status_effect::StatusEffectType,
     ) -> wasmtime::Result<Option<pumpkin::plugin::status_effect::StatusEffectInstance>> {
         let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        if let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-            && let Some(eff) = player.get_effect(status_effect)
-        {
-            return Ok(super::status_effect::to_wasm_status_effect_instance(&eff));
+        let status_effect = crate::generated::names::from_wit_status_effect(effect);
+        if let Some(eff) = player.get_effect(status_effect) {
+            return Ok(Some(super::status_effect::to_wit_status_effect_instance(
+                &eff,
+            )));
         }
         Ok(None)
     }
@@ -1890,13 +1510,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<Vec<pumpkin::plugin::status_effect::StatusEffectInstance>> {
         let player = self.get(&player)?;
         let effects = player.get_active_effects();
-        let mut list = Vec::with_capacity(effects.len());
-        for eff in &effects {
-            if let Some(instance) = super::status_effect::to_wasm_status_effect_instance(eff) {
-                list.push(instance);
-            }
-        }
-        Ok(list)
+        let effects = effects.iter();
+        Ok(effects
+            .map(super::status_effect::to_wit_status_effect_instance)
+            .collect())
     }
 
     fn get_post_effects(&mut self, player: Resource<Player>) -> wasmtime::Result<Vec<String>> {
@@ -2119,12 +1736,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pos: crate::pumpkin::plugin::common::Position,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let pos_vec = from_wasm_position(pos);
-        let block_pos = pumpkin_util::math::position::BlockPos::new(
-            pos_vec.x as i32,
-            pos_vec.y as i32,
-            pos_vec.z as i32,
-        );
+        let block_pos = pumpkin_util::math::position::BlockPos::floored_v(from_wasm_position(pos));
         player.set_compass_target(block_pos);
         Ok(())
     }
@@ -2151,12 +1763,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pos: crate::pumpkin::plugin::common::Position,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let pos_vec = from_wasm_position(pos);
-        let block_pos = pumpkin_util::math::position::BlockPos::new(
-            pos_vec.x as i32,
-            pos_vec.y as i32,
-            pos_vec.z as i32,
-        );
+        let block_pos = pumpkin_util::math::position::BlockPos::floored_v(from_wasm_position(pos));
         player.set_respawn_location(block_pos);
         Ok(())
     }
@@ -2374,6 +1981,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         self.ray_trace_block(player, max_distance, include_fluids)
     }
 
+    // TODO: spawn the projectile. That fires events, so it has to become async (see bindings.rs).
     fn launch_projectile(
         &mut self,
         _player: Resource<Player>,
@@ -3557,21 +3165,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         effect: pumpkin::plugin::status_effect::StatusEffectInstance,
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
-            return Ok(());
-        };
-        let effect = pumpkin_data::potion::Effect {
-            effect_type: status_effect,
-            duration: effect.duration as i32,
-            amplifier: effect.amplifier,
-            ambient: effect.ambient,
-            show_particles: effect.show_particles,
-            show_icon: effect.show_icon,
-            blend: false,
-        };
+        let effect = super::status_effect::from_wit_status_effect_instance(effect);
 
         run_blocking(accessor, move || {
             player.add_effect(effect);
@@ -4158,9 +3752,7 @@ impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?.clone();
 
-        // SAFETY: The WIT enum variants and discriminants are 1:1 generated from entity_statuses.json
-        let internal_status: pumpkin_data::entity_status::EntityStatus =
-            unsafe { std::mem::transmute(status as u8) };
+        let internal_status = crate::generated::names::from_wit_entity_status(status);
         let packet = pumpkin_protocol::java::client::play::CEntityStatus::new(
             entity_id,
             internal_status as u8 as i8,
@@ -4202,7 +3794,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             .client
             .java()
             .ok_or_else(|| wasmtime::Error::msg("Not a java player"))?;
-        if let Some(bytes) = crate::generated_packets::serialize_java_packet(
+        if let Some(bytes) = crate::generated::packets::serialize_java_packet(
             &packet,
             pumpkin_data::packet::CURRENT_MC_VERSION,
         ) {
@@ -4296,21 +3888,24 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         let (player, protocol_dialog) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let player = state.get(&player)?.clone();
-            let protocol_dialog = super::events::dialog::protocol_dialog_from_wasm(state, &dialog);
-            Ok((player, protocol_dialog))
+            let protocol_dialog = super::events::dialog::dialog_from_wit(state, &dialog);
+            super::events::cleanup::cleanup_dialog(state, &dialog);
+            Ok((player, protocol_dialog.map_err(wasmtime::Error::msg)?))
         })?;
 
         let operation = async move {
+            let mut protocol_dialog = protocol_dialog;
             if let Some(server) = player.world().server.upgrade() {
                 let mut event =
                     pumpkin_core::plugin::api::events::dialog::dialog_show::DialogShowEvent::new(
                         player.clone(),
-                        protocol_dialog.clone(),
+                        protocol_dialog,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                protocol_dialog = event.dialog;
             }
 
             if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
@@ -4340,7 +3935,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             Ok(())
         };
 
-        in_active_context(accessor, operation).await?
+        Box::pin(in_active_context(accessor, operation)).await?
     }
 
     async fn clear_dialog(
@@ -4740,7 +4335,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?.clone();
 
-        if let Some(bytes) = crate::generated_packets::serialize_bedrock_packet(&packet) {
+        if let Some(bytes) = crate::generated::packets::serialize_bedrock_packet(&packet) {
             in_active_context(accessor, player.client.send_packet_now_data(bytes)).await?;
         }
         Ok(())

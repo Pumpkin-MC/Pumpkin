@@ -4,12 +4,12 @@ use tokio::sync::Mutex;
 use crate::state::PluginHostState;
 use crate::{
     events::{
-        CleanupEvent, ToFromWasmEvent, consume_player, consume_text_component, consume_world,
-        from_wasm_block_name, from_wasm_block_position, from_wasm_click_type,
+        CleanupEvent, ToFromWasmEvent, consume_item_stacks, consume_player, consume_text_component,
+        consume_world, from_wasm_block_name, from_wasm_block_position,
         from_wasm_entity_interaction_action, from_wasm_entity_type, from_wasm_game_mode,
-        from_wasm_hand, from_wasm_position, to_wasm_block_position, to_wasm_click_type,
-        to_wasm_entity_interaction_action, to_wasm_entity_type, to_wasm_game_mode, to_wasm_hand,
-        to_wasm_position,
+        from_wasm_hand, from_wasm_position, to_wasm_block_name, to_wasm_block_position,
+        to_wasm_click_type, to_wasm_entity_interaction_action, to_wasm_entity_type,
+        to_wasm_game_mode, to_wasm_hand, to_wasm_position,
     },
     gui::{from_wit_screen, to_wit_screen},
     pumpkin::plugin::{
@@ -244,18 +244,9 @@ impl ToFromWasmEvent for InventoryClickEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            window_type: data.window_type.map(from_wit_screen),
-            click_type: from_wasm_click_type(data.click_type),
-            slot: data.slot,
-            raw_slot: data.raw_slot,
-            clicked_item: None, // We don't change clicked_item from WASM
-            cursor: None,       // We don't change cursor from WASM
-            hotbar_button: data.hotbar_button,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -334,15 +325,6 @@ impl ToFromWasmEvent for PlayerTransferEvent {
         self.host = data.host;
         self.port = data.port;
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            host: data.host,
-            port: data.port,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -429,13 +411,6 @@ impl ToFromWasmEvent for PlayerCommandSendEvent {
         data.cleanup_event(state);
 
         self.commands = data.commands;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            commands: data.commands,
-        }
     }
 }
 
@@ -813,7 +788,8 @@ impl ToFromWasmEvent for PlayerEggThrowEvent {
             egg_uuid: WitUuid::from_wit(&data.egg_uuid),
             hatching: data.hatching,
             num_hatches: data.num_hatches,
-            hatching_type: from_wasm_entity_type(&data.hatching_type),
+            hatching_type: from_wasm_entity_type(&data.hatching_type)
+                .unwrap_or(&pumpkin_data::entity::EntityType::CHICKEN),
             cancelled: data.cancelled,
         }
     }
@@ -877,7 +853,7 @@ impl ToFromWasmEvent for PlayerInteractEvent {
             clicked_pos: self.clicked_pos.map(to_wasm_block_position),
             clicked_face: self.clicked_face.map(crate::mob::to_wit_block_direction),
             hand: to_wasm_hand(self.hand),
-            block: self.block.name.to_string(),
+            block: to_wasm_block_name(self.block),
             cancelled: self.cancelled,
         }
     }
@@ -1018,22 +994,6 @@ impl ToFromWasmEvent for PlayerInteractEntityEvent {
         self.action = from_wasm_entity_interaction_action(data.action);
         self.sneaking = data.sneaking;
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        let player = consume_player(state, &data.player);
-        let target = player
-            .world()
-            .get_entity_by_id(data.entity_id)
-            .expect("entity not found");
-        Self {
-            player,
-            target,
-            action: from_wasm_entity_interaction_action(data.action),
-            target_position: None,
-            sneaking: data.sneaking,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1323,14 +1283,6 @@ impl ToFromWasmEvent for PlayerAdvancementDoneEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            advancement_id: data.advancement_id,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerAnimationEvent {
@@ -1356,18 +1308,6 @@ impl ToFromWasmEvent for PlayerAnimationEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            animation_type: match data.animation_type.as_str() {
-                "ArmSwingOff" => PlayerAnimationType::ArmSwingOff,
-                "LeaveBed" => PlayerAnimationType::LeaveBed,
-                _ => PlayerAnimationType::ArmSwingMain,
-            },
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerArmorStandManipulateEvent {
@@ -1389,15 +1329,6 @@ impl ToFromWasmEvent for PlayerArmorStandManipulateEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            armor_stand_id: data.armor_stand_id,
-            slot: data.slot,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerBucketEntityEvent {
@@ -1418,15 +1349,6 @@ impl ToFromWasmEvent for PlayerBucketEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            bucket_item: data.bucket_item,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1455,15 +1377,6 @@ impl ToFromWasmEvent for PlayerChangedWorldEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            from_world: consume_world(state, &data.from_world),
-            to_world: consume_world(state, &data.to_world),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerChannelEvent {
@@ -1483,14 +1396,6 @@ impl ToFromWasmEvent for PlayerChannelEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            channel: data.channel,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1512,14 +1417,6 @@ impl ToFromWasmEvent for PlayerCommandPreprocessEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.command = data.command;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            command: data.command,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1546,17 +1443,6 @@ impl ToFromWasmEvent for PlayerEditBookEvent {
         self.pages = data.pages;
         self.title = data.title;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            slot: data.slot,
-            pages: data.pages,
-            title: data.title,
-            signing: data.signing,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerElytraBoostEvent {
@@ -1576,14 +1462,6 @@ impl ToFromWasmEvent for PlayerElytraBoostEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            firework_id: data.firework_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1605,14 +1483,6 @@ impl ToFromWasmEvent for PlayerExpCooldownChangeEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.new_cooldown = data.new_cooldown;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            new_cooldown: data.new_cooldown,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1641,12 +1511,9 @@ impl ToFromWasmEvent for PlayerHarvestBlockEvent {
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.harvested_items = consume_item_stacks(state, &data.harvested_items);
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PlayerHarvestBlockEvent from WASM")
     }
 }
 
@@ -1667,14 +1534,6 @@ impl ToFromWasmEvent for PlayerHideEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1721,16 +1580,6 @@ impl ToFromWasmEvent for PlayerItemMendEvent {
         self.repair_amount = data.repair_amount;
         self.exp_consumed = data.exp_consumed;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            item_name: data.item_name,
-            repair_amount: data.repair_amount,
-            exp_consumed: data.exp_consumed,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerKickEvent {
@@ -1752,14 +1601,6 @@ impl ToFromWasmEvent for PlayerKickEvent {
         self.cancelled = data.cancelled;
         self.reason = data.reason;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            reason: data.reason,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerLeashEntityEvent {
@@ -1780,15 +1621,6 @@ impl ToFromWasmEvent for PlayerLeashEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            holder_id: data.holder_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1832,14 +1664,6 @@ impl ToFromWasmEvent for PlayerLocaleChangeEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            new_locale: data.new_locale,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1896,15 +1720,6 @@ impl ToFromWasmEvent for PlayerOpenSignEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            block_pos: from_wasm_block_position(data.block_pos),
-            is_front: data.is_front,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerPortalEvent {
@@ -1926,15 +1741,6 @@ impl ToFromWasmEvent for PlayerPortalEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.to_pos = data.to_pos.map(from_wasm_block_position);
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            from_pos: from_wasm_block_position(data.from_pos),
-            to_pos: data.to_pos.map(from_wasm_block_position),
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -1991,14 +1797,6 @@ impl ToFromWasmEvent for PlayerRiptideEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            item_name: data.item_name,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerShearEntityEvent {
@@ -2020,15 +1818,6 @@ impl ToFromWasmEvent for PlayerShearEntityEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            hand: data.hand,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerShowEntityEvent {
@@ -2048,14 +1837,6 @@ impl ToFromWasmEvent for PlayerShowEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2079,15 +1860,6 @@ impl ToFromWasmEvent for PlayerSpawnChangeEvent {
         self.cancelled = data.cancelled;
         self.new_spawn = data.new_spawn.map(from_wasm_block_position);
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            new_spawn: data.new_spawn.map(from_wasm_block_position),
-            forced: data.forced,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerStatisticIncrementEvent {
@@ -2110,15 +1882,6 @@ impl ToFromWasmEvent for PlayerStatisticIncrementEvent {
         self.cancelled = data.cancelled;
         self.amount = data.amount;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            statistic_id: data.statistic_id,
-            amount: data.amount,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerSwapHandItemsEvent {
@@ -2137,13 +1900,6 @@ impl ToFromWasmEvent for PlayerSwapHandItemsEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2169,10 +1925,6 @@ impl ToFromWasmEvent for PlayerTakeLecternBookEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PlayerTakeLecternBookEvent from WASM")
-    }
 }
 
 impl ToFromWasmEvent for PlayerUnleashEntityEvent {
@@ -2192,14 +1944,6 @@ impl ToFromWasmEvent for PlayerUnleashEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2222,14 +1966,6 @@ impl ToFromWasmEvent for PlayerVelocityEvent {
         self.cancelled = data.cancelled;
         self.velocity = from_wasm_position(data.velocity);
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            velocity: from_wasm_position(data.velocity),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerInputEvent {
@@ -2250,14 +1986,6 @@ impl ToFromWasmEvent for PlayerInputEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.input = data.input;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            input: data.input,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2283,18 +2011,6 @@ impl ToFromWasmEvent for PlayerInteractAtEntityEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            entity_id: data.entity_id,
-            clicked_x: data.clicked_x,
-            clicked_y: data.clicked_y,
-            clicked_z: data.clicked_z,
-            hand: data.hand,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerLinksSendEvent {
@@ -2316,14 +2032,6 @@ impl ToFromWasmEvent for PlayerLinksSendEvent {
         self.cancelled = data.cancelled;
         self.links = data.links;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            links: data.links,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerPickupArrowEvent {
@@ -2343,14 +2051,6 @@ impl ToFromWasmEvent for PlayerPickupArrowEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            arrow_id: data.arrow_id,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2374,15 +2074,6 @@ impl ToFromWasmEvent for PlayerRecipeBookClickEvent {
         self.cancelled = data.cancelled;
         self.recipe_id = data.recipe_id;
         self.make_all = data.make_all;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            recipe_id: data.recipe_id,
-            make_all: data.make_all,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2409,16 +2100,6 @@ impl ToFromWasmEvent for PlayerRecipeBookSettingsChangeEvent {
         self.is_open = data.is_open;
         self.is_filtering = data.is_filtering;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            book_type: data.book_type,
-            is_open: data.is_open,
-            is_filtering: data.is_filtering,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerRecipeDiscoverEvent {
@@ -2440,14 +2121,6 @@ impl ToFromWasmEvent for PlayerRecipeDiscoverEvent {
         self.cancelled = data.cancelled;
         self.recipe_id = data.recipe_id;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            recipe_id: data.recipe_id,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerRegisterChannelEvent {
@@ -2468,14 +2141,6 @@ impl ToFromWasmEvent for PlayerRegisterChannelEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.channel = data.channel;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            channel: data.channel,
-            cancelled: data.cancelled,
-        }
     }
 }
 
@@ -2499,15 +2164,6 @@ impl ToFromWasmEvent for PlayerResourcePackStatusEvent {
         self.cancelled = data.cancelled;
         self.status = data.status;
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            pack_id: data.pack_id,
-            status: data.status,
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerSpawnLocationEvent {
@@ -2529,14 +2185,6 @@ impl ToFromWasmEvent for PlayerSpawnLocationEvent {
         self.cancelled = data.cancelled;
         self.spawn_pos = from_wasm_position(data.spawn_pos);
     }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            spawn_pos: from_wasm_position(data.spawn_pos),
-            cancelled: data.cancelled,
-        }
-    }
 }
 
 impl ToFromWasmEvent for PlayerUnregisterChannelEvent {
@@ -2557,13 +2205,5 @@ impl ToFromWasmEvent for PlayerUnregisterChannelEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
         self.channel = data.channel;
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            channel: data.channel,
-            cancelled: data.cancelled,
-        }
     }
 }

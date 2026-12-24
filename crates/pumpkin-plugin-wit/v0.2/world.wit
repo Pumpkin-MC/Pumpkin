@@ -50,6 +50,7 @@ interface %world {
         look-at-player(f32),
         look-around,
         escape-danger(f32),
+        /// Flees from players within this distance.
         avoid-entity(f32),
         blaze-attack,
         creeper-ignite,
@@ -85,6 +86,7 @@ interface %world {
         cocoa,
         damage-cautious,
         danger-trapdoor,
+        big-mobs-close-to-danger,
     }
 
     /// Minecraft 16 dye colors.
@@ -165,7 +167,7 @@ interface %world {
         explosion-radius: u8,
     }
 
-    /// Specialized data for slime and magma cube entities.
+    /// Specialized data for slimes, magma cubes and sulfur cubes.
     record slime-data {
         size: s32,
     }
@@ -196,7 +198,7 @@ interface %world {
         in-love-ticks: s32,
     }
 
-    /// Specialized data for zombie entities.
+    /// Specialized data for zombies and their variants.
     record zombie-data {
         is-baby: bool,
         can-break-doors: bool,
@@ -258,6 +260,8 @@ interface %world {
         skip-block-entity-replaced-callback,
         /// Skips the callback when a block is added.
         skip-block-added-callback,
+        /// Skips the shape updates of neighbor blocks, for structures of several blocks.
+        update-known-shape,
     }
 
     /// Flammability properties of a block.
@@ -369,7 +373,7 @@ interface %world {
     record block {
         /// The internal numerical ID of the block type.
         id: u16,
-        /// The unique namespaced ID (e.g., "minecraft:stone").
+        /// The unique ID without its namespace (e.g., "stone").
         name: string,
         /// How hard the block is to break (-1.0 for unbreakable blocks).
         hardness: f32,

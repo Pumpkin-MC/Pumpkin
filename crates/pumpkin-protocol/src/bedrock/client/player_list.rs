@@ -307,12 +307,21 @@ pub struct PieceTintColor {
 
 impl PacketWrite for PieceTintColor {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        let piece_type = if self.piece_type == "persona_hand" {
-            "hands"
-        } else {
-            self.piece_type
-                .strip_prefix("persona_")
-                .unwrap_or(&self.piece_type)
+        // Login data and packets spell the piece types differently.
+        let name = self
+            .piece_type
+            .strip_prefix("persona_")
+            .unwrap_or(&self.piece_type);
+        let piece_type = match name {
+            "hand" => "hands",
+            "facial_hair" => "facialhair",
+            "face_accessory" => "faceaccessory",
+            "left_leg" => "leftleg",
+            "right_leg" => "rightleg",
+            "left_arm" => "leftarm",
+            "right_arm" => "rightarm",
+            "classic_skin" => "classicskin",
+            name => name,
         };
         piece_type.write(writer)?;
         for color in self.colors {
@@ -361,7 +370,8 @@ mod tests {
         next.write(&mut bytes)?;
         let mut data = bytes.as_slice();
         assert!(Skin::skip(&mut data).is_some());
-        assert_eq!(data, next.as_bytes());
+        assert_eq!(Uuid::read(&mut data)?, next);
+        assert!(data.is_empty());
         Ok(())
     }
 

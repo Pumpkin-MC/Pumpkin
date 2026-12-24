@@ -81,12 +81,7 @@ use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as Int
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
 use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use pumpkin_core::world::explosion::ExplosionInteraction;
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-
-pub(crate) fn from_wit_game_rule(rule: WitGameRule) -> GameRule {
-    // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
-    unsafe { std::mem::transmute::<u8, GameRule>(rule as u8) }
-}
+use pumpkin_data::game_rules::GameRuleValue;
 
 pub(crate) fn to_wit_game_rule_value(value: &GameRuleValue<i64, bool>) -> WitGameRuleValue {
     match *value {
@@ -105,32 +100,39 @@ pub(crate) const fn from_wit_game_rule_value(value: WitGameRuleValue) -> GameRul
 }
 
 fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
-    let mut internal = BlockFlags::empty();
-    if flags.contains(WitBlockFlags::NOTIFY_NEIGHBORS) {
-        internal |= BlockFlags::NOTIFY_NEIGHBORS;
-    }
-    if flags.contains(WitBlockFlags::NOTIFY_LISTENERS) {
-        internal |= BlockFlags::NOTIFY_LISTENERS;
-    }
-    if flags.contains(WitBlockFlags::FORCE_STATE) {
-        internal |= BlockFlags::FORCE_STATE;
-    }
-    if flags.contains(WitBlockFlags::SKIP_DROPS) {
-        internal |= BlockFlags::SKIP_DROPS;
-    }
-    if flags.contains(WitBlockFlags::MOVED) {
-        internal |= BlockFlags::MOVED;
-    }
-    if flags.contains(WitBlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT) {
-        internal |= BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT;
-    }
-    if flags.contains(WitBlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-        internal |= BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
-    }
-    if flags.contains(WitBlockFlags::SKIP_BLOCK_ADDED_CALLBACK) {
-        internal |= BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
-    }
-    internal
+    [
+        (
+            WitBlockFlags::NOTIFY_NEIGHBORS,
+            BlockFlags::NOTIFY_NEIGHBORS,
+        ),
+        (
+            WitBlockFlags::NOTIFY_LISTENERS,
+            BlockFlags::NOTIFY_LISTENERS,
+        ),
+        (WitBlockFlags::FORCE_STATE, BlockFlags::FORCE_STATE),
+        (WitBlockFlags::SKIP_DROPS, BlockFlags::SKIP_DROPS),
+        (WitBlockFlags::MOVED, BlockFlags::MOVED),
+        (
+            WitBlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT,
+            BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT,
+        ),
+        (
+            WitBlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+            BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+        ),
+        (
+            WitBlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+        ),
+        (
+            WitBlockFlags::UPDATE_KNOWN_SHAPE,
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        ),
+    ]
+    .into_iter()
+    .filter(|(wit, _)| flags.contains(*wit))
+    .map(|(_, flag)| flag)
+    .collect()
 }
 
 fn world_from_state(
@@ -445,8 +447,10 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         &mut self,
         state_id: u16,
     ) -> wasmtime::Result<Option<WitBlockStateInfo>> {
+        let Some(bsid) = BlockStateId::new(state_id) else {
+            return Ok(None);
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let bsid = BlockStateId::new_or_air(state_id);
             let block = pumpkin_data::Block::from_state_id(bsid);
             let name = format!("minecraft:{}", block.name);
             let properties = block
@@ -1633,7 +1637,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         rule: WitGameRule,
     ) -> wasmtime::Result<WitGameRuleValue> {
         let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
+        let internal_rule = crate::generated::names::from_wit_game_rule(rule);
         let value = world_res.get_game_rule(&internal_rule);
         Ok(to_wit_game_rule_value(&value))
     }
@@ -1645,7 +1649,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         value: WitGameRuleValue,
     ) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
+        let internal_rule = crate::generated::names::from_wit_game_rule(rule);
         let internal_value = from_wit_game_rule_value(value);
         world_res.set_game_rule(&internal_rule, internal_value);
         Ok(())

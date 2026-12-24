@@ -155,7 +155,9 @@ interface command {
         summonable-entities,
     }
 
+    /// The value of an argument.
     variant arg {
+        /// The text as it was typed, for the argument types without a case of their own.
         simple(string),
         msg(string),
         %bool(bool),
@@ -169,9 +171,12 @@ interface command {
         block-pos(block-pos),
         pos3d(tuple<f64, f64, f64>),
         pos2d(tuple<f64, f64>),
+        /// The pitch, whether it is relative, the yaw and whether that is relative.
         rotation(tuple<f32, bool, f32, bool>),
         gamemode(game-mode),
         difficulty(difficulty),
+        /// The entities that match `entity` or `entities`.
+        entities(list<entity>),
         players(list<player>),
         particle(string),
         text-component(text-component),
@@ -214,6 +219,7 @@ interface command {
         players,
         ambient,
         voice,
+        ui,
     }
 
     enum entity-anchor {

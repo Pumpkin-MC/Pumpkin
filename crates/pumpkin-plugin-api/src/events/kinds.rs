@@ -258,6 +258,7 @@ event_kinds! {
         InventoryMoveItemEvent => InventoryMoveItem, get_inventory_move_item, set_inventory_move_item;
         EntityDamageByBlockEvent => EntityDamageByBlock, get_entity_damage_by_block, set_entity_damage_by_block;
         EntityDamageByEntityEvent => EntityDamageByEntity, get_entity_damage_by_entity, set_entity_damage_by_entity;
+        EntityPoseChangeEvent => EntityPoseChange, get_entity_pose_change, set_entity_pose_change;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;
@@ -291,7 +292,6 @@ event_kinds! {
         EntityChangeBlockEvent => EntityChangeBlock, get_entity_change_block, set_entity_change_block;
         EntityDropItemEvent => EntityDropItem, get_entity_drop_item, set_entity_drop_item;
         EntityPlaceEvent => EntityPlace, get_entity_place, set_entity_place;
-        EntityPoseChangeEvent => EntityPoseChange, get_entity_pose_change, set_entity_pose_change;
         EntityPotionEffectEvent => EntityPotionEffect, get_entity_potion_effect, set_entity_potion_effect;
         EntitySpellCastEvent => EntitySpellCast, get_entity_spell_cast, set_entity_spell_cast;
         EntityTargetLivingEntityEvent => EntityTargetLivingEntity, get_entity_target_living_entity, set_entity_target_living_entity;

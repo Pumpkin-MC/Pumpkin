@@ -27,7 +27,7 @@ use crate::{
 };
 use pumpkin_core::entity::ai::goal::Goal;
 use pumpkin_core::entity::mob::Mob as InternalMob;
-use pumpkin_core::entity::mob::cube_mob::CubeMob;
+use pumpkin_core::entity::mob::neutral::NeutralMob;
 use pumpkin_core::entity::passive::tamable::TamableAnimal;
 use pumpkin_core::server::Server;
 
@@ -63,6 +63,7 @@ pub const fn from_wit_path_node_type(
         WitPathNodeType::Cocoa => PathType::Cocoa,
         WitPathNodeType::DamageCautious => PathType::DamageCautious,
         WitPathNodeType::DangerTrapdoor => PathType::DangerTrapdoor,
+        WitPathNodeType::BigMobsCloseToDanger => PathType::BigMobsCloseToDanger,
     }
 }
 
@@ -206,25 +207,28 @@ fn current_mob_entity(mob: &dyn InternalMob) -> Option<Arc<dyn pumpkin_core::ent
 
 #[derive(Clone, Copy)]
 enum GoalCall {
+    CanStart,
+    ShouldContinue,
     Start,
     Tick,
     Stop,
 }
 
 impl CustomWasmGoal {
-    fn invoke(&self, mob: &dyn InternalMob, call: GoalCall) {
+    /// The answer of the plugin, or `false` if it failed or the call has none.
+    fn invoke(&self, mob: &dyn InternalMob, call: GoalCall) -> bool {
         let Some(entity) = current_mob_entity(mob) else {
-            return;
+            return false;
         };
         let world = entity.get_entity().world.load();
         let Some(server) = world.server.upgrade() else {
-            return;
+            return false;
         };
         let plugin = self.plugin.clone();
         let goal_id = self.goal_id;
         let run = async move {
             let plugin_for_call = Arc::clone(&plugin);
-            if let Err(error) = plugin
+            let result = plugin
                 .store
                 .call_guest(move |mut guest| {
                     Box::pin(async move {
@@ -247,9 +251,9 @@ impl CustomWasmGoal {
                         })?;
                         let instance = plugin_for_call.instance::<crate::Plugin>();
                         match call {
-                            GoalCall::Start => {
+                            GoalCall::CanStart => {
                                 instance
-                                    .call_handle_ai_goal_start(
+                                    .call_handle_ai_goal_can_start(
                                         &mut guest,
                                         goal_id,
                                         server_resource,
@@ -257,9 +261,9 @@ impl CustomWasmGoal {
                                     )
                                     .await
                             }
-                            GoalCall::Tick => {
+                            GoalCall::ShouldContinue => {
                                 instance
-                                    .call_handle_ai_goal_tick(
+                                    .call_handle_ai_goal_should_continue(
                                         &mut guest,
                                         goal_id,
                                         server_resource,
@@ -267,40 +271,58 @@ impl CustomWasmGoal {
                                     )
                                     .await
                             }
-                            GoalCall::Stop => {
-                                instance
-                                    .call_handle_ai_goal_stop(
-                                        &mut guest,
-                                        goal_id,
-                                        server_resource,
-                                        entity_resource,
-                                    )
-                                    .await
-                            }
+                            GoalCall::Start => instance
+                                .call_handle_ai_goal_start(
+                                    &mut guest,
+                                    goal_id,
+                                    server_resource,
+                                    entity_resource,
+                                )
+                                .await
+                                .map(|()| false),
+                            GoalCall::Tick => instance
+                                .call_handle_ai_goal_tick(
+                                    &mut guest,
+                                    goal_id,
+                                    server_resource,
+                                    entity_resource,
+                                )
+                                .await
+                                .map(|()| false),
+                            GoalCall::Stop => instance
+                                .call_handle_ai_goal_stop(
+                                    &mut guest,
+                                    goal_id,
+                                    server_resource,
+                                    entity_resource,
+                                )
+                                .await
+                                .map(|()| false),
                         }
                     })
                 })
-                .await
-            {
+                .await;
+            result.unwrap_or_else(|error| {
                 tracing::error!(goal_id, %error, "Wasm AI goal callback failed");
-            }
+                false
+            })
         };
 
         if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| server.runtime.block_on(run));
+            tokio::task::block_in_place(|| server.runtime.block_on(run))
         } else {
-            server.runtime.block_on(run);
+            server.runtime.block_on(run)
         }
     }
 }
 
 impl Goal for CustomWasmGoal {
-    fn can_start(&mut self, _mob: &dyn InternalMob) -> bool {
-        false
+    fn can_start(&mut self, mob: &dyn InternalMob) -> bool {
+        self.invoke(mob, GoalCall::CanStart)
     }
 
-    fn should_continue(&mut self, _mob: &dyn InternalMob) -> bool {
-        false
+    fn should_continue(&mut self, mob: &dyn InternalMob) -> bool {
+        self.invoke(mob, GoalCall::ShouldContinue)
     }
 
     fn start(&mut self, mob: &dyn InternalMob) {
@@ -359,13 +381,16 @@ impl HostMob for PluginHostState {
                     );
                 }
                 crate::pumpkin::plugin::world::BuiltinAiGoal::LookAtPlayer(range) => {
-                    mob_entity.add_goal(priority, pumpkin_core::entity::ai::goal::look_at_entity::LookAtEntityGoal::new(
-                        std::sync::Weak::<pumpkin_core::entity::mob::zombie::zombie::ZombieEntity>::new() as std::sync::Weak<dyn pumpkin_core::entity::mob::Mob>,
-                        &pumpkin_data::entity::EntityType::PLAYER,
-                        range,
-                        0.02,
-                        false,
-                    ));
+                    mob_entity.add_goal(
+                        priority,
+                        pumpkin_core::entity::ai::goal::look_at_entity::LookAtEntityGoal::new(
+                            Arc::downgrade(entity),
+                            &pumpkin_data::entity::EntityType::PLAYER,
+                            range,
+                            0.02,
+                            false,
+                        ),
+                    );
                 }
                 crate::pumpkin::plugin::world::BuiltinAiGoal::LookAround => {
                     mob_entity.add_goal(
@@ -382,7 +407,37 @@ impl HostMob for PluginHostState {
                         ),
                     );
                 }
-                _ => {}
+                crate::pumpkin::plugin::world::BuiltinAiGoal::AvoidEntity(distance) => {
+                    mob_entity.add_goal(
+                        priority,
+                        pumpkin_core::entity::ai::goal::avoid_entity::AvoidEntityGoal::new(
+                            &pumpkin_data::entity::EntityType::PLAYER,
+                            f64::from(distance),
+                            1.0,
+                            1.2,
+                        ),
+                    );
+                }
+                crate::pumpkin::plugin::world::BuiltinAiGoal::EatGrass => {
+                    mob_entity.add_goal(
+                        priority,
+                        pumpkin_core::entity::ai::goal::eat_grass::EatGrassGoal::default(),
+                    );
+                }
+                crate::pumpkin::plugin::world::BuiltinAiGoal::ZombieAttack(speed) => {
+                    mob_entity.add_goal(
+                        priority,
+                        *pumpkin_core::entity::ai::goal::zombie_attack::ZombieAttackGoal::new(
+                            f64::from(speed),
+                            false,
+                        ),
+                    );
+                }
+                // TODO: these goals need a `Weak` of the concrete mob, which the host does not have.
+                goal @ (crate::pumpkin::plugin::world::BuiltinAiGoal::BlazeAttack
+                | crate::pumpkin::plugin::world::BuiltinAiGoal::CreeperIgnite) => {
+                    tracing::warn!("Plugins cannot add the AI goal {goal:?} yet");
+                }
             }
         }
         Ok(())
@@ -625,7 +680,8 @@ impl HostMob for PluginHostState {
                 owner: wolf.get_owner().map(|u| Uuid::to_wit(&u)),
                 is_sitting: wolf.is_in_sitting_pose(),
                 collar_color: to_wit_dye_color(wolf.get_collar_color()),
-                is_angry: false,
+                is_angry: wolf.is_angry(),
+                // TODO: the server only sends it to clients (`BegGoal`) and cannot read it back.
                 is_begging: false,
             }));
         }
@@ -664,9 +720,9 @@ impl HostMob for PluginHostState {
             }));
         }
 
-        if let Some(slime) = any.downcast_ref::<pumpkin_core::entity::mob::slime::SlimeEntity>() {
+        if let Some(cube) = entity.get_mob().and_then(InternalMob::as_cube_mob) {
             return Ok(WitMobData::Slime(WitSlimeData {
-                size: slime.get_size(),
+                size: cube.get_size(),
             }));
         }
 
@@ -678,7 +734,7 @@ impl HostMob for PluginHostState {
                     .get_carried_block()
                     .map(pumpkin_data::BlockStateId::as_u16),
                 is_screaming: enderman.is_creepy(),
-                is_staring: enderman.is_creepy(),
+                is_staring: enderman.is_provoked(),
             }));
         }
 
@@ -708,21 +764,23 @@ impl HostMob for PluginHostState {
             }));
         }
 
-        if let Some(zombie) =
-            any.downcast_ref::<pumpkin_core::entity::mob::zombie::zombie::ZombieEntity>()
-        {
+        if let Some(zombie) = entity.get_mob().and_then(InternalMob::as_zombie) {
             return Ok(WitMobData::Zombie(WitZombieData {
                 is_baby: zombie.is_baby(),
                 can_break_doors: zombie.can_break_doors(),
             }));
         }
 
-        if let Some(living) = entity.get_living_entity() {
-            let age = living.entity.age.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(mob) = entity.get_mob()
+            && let Some(ageable) = mob.as_ageable()
+        {
             return Ok(WitMobData::Ageable(WitAgeableData {
-                is_baby: age < 0,
-                age,
-                in_love_ticks: 0,
+                is_baby: ageable.is_baby(),
+                age: ageable.get_age(),
+                in_love_ticks: mob
+                    .get_mob_entity()
+                    .love_ticks
+                    .load(std::sync::atomic::Ordering::Relaxed),
             }));
         }
 
@@ -753,6 +811,11 @@ impl HostMob for PluginHostState {
                     wolf.set_ordered_to_sit(wolf_data.is_sitting);
                     wolf.set_in_sitting_pose(wolf_data.is_sitting);
                     wolf.set_collar_color(from_wit_dye_color(wolf_data.collar_color));
+                    if !wolf_data.is_angry {
+                        wolf.stop_being_angry();
+                    } else if !wolf.is_angry() {
+                        wolf.start_persistent_anger_timer();
+                    }
                     return Ok(true);
                 }
             }
@@ -772,19 +835,17 @@ impl HostMob for PluginHostState {
                 if let Some(villager) =
                     any.downcast_ref::<pumpkin_core::entity::passive::villager::VillagerEntity>()
                 {
-                    {
-                        let mut vdata = villager.villager_data.lock_ignore_poison();
-                        vdata.profession = pumpkin_protocol::codec::var_int::VarInt(
-                            from_wit_villager_profession(villager_data.profession) as i32,
-                        );
-                        vdata.level = pumpkin_protocol::codec::var_int::VarInt(i32::from(
-                            villager_data.level,
-                        ));
-                    };
                     villager.xp.store(
                         villager_data.experience as i32,
                         std::sync::atomic::Ordering::Relaxed,
                     );
+                    let mut data = *villager.villager_data.lock_ignore_poison();
+                    data.profession = pumpkin_protocol::codec::var_int::VarInt(
+                        from_wit_villager_profession(villager_data.profession) as i32,
+                    );
+                    data.level =
+                        pumpkin_protocol::codec::var_int::VarInt(i32::from(villager_data.level));
+                    villager.set_villager_data(data);
                     return Ok(true);
                 }
             }
@@ -800,10 +861,8 @@ impl HostMob for PluginHostState {
                 }
             }
             WitMobData::Slime(slime_data) => {
-                if let Some(slime) =
-                    any.downcast_ref::<pumpkin_core::entity::mob::slime::SlimeEntity>()
-                {
-                    slime.set_size(slime_data.size, false);
+                if let Some(cube) = entity.get_mob().and_then(InternalMob::as_cube_mob) {
+                    cube.set_size(slime_data.size, false);
                     return Ok(true);
                 }
             }
@@ -816,7 +875,8 @@ impl HostMob for PluginHostState {
                             .carried_block_state
                             .and_then(pumpkin_data::BlockStateId::new),
                     );
-                    enderman.set_creepy(enderman_data.is_screaming || enderman_data.is_staring);
+                    enderman.set_creepy(enderman_data.is_screaming);
+                    enderman.set_provoked(enderman_data.is_staring);
                     return Ok(true);
                 }
             }
@@ -849,25 +909,27 @@ impl HostMob for PluginHostState {
                 }
             }
             WitMobData::Zombie(zombie_data) => {
-                if let Some(zombie) =
-                    any.downcast_ref::<pumpkin_core::entity::mob::zombie::zombie::ZombieEntity>()
+                if let Some(mob) = entity.get_mob()
+                    && let Some(zombie) = mob.as_zombie()
                 {
                     zombie.set_baby(zombie_data.is_baby);
-                    zombie.set_can_break_doors(zombie_data.can_break_doors);
+                    zombie.set_can_break_doors(zombie_data.can_break_doors, mob);
                     return Ok(true);
                 }
             }
             WitMobData::Ageable(ageable_data) => {
-                if let Some(living) = entity.get_living_entity() {
-                    let age = if ageable_data.is_baby && ageable_data.age >= 0 {
-                        -24000
+                if let Some(mob) = entity.get_mob()
+                    && let Some(ageable) = mob.as_ageable()
+                {
+                    ageable.set_age(if ageable_data.is_baby && ageable_data.age >= 0 {
+                        ageable.get_baby_start_age()
                     } else {
                         ageable_data.age
-                    };
-                    living
-                        .entity
-                        .age
-                        .store(age, std::sync::atomic::Ordering::Relaxed);
+                    });
+                    mob.get_mob_entity().love_ticks.store(
+                        ageable_data.in_love_ticks,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                     return Ok(true);
                 }
             }

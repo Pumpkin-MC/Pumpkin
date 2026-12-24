@@ -43,8 +43,7 @@ interface java-packets {
     keep-alive-id: s64,
   }
   record config-s-known-packs {
-    /// WARNING: Could not fully translate type `Vec < KnownPack < 'a > >` to WIT
-    known-packs: list<inexpressible-host-type>,
+    known-packs: list<known-pack>,
   }
   /// A packet used for custom communication between the client and server.
   /// 
@@ -263,7 +262,7 @@ interface java-packets {
   }
   record s-interact {
     entity-id: s32,
-    r-type: s32,
+    %type: s32,
     target-position: option<tuple<f64, f64, f64>>,
     hand: option<s32>,
     sneaking: bool,
@@ -460,7 +459,7 @@ interface java-packets {
     clicked-item: inexpressible-host-type,
   }
   record game-rule-entry {
-    game-rule-key: string,
+    game-rule: string,
     value: string,
   }
   record s-set-game-rule {
@@ -605,8 +604,7 @@ interface java-packets {
     features: list<string>,
   }
   record config-c-known-packs {
-    /// WARNING: Could not fully translate type `& 'a [KnownPack < 'a >]` to WIT
-    known-packs: list<inexpressible-host-type>,
+    known-packs: list<known-pack>,
   }
   record config-c-config-ping {
     id: s32,
@@ -628,8 +626,7 @@ interface java-packets {
     uuid: option<uuid>,
   }
   record config-c-config-server-links {
-    /// WARNING: Could not fully translate type `& 'a [Link < 'a >]` to WIT
-    links: list<inexpressible-host-type>,
+    links: list<link>,
   }
   record config-c-config-show-dialog {
     /// WARNING: Could not fully translate type `IdOr < DialogNBT < 'a > >` to WIT
@@ -794,7 +791,7 @@ interface java-packets {
     /// The world coordinates of the block entity.
     location: tuple<s32, s32, s32>,
     /// The type of block entity being updated (e.g., Mob Spawner, Command Block).
-    r-type: s32,
+    %type: s32,
     /// The raw NBT payload containing the block's specific data.
     nbt-data: list<u8>,
   }
@@ -1365,9 +1362,7 @@ interface java-packets {
   record c-entity-sound-effect {
     /// The sound to play. Can be a hardcoded ID or a custom `SoundEvent`
     /// (Resource Location).
-    /// 
-    /// WARNING: Could not fully translate type `IdOr < SoundEvent >` to WIT
-    sound-event: inexpressible-host-type,
+    sound-event: sound-event,
     /// The category of the sound (e.g., Master, Music, Weather, Players).
     /// Used by the client to apply volume sliders from settings.
     sound-category: s32,
@@ -1423,9 +1418,7 @@ interface java-packets {
     /// The ID of the particle to use for the explosion (e.g., `minecraft:explosion_emitter`).
     particle: s32,
     /// The sound to play (e.g., `minecraft:entity.generic.explode`).
-    /// 
-    /// WARNING: Could not fully translate type `IdOr < SoundEvent >` to WIT
-    sound: inexpressible-host-type,
+    sound: sound-event,
     /// The size of the block particles pool, used for debris visuals in 1.21.9+.
     block-particles-pool-size: s32,
   }
@@ -1508,7 +1501,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in milliseconds) it will take to reach `new_diameter`.
+    /// The time (in game ticks) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -1674,9 +1667,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
     /// 
-    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
+    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
@@ -1893,9 +1886,7 @@ interface java-packets {
     /// The vertical rotation (-90 to 90 degrees).
     pitch: f32,
     /// A set of flags determining which of the above fields are relative (~).
-    /// 
-    /// WARNING: Could not fully translate type `Vec < PositionFlag >` to WIT
-    relatives: list<inexpressible-host-type>,
+    relatives: list<position-flag>,
   }
   /// Sent by the server to remove one or more players from the client's player list (tab list).
   /// 
@@ -2012,8 +2003,7 @@ interface java-packets {
     icon-base64: option<string>,
   }
   record c-play-server-links {
-    /// WARNING: Could not fully translate type `& 'a [Link < 'a >]` to WIT
-    links: list<inexpressible-host-type>,
+    links: list<link>,
   }
   record c-set-border-center {
     x: f64,
@@ -2139,8 +2129,7 @@ interface java-packets {
     dialog: inexpressible-host-type,
   }
   record c-sound-effect {
-    /// WARNING: Could not fully translate type `IdOr < SoundEvent >` to WIT
-    sound-event: inexpressible-host-type,
+    sound-event: sound-event,
     sound-category: s32,
     position: tuple<f64, f64, f64>,
     volume: f32,
@@ -2150,7 +2139,7 @@ interface java-packets {
   record c-spawn-entity {
     entity-id: s32,
     entity-uuid: uuid,
-    r-type: s32,
+    %type: s32,
     position: tuple<f64, f64, f64>,
     velocity: string,
     pitch: u8,
@@ -2208,8 +2197,7 @@ interface java-packets {
     delta: tuple<f64, f64, f64>,
     yaw: f32,
     pitch: f32,
-    /// WARNING: Could not fully translate type `& 'a [PositionFlag]` to WIT
-    relatives: list<inexpressible-host-type>,
+    relatives: list<position-flag>,
     on-ground: bool,
   }
   record c-test-instance-block-status {
@@ -2242,9 +2230,9 @@ interface java-packets {
   }
   record c-update-attributes {
     entity-id: s32,
-    properties: list<property>,
+    properties: list<attribute-property>,
   }
-  record property {
+  record attribute-property {
     id: s32,
     value: f64,
     modifiers: list<attribute-modifier>,
@@ -2296,6 +2284,7 @@ interface java-packets {
     integer,
     hearts,
   }
+  /// Tells the client which items the crafting stations accept and what the stonecutter offers.
   record c-update-recipes {
     raw-data: list<u8>,
   }
@@ -2394,6 +2383,88 @@ interface java-packets {
     /// The maximum length of this string is 32,767 characters. It typically
     /// includes fields for `version`, `players`, `description` (MOTD), and `favicon`
     json-response: string,
+  }
+  record sound-event {
+    sound-name: string,
+    range: option<f32>,
+  }
+  record status-response {
+    /// The version on which the server is running. (Optional)
+    version: option<version>,
+    /// Information about currently connected players. (Optional)
+    players: option<players>,
+    /// The description displayed, also called MOTD (Message of the Day). (Optional)
+    description: string,
+    /// The icon displayed. (Optional)
+    favicon: option<string>,
+    /// Whether players are forced to use secure chat.
+    enforce-secure-chat: bool,
+    /// Contact details for the server operator. (Optional)
+    contact: option<string>,
+  }
+  record version {
+    /// The name of the version (e.g. 1.21.4)
+    name: string,
+    /// The protocol version (e.g. 767)
+    protocol: s32,
+  }
+  record players {
+    /// The maximum player count that the server allows.
+    max: s32,
+    /// The current online player count.
+    online: s32,
+    /// Information about currently connected players.
+    /// Note: players can disable listing here.
+    sample: list<sample>,
+  }
+  record sample {
+    /// The player's name.
+    name: string,
+    /// The player's UUID.
+    id: string,
+  }
+  record property {
+    name: string,
+    value: string,
+    signature: option<string>,
+  }
+  record known-pack {
+    namespace: string,
+    id: string,
+    version: string,
+  }
+  /// For the first 8 values set means relative value while unset means absolute
+  enum position-flag {
+    x,
+    y,
+    z,
+    y-rot,
+    x-rot,
+    delta-x,
+    delta-y,
+    delta-z,
+    rotate-delta,
+  }
+  variant label {
+    built-in(link-type),
+    text-component(string),
+  }
+  record link {
+    is-built-in: bool,
+    label: label,
+    url: string,
+  }
+  enum link-type {
+    bug-report,
+    community-guidelines,
+    support,
+    status,
+    feedback,
+    community,
+    website,
+    forums,
+    news,
+    announcements,
   }
   variant serverbound-packet {
     config-s-accept-code-of-conduct,
@@ -2939,6 +3010,7 @@ interface java-packets {
     c-update-entity-rot(c-update-entity-rot),
     c-update-mob-effect(c-update-mob-effect),
     c-update-objectives(c-update-objectives),
+    /// Tells the client which items the crafting stations accept and what the stonecutter offers.
     c-update-recipes(c-update-recipes),
     /// Sent by the server to create or update a score for an entity on a specific objective.
     /// 

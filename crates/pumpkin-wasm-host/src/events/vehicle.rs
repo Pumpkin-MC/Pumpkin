@@ -31,14 +31,6 @@ impl ToFromWasmEvent for VehicleBlockCollisionEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            block_pos: from_wasm_block_position(data.block_pos),
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.block_pos = from_wasm_block_position(data.block_pos);
@@ -53,13 +45,6 @@ impl ToFromWasmEvent for VehicleCollisionEvent {
         Self::Wit {
             vehicle_id: self.vehicle_id,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            cancelled: data.cancelled,
         }
     }
 
@@ -79,13 +64,6 @@ impl ToFromWasmEvent for VehicleCreateEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -101,15 +79,6 @@ impl ToFromWasmEvent for VehicleDamageEvent {
             damage: self.damage,
             attacker_id: self.attacker_id,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            damage: data.damage,
-            attacker_id: data.attacker_id,
-            cancelled: data.cancelled,
         }
     }
 
@@ -132,14 +101,6 @@ impl ToFromWasmEvent for VehicleDestroyEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            attacker_id: data.attacker_id,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.attacker_id = data.attacker_id;
@@ -155,14 +116,6 @@ impl ToFromWasmEvent for VehicleEnterEvent {
             vehicle_id: self.vehicle_id,
             entered_id: self.entered_id,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            entered_id: data.entered_id,
-            cancelled: data.cancelled,
         }
     }
 
@@ -183,14 +136,6 @@ impl ToFromWasmEvent for VehicleEntityCollisionEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            collided_entity_id: data.collided_entity_id,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
@@ -205,14 +150,6 @@ impl ToFromWasmEvent for VehicleExitEvent {
             vehicle_id: self.vehicle_id,
             exited_id: self.exited_id,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            exited_id: data.exited_id,
-            cancelled: data.cancelled,
         }
     }
 
@@ -231,19 +168,6 @@ impl ToFromWasmEvent for VehicleMoveEvent {
             from_position: (self.from.x, self.from.y, self.from.z),
             to_position: (self.to.x, self.to.y, self.to.z),
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            from: Vector3::new(
-                data.from_position.0,
-                data.from_position.1,
-                data.from_position.2,
-            ),
-            to: Vector3::new(data.to_position.0, data.to_position.1, data.to_position.2),
-            cancelled: data.cancelled,
         }
     }
 
@@ -266,13 +190,6 @@ impl ToFromWasmEvent for VehicleUpdateEvent {
         Self::Wit {
             vehicle_id: self.vehicle_id,
             cancelled: self.cancelled,
-        }
-    }
-
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            cancelled: data.cancelled,
         }
     }
 

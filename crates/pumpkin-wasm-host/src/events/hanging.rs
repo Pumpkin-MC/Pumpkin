@@ -29,10 +29,6 @@ impl ToFromWasmEvent for HangingBreakEvent {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
     }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct HangingBreakEvent from WASM event data alone");
-    }
 }
 
 impl ToFromWasmEvent for HangingBreakByEntityEvent {
@@ -53,10 +49,6 @@ impl ToFromWasmEvent for HangingBreakByEntityEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct HangingBreakByEntityEvent from WASM event data alone");
     }
 }
 
@@ -85,9 +77,5 @@ impl ToFromWasmEvent for HangingPlaceEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
-
-    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct HangingPlaceEvent from WASM event data alone");
     }
 }
