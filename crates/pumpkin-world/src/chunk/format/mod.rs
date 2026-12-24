@@ -1,4 +1,5 @@
 use std::{
+    hash::Hash,
     path::PathBuf,
     str::FromStr,
     sync::{
@@ -17,7 +18,7 @@ use crate::{
     chunk::{
         ChunkEntityData, ChunkReadingError, ChunkSerializingError,
         format::anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
-        io::{Dirtiable, file_manager::PathFromLevelFolder},
+        io::{Dirtiable, converter::ChunkConversionError, file_manager::PathFromLevelFolder},
     },
     generation::section_coords,
     level::LevelFolder,
@@ -106,7 +107,7 @@ impl SingleChunkDataSerializer for ChunkData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
     }
 
     #[inline]
@@ -273,6 +274,17 @@ fn extract_u8_array(
     }
 }
 
+/// Vanilla `SavedTick.filterTickListForChunk`: a saved tick outside its chunk is dropped.
+fn chunk_ticks<T: Hash + Eq + 'static>(
+    ticks: Vec<ScheduledTick<&T>>,
+    chunk: Vector2<i32>,
+) -> ChunkTickScheduler<&T> {
+    ticks
+        .into_iter()
+        .filter(|tick| tick.position.chunk_position() == chunk)
+        .collect()
+}
+
 fn parse_scheduled_tick<T>(nbt: &pumpkin_nbt::compound::NbtCompound) -> Option<ScheduledTick<T>>
 where
     T: FromResourceLocation,
@@ -280,8 +292,8 @@ where
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-    let delay = nbt.get_int("t")? as u8;
-    let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
+    let delay = nbt.get_int("t")?;
+    let priority = TickPriority::by_value(nbt.get_int("p")?);
     let res_loc_str = nbt.get_string("i")?;
     let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
     let value = T::from_resource_location(&res_loc)?;
@@ -343,6 +355,12 @@ const PUMP_BLOCK_LIGHT_UNIFORM: u8 = 1 << 2;
 const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
 /// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
+///
+/// Every save writes this version, and legacy v1-v3 chunks are upgraded to it on startup.
+/// Builds before PUMP 1.1 can't read v4, so rolling back needs a backup made before the upgrade.
+/// Builds before signed tick delays misread a saved `t` outside 0..=255 (Pump clamps it, Anvil
+/// wraps it) and fail on a tick list over 65536 entries, so the same applies to them.
+/// A newer version is refused, so the stored chunk is not regenerated.
 pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
 
 const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
@@ -864,8 +882,8 @@ impl ChunkData {
             z: position.y,
             // Mark dirty when datafixer upgraded an older chunk so it saves at current version.
             dirty: AtomicBool::new(upgraded),
-            block_ticks: ChunkTickScheduler::from_iter(block_ticks),
-            fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_ticks: chunk_ticks(block_ticks, position),
+            fluid_ticks: chunk_ticks(fluid_ticks, position),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
@@ -880,12 +898,15 @@ impl ChunkData {
         })
     }
 
-    pub fn internal_to_bytes(&self) -> Bytes {
+    pub fn internal_to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         self.to_anvil_bytes(crate::biome::custom::name)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn to_anvil_bytes(&self, biome_name: impl Fn(u8) -> Option<Box<str>>) -> Bytes {
+    fn to_anvil_bytes(
+        &self,
+        biome_name: impl Fn(u8) -> Option<Box<str>>,
+    ) -> Result<Bytes, ChunkSerializingError> {
         use pumpkin_nbt::tag::NbtTag;
 
         fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
@@ -1073,7 +1094,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             block_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -1086,7 +1107,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             fluid_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -1116,7 +1137,7 @@ impl ChunkData {
         }
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
-        nbt.write()
+        nbt.try_write().map_err(Into::into)
     }
 
     pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
@@ -1334,7 +1355,7 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_i32(i32::from(tick.delay));
+            out.put_i32(tick.delay);
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(block_tick_index.get(&tick.value.id).copied().unwrap_or(0));
         }
@@ -1344,27 +1365,18 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_i32(i32::from(tick.delay));
+            out.put_i32(tick.delay);
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(fluid_tick_index.get(&tick.value.id).copied().unwrap_or(0));
         }
 
         out.put_u32(block_entities_nbt.len() as u32);
-        for entity_comp in block_entities_nbt {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
-        }
-
-        if has_custom {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
-        }
-
-        if has_preserved {
-            let bytes =
-                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
+        for compound in block_entities_nbt
+            .into_iter()
+            .chain(has_custom.then(|| custom_data.clone()))
+            .chain(has_preserved.then(|| preserved_tags.clone()))
+        {
+            let bytes = pumpkin_nbt::Nbt::from(compound).try_write_unnamed()?;
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1385,13 +1397,16 @@ impl ChunkData {
     pub(crate) fn pump_to_anvil_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
-    ) -> Result<Bytes, ChunkParsingError> {
+    ) -> Result<Bytes, ChunkConversionError> {
         let mut names = std::collections::HashMap::new();
         let chunk = Self::decode_pump(chunk_data, position, |id, name| {
             names.insert(id, Box::<str>::from(name));
             Some(id)
-        })?;
-        Ok(chunk.to_anvil_bytes(|id| names.get(&id).cloned()))
+        })
+        .map_err(ChunkReadingError::ParsingError)?;
+        chunk
+            .to_anvil_bytes(|id| names.get(&id).cloned())
+            .map_err(Into::into)
     }
 
     /// Upgrades a legacy `PCHK` v1/v2/v3 payload to v4 while preserving custom biome names
@@ -1399,15 +1414,16 @@ impl ChunkData {
     pub(crate) fn upgrade_pump_chunk_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
-    ) -> Result<Bytes, ChunkParsingError> {
+    ) -> Result<Bytes, ChunkConversionError> {
         let mut names = std::collections::HashMap::new();
         let chunk = Self::decode_pump(chunk_data, position, |id, name| {
             names.insert(id, Box::<str>::from(name));
             Some(id)
-        })?;
+        })
+        .map_err(ChunkReadingError::ParsingError)?;
         chunk
             .to_pump_bytes_with_custom_biomes(|id| names.get(&id).cloned())
-            .map_err(|err| ChunkParsingError::ErrorDeserializingChunk(err.to_string()))
+            .map_err(Into::into)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1418,7 +1434,6 @@ impl ChunkData {
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
-        const MAX_TICKS: usize = 65_536;
         const MAX_BLOCK_ENTITIES: usize = 65_536;
 
         if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
@@ -1429,10 +1444,13 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                "Unsupported pump chunk version {version}"
-            )));
+        if version > PUMP_CHUNK_VERSION {
+            return Err(ChunkParsingError::UnsupportedPumpVersion(version));
+        }
+        if version == 0 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid pump chunk version 0".into(),
+            ));
         }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
@@ -1651,7 +1669,9 @@ impl ChunkData {
             ));
         }
         let block_tick_count = buf.get_u32() as usize;
-        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * tick_record_bytes {
+        // No count limit, like vanilla: the writer has none, and the remaining bytes bound the
+        // allocation.
+        if buf.remaining() < block_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid block tick count".into(),
             ));
@@ -1661,10 +1681,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
+            // v4 keeps vanilla's signed `t`, negative when overdue.
             let delay = if is_v4 {
-                buf.get_i32().clamp(0, i32::from(u8::MAX)) as u8
+                buf.get_i32()
             } else {
-                buf.get_u8()
+                i32::from(buf.get_u8())
             };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
@@ -1696,7 +1717,7 @@ impl ChunkData {
             ));
         }
         let fluid_tick_count = buf.get_u32() as usize;
-        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * tick_record_bytes {
+        if buf.remaining() < fluid_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid fluid tick count".into(),
             ));
@@ -1706,10 +1727,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
+            // v4 keeps vanilla's signed `t`, negative when overdue.
             let delay = if is_v4 {
-                buf.get_i32().clamp(0, i32::from(u8::MAX)) as u8
+                buf.get_i32()
             } else {
-                buf.get_u8()
+                i32::from(buf.get_u8())
             };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
@@ -1828,8 +1850,8 @@ impl ChunkData {
             z: position.y,
             // Mark legacy PCHK v1/v2/v3 or upgraded chunks dirty so they save as current v4.
             dirty: AtomicBool::new(!is_v4 || data_version < WORLD_DATA_VERSION),
-            block_ticks: ChunkTickScheduler::from_iter(block_ticks),
-            fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_ticks: chunk_ticks(block_ticks, position),
+            fluid_ticks: chunk_ticks(fluid_ticks, position),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
@@ -1953,7 +1975,7 @@ impl SingleChunkDataSerializer for ChunkEntityData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
     }
 
     #[inline]
@@ -2043,7 +2065,7 @@ impl ChunkEntityData {
         })
     }
 
-    fn internal_to_bytes(&self) -> Bytes {
+    fn internal_to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put(
@@ -2060,7 +2082,7 @@ impl ChunkEntityData {
         root.put_list("Entities", entities_tag);
 
         let nbt = pumpkin_nbt::Nbt::from(root);
-        nbt.write()
+        nbt.try_write().map_err(Into::into)
     }
 }
 
@@ -2623,6 +2645,114 @@ mod tests {
         );
     }
 
+    fn observer_tick(x: i32, y: i32) -> ScheduledTick<&'static Block> {
+        ScheduledTick {
+            delay: 2,
+            priority: TickPriority::Normal,
+            position: BlockPos::new(x, y, 1),
+            value: &Block::OBSERVER,
+        }
+    }
+
+    #[test]
+    fn chunk_writers_reject_oversized_nbt() {
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_custom_data("plugin", "text", NbtTag::String("x".repeat(65_536).into()));
+        let mut entity = NbtCompound::new();
+        entity.put_string("text", "x".repeat(65_536));
+        let entities = ChunkEntityData {
+            x: 0,
+            z: 0,
+            data: vec![entity].into(),
+            live: false.into(),
+            dirty: true.into(),
+        };
+        for result in [chunk.to_bytes(), chunk.to_pump_bytes(), entities.to_bytes()] {
+            assert!(matches!(
+                result,
+                Err(ChunkSerializingError::ErrorSerializingChunk(
+                    pumpkin_nbt::Error::LargeLength(65_536)
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn saved_ticks_outside_the_chunk_are_dropped() {
+        // Vanilla `SavedTick.filterTickListForChunk`; x = 32 is chunk (2, 0).
+        let chunk = ChunkData::empty_sync(0, 0);
+        for (order, x) in [(0, 1), (1, 32)] {
+            chunk
+                .block_ticks
+                .schedule_tick(&observer_tick(x, 64), 0, order);
+        }
+        let pump = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let anvil = chunk.internal_to_bytes().expect("chunk saves");
+        for bytes in [&pump[..], &anvil[..]] {
+            let reloaded =
+                ChunkData::internal_from_bytes(bytes, Vector2::new(0, 0)).expect("chunk loads");
+            let kept: Vec<_> = reloaded
+                .block_ticks
+                .to_vec()
+                .iter()
+                .map(|tick| tick.position.0.x)
+                .collect();
+            assert_eq!(kept, [1]);
+        }
+    }
+
+    #[test]
+    fn pump_format_reloads_every_saved_tick() {
+        // The writer has no tick limit, so the reader must not have one either.
+        let chunk = ChunkData::empty_sync(0, 0);
+        let mut order = 0;
+        for y in -64..256 {
+            for x in 0..16 {
+                for z in 0..16 {
+                    let mut tick = observer_tick(x, y);
+                    tick.position = BlockPos::new(x, y, z);
+                    chunk.block_ticks.schedule_tick(&tick, 0, order);
+                    order += 1;
+                }
+            }
+        }
+        assert!(order > 65_536);
+        let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("chunk loads");
+        assert_eq!(reloaded.block_ticks.to_vec().len() as i64, order);
+    }
+
+    #[test]
+    fn pump_format_keeps_overdue_and_long_tick_delays() {
+        let chunk = ChunkData::empty_sync(0, 0);
+        for (x, delay) in [(1, 2), (2, 300)] {
+            chunk.block_ticks.schedule_tick(
+                &ScheduledTick {
+                    delay,
+                    priority: TickPriority::Normal,
+                    position: BlockPos::new(x, 64, 1),
+                    value: &Block::OBSERVER,
+                },
+                0,
+                i64::from(x),
+            );
+        }
+        // Eight ticks later the first one is overdue.
+        chunk.block_ticks.advance_clock(10);
+
+        let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("reads v4");
+        let delays: Vec<_> = reloaded
+            .block_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| tick.delay)
+            .collect();
+        assert_eq!(delays, [-8, 290]);
+    }
+
     #[test]
     fn pump_format_writes_v4_and_rejects_future_versions() {
         let chunk = chunk_with_sky(|index| match index {
@@ -2640,7 +2770,13 @@ mod tests {
 
         let mut future_bytes = v4_bytes.to_vec();
         future_bytes[4] = PUMP_CHUNK_VERSION + 1;
-        assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
+        assert!(matches!(
+            ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)),
+            Err(ChunkParsingError::UnsupportedPumpVersion(v)) if v == PUMP_CHUNK_VERSION + 1
+        ));
+        // The chunk system keeps refused chunks instead of regenerating them.
+        let refused = ChunkData::from_bytes(&future_bytes.into(), Vector2::new(0, 0));
+        assert!(refused.is_err_and(|err| err.is_unsupported_version()));
     }
 
     #[test]

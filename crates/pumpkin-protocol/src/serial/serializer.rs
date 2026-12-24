@@ -202,6 +202,6 @@ impl PacketWrite for Cow<'_, str> {
 
 impl PacketWrite for NbtCompound {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&Nbt::from(self.clone()).write_bedrock())
+        Nbt::from(self.clone()).write_to_writer_bedrock(writer)
     }
 }

@@ -707,7 +707,7 @@ impl Raid {
             return false;
         }
         if !is_entity_chunk_live(&center_chunk) {
-            world.request_raid_entity_chunk(center_chunk);
+            world.request_entity_chunk(center_chunk);
             return false;
         }
         if !self.restoring_entities {
@@ -729,7 +729,7 @@ impl Raid {
                 if in_core && !loaded {
                     all_ready = false;
                 } else if loaded && !is_entity_chunk_live(&cp) {
-                    world.request_raid_entity_chunk(cp);
+                    world.request_entity_chunk(cp);
                     all_ready = false;
                 }
             }
