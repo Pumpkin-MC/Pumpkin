@@ -143,7 +143,37 @@ impl World {
                 .clone();
             level_time.send_time(self);
         }
+        if *rule == GameRule::ImmediateRespawn {
+            // Dimensions sharing this `level_info` see the new value too, so tell their
+            // players as well. Fall back to this world when there is no server (tests).
+            if let Some(server) = self.server.upgrade() {
+                for world in server.worlds.load().iter() {
+                    if Arc::ptr_eq(&world.level_info, &self.level_info) {
+                        world.broadcast_immediate_respawn();
+                    }
+                }
+            } else {
+                self.broadcast_immediate_respawn();
+            }
+        }
         true
+    }
+
+    /// Tells every player in this world whether to show the death screen.
+    ///
+    /// The `/gamerule` command writes `level_info` itself instead of going through
+    /// [`Self::set_game_rule`], so it has to call this too.
+    pub(crate) fn broadcast_immediate_respawn(&self) {
+        self.broadcast_packet_all(&self.immediate_respawn_event());
+    }
+
+    /// The packet that tells a client whether to show the death screen.
+    pub(crate) fn immediate_respawn_event(&self) -> pumpkin_protocol::java::client::play::CGameEvent {
+        let immediate = self.level_info.load().game_rules.immediate_respawn;
+        pumpkin_protocol::java::client::play::CGameEvent::new(
+            pumpkin_protocol::java::client::play::GameEvent::EnabledRespawnScreen,
+            if immediate { 1.0 } else { 0.0 },
+        )
     }
 
     pub fn is_spawning_monsters(&self) -> bool {
