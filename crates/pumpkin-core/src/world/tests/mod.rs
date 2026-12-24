@@ -251,7 +251,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{CPlayerList, World};
+    use super::World;
     use crate::{
         entity::player::Player,
         net::{
@@ -260,7 +260,10 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
         },
     };
     use pumpkin_data::dimension::Dimension;
-    use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
+    use pumpkin_protocol::{
+        bedrock::client::player_list::CPlayerList, codec::var_uint::VarUInt, packet::Packet,
+        serial::PacketRead,
+    };
     use pumpkin_util::GameMode;
 
     let server = TestServer::new();
