@@ -413,6 +413,21 @@ impl HostMob for PluginHostState {
         Ok(())
     }
 
+    fn set_movement_input_scale(
+        &mut self,
+        this: Resource<WitMob>,
+        scale: f64,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?;
+        if scale.is_finite() {
+            entity
+                .get_entity()
+                .movement_input_scale
+                .store(scale.clamp(0.0, 1.0));
+        }
+        Ok(())
+    }
+
     fn is_ai_disabled(&mut self, this: Resource<WitMob>) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
         Ok(entity
