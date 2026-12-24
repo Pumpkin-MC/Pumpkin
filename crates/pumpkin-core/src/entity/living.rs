@@ -7565,15 +7565,15 @@ mod equipment_enchantment_tests {
 
     use crate::enchantment::EnchantmentHelper;
     use crate::entity::EntityBase;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::java_sound_recipient;
+    use crate::test_support::TestServer;
     use pumpkin_inventory::Inventory;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unreported_armor_change_updates_enchantment_effects() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "EquipmentSwapTest")?;
         let living = &player.living_entity;
@@ -7611,8 +7611,7 @@ mod equipment_enchantment_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mending_skips_damaged_unbreakable_items() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "MendingTest")?;
         let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
@@ -7627,8 +7626,7 @@ mod equipment_enchantment_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sprint_knockback_stops_sprinting() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "SprintTest")?;
         let target = crate::entity::r#type::from_type(

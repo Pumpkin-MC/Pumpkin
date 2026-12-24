@@ -11057,6 +11057,7 @@ mod tests {
         Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
         read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
+    use crate::test_support::TestServer;
     use crate::{
         data::VanillaData,
         net::{
@@ -11392,14 +11393,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let server = TestServer::configured(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(8192);
         let (read, write) = tokio::io::split(transport);
