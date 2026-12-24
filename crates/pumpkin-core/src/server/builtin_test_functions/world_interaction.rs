@@ -188,7 +188,8 @@ pub(super) async fn test_shears_wear_on_instant_breaks(
         miner.set_gamemode(gamemode)?;
         miner.set_held_item(Hand::Right, ItemStack::new(1, tool))?;
         test.set_block_default(&target, block).await?;
-        let broken = player.break_block(&world, &position);
+        let broken =
+            player.break_block(&world, &position) && world.get_block_state(&position).is_air();
         let damage = miner.held_item(Hand::Right).get_damage();
         test.assert_true(
             broken && damage == expected_damage,
