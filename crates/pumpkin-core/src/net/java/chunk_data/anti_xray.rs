@@ -8,6 +8,7 @@ use pumpkin_config::world::AntiXrayConfig;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_protocol::ser::WritingError;
+use pumpkin_util::encompassing_bits;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::random::xoroshiro128::mix_stafford_13;
 use pumpkin_world::chunk::{
@@ -237,6 +238,8 @@ enum Engine {
 }
 
 struct Decoys {
+    // The fast path can use the weighted draw directly as a local palette index.
+    indexed: bool,
     choices: Box<[BlockStateId]>,
     salt: RandomState,
 }
@@ -352,9 +355,11 @@ impl AntiXray {
         if config.lava_obscures {
             states[usize::from(Block::LAVA.default_state.id.as_u16())].insert(State::SOLID);
         }
+        let mut preserves_counts = true;
         let mut add_target = |block: &Block| {
             if !block.default_state.is_air() {
                 for state in block.states {
+                    preserves_counts &= !state.is_liquid() && !state.is_air();
                     states[usize::from(state.id.as_u16())].insert(State::TARGET);
                 }
             }
@@ -376,7 +381,15 @@ impl AntiXray {
             if choices.is_empty() {
                 choices.push(Block::DIAMOND_ORE.default_state.id);
             }
+            let indexed = config.engine_mode == AntiXrayConfig::OBFUSCATE
+                && preserves_counts
+                && (2..=u64::BITS as usize).contains(&choices.len())
+                && choices
+                    .iter()
+                    .enumerate()
+                    .all(|(i, id)| !id.to_state().is_air() && !choices[..i].contains(id));
             let decoys = Decoys {
+                indexed,
                 choices: choices.into_boxed_slice(),
                 salt: RandomState::new(),
             };
@@ -533,6 +546,60 @@ impl SectionMask {
             liquid,
             palette,
         }
+    }
+
+    // Dense sections typically use every decoy. Keep their indices contiguous for zlib
+    // and look up only the visible cells. Never put an unused real state in the palette.
+    fn project_indexed(
+        &self,
+        source: &BlockPalette,
+        decoys: &Decoys,
+        seeds: &[u64; SIDE],
+    ) -> Option<SectionBlocks> {
+        // Bound the search for new visible states. Complex sections use the general encoder.
+        let mut palette = [0u16; u64::BITS as usize];
+        let mut len = decoys.choices.len();
+        for (entry, id) in palette.iter_mut().zip(&decoys.choices) {
+            *entry = id.as_u16();
+        }
+        let mut indices = [0u8; BlockPalette::VOLUME];
+        let mut seen = 0u64;
+        let mut visible = [0u8; u8::MAX as usize + 1];
+        let (layers, _) = indices.as_chunks_mut::<{ SIDE * SIDE }>();
+        for (y, layer) in layers.iter_mut().enumerate() {
+            let (rows, _) = layer.as_chunks_mut::<SIDE>();
+            for (z, row) in rows.iter_mut().enumerate() {
+                let hidden = self.hidden[y][z];
+                for (x, index) in row.iter_mut().enumerate() {
+                    if hidden & (1 << x) != 0 {
+                        let choice = decoys.index(seeds[y], x, z);
+                        seen |= 1 << choice;
+                        *index = choice as u8;
+                    } else {
+                        let id = source.get(x, y, z).as_u16();
+                        let slot = &mut visible[usize::from(id as u8)];
+                        if palette[usize::from(*slot)] != id {
+                            *slot = if let Some(i) = palette[..len].iter().position(|&v| v == id) {
+                                i as u8
+                            } else {
+                                *palette.get_mut(len)? = id;
+                                len += 1;
+                                (len - 1) as u8
+                            };
+                        }
+                        *index = *slot;
+                    }
+                }
+            }
+        }
+        if seen.count_ones() as usize != decoys.choices.len() {
+            return None;
+        }
+        Some(SectionBlocks {
+            non_air: source.non_air_block_count(),
+            liquid: source.liquid_block_count(),
+            palette: BlockPalette::network_from_indices(&palette[..len], &indices),
+        })
     }
 
     fn record_edges(
@@ -692,6 +759,17 @@ impl<'a> ChunkMask<'a> {
         })
     }
 
+    // Dense per-block decoys typically replace single-state sections with packed indices.
+    pub(super) fn extra_capacity(&self) -> usize {
+        match &self.rules.engine {
+            Engine::Obfuscate(decoys) if decoys.indexed => {
+                let bits = usize::from(encompassing_bits(decoys.choices.len()));
+                self.sections.len() * (BlockPalette::VOLUME / u8::BITS as usize) * bits
+            }
+            _ => 0,
+        }
+    }
+
     pub(super) fn project(
         &mut self,
         palettes: &[BlockPalette],
@@ -722,6 +800,18 @@ impl<'a> ChunkMask<'a> {
             let seeds = std::array::from_fn::<_, SIDE, _>(|y| decoys.layer_seed(layer(y)));
             let cover = |x, y, z| decoys.block(seeds[y], x, z);
             mask.record_edges(palette, cover, index, missing, &mut self.edges);
+            if decoys.indexed
+                && mask
+                    .hidden
+                    .iter()
+                    .flatten()
+                    .map(|row| row.count_ones())
+                    .sum::<u32>()
+                    >= (BlockPalette::VOLUME / 2) as u32
+                && let Some(blocks) = mask.project_indexed(palette, decoys, &seeds)
+            {
+                return Some(blocks);
+            }
             return Some(mask.project_blocks(palette, cover));
         }
         let layers = fixed.map_or_else(
@@ -849,6 +939,71 @@ mod tests {
                 north.rows[1] & (1 << x) != 0,
                 projected.get(x, 1, 0) != source.get(x, 1, 0),
             );
+        }
+    }
+
+    #[test]
+    fn anti_xray_dense_indices_preserve_visible_states_and_counts() {
+        let rules = AntiXray::new(
+            &AntiXrayConfig {
+                enabled: true,
+                engine_mode: AntiXrayConfig::OBFUSCATE,
+                ..Default::default()
+            },
+            &Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let Engine::Obfuscate(decoys) = &rules.engine else {
+            panic!("expected per-block decoys");
+        };
+        let mut source = BlockPalette::Homogeneous(Block::STONE.default_state.id);
+        // Alternate two visible state IDs that collide in the low-byte lookup.
+        let air = Block::AIR.default_state.id;
+        let collision = BlockStateId::new(air.as_u16() + 256).unwrap();
+        for x in 0..SIDE {
+            source.set(x, 5, 1, if x % 2 == 0 { air } else { collision });
+        }
+        source.set(3, 10, 7, Block::WATER.default_state.id);
+        let chunk = ChunkData::empty(0, 0);
+        for overflow in [false, true] {
+            if overflow {
+                // The top layer faces open sky. More than 64 visible states force a fallback.
+                for i in 0..=u64::BITS as usize {
+                    source.set(
+                        i % SIDE,
+                        LAST,
+                        i / SIDE,
+                        BlockStateId::new(i as u16).unwrap(),
+                    );
+                }
+            }
+            let mut mask = ChunkMask::new(&rules, &chunk, &LoadedChunks::default()).unwrap();
+            let projected = mask.project(std::slice::from_ref(&source), 0).unwrap();
+            if !overflow {
+                let NetworkPalette::Indirect(ids) = &projected.palette.palette else {
+                    panic!("dense section should fit a local palette");
+                };
+                assert!(ids.len() >= decoys.choices.len());
+                assert!(
+                    ids.iter()
+                        .zip(&decoys.choices)
+                        .all(|(&id, choice)| id == choice.as_u16())
+                );
+            }
+            let actual = unpack(projected);
+            for y in 0..SIDE {
+                for z in 0..SIDE {
+                    for x in 0..SIDE {
+                        let pos = BlockPos::new(x as i32, chunk.section.min_y + y as i32, z as i32);
+                        let expected = if mask.hides(&pos) {
+                            rules.cover(pos)
+                        } else {
+                            source.get(x, y, z)
+                        };
+                        assert_eq!(actual.get(x, y, z), expected);
+                    }
+                }
+            }
         }
     }
 

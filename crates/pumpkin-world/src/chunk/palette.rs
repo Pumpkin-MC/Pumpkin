@@ -762,6 +762,7 @@ impl BiomePalette {
     }
 }
 
+#[inline]
 fn pack_indices(indices: &[u8], bits_per_entry: u8) -> Box<[i64]> {
     let bits = bits_per_entry as usize;
     indices
@@ -829,18 +830,36 @@ impl BlockPalette {
             }
             indices[i] = *slot as u8;
         }
-        if len == 1 {
+        Self::network_from_indices(&palette[..len], &indices)
+    }
+
+    /// Packs a Java section whose palette and local indices are already known.
+    ///
+    /// Indices are in Y, Z, X order and must address the supplied palette.
+    #[must_use]
+    pub fn network_from_indices(
+        palette: &[u16],
+        indices: &[u8; Self::VOLUME],
+    ) -> NetworkSerialization<u16> {
+        // A constant stride lets LLVM unroll the common 17 to 32 state case.
+        const FIVE_BITS: u8 = 5;
+        debug_assert!((1..=1 << BLOCK_NETWORK_MAX_MAP_BITS).contains(&palette.len()));
+        debug_assert!(indices.iter().all(|&i| usize::from(i) < palette.len()));
+        if palette.len() == 1 {
             return NetworkSerialization {
                 bits_per_entry: 0,
                 palette: NetworkPalette::Single(palette[0]),
                 packed_data: Box::new([]),
             };
         }
-        let bits_per_entry = encompassing_bits(len).max(BLOCK_NETWORK_MIN_MAP_BITS);
+        let bits_per_entry = encompassing_bits(palette.len()).max(BLOCK_NETWORK_MIN_MAP_BITS);
         NetworkSerialization {
             bits_per_entry,
-            palette: NetworkPalette::Indirect(palette[..len].into()),
-            packed_data: pack_indices(&indices, bits_per_entry),
+            palette: NetworkPalette::Indirect(palette.into()),
+            packed_data: match bits_per_entry {
+                FIVE_BITS => pack_indices(indices, FIVE_BITS),
+                _ => pack_indices(indices, bits_per_entry),
+            },
         }
     }
 

@@ -101,11 +101,13 @@ impl CChunkData<'_> {
         loaded: &LoadedChunks,
         anti_xray: Option<&AntiXray>,
     ) -> Result<(Bytes, ChunkEdges), WritingError> {
+        const INITIAL_CAPACITY: usize = 32 * 1024;
         let mut mask = anti_xray
             .filter(|rules| rules.max_block_height > self.chunk.section.min_y)
             .map(|rules| ProtectedChunk::new(rules, self.chunk, loaded))
             .transpose()?;
-        let mut buf = Vec::with_capacity(32 * 1024);
+        let extra = mask.as_ref().map_or(0, |mask| mask.blocks.extra_capacity());
+        let mut buf = Vec::with_capacity(INITIAL_CAPACITY + extra.min(INITIAL_CAPACITY));
         buf.write_var_int(&VarInt(Self::to_id(CURRENT_MC_VERSION)))?;
         self.write_header(&mut buf)?;
 
@@ -121,6 +123,10 @@ impl CChunkData<'_> {
         let mut prefix = &mut buf[header_len + skip..sections_start];
         length.encode(&mut prefix)?;
         self.write_tail(&mut buf, CURRENT_MC_VERSION, mask.as_ref())?;
+        // Sparse terrain may not use the extra room. Bytes retains the allocation.
+        if extra != 0 && buf.capacity() - buf.len() >= extra {
+            buf.shrink_to_fit();
+        }
         let mut packet = Bytes::from(buf);
         packet.advance(skip);
         Ok((
