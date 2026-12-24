@@ -405,7 +405,7 @@ impl CodeBlockEntity {
         let made = match self.made() {
             Some(made) => made,
             None => {
-                let made = MODULE.get()?.in_permanent_arena(|| self.make(world, id)).ok()?;
+                let made = MODULE.get()?.in_permanent_arena(|| self.make(id)).ok()?;
                 retain();
                 let made = made.map(|word| Made { word, ticker: None });
                 *self.made.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
@@ -423,7 +423,7 @@ impl CodeBlockEntity {
     }
 
     /// `EntityBlock.newBlockEntity`, and what it reads of its NBT.
-    fn make(&self, world: &Arc<World>, id: BlockStateId) -> Option<i64> {
+    fn make(&self, id: BlockStateId) -> Option<i64> {
         let index = deferred::index_of(Block::from_state_id(id))?;
         let block = CodeBlock { index, class: deferred::block_class(index)? };
         let descriptor = format!("({POS}{STATE})Lnet/minecraft/world/level/block/entity/BlockEntity;");

@@ -103,6 +103,7 @@ mod fabric_registries;
 mod hosted_objects;
 mod mth;
 mod futures;
+mod game_rules;
 mod block_entities;
 mod blocks;
 mod deferred;
@@ -2759,6 +2760,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = networking::serve(class, name, this.clone(), arguments) {
         return answer;
     }
+    if let Some(answer) = game_rules::serve(class, name, &slot.descriptor, arguments) {
+        return answer;
+    }
     if let Some(answer) = fabric_registries::serve(class, name, this.clone(), arguments) {
         return answer;
     }
@@ -5246,6 +5250,9 @@ impl Plugin for CodeCommands {
                 .collect();
             // Collective registers its command from its own initializer, after the mods'.
             nodes.extend(collective::command_nodes());
+            if let Some(world) = context.server.worlds.load().first() {
+                nodes.extend(game_rules::command_node(world.level.level_folder.root_folder.clone()));
+            }
             let dispatchers = &context.server.command_dispatcher;
             let mut conflict = None;
             dispatchers.rcu(|dispatcher| {

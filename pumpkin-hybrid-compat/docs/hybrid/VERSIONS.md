@@ -25,7 +25,7 @@ Medido con los servidores oficiales de las dos versiones.
 | Registros | 82 de los 95 de 26.3 cambian sus entradas. 30 registros no existen en 1.21.1 (variantes de animales y sus sonidos, diálogos, `timeline`, `world_clock`, comercios de aldeanos, `trial_spawner`…). 13 existen solo en 1.21.1 (`armor_material`, `instrument`, `worldgen/carver`, `worldgen/feature`, `worldgen/material_rule`…). |
 | Bloques | 227 bloques de 26.3 no existen en 1.21.1. `minecraft:chain` solo existe en 1.21.1 (26.3 lo llama `iron_chain`). El bloque musical tiene en 26.3 cuatro instrumentos más. 26 684 estados en 1.21.1 frente a 35 723. |
 | Ítems | 326 ítems de 26.3 no existen en 1.21.1. `minecraft:chain` solo existe en 1.21.1. |
-| Comandos | 11 comandos solo en 26.3 (`dialog`, `waypoint`, `rotate`, `test`, `version`…). |
+| Comandos | 11 comandos solo en 26.3 (`dialog`, `waypoint`, `rotate`, `test`, `version`…). Las reglas de `/gamerule` tenían otros nombres antes de 1.21.11 (`doMobSpawning` es `spawn_mobs`) y tres dicen lo contrario o cambian de tipo (`disableRaids`, `disableElytraMovementCheck`, `doFireTick`). |
 | Paquetes | 5 grupos distintos; los traduce el traductor de protocolo. |
 | Datos | 17 tipos de datos comunes cambian de formato. Por ejemplo, en las recetas 1.21.1 escribe los ingredientes como `{"item": …}` o `{"tag": …}` y 26.3 como texto. Las tablas de botín, los avances (predicados), los encantamientos, los biomas, las estructuras y el ruido también cambian. Además, 26.3 tiene tipos de datos que 1.21.1 no tiene. |
 | API de Minecraft | 6 148 clases en 1.21.1 y 7 762 en 26.3. 4 944 son comunes; de ellas, 2 158 cambian algún miembro. Hay 419 clases que solo cambiaron de paquete, como `net/minecraft/Util` → `net/minecraft/util/Util`. Las clases renombradas, como `ResourceLocation` → `Identifier`, se tratan en el perfil de API. De lo que usa el código de Cobblemon, el 87 % de las clases y de los métodos es igual en las dos versiones. |
@@ -223,7 +223,8 @@ Con los mixins y los datos del mod activados, y un cliente de prueba 1.21.1 que 
 |---|---|
 | Registros y datos | El cliente recibe los registros del mod en su orden y todos sus datos (especies, movimientos, tablas) |
 | Pokémon | Aparecen solos, se mueven, se guardan y se dan por comando |
-| Captura y combate | Poké Ball y combate salvaje hasta el final; Showdown corre en QuickJS |
+| Captura y combate | Poké Ball y combate salvaje hasta el final: ganar, perder, cambiar de Pokémon (por turno o tras debilitarse), rendirse y huir alejándose. Showdown corre en QuickJS |
+| Reglas de juego | Las del mod y las de 1.21.1 por su nombre en `/gamerule`: consultar y cambiar. Las del mod se guardan con el mundo |
 | Mundo | Rasgos por código y edificios de aldea |
 | Menús | Olla de campamento, máquina de MT y cofre dorado: abrir, mover objetos, procesar y recoger |
 | Recetas | Mesa de trabajo, olla, soporte para pociones y mesa de herrería |
@@ -253,6 +254,7 @@ La prueba guarda seis Pokémon en el equipo, uno en el PC, un cofre dorado y una
 Límites conocidos:
 
 - La comida de 1.21.1 llega siempre con 1,6 s, sin efectos ni recipiente. `can_break` y `can_place_on` no llegan al cliente.
+- `/gamerule` admite también los nombres de 26.3 en una instancia de 1.21.1. `spawnChunkRadius` no existe, porque Pumpkin no tiene chunks de aparición.
 - La lista de recetas no se reenvía con `/reload`.
 - Las tablas de botín con tipos propios del mod se omiten.
 - Faltan la colocación desde el libro de recetas, la pesca, el pasto, los fósiles, los barcos y los combates contra entrenadores o jugadores.

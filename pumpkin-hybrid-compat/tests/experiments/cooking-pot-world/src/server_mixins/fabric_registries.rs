@@ -67,13 +67,10 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         // The offers a mod builds for them: vanilla's listings, costs and offers.
         (owner, "<init>") if owner.starts_with("VillagerTrades$") || matches!(owner, "ItemCost" | "MerchantOffer") => Some(inert()),
         (owner, "instanceof") if (owner.starts_with("VillagerTrades$") || matches!(owner, "ItemCost" | "MerchantOffer")) && matches!(this, Some(Object::Inert)) => Some(1),
-        ("GameRuleRegistry", "register") => Some(inert()),
-        ("GameRuleFactory", _) => Some(inert()),
         ("ArgumentTypeRegistry", "registerArgumentType") => Some(0),
         ("SingletonArgumentInfo", "contextFree") => Some(inert()),
         ("ResourcePackActivationType", "static.NORMAL" | "static.DEFAULT_ENABLED" | "static.ALWAYS_ENABLED") => Some(inert()),
         ("ResourceManagerHelperImpl" | "ResourceManagerHelper", "registerBuiltinResourcePack") => Some(1),
-        ("GameRules$BooleanValue", "create") => Some(inert()),
         ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "<init>") => Some(inert()),
         ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "instanceof") => {
             if matches!(this, Some(Object::ServerConstant(..))) {

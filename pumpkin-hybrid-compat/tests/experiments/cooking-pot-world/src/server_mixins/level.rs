@@ -231,7 +231,7 @@ const SOURCE: &str = "net/minecraft/sounds/SoundSource";
 /// Vanilla's `SoundSource`, in its order.
 const SOURCES: [&str; 10] =
     ["MASTER", "MUSIC", "RECORDS", "WEATHER", "BLOCKS", "HOSTILE", "NEUTRAL", "PLAYERS", "AMBIENT", "VOICE"];
-const RULES: &str = "net/minecraft/world/level/GameRules";
+pub(super) const RULES: &str = "net/minecraft/world/level/GameRules";
 
 /// A server's constant of a class without a model, by its field.
 pub(super) fn named(class: &str, field: &str) -> i64 {
@@ -565,10 +565,8 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         ("GameRules", field, None) if field.starts_with("static.RULE_") => Some(Some(named(RULES, &field[7..]))),
         ("GameRules", "getBoolean" | "getInt", Some(Object::World(world))) => {
             let rule = match argument(arguments[0]) {
-                Some(Object::ServerConstant(class, field)) if class == RULES => game_rule(&field)?,
-                // shortcut: a mod's own rule is always true (0 as a number); keep its default and
-                // value when a mod's rule is another by default.
-                _ => return Some(Some(i64::from(name == "getBoolean"))),
+                Some(Object::ServerConstant(class, field)) if class == RULES && !field.starts_with("mod:") => game_rule(&field)?,
+                _ => return Some(super::game_rules::value(arguments[0])),
             };
             let info = world.level_info.load();
             Some(Some(match info.game_rules.get(&rule) {
