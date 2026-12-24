@@ -334,6 +334,7 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();

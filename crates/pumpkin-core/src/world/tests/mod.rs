@@ -2497,6 +2497,81 @@ async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::
 }
 
 #[tokio::test]
+async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::command::argument_types::entity_selector::EntitySelectorPredicate;
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, ScoreboardObjective, Team};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::client::play::RenderType;
+    use pumpkin_util::{
+        math::{bounds::IntBounds, vector3::Vector3},
+        text::{TextComponent, color::NamedColor},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    world.spawn_entity_non_save(cow.clone());
+    let name = cow.get_scoreboard_name();
+    let scoreboard = || {
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    scoreboard().add_team(
+        &*world,
+        Team {
+            name: "red".to_string(),
+            display_name: TextComponent::text("red"),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule: CollisionRule::Always,
+            color: Some(NamedColor::Red),
+            death_message_visibility: NameTagVisibility::Always,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players: vec![name.clone()],
+        },
+    );
+    scoreboard().add_objective(
+        &*world,
+        ScoreboardObjective::new(
+            "points",
+            TextComponent::text("points"),
+            RenderType::Integer,
+            None,
+            crate::world::scoreboard::ObjectiveCriterion::Dummy,
+        ),
+    );
+    scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+    let matches_score = |objective: &str, value| {
+        EntitySelectorPredicate::Scores(
+            [(objective.to_owned(), IntBounds::new(value, value))].into(),
+        )
+        .test(cow.as_ref())
+    };
+    assert!(matches_score("points", 3));
+    assert!(!matches_score("missing", 0));
+    assert!(EntitySelectorPredicate::Team("red".to_owned(), false).test(cow.as_ref()));
+    assert!(!EntitySelectorPredicate::Team(String::new(), false).test(cow.as_ref()));
+    let score_before = scoreboard().get_score_value(&name, "points");
+    world.remove_entity(cow.as_ref());
+    let in_team = scoreboard().get_entity_team(&name).is_some();
+    let score = scoreboard().get_score_value(&name, "points");
+    world.level.shutdown().await;
+    assert!(!in_team);
+    assert_eq!((score_before, score), (Some(3), None));
+    Ok(())
+}
+
+#[tokio::test]
 async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::entity::{

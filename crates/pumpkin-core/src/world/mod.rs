@@ -315,6 +315,7 @@ pub struct World {
     /// The world's weather, including rain and thunder levels.
     pub weather: std::sync::Mutex<Weather>,
     sleep_status: std::sync::Mutex<sleep_status::SleepStatus>,
+    scoreboard_save: std::sync::Mutex<()>,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
@@ -521,6 +522,7 @@ impl World {
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
+            scoreboard_save: std::sync::Mutex::default(),
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
@@ -2967,6 +2969,13 @@ impl World {
         });
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
+        }
+        if reason.should_destroy() && entity.get_player().is_none() {
+            let name = entity.get_scoreboard_name();
+            self.scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entity_removed(self, &name);
         }
         true
     }
@@ -5459,6 +5468,37 @@ fn spawn_list_for_tick(
 impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
         self.sync_block_entities_to_chunk(chunk, unloading);
+    }
+
+    fn before_world_save(&self) {
+        if let Err(error) = self.save_scoreboard() {
+            warn!("Failed to save scoreboard: {error}");
+        }
+    }
+}
+
+impl World {
+    pub(crate) fn save_scoreboard(&self) -> std::io::Result<()> {
+        if self.dimension != Dimension::OVERWORLD {
+            return Ok(());
+        }
+        let Some(server) = self.server.upgrade() else {
+            return Ok(());
+        };
+        let root = &self.level.level_folder.root_folder;
+        if *root != server.basic_config.get_world_path() {
+            return Ok(());
+        }
+        let _save = self
+            .scoreboard_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshot = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        snapshot.save(root)
     }
 }
 
