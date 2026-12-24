@@ -58,8 +58,7 @@ impl EntityBase for TickMarker {
 #[tokio::test(flavor = "multi_thread")]
 async fn late_peaceful_despawns_wither_before_explosion() -> Result<(), Box<dyn std::error::Error>>
 {
-    let server_dir = tempfile::tempdir()?;
-    let server = test_server(server_dir.path()).await;
+    let server = test_server();
     let world = server
         .worlds
         .load()
@@ -124,6 +123,5 @@ async fn late_peaceful_despawns_wither_before_explosion() -> Result<(), Box<dyn 
     assert!(entity.removal_reason.load() == Some(RemovalReason::Discarded));
     assert!(world.get_entity_by_id(entity.entity_id).is_none());
 
-    world.level.shutdown().await;
     Ok(())
 }

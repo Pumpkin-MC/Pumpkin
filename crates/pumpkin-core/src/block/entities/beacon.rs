@@ -490,6 +490,7 @@ pub fn build_beacon_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
 
     #[test]
     fn beacon_actor_builder() {
@@ -596,8 +597,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(8, 64, 8);
         world
             .level
@@ -683,8 +683,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Refund")?;
         let listener = Arc::new(CancelRefund(AtomicI32::new(-1), Arc::downgrade(&player)));
@@ -730,8 +729,7 @@ mod tests {
         use pumpkin_util::math::vector3::Vector3;
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Beacon")?;
         player

@@ -608,6 +608,7 @@ fn facing_front(state: BlockStateId, block: &Block, relative: Vector3<f64>) -> b
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::{
         data_component_impl::BlockEntityDataImpl, dimension::Dimension, item::Item,
         item_stack::ItemStack,
@@ -616,8 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn hanging_sign_placement_and_support() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
         let pos = BlockPos::new(38, 64, 38);

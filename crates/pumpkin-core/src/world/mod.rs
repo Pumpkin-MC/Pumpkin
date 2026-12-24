@@ -19,7 +19,6 @@ use pumpkin_protocol::bedrock::client::{
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
-use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
@@ -36,8 +35,12 @@ pub mod entities;
 pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
 mod block_update;
+mod collision;
 pub mod explosion;
 pub mod game_event;
+mod info;
+mod plugin_events;
+mod raycast;
 pub(crate) use game_event::vibration;
 pub mod loot;
 pub mod map;
@@ -54,9 +57,9 @@ pub use spawner::{
 };
 pub mod stopwatches;
 
+use crate::block::BlockEvent;
 use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
-use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
     block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
@@ -85,13 +88,12 @@ pub use explosion::{
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
 use pumpkin_config::BasicConfiguration;
-use pumpkin_data::block_properties::{blocks_movement, is_air};
+use pumpkin_data::block_properties::is_air;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{
     Block, BlockStateId,
@@ -102,10 +104,10 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
     world::{RAW, WorldEvent},
 };
-use pumpkin_data::{BlockDirection, BlockId, BlockState, HorizontalFacingExt, translation};
+use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
+use pumpkin_inventory::Clearable;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CCreakingPropertySchema, CSetActorData, PropertySyncData,
@@ -167,7 +169,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -200,10 +202,8 @@ pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, wea
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
 use uuid::Uuid;
@@ -214,6 +214,8 @@ pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 /// How far a world event reaches, in blocks.
 const WORLD_EVENT_RANGE: f64 = 64.0;
+/// Vanilla `ServerLevel.runBlockEvents` broadcast range.
+const BLOCK_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
 const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
@@ -518,33 +520,6 @@ impl World {
         | PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits()
         | PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits()
         | PlayerInfoFlags::UPDATE_HAT.bits();
-
-    #[must_use]
-    pub fn is_flat(&self) -> bool {
-        // Vanilla ServerLevel.isFlat uses the Overworld generator for every dimension.
-        let overworld_id = Dimension::OVERWORLD.minecraft_name;
-        if let Some(server) = self.server.upgrade()
-            && let Some(overworld) = server
-                .worlds
-                .load()
-                .iter()
-                .find(|world| world.dimension.minecraft_name == overworld_id)
-        {
-            return matches!(
-                overworld.level.world_gen().as_ref(),
-                WorldGenerator::Flat(_)
-            );
-        }
-        if self.dimension.minecraft_name == overworld_id {
-            return matches!(self.level.world_gen().as_ref(), WorldGenerator::Flat(_));
-        }
-        self.level_info
-            .load()
-            .world_gen_settings
-            .dimensions
-            .get(overworld_id)
-            .is_some_and(|dimension| dimension.generator.generator_type == "minecraft:flat")
-    }
 
     pub async fn get_block_state_id_async(&self, position: &BlockPos) -> BlockStateId {
         if !self.is_in_build_limit(*position) {
@@ -1196,62 +1171,6 @@ impl World {
             .count(player_chunks.collect())
     }
 
-    pub fn get_lighting_config(&self) -> LightingEngineConfig {
-        self.server
-            .upgrade()
-            .map(|s| s.advanced_config.world.lighting)
-            .unwrap_or_default()
-    }
-
-    /// Get the world folder name (e.g., `world`, `world_nether`, `world_the_end`).
-    /// Falls back to "world" if the name cannot be determined.
-    pub fn get_world_name(&self) -> &str {
-        self.level
-            .level_folder
-            .root_folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("world")
-    }
-
-    /// Returns the configured shared world spawn block position and rotation.
-    #[must_use]
-    pub fn get_spawn_location(&self) -> (BlockPos, f32, f32) {
-        let level_info = self.level_info.load();
-        (
-            BlockPos::new(level_info.spawn_x, level_info.spawn_y, level_info.spawn_z),
-            level_info.spawn_yaw,
-            level_info.spawn_pitch,
-        )
-    }
-
-    #[must_use]
-    pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        let level_info = self.level_info.load();
-        if level_info.spawn_dimension != self.dimension.minecraft_name {
-            return false;
-        }
-
-        if player.permission_lvl.load() == pumpkin_util::permission::PermissionLvl::Four {
-            return false;
-        }
-
-        let Some(server) = self.server.upgrade() else {
-            return false;
-        };
-
-        let radius = server.basic_config.spawn_protection;
-        if radius == 0 {
-            return false;
-        }
-
-        let radius = i32::try_from(radius).unwrap_or(i32::MAX);
-        let dx = (level_info.spawn_x - position.0.x).abs();
-        let dz = (level_info.spawn_z - position.0.z).abs();
-
-        dx <= radius && dz <= radius
-    }
-
     pub async fn shutdown(&self) -> Result<(), String> {
         let result = self.save_for_shutdown().await;
         self.close_storage().await;
@@ -1811,58 +1730,6 @@ impl World {
             .is_tracked_by_any_player(entity.entity_id)
     }
 
-    pub fn set_difficulty(&self, difficulty: Difficulty) {
-        self.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty = difficulty;
-            new_info
-        });
-    }
-
-    pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
-        let level_info = self.level_info.load();
-        match level_info.game_rules.get(rule) {
-            GameRuleValue::Int(v) => GameRuleValue::Int(*v),
-            GameRuleValue::Bool(v) => GameRuleValue::Bool(*v),
-        }
-    }
-
-    /// Vanilla `GameRules.set`. Returns whether `value` was applied.
-    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
-            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
-            return false;
-        }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
-                    return false;
-                }
-                *target = val;
-            }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
-            _ => return false,
-        }
-        self.level_info.store(Arc::new(new_info));
-        if *rule == GameRule::AdvanceTime {
-            let level_time = self
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            level_time.send_time(self);
-        }
-        true
-    }
-
     /// Returns true from the end of packet handling through block events,
     /// matching vanilla `ServerLevel.isHandlingTick`.
     #[must_use]
@@ -1921,8 +1788,11 @@ impl World {
             {
                 continue;
             }
-            self.broadcast_to_chunk_editioned(
-                chunk_pos,
+            // Vanilla sends it to players within 64 blocks of the block corner, not to every
+            // chunk viewer.
+            let origin = event.pos.0.to_f64();
+            let players = self.players.load();
+            Self::broadcast_editioned_to(
                 &CBlockEvent::new(
                     event.pos,
                     event.r#type,
@@ -1934,6 +1804,14 @@ impl World {
                     event_type: event.r#type.into(),
                     event_value: event.data.into(),
                 },
+                players.iter().filter(|player| {
+                    player
+                        .get_entity()
+                        .pos
+                        .load()
+                        .squared_distance_to_vec(&origin)
+                        < BLOCK_EVENT_RANGE * BLOCK_EVENT_RANGE
+                }),
             );
         }
         self.synced_block_event_queue
@@ -3593,477 +3471,6 @@ impl World {
         }
     }
 
-    pub fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
-        let min_x = bounding_box.min.x.floor() as i32;
-        let max_x = bounding_box.max.x.ceil() as i32;
-        let min_y = bounding_box.min.y.floor() as i32;
-        let max_y = bounding_box.max.y.ceil() as i32;
-        let min_z = bounding_box.min.z.floor() as i32;
-        let max_z = bounding_box.max.z.ceil() as i32;
-
-        for x in min_x..max_x {
-            for y in min_y..max_y {
-                for z in min_z..max_z {
-                    let pos = BlockPos::new(x, y, z);
-                    if self.get_fluid_and_fluid_state(&pos).0.id != Fluid::EMPTY.id {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        false
-    }
-
-    // FlowingFluid.getFlow()
-    pub fn get_fluid_velocity(
-        &self,
-        pos0: BlockPos,
-        fluid0: &Fluid,
-        state0: &FluidState,
-    ) -> Vector3<f64> {
-        let mut velo = Vector3::default();
-
-        for dir in BlockDirection::horizontal() {
-            let offset = dir.to_offset();
-            let pos = pos0.offset(offset);
-
-            let (neighbor_fluid, neighbor_state) = self.get_fluid_and_fluid_state(&pos);
-
-            if neighbor_fluid.matches_type(fluid0) {
-                let mut neighbor_height = neighbor_state.height;
-                let mut amplitude = 0.0;
-
-                if neighbor_height == 0.0 {
-                    let state_id = self.get_block_state_id(&pos);
-                    let block_id = state_id.to_block_id();
-                    let block_state = state_id.to_state();
-
-                    let blocks_movement = blocks_movement(block_state, block_id);
-
-                    if !blocks_movement {
-                        let down_pos = pos.down();
-                        let (down_fluid, down_state) = self.get_fluid_and_fluid_state(&down_pos);
-
-                        if down_fluid.matches_type(fluid0) {
-                            neighbor_height = down_state.height;
-                            if neighbor_height > 0.0 {
-                                amplitude = f64::from(state0.height)
-                                    - (f64::from(neighbor_height) - 0.888_888_9);
-                            }
-                        }
-                    }
-                } else if neighbor_height > 0.0 {
-                    amplitude = f64::from(state0.height) - f64::from(neighbor_height);
-                }
-
-                if amplitude != 0.0 {
-                    velo.x += f64::from(offset.x) * amplitude;
-                    velo.z += f64::from(offset.z) * amplitude;
-                }
-            }
-        }
-
-        if state0.falling {
-            for dir in BlockDirection::horizontal() {
-                let pos = pos0.offset(dir.to_offset());
-
-                if self.is_solid_face(fluid0.id, pos, dir.to_block_direction())
-                    || self.is_solid_face(fluid0.id, pos.up(), dir.to_block_direction())
-                {
-                    if velo.length_squared() != 0.0 {
-                        velo = velo.normalize();
-                    }
-
-                    velo.y -= 6.0;
-                    break;
-                }
-            }
-        }
-
-        if velo.length_squared() == 0.0 {
-            velo
-        } else {
-            velo.normalize()
-        }
-    }
-
-    // FlowingFluid.isSolidFace()
-    fn is_solid_face(&self, fluid0_id: u16, pos: BlockPos, direction: BlockDirection) -> bool {
-        let id = self.get_block_state_id(&pos);
-
-        let fluid = Fluid::from_state_id(id).unwrap_or(&Fluid::EMPTY);
-
-        if Fluid::same_fluid_type(fluid.id, fluid0_id) {
-            return false;
-        }
-
-        if direction == BlockDirection::Up {
-            return true;
-        }
-
-        let block = Block::from_state_id(id);
-        let state = BlockState::from_id(id);
-
-        // Doesn't count blue ice or packed ice
-
-        if block == &Block::ICE || block == &Block::FROSTED_ICE {
-            return false;
-        }
-
-        state.is_side_solid(direction)
-    }
-
-    pub fn check_outline<F>(
-        bounding_box: &BoundingBox,
-        pos: BlockPos,
-        state: &BlockState,
-        use_outline_shape: bool,
-        mut using_outline_shape: F,
-    ) -> bool
-    where
-        F: FnMut(&BoundingBox),
-    {
-        if state.outline_shapes.is_empty() {
-            // Apparently we need this for air and moving pistons
-
-            return true;
-        }
-
-        let mut inside = false;
-        'shapes: for shape in state.get_block_outline_shapes_at(&pos) {
-            let outline_shape = shape.at_pos(pos);
-
-            if outline_shape.intersects(bounding_box) {
-                inside = true;
-
-                if !use_outline_shape {
-                    break 'shapes;
-                }
-
-                using_outline_shape(&outline_shape);
-            }
-        }
-
-        inside
-    }
-
-    pub fn check_collision<F>(
-        bounding_box: &BoundingBox,
-        pos: BlockPos,
-        state: &BlockState,
-        use_collision_shape: bool,
-        mut on_collision: F,
-    ) -> bool
-    where
-        F: FnMut(&BoundingBox),
-    {
-        if state.is_air() || !state.is_solid() {
-            return false;
-        }
-
-        let mut shapes = state
-            .get_block_collision_shapes_at(&pos)
-            .map(|shape| shape.at_pos(pos));
-
-        if use_collision_shape {
-            let mut collided = false;
-            for collision_shape in shapes {
-                if collision_shape.intersects(bounding_box) {
-                    collided = true;
-                    // Convert to BB and trigger the callback
-                    on_collision(&collision_shape);
-                }
-            }
-            collided
-        } else {
-            shapes.any(|s| s.intersects(bounding_box))
-        }
-    }
-
-    // For adjusting movement
-    pub fn get_block_collisions(
-        &self,
-        bounding_box: BoundingBox,
-        entity: &dyn EntityBase,
-    ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
-        let mut collisions = Vec::new();
-
-        let mut positions = Vec::new();
-
-        let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
-        let max = bounding_box.max_block_pos();
-        let pos_iter = BlockPos::iterate(min, max);
-        let ignored = entity.ignored_block_collisions();
-
-        for pos in pos_iter {
-            if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
-                continue;
-            }
-            let state = self.get_block_state(&pos);
-
-            if state.is_air() {
-                continue;
-            }
-
-            let block = Block::from_state_id(state.id);
-            let mut collided = false;
-
-            if block == &Block::MOVING_PISTON {
-                // Added from the moving block below, its shape can leave the cell.
-                continue;
-            }
-            if block == &Block::POWDER_SNOW {
-                if let Some(shape) =
-                    crate::block::blocks::powder_snow::collision_shape_for_entity(entity, &pos)
-                {
-                    let shape = shape.at_pos(pos);
-                    if shape.intersects(&bounding_box) {
-                        collided = true;
-                        collisions.push(shape);
-                    }
-                }
-            } else if block == &Block::LAVA || block == &Block::WATER {
-                if let Some(shape) =
-                    Self::liquid_collision_shape_for_entity(entity, self, &pos, state.id)
-                {
-                    let shape = shape.at_pos(pos);
-                    if shape.intersects(&bounding_box) {
-                        collided = true;
-                        collisions.push(shape);
-                    }
-                }
-            } else {
-                for shape in state.get_block_collision_shapes_at(&pos) {
-                    let shape = shape.at_pos(pos);
-                    if shape.intersects(&bounding_box) {
-                        collided = true;
-                        collisions.push(shape);
-                    }
-                }
-            }
-
-            if collided {
-                positions.push((collisions.len(), pos));
-            }
-        }
-
-        // TODO: a saved moving block is indexed only once its chunk turns active and restores
-        // it, so a loaded but inactive chunk gives no moving block collisions until then.
-        for pos in self.moving_blocks.near(&bounding_box) {
-            let mut collided = false;
-            for shape in self.moving_piston_collision_shapes(&pos) {
-                let shape = shape.at_pos(pos);
-                if shape.intersects(&bounding_box) {
-                    collided = true;
-                    collisions.push(shape);
-                }
-            }
-            if collided {
-                positions.push((collisions.len(), pos));
-            }
-        }
-
-        (collisions, positions)
-    }
-
-    fn liquid_collision_shape_for_entity(
-        entity: &dyn EntityBase,
-        world: &Self,
-        position: &BlockPos,
-        state_id: BlockStateId,
-    ) -> Option<BoundingBox> {
-        if pumpkin_data::block_properties::WaterLikeProperties::from_state_id(state_id).level != 0 {
-            return None;
-        }
-        let mob = entity.get_mob()?;
-        let shape = mob.liquid_collision_shape()?;
-        let fluid = pumpkin_data::fluid::Fluid::from_state_id(state_id)?;
-        (entity.get_entity().is_above_shape(&shape, position)
-            && mob.can_stand_on_fluid(fluid)
-            && !world.get_fluid(&position.up()).matches_type(fluid))
-        .then_some(shape)
-    }
-
-    /// Vanilla `findFreePosition`: the point in `allowed_centers` closest to `preferred_center`
-    /// where a box of `size` touches no block inside the world border.
-    pub fn find_free_position(
-        &self,
-        source: &dyn EntityBase,
-        allowed_centers: &BoundingBox,
-        preferred_center: Vector3<f64>,
-        size: Vector3<f64>,
-    ) -> Option<Vector3<f64>> {
-        let (collisions, _) =
-            self.get_block_collisions(allowed_centers.expand(size.x, size.y, size.z), source);
-        let mut free_spots = vec![*allowed_centers];
-        {
-            let border = self
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for shape in collisions {
-                if !border.contains(shape.min.x, shape.min.z)
-                    || !border.contains(shape.max.x - 1.0E-5, shape.max.z - 1.0E-5)
-                {
-                    continue;
-                }
-                let blocked = shape.expand(size.x / 2.0, size.y / 2.0, size.z / 2.0);
-                free_spots = free_spots
-                    .iter()
-                    .flat_map(|spot| spot.subtract(&blocked))
-                    .collect();
-            }
-        }
-        free_spots
-            .iter()
-            .map(|spot| spot.closest_point_to(preferred_center))
-            .min_by(|a, b| {
-                (*a - preferred_center)
-                    .length_squared()
-                    .total_cmp(&(*b - preferred_center).length_squared())
-            })
-    }
-
-    pub fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
-        let min = bounding_box.min_block_pos();
-        let max = bounding_box.max_block_pos();
-
-        for pos in BlockPos::iterate(min, max) {
-            let state = self.get_block_state(&pos);
-            let collided = Self::check_collision(&bounding_box, pos, state, false, |_| ());
-
-            if collided {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
-    pub fn no_block_collision(&self, bounding_box: BoundingBox) -> bool {
-        // Vanilla scans one block past the box so shapes that overhang their block are found.
-        let min = bounding_box
-            .min_block_pos()
-            .offset(Vector3::new(-1, -1, -1));
-        let max = bounding_box.max_block_pos().offset(Vector3::new(1, 1, 1));
-        BlockPos::iterate(min, max).all(|position| {
-            self.get_block_state(&position)
-                .get_block_collision_shapes_at(&position)
-                .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
-    }
-
-    /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.
-    pub fn is_unobstructed(&self, entity: &Entity) -> bool {
-        let bounds = entity.bounding_box.load();
-        let root_vehicle = entity.root_vehicle_id();
-        let unobstructed = |other: &dyn EntityBase| {
-            let other = other.get_entity();
-            !other.is_alive() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
-        };
-        self.get_entities_at_box(&bounds)
-            .iter()
-            .all(|other| unobstructed(other.as_ref()))
-            && self
-                .get_players_at_box(&bounds)
-                .iter()
-                .all(|player| player.is_spectator() || unobstructed(player.as_ref()))
-    }
-
-    /// A living, non-spectator player is within `range` of `pos`; a negative range matches any.
-    pub fn has_nearby_alive_player(&self, pos: Vector3<f64>, range: f64) -> bool {
-        self.players.load().iter().any(|player| {
-            !player.is_spectator()
-                && player.get_entity().is_alive()
-                && (range < 0.0
-                    || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
-        })
-    }
-
-    pub(crate) fn loaded_and_entity_can_stand_on_face(
-        &self,
-        pos: &BlockPos,
-        entity: &dyn EntityBase,
-        face: BlockDirection,
-    ) -> bool {
-        let Some(state) = self.get_block_state_if_loaded(pos) else {
-            return false;
-        };
-        if state.id.to_block() == &Block::POWDER_SNOW {
-            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
-                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
-            )
-        } else {
-            state.is_collision_face_full(face)
-        }
-    }
-
-    pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
-        self.is_space_empty(bounding_box)
-            && self.no_entity_collision(Some(source), bounding_box)
-            && self.no_border_collision(source, bounding_box)
-    }
-
-    pub fn no_entity_collision(
-        &self,
-        source: Option<&dyn EntityBase>,
-        bounding_box: BoundingBox,
-    ) -> bool {
-        let average_size = ((bounding_box.max.x - bounding_box.min.x)
-            + (bounding_box.max.y - bounding_box.min.y)
-            + (bounding_box.max.z - bounding_box.min.z))
-            / 3.0;
-        if average_size < 1.0E-7 {
-            return true;
-        }
-
-        let area = bounding_box.expand_all(1.0E-7);
-        !self.get_all_at_box(&area).iter().any(|entity| {
-            let other = entity.get_entity();
-            !entity.is_spectator()
-                && source.is_none_or(|source| other.entity_id != source.get_entity().entity_id)
-                && entity.is_collidable(source)
-                && source
-                    .is_none_or(|source| !source.get_entity().is_passenger_of_same_vehicle(other))
-        })
-    }
-
-    pub fn no_border_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
-        let border = self
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !border.is_inside_close_to_border(source.get_entity(), &bounding_box)
-            || border.collision_shape_contains(&bounding_box)
-    }
-
-    /// Vanilla's `BlockView.getDismountHeight()`.
-    /// Returns the Y surface height for dismounting at the given block position,
-    /// or `f64::NEG_INFINITY` if no valid surface exists.
-    pub fn get_dismount_height(&self, pos: &BlockPos) -> f64 {
-        let state = self.get_block_state(pos);
-        let max_y = state
-            .get_block_collision_shapes_at(pos)
-            .map(|s| s.max.y)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if max_y != f64::NEG_INFINITY {
-            return max_y;
-        }
-        // No collision at pos — check block below
-        let below = BlockPos(Vector3::new(pos.0.x, pos.0.y - 1, pos.0.z));
-        let below_state = self.get_block_state(&below);
-        let below_max_y = below_state
-            .get_block_collision_shapes_at(&below)
-            .map(|s| s.max.y)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if below_max_y >= 1.0 {
-            below_max_y - 1.0
-        } else {
-            f64::NEG_INFINITY
-        }
-    }
-
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
@@ -5485,6 +4892,8 @@ impl World {
                 .init_client(client);
         }
 
+        player.send_time(self);
+
         // TODO: World spawn (compass stuff)
 
         if let ClientPlatform::Java(client) = player.client.as_ref()
@@ -6234,368 +5643,6 @@ impl World {
             *data = entity_nbts;
         }
         Some(entities)
-    }
-
-    /// Gets a `Player` by an entity id
-    pub fn get_player_by_id(&self, id: i32) -> Option<Arc<Player>> {
-        self.entity_index
-            .player_by_id(&self.players.load_full(), id)
-            .inspect(|_| entity_islands::check_reached(id))
-    }
-
-    /// Fires the event built by `event`, or returns `None` without building it when no plugin listens.
-    pub fn plugin_event<E: Payload + 'static>(&self, event: impl FnOnce() -> E) -> Option<E> {
-        let server = self.server.upgrade()?;
-        if !server.plugin_manager.has_handlers::<E>() {
-            return None;
-        }
-        Some(server.plugin_manager.fire_blocking(&server, event()))
-    }
-
-    /// Whether a plugin cancelled the event, see [`Self::plugin_event`].
-    pub fn cancelled_by_plugin<E: Payload + Cancellable + 'static>(
-        &self,
-        event: impl FnOnce() -> E,
-    ) -> bool {
-        self.plugin_event(event)
-            .is_some_and(|event| event.cancelled())
-    }
-
-    pub(crate) fn get_entity_or_part(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        self.get_entity_by_id(id)
-            .or_else(|| self.entity_index.part_by_id(&self.entities.load_full(), id))
-    }
-
-    /// Gets an entity by an entity id
-    pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
-            entity_islands::check_reached(id);
-            return Some(entity);
-        }
-        if let Some(player) = self
-            .entity_index
-            .player_by_id(&self.players.load_full(), id)
-        {
-            entity_islands::check_reached(id);
-            return Some(player as Arc<dyn EntityBase>);
-        }
-        None
-    }
-
-    /// Gets a `Player` by a username
-    pub fn get_player_by_name(&self, name: &str) -> Option<Arc<Player>> {
-        for player in self.players.load().iter() {
-            if player.gameprofile.name.eq_ignore_ascii_case(name) {
-                return Some(player.clone());
-            }
-        }
-        None
-    }
-
-    // Gets all entities at a Box
-    pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(self.entities.load_full(), *aabb)
-            .chain(
-                self.entity_index
-                    .query_players(self.players.load_full(), *aabb)
-                    .map(|p| p as Arc<dyn EntityBase>),
-            )
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
-    }
-
-    // Gets all non Player entities at a Box
-    pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(self.entities.load_full(), *aabb)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
-    }
-
-    /// Non-player entities at a box whose type passes `matches`, in list order.
-    pub fn get_entities_of_type_at_box(
-        &self,
-        aabb: &BoundingBox,
-        matches: impl Fn(&'static EntityType) -> bool,
-    ) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query_types(self.entities.load_full(), *aabb, matches)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
-    }
-
-    // Gets all Player entities at a Box
-    pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
-        self.entity_index
-            .query_players(self.players.load_full(), *aabb)
-            .inspect(|player| entity_islands::check_reached(player.entity_id()))
-            .collect()
-    }
-
-    /// Retrieves a player by their unique UUID.
-    ///
-    /// This function searches the world's active player list for a player with the specified UUID.
-    /// If found, it returns an `Arc<Player>` reference to the player. Otherwise, it returns `None`.
-    ///
-    /// # Arguments
-    ///
-    /// * `id`: The UUID of the player to retrieve.
-    ///
-    /// # Returns
-    ///
-    /// An `Option<Arc<Player>>` containing the player if found, or `None` if not.
-    pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
-        self.entity_index
-            .player_by_uuid(&self.players.load_full(), id)
-            .inspect(|player| entity_islands::check_reached(player.entity_id()))
-    }
-
-    /// Retrieves an entity by their unique UUID.
-    ///
-    /// This function searches the world's entities for one with the specified UUID.
-    /// If found, it returns an `Arc<dyn EntityBase>` reference to that entity. Otherwise, it returns `None`.
-    ///
-    /// # Arguments
-    ///
-    /// * `id`: The UUID of the entity to retrieve.
-    ///
-    /// # Returns
-    ///
-    /// An `Option<Arc<dyn EntityBase>>` containing the player if found, or `None` if not.
-    pub fn get_entity_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
-        self.entity_index
-            .by_uuid(&self.entities.load_full(), id)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .or_else(|| {
-                self.get_player_by_uuid(id)
-                    .map(|player| player as Arc<dyn EntityBase>)
-            })
-    }
-
-    /// Gets a list of players whose location equals the given position in the world.
-    ///
-    /// It iterates through the players in the world and checks their location. If the player's location matches the
-    /// given position, it will add this to a `Vec` which it later returns. If no
-    /// player was found in that position, it will just return an empty `Vec`.
-    ///
-    /// # Arguments
-    ///
-    /// * `position`: The position the function will check.
-    pub fn get_players_by_pos(&self, position: BlockPos) -> Vec<Arc<Player>> {
-        self.players
-            .load()
-            .iter()
-            .filter_map(|player| {
-                let player_block_pos = player.get_entity().block_pos.load().0;
-                (position.0.x == player_block_pos.x
-                    && position.0.y == player_block_pos.y
-                    && position.0.z == player_block_pos.z)
-                    .then(|| Arc::clone(player))
-            })
-            .collect::<_>()
-    }
-
-    /// Gets the nearby players around a given world position.
-    /// It "creates" a sphere and checks if whether players are inside
-    /// and returns a `HashMap` where the UUID is the key and the `Player`
-    /// object is the value.
-    ///
-    /// # Arguments
-    /// * `pos`: The center of the sphere.
-    /// * `radius`: The radius of the sphere. The higher the radius, the more area will be checked (in every direction).
-    pub fn get_nearby_players(&self, pos: Vector3<f64>, radius: f64) -> Vec<Arc<Player>> {
-        let radius_squared = radius.powi(2);
-
-        self.players
-            .load()
-            .iter()
-            .filter_map(|player| {
-                let player_pos = player.get_entity().pos.load();
-                (player_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
-                    entity_islands::check_reached(player.entity_id());
-                    player.clone()
-                })
-            })
-            .collect()
-    }
-
-    pub fn get_nearby_entities(
-        &self,
-        pos: Vector3<f64>,
-        radius: f64,
-    ) -> HashMap<uuid::Uuid, Arc<dyn EntityBase>> {
-        let radius_squared = radius.powi(2);
-
-        self.entities
-            .load()
-            .iter()
-            .filter_map(|entity| {
-                let entity_pos = entity.get_entity().pos.load();
-                (entity_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
-                    entity_islands::check_reached(entity.get_entity().entity_id);
-                    (entity.get_entity().entity_uuid, entity.clone())
-                })
-            })
-            .collect()
-    }
-
-    /// Closest player that satisfies `predicate`. Unlike [`Self::get_closest_player`], a nearer
-    /// player failing the predicate does not hide a farther one that passes it.
-    pub fn get_nearest_player(
-        &self,
-        pos: Vector3<f64>,
-        radius: f64,
-        predicate: impl Fn(&Arc<Player>) -> bool,
-    ) -> Option<Arc<Player>> {
-        self.get_nearby_players(pos, radius)
-            .into_iter()
-            .filter(|player| predicate(player))
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
-    }
-
-    /// Closest entity that satisfies `predicate`. See [`Self::get_nearest_player`] for why this is
-    /// not [`Self::get_closest_entity`] followed by a check.
-    pub fn get_nearest_entity(
-        &self,
-        pos: Vector3<f64>,
-        radius: f64,
-        entity_types: Option<&[&'static EntityType]>,
-        predicate: impl Fn(&Arc<dyn EntityBase>) -> bool,
-    ) -> Option<Arc<dyn EntityBase>> {
-        self.get_nearby_entities(pos, radius)
-            .into_values()
-            .filter(|entity| {
-                entity_types.is_none_or(|types| types.contains(&entity.get_entity().entity_type))
-                    && predicate(entity)
-            })
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
-    }
-
-    pub fn get_closest_player(&self, pos: Vector3<f64>, radius: f64) -> Option<Arc<Player>> {
-        self.get_nearest_player(pos, radius, |_| true)
-    }
-
-    /// Gets the closest entity to a position, with optional filtering by entity type.
-    ///
-    /// # Arguments
-    ///
-    /// * `pos` - The position to search around.
-    /// * `radius` - The radius to search within.
-    /// * `entity_types` - Optional array of entity types to filter by. If None, all entity types are included.
-    ///
-    /// # Returns
-    ///
-    /// The closest entity that matches the filter criteria, or None if no entities are found.
-    pub fn get_closest_entity(
-        &self,
-        pos: Vector3<f64>,
-        radius: f64,
-        entity_types: Option<&[&'static EntityType]>,
-    ) -> Option<Arc<dyn EntityBase>> {
-        self.get_nearest_entity(pos, radius, entity_types, |_| true)
-    }
-
-    /// Adds entities to the provided [`Vec`] that satisfy a particular condition and are
-    /// present in the provided [`BoundingBox`].
-    ///
-    /// # Arguments
-    ///
-    /// * `list`: The `Vec` to add to.
-    /// * `max_list_capacity`: The maximum capacity of `list` for adding entities. If this limit is reached, no more
-    ///   entities will be added to the list. If `list` already reaches this limit, nothing happens.
-    /// * `bounding_box`: The bounding box to filter any added entities.
-    /// * `predicate`: A predicate function, which has to be `true` for an entity to be added to the list.
-    pub fn extend_entities_in_box_where(
-        &self,
-        list: &mut Vec<Arc<dyn EntityBase>>,
-        max_list_capacity: usize,
-        bounding_box: BoundingBox,
-        predicate: impl Fn(&dyn EntityBase) -> bool,
-    ) {
-        if list.len() >= max_list_capacity {
-            return;
-        }
-        for player in self
-            .entity_index
-            .query_players(self.players.load_full(), bounding_box)
-        {
-            if predicate(player.as_ref()) {
-                entity_islands::check_reached(player.entity_id());
-                list.push(player);
-                if list.len() > max_list_capacity {
-                    return;
-                }
-            }
-        }
-        for entity in self
-            .entity_index
-            .query(self.entities.load_full(), bounding_box)
-        {
-            if predicate(entity.as_ref()) {
-                entity_islands::check_reached(entity.get_entity().entity_id);
-                list.push(entity);
-                if list.len() > max_list_capacity {
-                    return;
-                }
-            }
-        }
-    }
-
-    /// Adds entities to the provided [`Vec`] that satisfy a particular condition.
-    ///
-    /// # Arguments
-    ///
-    /// * `list`: The `Vec` to add to.
-    /// * `max_list_capacity`: The maximum capacity of `list` for adding entities. If this limit is reached, no more
-    ///   entities will be added to the list. If `list` already reaches this limit, nothing happens.
-    /// * `predicate`: A predicate function, which has to be `true` for an entity to be added to the list.
-    pub fn extend_entities_where(
-        &self,
-        list: &mut Vec<Arc<dyn EntityBase>>,
-        max_list_capacity: usize,
-        predicate: impl Fn(&dyn EntityBase) -> bool,
-    ) {
-        if list.len() >= max_list_capacity {
-            return;
-        }
-        // Loop the players.
-        for player in self.players.load().iter() {
-            if !predicate(player.as_ref()) {
-                continue;
-            }
-            entity_islands::check_reached(player.entity_id());
-            // We add the player to the list.
-            list.push(player.clone());
-            // Check if the list is too big.
-            if list.len() > max_list_capacity {
-                return;
-            }
-        }
-        // Same with entities.
-        for entity in self.entities.load().iter() {
-            if !predicate(entity.as_ref()) {
-                continue;
-            }
-            entity_islands::check_reached(entity.get_entity().entity_id);
-            list.push(entity.clone());
-            if list.len() > max_list_capacity {
-                return;
-            }
-            // TODO: Implement ender dragon handling
-        }
     }
 
     /// Adds a player to the world and broadcasts a join message if enabled.
@@ -8563,124 +7610,6 @@ impl World {
         }
     }
 
-    pub(crate) fn fire_item_spawn_event(&self, entity: &Entity, stack: &ItemStack) -> bool {
-        let mut item_event = crate::plugin::api::events::entity::item_spawn::ItemSpawnEvent::new(
-            entity.entity_id,
-            entity.pos.load(),
-            stack.item.registry_key.to_string(),
-        );
-        if let Some(server) = self.server.upgrade() {
-            item_event = server.plugin_manager.fire_blocking(&server, item_event);
-        }
-        !item_event.cancelled
-    }
-
-    pub fn drop_stack(self: &Arc<Self>, pos: &BlockPos, stack: ItemStack) {
-        if stack.is_empty() {
-            return;
-        }
-
-        let half_height = f64::from(EntityType::ITEM.dimension[1]) / 2.0;
-        // TODO: vanilla `popResource` rolls from `level.random`; not seed-reproducible.
-        let spawn_pos = {
-            let mut r = rand::rng();
-            Vector3::new(
-                f64::from(pos.0.x) + 0.5 + r.random_range(-0.25..0.25),
-                f64::from(pos.0.y) + 0.5 + r.random_range(-0.25..0.25) - half_height,
-                f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
-            )
-        };
-        self.spawn_item_at(spawn_pos, stack);
-    }
-
-    /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
-    pub fn spawn_item_at(self: &Arc<Self>, spawn_pos: Vector3<f64>, stack: ItemStack) {
-        if stack.is_empty() {
-            return;
-        }
-        let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);
-        if !self.fire_item_spawn_event(&entity, &stack) {
-            return;
-        }
-
-        let item_entity = Arc::new(ItemEntity::new(entity, stack));
-        self.spawn_entity(item_entity);
-    }
-
-    pub fn drop_stack_from_face(
-        self: &Arc<Self>,
-        pos: &BlockPos,
-        face: BlockDirection,
-        stack: ItemStack,
-    ) {
-        if stack.is_empty() {
-            return;
-        }
-
-        let offset = face.to_offset();
-        let step_x = offset.x;
-        let step_y = offset.y;
-        let step_z = offset.z;
-
-        let half_width = f64::from(EntityType::ITEM.dimension[0]) / 2.0;
-        let half_height = f64::from(EntityType::ITEM.dimension[1]) / 2.0;
-
-        let (spawn_pos, velocity) = {
-            let mut r = rand::rng();
-            let x = f64::from(pos.0.x)
-                + 0.5
-                + if step_x == 0 {
-                    r.random_range(-0.25..0.25)
-                } else {
-                    f64::from(step_x) * (0.5 + half_width)
-                };
-            let y = f64::from(pos.0.y)
-                + 0.5
-                + if step_y == 0 {
-                    r.random_range(-0.25..0.25)
-                } else {
-                    f64::from(step_y) * (0.5 + half_height)
-                }
-                - half_height;
-            let z = f64::from(pos.0.z)
-                + 0.5
-                + if step_z == 0 {
-                    r.random_range(-0.25..0.25)
-                } else {
-                    f64::from(step_z) * (0.5 + half_width)
-                };
-
-            let delta_x = if step_x == 0 {
-                r.random_range(-0.1..0.1)
-            } else {
-                f64::from(step_x) * 0.1
-            };
-            let delta_y = if step_y == 0 {
-                r.random_range(0.0..0.1)
-            } else {
-                f64::from(step_y) * 0.1 + 0.1
-            };
-            let delta_z = if step_z == 0 {
-                r.random_range(-0.1..0.1)
-            } else {
-                f64::from(step_z) * 0.1
-            };
-
-            (
-                Vector3::new(x, y, z),
-                Vector3::new(delta_x, delta_y, delta_z),
-            )
-        };
-
-        let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);
-        if !self.fire_item_spawn_event(&entity, &stack) {
-            return;
-        }
-
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 10));
-        self.spawn_entity(item_entity);
-    }
-
     pub fn strike_lightning(self: &Arc<Self>, pos: Vector3<f64>, effect_only: bool) {
         use pumpkin_data::entity::EntityType;
         use uuid::Uuid;
@@ -8713,54 +7642,6 @@ impl World {
 
         self.spawn_entity(lightning);
     }
-
-    /* ItemScatterer.java */
-    pub fn scatter_inventory(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        inventory: &Arc<dyn Inventory>,
-    ) {
-        for i in 0..inventory.size() {
-            self.scatter_stack(
-                f64::from(position.0.x),
-                f64::from(position.0.y),
-                f64::from(position.0.z),
-                inventory.remove_stack(i),
-            );
-        }
-    }
-    pub fn scatter_stack(self: &Arc<Self>, x: f64, y: f64, z: f64, mut stack: ItemStack) {
-        const TRIANGULAR_DEVIATION: f64 = 0.114_850_001_711_398_36;
-
-        const XZ_MODE: f64 = 0.0;
-        const Y_MODE: f64 = 0.2;
-
-        let width = f64::from(EntityType::ITEM.dimension[0]);
-        let half_width = width / 2.0;
-        let spawn_area = 1.0 - width;
-
-        let mut rng = Xoroshiro::from_seed(get_seed());
-
-        // TODO: Use world random here: world.random.nextDouble()
-        let x = rng.next_f64().mul_add(spawn_area, x.floor()) + half_width;
-        let y = rng.next_f64().mul_add(spawn_area, y.floor());
-        let z = rng.next_f64().mul_add(spawn_area, z.floor()) + half_width;
-
-        while !stack.is_empty() {
-            let item = stack.split((rng.next_bounded_i32(21) + 10) as u8);
-            let velocity = Vector3::new(
-                rng.next_triangular(XZ_MODE, TRIANGULAR_DEVIATION),
-                rng.next_triangular(Y_MODE, TRIANGULAR_DEVIATION),
-                rng.next_triangular(XZ_MODE, TRIANGULAR_DEVIATION),
-            );
-
-            let entity = Entity::new(self.clone(), Vector3::new(x, y, z), &EntityType::ITEM);
-            let entity = Arc::new(ItemEntity::new_with_velocity(entity, item, velocity, 10));
-            self.spawn_entity(entity);
-        }
-    }
-    /* End ItemScatterer.java */
-
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
         self.sync_world_event_from(None, world_event, position, data);
     }
@@ -9203,19 +8084,6 @@ impl World {
             .is_some_and(|tag| self.load_block_entity_nbt(*pos, tag) == Some(true));
 
         replaced_state_id != state_id || nbt_affected
-    }
-
-    pub fn is_spawning_monsters(&self) -> bool {
-        let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs && level_data.game_rules.spawn_monsters
-    }
-
-    /// Returns whether monsters can be spawned in the world
-    pub fn should_spawn_monsters(&self) -> bool {
-        let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs
-            && level_data.game_rules.spawn_monsters
-            && level_data.difficulty != Difficulty::Peaceful
     }
 
     /// The saved NBT of the block entity at the position, if any.
@@ -9820,377 +8688,6 @@ impl World {
         }
     }
 
-    #[must_use]
-    pub fn intersects_aabb_with_hit(
-        from: Vector3<f64>,
-        to: Vector3<f64>,
-        min: Vector3<f64>,
-        max: Vector3<f64>,
-    ) -> Option<(f64, BlockDirection, Vector3<f64>)> {
-        let dir = to.sub(&from);
-        let mut tmin: f64 = 0.0;
-        let mut tmax: f64 = 1.0;
-
-        let mut hit_axis = None;
-        let mut hit_is_min = false;
-
-        macro_rules! check_axis {
-            ($axis:ident, $dir_axis:ident, $min_axis:ident, $max_axis:ident) => {{
-                if dir.$dir_axis.abs() < 1e-8 {
-                    if from.$dir_axis < min.$min_axis || from.$dir_axis > max.$max_axis {
-                        return None;
-                    }
-                } else {
-                    let inv_d = 1.0 / dir.$dir_axis;
-                    let t_near = (min.$min_axis - from.$dir_axis) * inv_d;
-                    let t_far = (max.$max_axis - from.$dir_axis) * inv_d;
-
-                    let (t_entry, t_exit, is_min_face) = if inv_d >= 0.0 {
-                        (t_near, t_far, true)
-                    } else {
-                        (t_far, t_near, false)
-                    };
-
-                    if t_entry > tmin {
-                        tmin = t_entry;
-                        hit_axis = Some(stringify!($axis));
-                        hit_is_min = is_min_face;
-                    }
-                    tmax = tmax.min(t_exit);
-                    if tmax < tmin {
-                        return None;
-                    }
-                }
-            }};
-        }
-
-        check_axis!(x, x, x, x);
-        check_axis!(y, y, y, y);
-        check_axis!(z, z, z, z);
-
-        if tmax < 0.0 || tmin > 1.0 {
-            return None;
-        }
-
-        let direction = match (hit_axis, hit_is_min) {
-            (Some("x"), true) => BlockDirection::West,
-            (Some("x"), false) => BlockDirection::East,
-            (Some("y"), true) => BlockDirection::Down,
-            (Some("y"), false) => BlockDirection::Up,
-            (Some("z"), true) => BlockDirection::North,
-            (Some("z"), false) => BlockDirection::South,
-            _ => {
-                if dir.y < 0.0 {
-                    BlockDirection::Up
-                } else if dir.y > 0.0 {
-                    BlockDirection::Down
-                } else {
-                    BlockDirection::North
-                }
-            }
-        };
-
-        let t_hit = tmin.max(0.0);
-        let hit_pos = from + dir * t_hit;
-        Some((t_hit, direction, hit_pos))
-    }
-
-    /// Clips the segment against the outline shapes of `state`. A shapeless block,
-    /// air above all, cannot be hit.
-    fn clip_outline_shapes(
-        state: &BlockState,
-        block_pos: &BlockPos,
-        from: Vector3<f64>,
-        to: Vector3<f64>,
-    ) -> Option<(BlockDirection, Vector3<f64>)> {
-        let mut closest_hit: Option<(f64, BlockDirection, Vector3<f64>)> = None;
-
-        for shape in state.get_block_outline_shapes_at(block_pos) {
-            let world_min = shape.min.add(&block_pos.0.to_f64());
-            let world_max = shape.max.add(&block_pos.0.to_f64());
-
-            if let Some((t, dir, hit_pos)) =
-                Self::intersects_aabb_with_hit(from, to, world_min, world_max)
-                && closest_hit
-                    .as_ref()
-                    .is_none_or(|(closest_t, _, _)| t < *closest_t)
-            {
-                closest_hit = Some((t, dir, hit_pos));
-            }
-        }
-
-        closest_hit.map(|(_, dir, hit_pos)| (dir, hit_pos))
-    }
-
-    pub fn ray_outline_check_detailed(
-        &self,
-        block_pos: &BlockPos,
-        from: Vector3<f64>,
-        to: Vector3<f64>,
-    ) -> Option<(BlockDirection, Vector3<f64>)> {
-        Self::clip_outline_shapes(self.get_block_state(block_pos), block_pos, from, to)
-    }
-
-    fn ray_outline_check(
-        &self,
-        block_pos: &BlockPos,
-        from: Vector3<f64>,
-        to: Vector3<f64>,
-    ) -> (bool, Option<BlockDirection>) {
-        if let Some((dir, _)) = self.ray_outline_check_detailed(block_pos, from, to) {
-            (true, Some(dir))
-        } else {
-            let state = self.get_block_state(block_pos);
-            if state.outline_shapes.is_empty() {
-                (true, None)
-            } else {
-                (false, None)
-            }
-        }
-    }
-
-    /// Traces a ray through the world, testing blocks and fluids according to `context`.
-    /// Vanilla: `BlockGetter.clip(ClipContext)`.
-    pub fn clip(
-        &self,
-        context: &pumpkin_world::clip::ClipContext,
-    ) -> pumpkin_world::clip::BlockHitResult {
-        pumpkin_world::clip::clip(self, context)
-    }
-
-    /// Like [`Self::clip`], but a ray leaving the world border stops at it. The flag says whether
-    /// the hit is the border rather than a block.
-    pub fn clip_including_border(
-        &self,
-        context: &pumpkin_world::clip::ClipContext,
-    ) -> (pumpkin_world::clip::BlockHitResult, bool) {
-        let hit = self.clip(context);
-        let Ok(border) = self.worldborder.lock() else {
-            return (hit, false);
-        };
-        let from = context.from;
-        if !border.is_within_bounds(from.x, from.z, 0.0)
-            || border.is_within_bounds(hit.location.x, hit.location.z, 0.0)
-        {
-            return (hit, false);
-        }
-        let delta = hit.location - from;
-        let location = border.clamp_to_bounds(hit.location);
-        let border_hit = pumpkin_world::clip::BlockHitResult::hit(
-            location,
-            BlockDirection::get_nearest(delta.x, delta.y, delta.z),
-            BlockPos::floored(location.x, location.y, location.z),
-            false,
-        );
-        (border_hit, true)
-    }
-
-    pub fn ray_trace_block(
-        &self,
-        start_pos: Vector3<f64>,
-        end_pos: Vector3<f64>,
-        include_fluids: bool,
-    ) -> Option<(BlockPos, BlockDirection, Vector3<f64>)> {
-        let fluid = if include_fluids {
-            pumpkin_world::clip::ClipFluid::Any
-        } else {
-            pumpkin_world::clip::ClipFluid::None
-        };
-        let hit = self.clip(&pumpkin_world::clip::ClipContext::new(
-            start_pos,
-            end_pos,
-            pumpkin_world::clip::ClipBlock::Outline,
-            fluid,
-        ));
-        if hit.is_miss {
-            None
-        } else {
-            Some((hit.block_pos, hit.direction, hit.location))
-        }
-    }
-
-    pub fn ray_trace_entities(
-        &self,
-        start: Vector3<f64>,
-        end: Vector3<f64>,
-    ) -> Vec<(Arc<dyn EntityBase>, Vector3<f64>, f64)> {
-        if start == end {
-            return Vec::new();
-        }
-
-        let min_x = start.x.min(end.x) - 1.0;
-        let max_x = start.x.max(end.x) + 1.0;
-        let min_y = start.y.min(end.y) - 1.0;
-        let max_y = start.y.max(end.y) + 1.0;
-        let min_z = start.z.min(end.z) - 1.0;
-        let max_z = start.z.max(end.z) + 1.0;
-        let ray_box = BoundingBox::new(
-            Vector3::new(min_x, min_y, min_z),
-            Vector3::new(max_x, max_y, max_z),
-        );
-
-        let mut hits = Vec::new();
-
-        for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
-            let bb = entity.get_entity().bounding_box.load();
-            if let Some((t, _, hit_pos)) =
-                Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
-            {
-                let distance = (hit_pos - start).length();
-                hits.push((entity, hit_pos, distance, t));
-            }
-        }
-
-        for player in self
-            .entity_index
-            .query_players(self.players.load_full(), ray_box)
-        {
-            let bb = player.get_entity().bounding_box.load();
-            if let Some((t, _, hit_pos)) =
-                Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
-            {
-                let distance = (hit_pos - start).length();
-                hits.push((player as Arc<dyn EntityBase>, hit_pos, distance, t));
-            }
-        }
-
-        hits.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
-        hits.into_iter()
-            .map(|(ent, hit_pos, dist, _)| (ent, hit_pos, dist))
-            .collect()
-    }
-
-    /// Returns the closest entity the segment from `start` to `end` hits, or
-    /// `None`. Convenience wrapper over [`Self::ray_trace_entities`].
-    pub fn ray_trace_entity(
-        &self,
-        start: Vector3<f64>,
-        end: Vector3<f64>,
-    ) -> Option<(Arc<dyn EntityBase>, Vector3<f64>, f64)> {
-        self.ray_trace_entities(start, end).into_iter().next()
-    }
-
-    /// Traces the block grid from `start_pos` to `end_pos` (vanilla
-    /// `Block.clip` semantics) and returns the first block the ray actually
-    /// passes through whose outline collides and whose `hit_check` returns
-    /// true, together with the direction reported for that hit. The start
-    /// block is tested like any other; since the ray begins inside it, the
-    /// reported direction there is a fallback rather than a true entry face.
-    /// Returns `None` when nothing is hit or the ray starts and ends in the
-    /// same block.
-    pub fn raycast(
-        self: &Arc<Self>,
-        start_pos: Vector3<f64>,
-        end_pos: Vector3<f64>,
-        hit_check: impl Fn(&BlockPos, &Arc<Self>) -> bool,
-    ) -> Option<(BlockPos, BlockDirection)> {
-        if start_pos == end_pos {
-            return None;
-        }
-
-        let adjust = -1.0e-7f64;
-        let to = end_pos.lerp(&start_pos, adjust);
-        let from = start_pos.lerp(&end_pos, adjust);
-
-        let mut block = BlockPos::floored(from.x, from.y, from.z);
-
-        if hit_check(&block, self) {
-            let (collision, direction) = self.ray_outline_check(&block, from, to);
-            if let Some(dir) = direction
-                && collision
-            {
-                return Some((block, dir));
-            }
-        }
-
-        let difference = to.sub(&from);
-
-        let step = difference.sign();
-
-        let delta = Vector3::new(
-            if step.x == 0 {
-                f64::MAX
-            } else {
-                (f64::from(step.x)) / difference.x
-            },
-            if step.y == 0 {
-                f64::MAX
-            } else {
-                (f64::from(step.y)) / difference.y
-            },
-            if step.z == 0 {
-                f64::MAX
-            } else {
-                (f64::from(step.z)) / difference.z
-            },
-        );
-
-        let mut next = Vector3::new(
-            delta.x
-                * (if step.x > 0 {
-                    1.0 - (from.x - from.x.floor())
-                } else {
-                    from.x - from.x.floor()
-                }),
-            delta.y
-                * (if step.y > 0 {
-                    1.0 - (from.y - from.y.floor())
-                } else {
-                    from.y - from.y.floor()
-                }),
-            delta.z
-                * (if step.z > 0 {
-                    1.0 - (from.z - from.z.floor())
-                } else {
-                    from.z - from.z.floor()
-                }),
-        );
-
-        while next.x <= 1.0 || next.y <= 1.0 || next.z <= 1.0 {
-            let block_direction = match (next.x, next.y, next.z) {
-                (x, y, z) if x < y && x < z => {
-                    block.0.x += step.x;
-                    next.x += delta.x;
-                    if step.x > 0 {
-                        BlockDirection::West
-                    } else {
-                        BlockDirection::East
-                    }
-                }
-                (_, y, z) if y < z => {
-                    block.0.y += step.y;
-                    next.y += delta.y;
-                    if step.y > 0 {
-                        BlockDirection::Down
-                    } else {
-                        BlockDirection::Up
-                    }
-                }
-                _ => {
-                    block.0.z += step.z;
-                    next.z += delta.z;
-                    if step.z > 0 {
-                        BlockDirection::North
-                    } else {
-                        BlockDirection::South
-                    }
-                }
-            };
-
-            if hit_check(&block, self) {
-                let (collision, direction) = self.ray_outline_check(&block, from, to);
-                if collision {
-                    if let Some(dir) = direction {
-                        return Some((block, dir));
-                    }
-                    return Some((block, block_direction));
-                }
-            }
-        }
-
-        None
-    }
-
     /// Broadcasts a packet to all players who currently have the target chunk loaded.
     pub fn broadcast_to_chunk<P: ClientPacket>(&self, chunk_pos: Vector2<i32>, packet: &P) {
         let players = self.players.load();
@@ -10690,43 +9187,6 @@ impl World {
             .is_some()
     }
 
-    pub fn populate_chunk(&self, chunk_pos: Vector2<i32>) {
-        let populate_event =
-            crate::plugin::api::events::world::chunk_populate::ChunkPopulateEvent::new(chunk_pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, populate_event);
-        }
-    }
-
-    pub fn unload_chunk(&self, chunk_pos: Vector2<i32>) {
-        let unload_event =
-            crate::plugin::api::events::world::chunk_unload::ChunkUnloadEvent::new(chunk_pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, unload_event);
-        }
-    }
-
-    pub fn load_entities(&self, chunk_pos: Vector2<i32>, entity_count: usize) {
-        let load_event = crate::plugin::api::events::world::entities_load::EntitiesLoadEvent::new(
-            chunk_pos,
-            entity_count,
-        );
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, load_event);
-        }
-    }
-
-    pub fn unload_entities(&self, chunk_pos: Vector2<i32>, entity_count: usize) {
-        let unload_event =
-            crate::plugin::api::events::world::entities_unload::EntitiesUnloadEvent::new(
-                chunk_pos,
-                entity_count,
-            );
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, unload_event);
-        }
-    }
-
     #[must_use]
     pub fn get_loot_table(&self, key: &str) -> Option<crate::world::loot::LootTableHandle> {
         self.server.upgrade().map_or_else(
@@ -10749,72 +9209,6 @@ impl World {
             crate::plugin::api::events::world::loot_generate::LootGenerateEvent::new(loot_table);
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire_blocking(&server, loot_event);
-        }
-    }
-
-    pub fn skip_time(&self, skip_amount: i64) {
-        let time_event =
-            crate::plugin::api::events::world::time_skip::TimeSkipEvent::new(skip_amount);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, time_event);
-        }
-    }
-
-    pub fn trigger_raid(&self, pos: BlockPos) {
-        let raid_event = crate::plugin::api::events::raid::raid_trigger::RaidTriggerEvent::new(pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, raid_event);
-        }
-    }
-
-    pub fn spawn_raid_wave(&self, wave: u32, pos: BlockPos) {
-        let wave_event =
-            crate::plugin::api::events::raid::raid_spawn_wave::RaidSpawnWaveEvent::new(wave, pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, wave_event);
-        }
-    }
-
-    pub fn finish_raid(&self, victory: bool) {
-        let raid_event =
-            crate::plugin::api::events::raid::raid_finish::RaidFinishEvent::new(victory);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, raid_event);
-        }
-    }
-
-    pub fn stop_raid(&self, reason: String) {
-        let raid_event = crate::plugin::api::events::raid::raid_stop::RaidStopEvent::new(reason);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, raid_event);
-        }
-    }
-
-    pub fn async_structure_generate(
-        &self,
-        world_name: String,
-        structure_name: String,
-        pos: BlockPos,
-    ) {
-        let event = crate::plugin::api::events::world::async_structure_generate::AsyncStructureGenerateEvent::new(
-            world_name,
-            structure_name,
-            pos,
-        );
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    pub fn async_structure_spawn(&self, world_name: String, structure_name: String, pos: BlockPos) {
-        let event =
-            crate::plugin::api::events::world::async_structure_spawn::AsyncStructureSpawnEvent::new(
-                world_name,
-                structure_name,
-                pos,
-            );
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 }

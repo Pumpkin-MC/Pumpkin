@@ -1115,12 +1115,7 @@ impl TrackedEntity {
 
         let entity = self.entity.get_entity();
         self.send_pairing_passengers(viewer, entity);
-        let vehicle = entity
-            .vehicle
-            .try_lock()
-            .ok()
-            .and_then(|v| v.as_ref()?.upgrade());
-        if let Some(vehicle) = vehicle {
+        if let Some(vehicle) = entity.get_vehicle() {
             self.send_pairing_passengers(viewer, vehicle.get_entity());
         }
     }

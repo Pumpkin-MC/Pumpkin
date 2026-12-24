@@ -267,4 +267,41 @@ mod tests {
         time.add_time(-2000);
         assert_eq!(time.time_of_day, 0);
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_world_info_sends_the_world_clock() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, server, wait_for_java_packets,
+        };
+        use pumpkin_data::{
+            game_rules::{GameRule, GameRuleValue},
+            packet::clientbound::play::SET_TIME,
+        };
+        use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(world.set_game_rule(&GameRule::AdvanceTime, GameRuleValue::Bool(false)));
+        let (player, mut peer) = java_sound_recipient(&server, &world, "ClockTest")?;
+        // Skip the join packets.
+        wait_for_java_packets(&player, &mut peer).await?;
+
+        world.send_world_info(&player);
+
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        let clock = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == SET_TIME.0 {
+                    return Ok::<_, Box<dyn std::error::Error>>(packet.payload);
+                }
+            }
+        })
+        .await??;
+        // The clock rate is the last field: 0 while time is frozen.
+        assert_eq!(clock[clock.len() - 4..], 0f32.to_be_bytes());
+        server.shutdown().await;
+        Ok(())
+    }
 }

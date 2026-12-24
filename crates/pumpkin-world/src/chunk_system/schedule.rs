@@ -19,7 +19,10 @@ use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
 use std::mem::swap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering::{AcqRel, Relaxed},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
@@ -157,10 +160,19 @@ impl GenerationSchedule {
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);
+        // Dropping the pool lets queued jobs finish. Only the last worker's
+        // exit guarantees that none of them can still use the level.
+        let remaining = AtomicUsize::new(gen_threads);
+        let stopped = level.generation_stopped.clone();
         let generation_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(gen_threads)
                 .thread_name(|i| format!("ChunkGen-{i}"))
+                .exit_handler(move |_| {
+                    if remaining.fetch_sub(1, AcqRel) == 1 {
+                        stopped.cancel();
+                    }
+                })
                 .build()
                 .expect("Failed to build Chunk Generation ThreadPool"),
         );
