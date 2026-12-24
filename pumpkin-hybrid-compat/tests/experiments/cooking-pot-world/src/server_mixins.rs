@@ -549,6 +549,8 @@ enum Object {
     LevelResource(&'static str),
     /// `EntityArgument.{player,players,entity,entities}()`.
     EntityArgType(EntityArgumentType),
+    /// An `EntitySelector` a running command was given.
+    Selector(*const pumpkin_core::command::argument_types::entity_selector::EntitySelector),
     /// A player's `Inventory`, and its `inventoryMenu`.
     Inventory(Arc<Player>),
     InventoryMenu(Arc<Player>),
@@ -4301,6 +4303,23 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Direction(side) => state_id(this)?.to_state().is_side_solid(side).into(),
             _ => return None,
         },
+        // `Block.isFaceFull` of the collision shape; an entity stands on the top one.
+        // shortcut: one box has to cover the face, which no top or bottom of vanilla's needs more for.
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "entityCanStandOn" | "entityCanStandOnFace") => {
+            let up = match (name, arguments.get(3).and_then(|&side| argument(side))) {
+                ("entityCanStandOn", _) | (_, Some(Object::Direction(BlockDirection::Up))) => true,
+                (_, Some(Object::Direction(BlockDirection::Down))) => false,
+                _ => return None,
+            };
+            state_id(this)?
+                .to_state()
+                .get_block_collision_shapes()
+                .any(|shape| {
+                    let (min, max) = (shape.min, shape.max);
+                    min.x <= 0.0 && min.z <= 0.0 && max.x >= 1.0 && max.z >= 1.0 && if up { max.y >= 1.0 } else { min.y <= 0.0 }
+                })
+                .into()
+        }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "isCollisionShapeFullBlock") => {
             state_id(this)?.to_state().is_full_cube().into()
         }
@@ -5629,6 +5648,15 @@ fn matches_sub_string(input: &str, candidate: &str) -> bool {
 }
 
 /// The source of a command source object.
+/// A new list of the module with these words.
+fn list_of(words: impl Iterator<Item = i64>) -> Option<i64> {
+    let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+    for word in words {
+        pumpkin_hybrid_compat::aot::general_runtime::list_push(list, word)?;
+    }
+    Some(list)
+}
+
 pub(super) fn source(object: Option<Object>) -> Option<&'static CommandSource> {
     match object? {
         // SAFETY: the scope holds the source only while the command's call runs.
@@ -5723,6 +5751,61 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             add(Object::Player(
                 pumpkin_core::command::argument_types::entity::EntityArgumentType::get_player(context, &name).ok()?,
             ))
+        }
+        ("EntityArgument" | "Vec3Argument" | "ResourceLocationArgument" | "IdentifierArgument" | "ItemArgument",
+            "getEntity" | "getEntities" | "getPlayers" | "getVec3" | "getId" | "getItem") => {
+            use pumpkin_core::command::argument_types::{coordinates::vec3::Vec3ArgumentType, item::ItemStackArgumentType};
+            let Object::Context(context) = argument(arguments[0])? else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            let id = &read_string(arguments[1])?;
+            match name {
+                "getEntity" => living::word(EntityArgumentType::get_entity(context, id).ok()?.as_ref()),
+                "getEntities" => {
+                    let found = EntityArgumentType::get_entities(context, id).ok()?;
+                    list_of(found.iter().map(|entity| living::word(entity.as_ref())))?
+                }
+                "getPlayers" => {
+                    let found = EntityArgumentType::get_players(context, id).ok()?;
+                    list_of(found.into_iter().map(|player| add(Object::Player(player))))?
+                }
+                "getVec3" => {
+                    let at = Vec3ArgumentType::get_coordinates(context, id).ok()?.resolve(&context.source);
+                    values::vec3(at.x, at.y, at.z)
+                }
+                "getId" => add(Object::Identifier(IdentifierArgumentType::get(context, id).ok()?.to_string())),
+                _ => add(Object::Stack(Rc::new(RefCell::new(ItemStackArgumentType::get(context, id).ok()?)))),
+            }
+        }
+        // `getArgument(name, EntitySelector.class)`, which the command's source then resolves.
+        ("EntitySelector", "findSinglePlayer" | "findPlayers") => {
+            let (Object::Selector(selector), source) = (this?, source(argument(arguments[0]))?) else {
+                return None;
+            };
+            // SAFETY: the selector is an argument of the running command.
+            let selector = unsafe { &*selector };
+            if name == "findPlayers" {
+                list_of(selector.find_players(source).ok()?.into_iter().map(|player| add(Object::Player(player))))?
+            } else {
+                add(Object::Player(selector.find_single_player(source).ok()?))
+            }
+        }
+        ("EntitySelector", "instanceof") => matches!(this, Some(Object::Selector(_))).into(),
+        ("ItemInput", "createItemStack") => {
+            let count = u8::try_from(arguments[0]).ok()?;
+            items::with_stack(&this?, |stack| {
+                add(Object::Stack(Rc::new(RefCell::new(ItemStack { item_count: count, ..stack.clone() }))))
+            })?
+        }
+        ("CommandSourceStack", "getServer") => add(Object::Server(source(this)?.server.clone()?)),
+        ("CommandSourceStack", "static.ERROR_NOT_PLAYER") => {
+            const MESSAGE: &str = "A player is required to run this command here";
+            constant(
+                Object::SimpleExceptionType(MESSAGE.to_owned()),
+                |known| matches!(known, Object::SimpleExceptionType(other) if other == MESSAGE),
+            )
         }
         ("RangeArgument$Ints", "<init>") => add(Object::IntRangeType),
         ("HexColorArgument", "hexColor") => add(Object::HexColorType),
@@ -6037,6 +6120,8 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 integer(*value)
             } else if let Ok(value) = context.get_argument::<ModValue>(&name) {
                 value.0
+            } else if let Ok(value) = context.get_argument::<pumpkin_core::command::argument_types::entity_selector::EntitySelector>(&name) {
+                add(Object::Selector(value))
             } else {
                 string(context.get_argument::<String>(&name).ok()?)
             }

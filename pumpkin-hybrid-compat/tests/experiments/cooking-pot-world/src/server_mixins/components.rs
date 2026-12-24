@@ -342,6 +342,10 @@ pub(super) fn serve(
             let (namespace, path) = (read_string(arguments[0])?, read_string(arguments[1])?);
             Some(add(Object::Identifier(format!("{namespace}:{path}"))))
         })(),
+        ("Identifier", "isAllowedInIdentifier" | "isAllowedInResourceLocation") => u8::try_from(arguments[0])
+            .ok()
+            .map(|c| (c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/:".contains(&c)).into())
+            .or(Some(0)),
         // `Identifier.parse` / `tryParse` / `tryBuild`: `minecraft` without a namespace;
         // `parse` refuses invalid ids while `try*` returns `null` (0) as vanilla does.
         ("Identifier", "parse" | "tryParse" | "tryBuild") => (|| {

@@ -1687,10 +1687,15 @@ impl Emitter<'_> {
             })
             .collect();
         // With `PUMPKIN_AOT_TRACE`, a receiver no case takes names this helper and its class:
-        // -(1e9 + helper * 1e5 + class id), with `HELPER <n>` in the trace.
+        // -(1e9 + helper * 1e5 + class id), with `HELPER <n>` and `CLASS <id>` in the trace.
         self.typed_helper_count += 1;
         let helper_number = self.typed_helper_count;
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            if helper_number == 1 {
+                for (class, id) in &plain.ids {
+                    eprintln!("CLASS {id} {class}");
+                }
+            }
             eprintln!("HELPER {helper_number} {}.{}{}", key.0, key.1, key.2);
         }
         let foreign = foreign_slot.map(|(slot, wires)| {

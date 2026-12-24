@@ -410,6 +410,18 @@ fn codec(name: &str, arguments: &[i64]) -> Option<i64> {
                     }
                     None => 0,
                 },
+                "ItemStack.STREAM_CODEC" | "ItemStack.OPTIONAL_STREAM_CODEC" => {
+                    let mut rest = bytes.as_slice();
+                    let read = pumpkin_java_multiversion::translate::inventory::read_item_for_version(&mut rest, super::texts::version());
+                    match read {
+                        // Only the optional one takes an empty stack.
+                        Some(stack) if kind.contains("OPTIONAL") || !stack.is_empty() => {
+                            READ.set((bytes.len() - rest.len()) as i64);
+                            add(Object::Stack(Rc::new(RefCell::new(stack))))
+                        }
+                        _ => 0,
+                    }
+                }
                 _ => {
                     unserved(&kind);
                     0
@@ -532,6 +544,23 @@ fn current_stack(stack: &NbtCompound) -> NbtCompound {
         }
     }
     stack
+}
+
+#[test]
+fn a_stack_written_for_1_21_1_reads_back() {
+    use pumpkin_java_multiversion::translate::{inventory::read_item_for_version, item::write_item_for_version};
+    let version = JavaMinecraftVersion::V_1_21;
+    let mut stack = ItemStack::new(3, &Item::DIAMOND);
+    stack.set_custom_name("uno".to_owned());
+    let mut bytes = Vec::new();
+    write_item_for_version(&stack, version, &mut bytes).unwrap();
+    write_item_for_version(ItemStack::EMPTY, version, &mut bytes).unwrap();
+    let mut read = bytes.as_slice();
+    let back = read_item_for_version(&mut read, version).unwrap();
+    assert_eq!((back.item.id, back.item_count), (stack.item.id, 3));
+    assert!(back.are_items_and_components_equal(&stack));
+    assert!(read_item_for_version(&mut read, version).unwrap().is_empty());
+    assert!(read.is_empty() && read_item_for_version(&mut read, version).is_none());
 }
 
 #[test]

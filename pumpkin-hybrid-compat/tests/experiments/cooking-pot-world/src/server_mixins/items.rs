@@ -43,7 +43,7 @@ fn gets_values() -> bool {
 fn is_holder(object: Option<&Object>) -> bool {
     match object {
         // A fluid, a level and a dimension type are their own holders.
-        Some(Object::World(_) | Object::DimensionType | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
+        Some(Object::World(_) | Object::LevelDimension(_) | Object::Fluid(_) | Object::SetHolder(_) | Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)) => true,
         Some(Object::ServerConstant(class, _)) => class == "net/minecraft/world/level/gameevent/GameEvent",
         _ => false,
     }
@@ -1678,9 +1678,12 @@ pub(super) fn serve(
         }
         // `new ItemStack(item)` and `new ItemStack(item, count)`.
         ("ItemStack", "<init>")
-            if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;)") || descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;I)") =>
+            if descriptor.starts_with("(Lnet/minecraft/core/Holder;)") || descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;)") || descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;I)") =>
         {
-            let object = first()?;
+            let object = match first()? {
+                Object::ItemHolder(item) => argument(item)?,
+                object => object,
+            };
             let Some(id) = item_id(&object) else {
                 let kind = match &object {
                     Object::ModItem(index) => format!("ítem del mod {} sin registrar", item_class(*index).unwrap_or_default()),
@@ -1694,6 +1697,36 @@ pub(super) fn serve(
             let item = Item::from_id(id)?;
             let count = if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;I)") { u8::try_from(arguments[1]).ok()? } else { 1 };
             Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(count, item))))))
+        }
+        // What it parses is the stack it names: that stands for the result, its item and patch.
+        ("ItemParser", "<init>") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        ("ItemParser", "parse") => {
+            use pumpkin_core::command::{argument_types::{argument_type::ArgumentType, item::ItemStackArgumentType}, string_reader::StringReader};
+            let rest = |read| read_string(super::values::helper("rest", "(Ljava/lang/Object;I)Ljava/lang/String;", &[arguments[0], read])?);
+            let text = rest(0)?;
+            let mut reader = StringReader::new(text.as_str());
+            // shortcut: a text it cannot parse is refused, vanilla's `CommandSyntaxException` is not made.
+            let stack = ArgumentType::<pumpkin_core::command::CommandSource>::parse(&ItemStackArgumentType, &mut reader).ok()?;
+            rest(text[..reader.cursor()].encode_utf16().count() as i64)?;
+            Some(add(Object::Stack(Rc::new(RefCell::new(stack)))))
+        }
+        ("ItemParser$ItemResult", "item") => with_stack(&this?, |stack| add(Object::ItemHolder(item_object(stack.item)))),
+        ("ItemParser$ItemResult", "components") => with_stack(&this?, |stack| add(Object::Stack(Rc::new(RefCell::new(stack.clone()))))),
+        ("DataComponentPatch", "entrySet") if matches!(this, Some(Object::Stack(_))) => {
+            // shortcut: only a patch with nothing in it lists its entries, which is what a plain id gives.
+            with_stack(&this?, |stack| stack.patch.is_empty())?
+                .then(pumpkin_hybrid_compat::aot::general_runtime::array_list)
+                .flatten()
+        }
+        ("ItemStack", "applyComponents") if matches!(first(), Some(Object::Stack(_))) => {
+            let patch = with_stack(&first()?, |stack| stack.patch.clone())?;
+            change_stack(&this?, |stack| {
+                for (component, value) in patch {
+                    stack.patch.retain(|(known, _)| *known != component);
+                    stack.patch.push((component, value));
+                }
+            })
+            .map(|()| 0)
         }
         ("ItemStack", "static.EMPTY") => Some(add(Object::Stack(Rc::new(RefCell::new(
             ItemStack::EMPTY.clone(),
@@ -1901,6 +1934,13 @@ pub(super) fn serve(
         ("Item", "toString") => {
             let found = Item::from_id(item_id(&this?)?)?;
             Some(string(&normalize_id(found.registry_key)))
+        }
+        // Only a mob asks, to have an egg of its own kind make its young: the server's eggs make
+        // vanilla's creatures, which are never the module's.
+        ("SpawnEggItem", "instanceof") => Some(0),
+        ("Item", "builtInRegistryHolder") => {
+            let item = Item::from_id(item_id(&this?)?)?;
+            Some(add(Object::ItemHolder(item_object(item))))
         }
         ("Item", "getDefaultInstance") => {
             let item = Item::from_id(item_id(&this?)?)?;

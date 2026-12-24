@@ -642,6 +642,38 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
         ("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Z"),
         ("replace", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     ];
+    // A call through `Map` itself finds the interface's body in the class that brings the
+    // interface: `HashMap` and its like have their own.
+    for class in parsed.iter_mut() {
+        let name = class.this_class.to_string();
+        if class.access_flags.contains(ClassAccessFlags::INTERFACE)
+            || !class.interfaces.iter().any(|i| **i == *"java/util/Map")
+            || class.super_class.as_deref().is_some_and(|parent| parent != "java/lang/Object" && !by_name.contains_key(parent))
+        {
+            continue;
+        }
+        for (method, descriptor, target) in &DEFAULTS[..6] {
+            // An interface of the JARs may bring its own.
+            let own = class.interfaces.iter().any(|i| {
+                by_name.get(&**i).is_some_and(|(.., methods)| methods.contains(&((*method).to_owned(), (*descriptor).to_owned())))
+            });
+            if own || !keeps_default(&name, method, descriptor) {
+                continue;
+            }
+            let Some(parsed_descriptor) = method_descriptor(descriptor) else {
+                continue;
+            };
+            let words = parsed_descriptor.parameters.len() as u16 + 1;
+            let mut ops: Vec<_> = (0..words).map(Opcode::Aload).collect();
+            ops.extend([Opcode::Invokestatic(member_ref(MAPS, method, target)), Opcode::Areturn]);
+            class.methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Borrowed(method),
+                descriptor: parsed_descriptor,
+                attributes: vec![code_attribute(ops, words)],
+            });
+        }
+    }
     for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
         for method in &mut class.methods {
             let Some(code) = code_of(method) else {

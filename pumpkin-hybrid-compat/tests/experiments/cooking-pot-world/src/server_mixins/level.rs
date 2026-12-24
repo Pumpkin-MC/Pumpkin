@@ -448,7 +448,18 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         {
             Some(Some(arguments[0]))
         }
-        ("ServerLevel" | "Level", "dimensionTypeRegistration", Some(Object::World(_))) => Some(Some(add(Object::DimensionType))),
+        ("ServerLevel" | "Level", "dimensionTypeRegistration", Some(Object::World(world))) => Some(Some(add(Object::LevelDimension(world.clone())))),
+        // A dimension's type has its name.
+        ("Holder" | "Holder$Reference", "value" | "unwrapKey" | "is" | "getRegisteredName", Some(Object::LevelDimension(world))) => {
+            let key = world.dimension.minecraft_name;
+            Some(Some(match (name, arguments.first().and_then(|&word| argument(word))) {
+                ("value", _) => add(Object::LevelDimension(world.clone())),
+                ("unwrapKey", _) => add(Object::ResourceKey(key.to_owned())),
+                ("getRegisteredName", _) => string(key),
+                (_, Some(Object::ResourceKey(other) | Object::Identifier(other))) => (other == key).into(),
+                _ => 0,
+            }))
+        }
         ("Holder" | "Holder$Reference", "value" | "unwrapKey" | "is", Some(Object::World(world))) => {
             let key = world.dimension.minecraft_name;
             Some(Some(match (name, arguments.first().and_then(|&word| argument(word))) {

@@ -652,7 +652,7 @@ index 30bd1bbf..6a0cc425 100644
          spawn_entity.data
      };
 diff --git a/src/translate/inventory.rs b/src/translate/inventory.rs
-index a32955af..f86ccd79 100644
+index a32955af..449f8ac1 100644
 --- a/src/translate/inventory.rs
 +++ b/src/translate/inventory.rs
 @@ -9,7 +9,7 @@ use pumpkin_data::{
@@ -676,6 +676,42 @@ index a32955af..f86ccd79 100644
  }
  
  fn write_item_id_to_current(
+@@ -532,14 +535,14 @@ fn patch_to_current(
+     out.write_var_int(&VarInt(components.len() as i32)).ok()?;
+     out.write_var_int(&VarInt(removed_ids.len() as i32)).ok()?;
+     for (id, payload) in components {
+-        out.write_var_int(&VarInt(i32::from(id.to_id()))).ok()?;
++        out.write_var_int(&VarInt::from(component_wire_id(id)?)).ok()?;
+         if top_level {
+             out.write_var_int(&VarInt(payload.len() as i32)).ok()?;
+         }
+         out.extend_from_slice(&payload);
+     }
+     for id in removed_ids {
+-        out.write_var_int(&VarInt(i32::from(id.to_id()))).ok()?;
++        out.write_var_int(&VarInt::from(component_wire_id(id)?)).ok()?;
+     }
+     Some(())
+ }
+@@ -560,6 +563,18 @@ fn untrusted_item_to_current(
+     patch_to_current(read, version, true, out)
+ }
+ 
++/// `ItemStack.OPTIONAL_STREAM_CODEC`, since 1.20.5: the inverse of `write_item_for_version`.
++pub fn read_item_for_version(read: &mut &[u8], version: JavaMinecraftVersion) -> Option<ItemStack> {
++    let mut current = Vec::new();
++    let count = read.get_var_int().ok()?;
++    current.write_var_int(&count).ok()?;
++    if count.0 > 0 {
++        write_item_id_to_current(read, version, &mut current)?;
++        patch_to_current(read, version, false, &mut current)?;
++    }
++    read_item(&mut current.as_slice())
++}
++
+ /// Copies a payload already in the 26.3 format, measured by the core's decoder.
+ fn copy_payload(id: DataComponent, read: &mut &[u8], out: &mut Vec<u8>) -> Option<()> {
+     let start = *read;
 diff --git a/src/translate/item.rs b/src/translate/item.rs
 index 8cdc97f6..77ecfda7 100644
 --- a/src/translate/item.rs

@@ -332,6 +332,13 @@ public final class Entities {
         return value;
     }
 
+    /** The text a reader has left once it moves `read` further. */
+    public static String rest(Object reader, int read) {
+        com.mojang.brigadier.StringReader text = (com.mojang.brigadier.StringReader) reader;
+        text.setCursor(text.getCursor() + read);
+        return text.getRemaining();
+    }
+
     /** What a codec reads in JSON. */
     public static Object decode(Object codec, String json) {
         return ((com.mojang.serialization.Codec<?>) codec)

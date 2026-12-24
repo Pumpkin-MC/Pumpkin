@@ -15,7 +15,12 @@ public final class HostStreamCodec implements StreamCodec<ByteBuf, Object> {
         this.type = type;
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public static StreamCodec<ByteBuf, Object> of(String type) {
+        // `ComponentSerialization`'s optional ones hold the text in Java's `Optional`.
+        if (type.startsWith("ComponentSerialization.") && type.contains("OPTIONAL_")) {
+            return (StreamCodec) net.minecraft.network.codec.ByteBufCodecs.optional(of(type.replace("OPTIONAL_", "")));
+        }
         return new HostStreamCodec(type);
     }
 

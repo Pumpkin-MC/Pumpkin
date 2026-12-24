@@ -9555,6 +9555,22 @@ public class DiffTest {
     static class Impl implements Mid {
         String superTag() { return Mid.super.tag(); }
     }
+    /** A map with none of `Map`'s default methods, as Kotlin's `EmptyMap`. */
+    static class OneEntry implements Map<String, Integer> {
+        private Integer held = 1;
+        public int size() { return held == null ? 0 : 1; }
+        public boolean isEmpty() { return held == null; }
+        public boolean containsKey(Object k) { return "a".equals(k) && held != null; }
+        public boolean containsValue(Object v) { return v.equals(held); }
+        public Integer get(Object k) { return "a".equals(k) ? held : null; }
+        public Integer put(String k, Integer v) { Integer old = held; held = v; return old; }
+        public Integer remove(Object k) { Integer old = held; held = null; return old; }
+        public void putAll(Map<? extends String, ? extends Integer> m) { throw new UnsupportedOperationException(); }
+        public void clear() { held = null; }
+        public java.util.Set<String> keySet() { return new java.util.HashSet<>(); }
+        public java.util.Collection<Integer> values() { return new java.util.ArrayList<>(); }
+        public java.util.Set<Map.Entry<String, Integer>> entrySet() { return new java.util.HashSet<>(); }
+    }
     static class SubMap extends HashMap<String, Integer> {
         private final String tag;
         SubMap(String tag) { super(); this.tag = tag; }
@@ -9692,6 +9708,11 @@ public class DiffTest {
         WeakHashMap<String, String> weak = new WeakHashMap<>();
         weak.put("w", "v");
         Map<String, String> dbl = new HashMap<String, String>() {{ put("dk", "dv"); }};
+        for (Map<String, Integer> own : List.of(new OneEntry(), sub)) {
+            sb.append("own=").append(own.getOrDefault("a", 9)).append('|').append(own.getOrDefault("z", 9))
+              .append('|').append(own.merge("a", 4, Integer::sum)).append('|').append(own.putIfAbsent("a", 7))
+              .append('|').append(own.computeIfPresent("a", (k, v) -> v - 4)).append('|').append(own.get("a")).append('\n');
+        }
         sb.append("submap=").append(sub.tag()).append('|').append(sub.superSize()).append('|')
           .append(sub.getOrDefault("a", 9)).append('|').append(sub.getOrDefault("z", 9)).append('|')
           .append(sub.remove("a", 99)).append('|').append(sub.remove("a", 1)).append('|')
