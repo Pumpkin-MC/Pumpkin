@@ -124,10 +124,9 @@ fn ceiling_state(
     let aligned = if block.has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS) {
         let facing = OakWallSignProperties::from_state_id(above.id).facing;
         facing_segment(facing) % 8 == cardinal % 8
-    } else if block.has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS) {
-        HangingSignProperties::from_state_id(above.id).rotation % 8 == cardinal % 8
     } else {
-        false
+        block.has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS)
+            && HangingSignProperties::from_state_id(above.id).rotation % 8 == cardinal % 8
     };
     let attached =
         entity.is_sneaking() || (!aligned && !above.is_collision_face_full(BlockDirection::Down));
