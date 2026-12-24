@@ -18,7 +18,6 @@ use pumpkin_protocol::bedrock::client::{
     block_actor_data::CBlockActorData,
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
-use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
@@ -29,7 +28,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunks;
-pub use chunks::{chunker, generation_cache};
+pub use chunks::{chunker, generation_cache, world_portal::WorldPortal};
 pub mod entities;
 pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
@@ -89,7 +88,6 @@ pub use explosion::{
 };
 use pumpkin_config::BasicConfiguration;
 use pumpkin_data::block_properties::is_air;
-use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
@@ -152,7 +150,7 @@ use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
     random::{get_seed, legacy_rand::LegacyRand},
 };
-use pumpkin_world::world::{GetBlockError, WorldPortalExt};
+use pumpkin_world::world::GetBlockError;
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
     chunk::{io::Dirtiable, palette::bedrock_water_state},
@@ -6786,35 +6784,6 @@ impl World {
         }
     }
 
-    pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
-        self.emit_game_event_with_context(
-            event_key,
-            position,
-            &game_event::GameEventContext::new(None, None),
-        );
-    }
-
-    pub fn emit_game_event_with_context(
-        &self,
-        event_key: impl Into<String>,
-        position: Vector3<f64>,
-        context: &game_event::GameEventContext<'_>,
-    ) {
-        let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
-            event_key.into(),
-            position,
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
-            return;
-        }
-        if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
-            self.post_game_event(kind, event.position, context);
-        }
-    }
-
     pub async fn unload(self: &Arc<Self>) {
         let event =
             crate::plugin::api::events::world::world_load::WorldUnloadEvent::new(self.clone());
@@ -7170,31 +7139,6 @@ impl World {
         self.get_block_entity_custom_data(pos, namespace, key)
             .is_some()
     }
-
-    #[must_use]
-    pub fn get_loot_table(&self, key: &str) -> Option<crate::world::loot::LootTableHandle> {
-        self.server.upgrade().map_or_else(
-            || {
-                let full_key = if key.contains(':') {
-                    key.to_string()
-                } else {
-                    format!("minecraft:{key}")
-                };
-                pumpkin_data::loot_table::get_loot_table(key)
-                    .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
-                    .map(crate::world::loot::LootTableHandle::Static)
-            },
-            |server| server.datapack_manager.get_loot_table(key),
-        )
-    }
-
-    pub fn generate_loot(&self, loot_table: String) {
-        let loot_event =
-            crate::plugin::api::events::world::loot_generate::LootGenerateEvent::new(loot_table);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, loot_event);
-        }
-    }
 }
 
 impl BlockAccessor for World {
@@ -7280,60 +7224,6 @@ fn spawn_list_for_tick(
 impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
         self.sync_block_entities_to_chunk(chunk, unloading);
-    }
-}
-
-pub struct WorldPortal(pub Arc<World>);
-
-// Pure Beauty :cap:
-impl WorldPortalExt for WorldPortal {
-    fn can_place_at(
-        &self,
-        block: &pumpkin_data::Block,
-        state: &BlockState,
-        block_accessor: &dyn BlockAccessor,
-        block_pos: &BlockPos,
-    ) -> bool {
-        self.0.block_registry.can_place_at(
-            None,
-            None,
-            block_accessor,
-            None,
-            block,
-            state,
-            block_pos,
-            None,
-            None,
-        )
-    }
-
-    fn mirror(&self, block: &Block, state_id: BlockStateId, mirror: Mirror) -> &'static BlockState {
-        self.0.block_registry.mirror(block, state_id, mirror)
-    }
-
-    fn rotate(
-        &self,
-        block: &Block,
-        state_id: BlockStateId,
-        rotation: Rotation,
-    ) -> &'static BlockState {
-        self.0.block_registry.rotate(block, state_id, rotation)
-    }
-
-    fn spawn_mobs_for_chunk_generation(
-        &self,
-        cache: &mut dyn GenerationCache,
-        biome: &'static Biome,
-        chunk_x: i32,
-        chunk_z: i32,
-    ) {
-        natural_spawner::spawn_mobs_for_chunk_generation(&self.0, cache, biome, chunk_x, chunk_z);
-    }
-
-    fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
-        for (nbt, biome, finalize) in entities {
-            self.0.spawn_structure_entity(nbt, Some(biome), finalize);
-        }
     }
 }
 
