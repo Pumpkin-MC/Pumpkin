@@ -382,7 +382,8 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            // Attributes only: active effects keep theirs and end through `clear-effects`.
+            // Ends active effects too, `clear-effects` does only that.
+            living.reset_effects_and_attributes();
             for attribute in pumpkin_data::attributes::Attributes::ALL {
                 living.reset_attribute(attribute, AttributeCause::Plugin);
             }

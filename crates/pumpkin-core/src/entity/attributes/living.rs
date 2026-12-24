@@ -780,23 +780,33 @@ impl LivingEntity {
         }
     }
 
-    /// Adds `spec` when `enabled`, else removes it. `false` when a plugin cancels.
+    /// Adds `spec` when `enabled`, replacing one with the same id like vanilla's remove and
+    /// add, else removes it. `false` when a plugin cancels.
     pub fn toggle_modifier(
         &self,
         spec: &ModifierSpec,
         enabled: bool,
         cause: AttributeCause,
     ) -> bool {
-        // Vanilla `hasModifier` checks the id only: an amount a plugin rewrote counts as on.
+        self.toggle_modifier_amount(spec, enabled.then_some(spec.amount), cause)
+    }
+
+    /// Like [`Self::toggle_modifier`], but keeps one with the same id: for the callers that
+    /// check vanilla `hasModifier` first.
+    pub fn toggle_missing_modifier(
+        &self,
+        spec: &ModifierSpec,
+        enabled: bool,
+        cause: AttributeCause,
+    ) -> bool {
         if enabled
             && self
                 .get_attribute_modifier(spec.attribute, spec.id)
                 .is_some()
-            && (!spec.permanent || self.is_permanent_modifier(spec))
         {
             return true;
         }
-        self.toggle_modifier_amount(spec, enabled.then_some(spec.amount), cause)
+        self.toggle_modifier(spec, enabled, cause)
     }
 
     /// Adds `spec` with `amount`, or removes it for `None`. `false` when a plugin cancels.
@@ -806,8 +816,7 @@ impl LivingEntity {
         amount: Option<f64>,
         cause: AttributeCause,
     ) -> bool {
-        // Already as asked (the vanilla callers' `hasModifier` check): no modifier to build,
-        // no plugin event.
+        // Already as asked: no modifier to build, no plugin event.
         let current = self.get_attribute_modifier(spec.attribute, spec.id);
         // An equal temporary modifier still becomes permanent, through `add_modifier_as`
         // without an event or resync.
@@ -1316,6 +1325,88 @@ mod tests {
             living.get_attribute_base(&Attributes::MAX_HEALTH).to_bits(),
             7.0f64.to_bits()
         );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_missing_modifier_toggle_keeps_another_amount() -> TestResult {
+        const BOOST: ModifierSpec = ModifierSpec::new(
+            &Attributes::MOVEMENT_SPEED,
+            "test:boost",
+            0.1,
+            ModifierOperation::AddValue,
+        );
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PIG);
+        let amount = || {
+            living
+                .get_attribute_modifier(BOOST.attribute, BOOST.id)
+                .map(|(amount, _)| amount)
+        };
+        let cause = AttributeCause::Mob(AttributeMobCause::Behavior);
+        living.add_attribute_modifier(
+            BOOST.attribute,
+            BOOST.modifier(0.5),
+            AttributeCause::Command,
+        );
+
+        assert!(living.toggle_missing_modifier(&BOOST, true, cause));
+        assert_eq!(amount(), Some(0.5));
+        assert!(living.toggle_modifier(&BOOST, true, cause));
+        assert_eq!(amount(), Some(0.1));
+        assert!(living.toggle_missing_modifier(&BOOST, false, cause));
+        assert_eq!(amount(), None);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_join_restores_the_main_hand_without_asking_plugins() -> TestResult {
+        use pumpkin_data::item::Item;
+        use pumpkin_inventory::Inventory;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "JoinTest")?;
+        player.inventory.set_stack(
+            usize::from(player.inventory.get_selected_slot()),
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        );
+        let mut nbt = NbtCompound::new();
+        EntityBase::write_nbt(player.as_ref(), &mut nbt);
+
+        // `Server::add_player` reads the save before the player is in the world.
+        world.players.store(Arc::new(Vec::new()));
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |_: &mut EntityAttributeChangeEvent| {
+                count.fetch_add(1, Ordering::Relaxed);
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = &player.living_entity;
+        let bare = living.get_attribute_value(&Attributes::ATTACK_DAMAGE);
+        player.read_nbt_non_mut(&nbt);
+        let restored = living.get_attribute_value(&Attributes::ATTACK_DAMAGE);
+        assert!(restored > bare);
+
+        world.add_player(&player)?;
+        living.apply_current_equipment_attribute_modifiers();
+        player.tick(&server);
+        assert_eq!(
+            living
+                .get_attribute_value(&Attributes::ATTACK_DAMAGE)
+                .to_bits(),
+            restored.to_bits()
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
         server.shutdown().await;
         Ok(())
     }

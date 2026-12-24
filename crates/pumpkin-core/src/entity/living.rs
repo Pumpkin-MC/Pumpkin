@@ -80,7 +80,7 @@ struct LastHurtByMob {
 
 pub type ActiveLocationEffects = FxHashMap<
     crate::enchantment::helper::ActiveLocationEffectKey,
-    &'static pumpkin_data::Enchantment,
+    crate::enchantment::helper::ActiveLocationEffect,
 >;
 
 /// Represents a living entity within the game world.

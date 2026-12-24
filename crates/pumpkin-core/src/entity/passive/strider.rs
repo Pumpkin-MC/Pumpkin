@@ -660,6 +660,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn suffocating_replaces_a_modifier_a_command_added() -> TestResult {
+        let world = TestWorld::new();
+        let strider = create_strider(&world);
+        let living = &strider.mob_entity.living_entity;
+        living.add_new_permanent_attribute_modifier(
+            &Attributes::MOVEMENT_SPEED,
+            SUFFOCATING_SPEED.modifier(0.5),
+            AttributeCause::Command,
+        );
+        strider.set_suffocating(true);
+        assert_eq!(
+            living.get_attribute_modifier(&Attributes::MOVEMENT_SPEED, SUFFOCATING_SPEED.id),
+            Some((SUFFOCATING_SPEED.amount, SUFFOCATING_SPEED.operation))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn passenger_mounting_and_lava_check() -> TestResult {
         let world = TestWorld::new();
         world

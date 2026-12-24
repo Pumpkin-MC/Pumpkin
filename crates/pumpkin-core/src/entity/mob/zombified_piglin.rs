@@ -119,7 +119,7 @@ impl ZombifiedPiglinEntity {
         if !angry || !self.entity.is_baby() {
             self.cancelled_attacking_speed
                 .attempt(u64::from(angry), || {
-                    living.toggle_modifier(
+                    living.toggle_missing_modifier(
                         &ATTACKING_SPEED,
                         angry,
                         AttributeCause::Mob(AttributeMobCause::Behavior),

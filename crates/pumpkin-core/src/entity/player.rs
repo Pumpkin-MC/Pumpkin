@@ -9954,8 +9954,12 @@ impl EntityBase for Player {
             .filter_map(ItemStack::read_item_stack)
             .collect();
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
+        // Not in the world yet, so the snapshot cannot find the main hand in the inventory.
+        let mut equipped = self.living_entity.snapshot_equipped_stacks();
+        equipped.retain(|(slot, _)| *slot != EquipmentSlot::MAIN_HAND);
+        equipped.push((EquipmentSlot::MAIN_HAND, self.inventory.held_item()));
         self.living_entity
-            .apply_current_equipment_attribute_modifiers();
+            .apply_equipment_attribute_modifiers(&equipped);
 
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");

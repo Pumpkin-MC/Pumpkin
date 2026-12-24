@@ -295,7 +295,7 @@ impl EndermanEntity {
             // Use attribute modifier instead of direct speed arithmetic
             if !self.speed_boosted.swap(true, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-                living.toggle_modifier(
+                living.toggle_missing_modifier(
                     &ATTACKING_SPEED,
                     true,
                     AttributeCause::Mob(AttributeMobCause::Behavior),
@@ -306,7 +306,7 @@ impl EndermanEntity {
             self.set_provoked(false);
             if self.speed_boosted.swap(false, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-                living.toggle_modifier(
+                living.toggle_missing_modifier(
                     &ATTACKING_SPEED,
                     false,
                     AttributeCause::Mob(AttributeMobCause::Behavior),

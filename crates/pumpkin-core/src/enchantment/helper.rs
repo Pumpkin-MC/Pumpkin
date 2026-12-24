@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::enchantment::effects::{DamageEntity, EnchantmentEntityEffectExt};
 use crate::entity::attributes::{Modifier, attribute_modifier_slot_matches};
@@ -25,6 +26,18 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
 
 pub type ActiveLocationEffectKey = (EquipmentSlot, u8, usize);
+
+/// A location effect that runs, or that ended while a plugin kept its modifier.
+#[derive(Clone, Copy)]
+pub struct ActiveLocationEffect {
+    enchantment: &'static Enchantment,
+    /// Tells this activation from a later one of the same effect.
+    activation: u64,
+    /// `false` once ended: only the kept modifier is still to be taken off.
+    active: bool,
+}
+
+static NEXT_LOCATION_ACTIVATION: AtomicU64 = AtomicU64::new(0);
 
 /// Data-driven helper for enchantment effects matching vanilla `EnchantmentHelper`.
 pub struct EnchantmentHelper;
@@ -743,7 +756,7 @@ impl EnchantmentHelper {
                             living,
                             &slot,
                             level,
-                            false,
+                            None,
                         );
                     }
                 }
@@ -769,8 +782,9 @@ impl EnchantmentHelper {
         }
         for slot in active_slots {
             let stack = Self::equipped_stack(living, caller.get_player(), &slot);
-            Self::stop_location_effects(living, &slot, |_, enchantment| {
-                stack.get_enchantment_level(enchantment) == 0
+            // A modifier a plugin kept waits for the next equipment or block change.
+            Self::stop_location_effects(living, &slot, |_, effect| {
+                effect.active && stack.get_enchantment_level(effect.enchantment) == 0
             });
         }
     }
@@ -798,13 +812,17 @@ impl EnchantmentHelper {
     }
 
     pub fn stop_location_based_effects(living: &LivingEntity) {
-        let slots: Vec<EquipmentSlot> = living
+        let mut slots: Vec<EquipmentSlot> = Vec::new();
+        for (slot, ..) in living
             .active_location_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
-            .map(|key| key.0.clone())
-            .collect();
+        {
+            if !slots.contains(slot) {
+                slots.push(slot.clone());
+            }
+        }
         for slot in slots {
             Self::stop_location_based_effects_in_slot(living, &slot);
         }
@@ -817,25 +835,47 @@ impl EnchantmentHelper {
     fn stop_location_effects(
         living: &LivingEntity,
         slot: &EquipmentSlot,
-        filter: impl Fn(&ActiveLocationEffectKey, &'static Enchantment) -> bool,
+        filter: impl Fn(&ActiveLocationEffectKey, &ActiveLocationEffect) -> bool,
     ) {
         let mut stopped = Vec::new();
         living
             .active_location_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|key, enchantment| {
-                if key.0 == *slot && filter(key, enchantment) {
-                    stopped.push((key.2, *enchantment));
+            .retain(|key, effect| {
+                if key.0 == *slot && filter(key, effect) {
+                    stopped.push((key.clone(), *effect));
                     false
                 } else {
                     true
                 }
             });
-        for (index, enchantment) in stopped {
-            if let Some(conditional) = enchantment.effects.location_changed.get(index) {
-                Self::deactivate_location_effect(&conditional.effect, living, slot);
-            }
+        for (key, effect) in stopped {
+            Self::end_location_effect(living, key, effect);
+        }
+    }
+
+    /// Ends an effect already taken off the active ones. One whose modifier a plugin keeps
+    /// stays tracked, so the next change can still take it off.
+    fn end_location_effect(
+        living: &LivingEntity,
+        key: ActiveLocationEffectKey,
+        effect: ActiveLocationEffect,
+    ) {
+        let Some(conditional) = effect.enchantment.effects.location_changed.get(key.2) else {
+            return;
+        };
+        if !Self::deactivate_location_effect(&conditional.effect, living, &key.0) {
+            // One a listener started again meanwhile owns the modifier now.
+            living
+                .active_location_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(key)
+                .or_insert(ActiveLocationEffect {
+                    active: false,
+                    ..effect
+                });
         }
     }
 
@@ -867,7 +907,8 @@ impl EnchantmentHelper {
                 .active_location_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&key);
+                .get(&key)
+                .is_some_and(|effect| effect.active);
             let params = LootContextParameters {
                 world: Some(&world),
                 this_entity: Some(caller),
@@ -877,20 +918,29 @@ impl EnchantmentHelper {
                 ..Default::default()
             };
             if Self::requirements_match(conditional.requirements, &params, level) {
-                if !was_active {
+                let activation = (!was_active).then(|| {
+                    let activation = NEXT_LOCATION_ACTIVATION.fetch_add(1, Ordering::Relaxed);
                     living
                         .active_location_effects
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key, enchantment);
-                }
+                        .insert(
+                            key.clone(),
+                            ActiveLocationEffect {
+                                enchantment,
+                                activation,
+                                active: true,
+                            },
+                        );
+                    (&key, activation)
+                });
                 Self::apply_location_effect(
                     &conditional.effect,
                     caller,
                     living,
                     slot,
                     level,
-                    !was_active,
+                    activation,
                 );
             } else {
                 let removed = living
@@ -898,20 +948,21 @@ impl EnchantmentHelper {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&key);
-                if removed.is_some() {
-                    Self::deactivate_location_effect(&conditional.effect, living, slot);
+                if let Some(effect) = removed {
+                    Self::end_location_effect(living, key, effect);
                 }
             }
         }
     }
 
+    /// `activation` is set when the effect just became active, vanilla `becameActive`.
     fn apply_location_effect(
         effect: &EnchantmentEntityEffect,
         caller: &dyn EntityBase,
         living: &LivingEntity,
         slot: &EquipmentSlot,
         level: i32,
-        became_active: bool,
+        activation: Option<(&ActiveLocationEffectKey, u64)>,
     ) {
         match effect {
             EnchantmentEntityEffect::Attribute {
@@ -920,13 +971,28 @@ impl EnchantmentHelper {
                 amount,
                 operation,
             } => {
-                if became_active {
-                    let modifier = Self::attribute_modifier(id, amount, operation, level, slot);
-                    living.add_attribute_modifier(
-                        attribute,
-                        modifier,
-                        AttributeCause::Item(AttributeItemCause::Enchantment),
-                    );
+                let Some((key, activation)) = activation else {
+                    return;
+                };
+                if !living.has_attribute(attribute) {
+                    return;
+                }
+                let modifier = Self::attribute_modifier(id, amount, operation, level, slot);
+                let cause = AttributeCause::Item(AttributeItemCause::Enchantment);
+                let Some(modifier) = living.approve_modifier_add(attribute, modifier, cause) else {
+                    return;
+                };
+                // A listener may have ended the effect meanwhile, nothing would take the
+                // modifier off again.
+                let active = living
+                    .active_location_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if active
+                    .get(key)
+                    .is_some_and(|effect| effect.active && effect.activation == activation)
+                {
+                    living.add_approved_modifier(attribute, modifier, false);
                 }
             }
             EnchantmentEntityEffect::ChangeItemDamage { amount } => {
@@ -935,7 +1001,7 @@ impl EnchantmentHelper {
             }
             EnchantmentEntityEffect::AllOf(effects) => {
                 for effect in *effects {
-                    Self::apply_location_effect(effect, caller, living, slot, level, became_active);
+                    Self::apply_location_effect(effect, caller, living, slot, level, activation);
                 }
             }
             other => {
@@ -961,11 +1027,12 @@ impl EnchantmentHelper {
         }
     }
 
+    /// `false` when a modifier stays, as a plugin kept it.
     fn deactivate_location_effect(
         effect: &EnchantmentEntityEffect,
         living: &LivingEntity,
         slot: &EquipmentSlot,
-    ) {
+    ) -> bool {
         match effect {
             EnchantmentEntityEffect::Attribute { id, attribute, .. } => {
                 let modifier_id = format!("{id}/{}", slot.to_name());
@@ -974,13 +1041,18 @@ impl EnchantmentHelper {
                     &modifier_id,
                     AttributeCause::Item(AttributeItemCause::Enchantment),
                 );
+                living
+                    .get_attribute_modifier(attribute, &modifier_id)
+                    .is_none()
             }
             EnchantmentEntityEffect::AllOf(effects) => {
+                let mut ended = true;
                 for effect in *effects {
-                    Self::deactivate_location_effect(effect, living, slot);
+                    ended &= Self::deactivate_location_effect(effect, living, slot);
                 }
+                ended
             }
-            _ => {}
+            _ => true,
         }
     }
 
@@ -1013,7 +1085,7 @@ impl EnchantmentHelper {
                         living,
                         &slot,
                         level,
-                        false,
+                        None,
                     );
                 }
             }
@@ -1083,28 +1155,146 @@ impl EnchantmentHelper {
 #[cfg(test)]
 mod location_effect_tests {
     use super::*;
+    use crate::entity::ai::test_support;
+    use crate::plugin::api::events::EventPriority;
+    use crate::plugin::api::events::entity::{AttributeAction, EntityAttributeChangeEvent};
+    use crate::plugin::{BoxFuture, EventRwHandler};
+    use crate::server::Server;
     use crate::test_support::TestServer;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::dimension::Dimension;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn soul_speed_modifiers_last_as_long_as_the_effect() {
-        let server = TestServer::new();
+    const SLOT: EquipmentSlot = EquipmentSlot::FEET;
+
+    struct Listener<F>(F);
+
+    impl<F: Fn(&mut EntityAttributeChangeEvent) + Send + Sync>
+        EventRwHandler<EntityAttributeChangeEvent> for Listener<F>
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityAttributeChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    fn listen(
+        server: &Arc<Server>,
+        listener: impl Fn(&mut EntityAttributeChangeEvent) + Send + Sync + 'static,
+    ) {
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(listener)),
+            EventPriority::Normal,
+            None,
+        );
+    }
+
+    fn player(server: &TestServer) -> Arc<LivingEntity> {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
-        let effect = &Enchantment::SOUL_SPEED.effects.location_changed[0].effect;
-        let slot = EquipmentSlot::FEET;
-        let speed = || {
-            living.get_attribute_modifier(
+        Arc::new(test_support::living(&world, &EntityType::PLAYER))
+    }
+
+    /// Starts Soul Speed like `run_enchantment_location_changed` on soul sand.
+    fn start(living: &LivingEntity, level: i32) {
+        let enchantment = &Enchantment::SOUL_SPEED;
+        let key = (SLOT, enchantment.id, 0);
+        let activation = NEXT_LOCATION_ACTIVATION.fetch_add(1, Ordering::Relaxed);
+        living
+            .active_location_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                key.clone(),
+                ActiveLocationEffect {
+                    enchantment,
+                    activation,
+                    active: true,
+                },
+            );
+        EnchantmentHelper::apply_location_effect(
+            &enchantment.effects.location_changed[0].effect,
+            living,
+            living,
+            &SLOT,
+            level,
+            Some((&key, activation)),
+        );
+    }
+
+    fn stop(living: &LivingEntity) {
+        EnchantmentHelper::stop_location_based_effects_in_slot(living, &SLOT);
+    }
+
+    fn speed(living: &LivingEntity) -> Option<f64> {
+        living
+            .get_attribute_modifier(
                 &Attributes::MOVEMENT_SPEED,
                 "minecraft:enchantment.soul_speed/feet",
             )
-        };
+            .map(|(amount, _)| amount)
+    }
 
-        EnchantmentHelper::apply_location_effect(effect, &living, &living, &slot, 3, true);
-        assert!(speed().is_some_and(|(amount, _)| amount > 0.0));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn soul_speed_modifiers_last_as_long_as_the_effect() {
+        let server = TestServer::new();
+        let living = player(&server);
+        start(&living, 3);
+        assert!(speed(&living).is_some_and(|amount| amount > 0.0));
+        stop(&living);
+        assert_eq!(speed(&living), None);
+    }
 
-        EnchantmentHelper::deactivate_location_effect(effect, &living, &slot);
-        assert_eq!(speed(), None);
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_effect_a_listener_ends_while_asked_leaves_no_modifier() {
+        let server = TestServer::new();
+        let living = player(&server);
+        let inner = living.clone();
+        listen(&server, move |event| {
+            if matches!(event.action, AttributeAction::AddModifier) {
+                stop(&inner);
+            }
+        });
+        start(&living, 3);
+        assert_eq!(speed(&living), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_effect_a_listener_restarts_while_asked_keeps_the_newer_level() {
+        let server = TestServer::new();
+        let expected = player(&server);
+        start(&expected, 1);
+
+        let living = player(&server);
+        let (inner, nested) = (living.clone(), std::sync::atomic::AtomicBool::new(false));
+        listen(&server, move |event| {
+            if matches!(event.action, AttributeAction::AddModifier)
+                && !nested.swap(true, Ordering::Relaxed)
+            {
+                stop(&inner);
+                start(&inner, 1);
+            }
+        });
+        start(&living, 3);
+        assert_eq!(speed(&living), speed(&expected));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_modifier_a_plugin_keeps_goes_with_the_next_change() {
+        let server = TestServer::new();
+        let living = player(&server);
+        start(&living, 3);
+        let asked = AtomicU64::new(0);
+        listen(&server, move |event| {
+            event.cancelled = asked.fetch_add(1, Ordering::Relaxed) == 0;
+        });
+        stop(&living);
+        assert!(speed(&living).is_some());
+        // The tick only looks for running effects, so it does not ask over and over.
+        EnchantmentHelper::stop_stale_location_effects(living.as_ref(), &living);
+        assert!(speed(&living).is_some());
+        stop(&living);
+        assert_eq!(speed(&living), None);
     }
 }

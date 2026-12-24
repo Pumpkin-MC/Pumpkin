@@ -1266,6 +1266,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_replaces_a_covered_modifier_a_command_added() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let shulker = spawn(&world);
+        let living = &shulker.mob_entity.living_entity;
+        shulker.set_raw_peek(100);
+        living.add_new_permanent_attribute_modifier(
+            &Attributes::ARMOR,
+            COVERED_ARMOR.modifier(1.0),
+            AttributeCause::Command,
+        );
+        shulker.set_raw_peek(0);
+        assert_eq!(
+            living.get_attribute_modifier(&Attributes::ARMOR, COVERED_ARMOR.id),
+            Some((20.0, ModifierOperation::AddValue))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn closing_uses_the_armor_attribute_and_rejects_direct_arrows() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
