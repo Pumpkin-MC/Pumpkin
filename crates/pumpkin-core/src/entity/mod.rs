@@ -653,6 +653,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -673,6 +678,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
+        self.get_shared_team_name()
+    }
+
+    fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -1535,32 +1544,33 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or(TextComponent::translate_cross(
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                [],
-            ))
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        let key = format!(
+            "entity.minecraft.{}",
+            self.get_entity().entity_type.resource_name
+        );
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name =
-            entity
-                .custom_name
-                .load()
-                .as_ref()
-                .clone()
-                .unwrap_or(TextComponent::translate_cross(
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    [],
-                ));
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
             entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name = name.insertion(entity.entity_uuid.to_string());
         name
