@@ -2786,6 +2786,7 @@ fn build_configured_features()
                                     fluids: MatchingBlocksWrapper::Single(
                                         "minecraft:water".to_string(),
                                     ),
+                                    source: Some(true),
                                 }),
                             ],
                         })),
@@ -5296,6 +5297,23 @@ fn build_configured_features()
             }),
             barrier: BlockStateProvider::Simple(SimpleStateProvider {
                 state: pumpkin_data::Block::STONE.default_state,
+            }),
+            can_place_feature: BlockPredicate::AlwaysTrue,
+            can_replace_with_air_or_fluid: BlockPredicate::Not(NotBlockPredicate {
+                predicate: Box::new(BlockPredicate::MatchingBlockTag(
+                    MatchingBlockTagPredicate {
+                        offset: OffsetBlocksBlockPredicate { offset: None },
+                        tag: pumpkin_data::tag::Block::MINECRAFT_FEATURES_CANNOT_REPLACE,
+                    },
+                )),
+            }),
+            can_replace_with_barrier: BlockPredicate::Not(NotBlockPredicate {
+                predicate: Box::new(BlockPredicate::MatchingBlockTag(
+                    MatchingBlockTagPredicate {
+                        offset: OffsetBlocksBlockPredicate { offset: None },
+                        tag: pumpkin_data::tag::Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE,
+                    },
+                )),
             }),
         }),
     );
@@ -9978,7 +9996,71 @@ fn build_configured_features()
     );
     map.insert(
         pumpkin_data::configured_feature::ConfiguredFeature::SulfurPool,
-        ConfiguredFeature::NoOp,
+        ConfiguredFeature::Sequence(OverlayFeature {
+            features: vec![
+                PlacedFeatureWrapper::Direct(PlacedFeature {
+                    feature: Feature::Inlined(Box::new(ConfiguredFeature::Lake(crate::generation::feature::features::lake::LakeFeature {
+                        fluid: BlockStateProvider::Simple(SimpleStateProvider {
+                            state: codec(&pumpkin_data::Block::WATER, &[("level", "0")]).get_state(),
+                        }),
+                        barrier: BlockStateProvider::Simple(SimpleStateProvider {
+                            state: pumpkin_data::Block::SULFUR.default_state,
+                        }),
+                        can_place_feature: BlockPredicate::Not(NotBlockPredicate {
+                            predicate: Box::new(BlockPredicate::MatchingBlocks(MatchingBlocksBlockPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                blocks: MatchingBlocksWrapper::Single("minecraft:sulfur_spike".to_string()),
+                            })),
+                        }),
+                        can_replace_with_air_or_fluid: BlockPredicate::Not(NotBlockPredicate {
+                            predicate: Box::new(BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_FEATURES_CANNOT_REPLACE,
+                            })),
+                        }),
+                        can_replace_with_barrier: BlockPredicate::Not(NotBlockPredicate {
+                            predicate: Box::new(BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                                offset: OffsetBlocksBlockPredicate { offset: None },
+                                tag: pumpkin_data::tag::Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE,
+                            })),
+                        }),
+                    }))),
+                    placement: vec![],
+                }),
+                PlacedFeatureWrapper::Direct(PlacedFeature {
+                    feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(SimpleBlockFeature {
+                        to_place: BlockStateProvider::Simple(SimpleStateProvider {
+                            state: codec(
+                                &pumpkin_data::Block::POTENT_SULFUR,
+                                &[("potent_sulfur_state", "wet")],
+                            ).get_state(),
+                        }),
+                        schedule_tick: None,
+                    }))),
+                    placement: vec![
+                        PlacementModifier::EnvironmentScan(EnvironmentScanPlacementModifier {
+                            direction_of_search: BlockDirection::Down,
+                            target_condition: BlockPredicate::AllOf(AllOfBlockPredicate {
+                                predicates: vec![
+                                    BlockPredicate::Solid(SolidBlockPredicate {
+                                        offset: OffsetBlocksBlockPredicate { offset: None },
+                                    }),
+                                    BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
+                                        offset: OffsetBlocksBlockPredicate {
+                                            offset: Some(Vector3::new(0i32, 1i32, 0i32)),
+                                        },
+                                        fluids: MatchingBlocksWrapper::Single("minecraft:water".to_string()),
+                                        source: Some(true),
+                                    }),
+                                ],
+                            }),
+                            allowed_search_condition: None,
+                            max_steps: 4i32,
+                        }),
+                    ],
+                }),
+            ],
+        }),
     );
     map.insert(
         pumpkin_data::configured_feature::ConfiguredFeature::SulfurSpike,
