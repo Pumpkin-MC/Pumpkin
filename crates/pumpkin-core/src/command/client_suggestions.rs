@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
+use crate::command::CommandSource;
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
     dispatcher::CommandDispatcher,
@@ -55,6 +56,64 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
+/// The root's children without disabled, unpermitted, and plugin-filtered commands, so they
+/// disappear from the client's command graph (and tab-completion) entirely.
+/// With the name the client knows a command by.
+fn visible_root_children<'a>(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &'a CommandDispatcher,
+    source: &CommandSource,
+) -> Vec<(NodeId, Option<&'a str>)> {
+    let mut usable: Vec<(NodeId, Option<&str>)> = dispatcher.tree[ROOT_NODE_ID]
+        .children_ref()
+        .values()
+        .copied()
+        .filter_map(|id| {
+            let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
+                AttachedNode::Literal(child) => (
+                    child.meta.literal_lowercase.as_str(),
+                    child.owned.requirements.evaluate(source),
+                    child.meta.literal.as_ref(),
+                ),
+                AttachedNode::Command(child) => (
+                    child.meta.literal_lowercase.as_str(),
+                    child.owned.requirements.evaluate(source),
+                    child.meta.literal.as_ref(),
+                ),
+                _ => return Some((id, None)),
+            };
+            (requirement && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
+                .then(|| (id, Some(wire_literal_name(literal))))
+        })
+        .collect();
+
+    let allowed = filter_sent_commands(player, server, usable.iter().filter_map(|(_, name)| *name));
+    if let Some(allowed) = allowed {
+        usable.retain(|(_, name)| name.is_none_or(|name| allowed.contains(name)));
+    }
+    usable
+}
+
+/// The names of the commands in the player's command graph that complete `word`, sorted.
+pub fn complete_command_name(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &CommandDispatcher,
+    word: &str,
+) -> Vec<String> {
+    let source = player.get_command_source(server);
+    let prefix = word.to_lowercase();
+    let mut names: Vec<String> = visible_root_children(player, server, dispatcher, &source)
+        .into_iter()
+        .filter_map(|(_, name)| name)
+        .filter(|name| *name != word && name.to_lowercase().starts_with(&prefix))
+        .map(str::to_owned)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn send_c_commands_packet(
     player: &Arc<Player>,
@@ -65,49 +124,10 @@ pub fn send_c_commands_packet(
     let source = &super::CommandSender::Player(player.clone()).into_source(server);
     for node in &dispatcher.tree {
         let children: Box<[VarInt]> = match node {
-            AttachedNode::Root(_) => {
-                // Drop disabled, unpermitted, and plugin-filtered commands from the
-                // root's child list so they disappear from the client's command graph
-                // (and tab-completion) entirely.
-                let usable: Vec<(NodeId, Option<&str>)> = node
-                    .children_ref()
-                    .values()
-                    .copied()
-                    .filter_map(|id| {
-                        let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
-                            AttachedNode::Literal(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            AttachedNode::Command(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            _ => return Some((id, None)),
-                        };
-                        (requirement
-                            && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
-                        .then(|| (id, Some(wire_literal_name(literal))))
-                    })
-                    .collect();
-
-                let allowed = filter_sent_commands(
-                    player,
-                    server,
-                    usable.iter().filter_map(|(_, name)| *name),
-                );
-
-                usable
-                    .into_iter()
-                    .filter(|(_, name)| match (&allowed, name) {
-                        (Some(allowed), Some(name)) => allowed.contains(*name),
-                        _ => true,
-                    })
-                    .map(|(id, _)| VarInt((id.0.get() - 1) as i32))
-                    .collect()
-            }
+            AttachedNode::Root(_) => visible_root_children(player, server, dispatcher, source)
+                .into_iter()
+                .map(|(id, _)| VarInt((id.0.get() - 1) as i32))
+                .collect(),
             _ => node
                 .children_ref()
                 .values()
@@ -484,7 +504,9 @@ mod tests {
     use pumpkin_protocol::{
         ConnectionState,
         java::{
-            client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
+            client::play::{CCommandSuggestions, CCommands},
+            packet_decoder::TCPNetworkDecoder,
+            server::play::{SChatCommand, SCommandSuggestion},
         },
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
@@ -492,7 +514,7 @@ mod tests {
     use pumpkin_util::GameMode;
     use uuid::Uuid;
 
-    use super::send_c_commands_packet;
+    use super::{complete_command_name, send_c_commands_packet};
     use crate::{
         command::{
             argument_builder::{ArgumentBuilder, command},
@@ -626,6 +648,94 @@ mod tests {
             GameMode::Survival,
         ));
         Ok((server, player, peer))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn command_names_complete_only_to_visible_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, server, player, _peer) = test_server_and_player().await?;
+
+        let mut dispatcher = CommandDispatcher::default();
+        for name in [
+            "allowed_cmd",
+            "also_allowed",
+            "hidden_cmd",
+            "disabled_cmd",
+            "//wand",
+        ] {
+            dispatcher.register(command(name, name).executes(NoopExecutor));
+        }
+        dispatcher.register(
+            command("op_only_cmd", "op")
+                .requires("minecraft:command.op")
+                .executes(NoopExecutor),
+        );
+        dispatcher.disable_command("disabled_cmd");
+        server.plugin_manager.register_blocking(
+            Arc::new(CommandFilterHandler {
+                seen: Arc::default(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+        let complete = |word| complete_command_name(&player, &server, &dispatcher, word);
+        assert_eq!(complete(""), ["/wand", "allowed_cmd", "also_allowed"]);
+        assert_eq!(complete("ALL"), ["allowed_cmd"]);
+        assert_eq!(complete("/w"), ["/wand"]);
+        for word in ["allowed_cmd", "hid", "dis", "op", "é"] {
+            assert!(complete(word).is_empty(), "{word}");
+        }
+
+        if let Some(client) = player.client.java() {
+            client.close();
+        }
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn suggestions_replace_the_word_after_an_optional_slash()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        server.command_dispatcher.rcu(|dispatcher| {
+            let mut next = (**dispatcher).clone();
+            next.register(command("counted_cmd", "counted").executes(NoopExecutor));
+            next
+        });
+        let client = player.client.java().ok_or("Not a java client")?;
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        for (input, start, length) in [("/counted", 1, 7), ("counted", 0, 7), ("c", 0, 1)] {
+            let request = SCommandSuggestion {
+                id: 5.into(),
+                command: input,
+            };
+            client.handle_command_suggestion(&player, &request, &server);
+
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            assert_eq!(packet.id, CCommandSuggestions::to_id(CURRENT_MC_VERSION));
+            let mut payload = &packet.payload[..];
+            assert_eq!(payload.get_var_int()?.0, 5, "{input}");
+            assert_eq!(payload.get_var_int()?.0, start, "{input}");
+            assert_eq!(payload.get_var_int()?.0, length, "{input}");
+            let mut names = Vec::new();
+            for _ in 0..payload.get_var_int()?.0 {
+                names.push(payload.get_str()?);
+                assert!(!payload.get_bool()?, "{input}");
+            }
+            assert!(
+                names.iter().any(|name| &**name == "counted_cmd"),
+                "{names:?}"
+            );
+        }
+
+        client.close();
+        client.await_tasks().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
