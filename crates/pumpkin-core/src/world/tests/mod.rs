@@ -3452,6 +3452,26 @@ async fn generated_sulfur_rechecks_support_once_on_activation()
     Ok(())
 }
 
+fn assert_saved_post_processing_contains(world: &super::World, pending: BlockPos) {
+    use pumpkin_world::{ProtoChunk, chunk::ChunkData};
+
+    let owner = pending.chunk_position();
+    let saved = world
+        .level
+        .read_chunk_sync(&owner, |chunk| chunk.internal_to_bytes())
+        .unwrap()
+        .unwrap();
+    let restored = ChunkData::internal_from_bytes(&saved, owner).unwrap();
+    assert!(
+        restored
+            .custom_data
+            .lock()
+            .unwrap()
+            .get_long_array(ProtoChunk::POST_PROCESSING)
+            .is_some_and(|positions| positions.contains(&pending.as_long()))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generated_shape_removal_respects_cancellation_and_retries_replacements()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3472,22 +3492,7 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
         ) -> BoxFuture<'a, ()> {
             if event.block_pos == self.protected {
                 // A save during the first callback must retain the unvisited position.
-                let owner = self.protected.chunk_position();
-                let saved = event
-                    .world
-                    .level
-                    .read_chunk_sync(&owner, |chunk| chunk.internal_to_bytes())
-                    .unwrap()
-                    .unwrap();
-                let restored = ChunkData::internal_from_bytes(&saved, owner).unwrap();
-                assert!(
-                    restored
-                        .custom_data
-                        .lock()
-                        .unwrap()
-                        .get_long_array(ProtoChunk::POST_PROCESSING)
-                        .is_some_and(|positions| positions.contains(&self.pending.as_long()))
-                );
+                assert_saved_post_processing_contains(&event.world, self.pending);
                 event.cancelled = true;
             } else {
                 event.world.set_block_state(
@@ -3502,12 +3507,7 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
 
     let folder = tempfile::tempdir()?;
     let server = crate::entity::ai::test_support::server(&folder).await?;
-    let world = server
-        .worlds
-        .load()
-        .first()
-        .cloned()
-        .ok_or("missing overworld")?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     for x in -1..=1 {
         for z in -1..=1 {
             world
