@@ -339,6 +339,7 @@ pub fn ensure_builtin_test_functions_registered() {
 
         // block_placement_parity
         register_test_function("pumpkin:chiseled_bookshelf_contents", block_placement_parity::test_chiseled_bookshelf_contents);
+        register_test_function("pumpkin:decorated_pot_contents", block_placement_parity::test_decorated_pot_contents);
         register_test_function("pumpkin:banner_placement_and_drops", block_placement_parity::test_banner_placement_and_drops);
         register_test_function("pumpkin:end_portal_frame_ring", block_placement_parity::test_end_portal_frame_ring);
         register_test_function("pumpkin:skull_placement_and_power", block_placement_parity::test_skull_placement_and_power);

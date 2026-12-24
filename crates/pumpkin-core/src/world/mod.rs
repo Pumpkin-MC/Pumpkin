@@ -5325,23 +5325,23 @@ impl World {
         false
     }
 
-    fn player_will_destroy(
+    fn will_destroy(
         self: &Arc<Self>,
         position: &BlockPos,
-        broken_block: &'static Block,
         broken_block_state: &'static BlockState,
         cause: Option<&Arc<Player>>,
+        breaker: Option<&dyn EntityBase>,
         mining: bool,
     ) -> Option<&'static BlockState> {
+        // Both tool and projectile shattering must wait for the break veto.
         let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::will_destroy(
                 self,
                 position,
-                broken_block,
                 broken_block_state,
                 cause,
+                breaker,
             );
-
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(
@@ -5388,11 +5388,11 @@ impl World {
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let state = self.player_will_destroy(
+        let state = self.will_destroy(
             position,
-            broken_block,
             broken_block_state,
             cause,
+            breaker,
             mining_tool.is_some(),
         )?;
         let infested = broken_block.id.host_by_infested().is_some();
@@ -5436,7 +5436,8 @@ impl World {
         } else {
             None
         };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
+        let committed = if expected.is_some() && removed.is_none() {
+            let expected = state.id;
             let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
             let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
             Some((previous, replacement))

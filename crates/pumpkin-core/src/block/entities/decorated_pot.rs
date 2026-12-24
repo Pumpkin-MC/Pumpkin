@@ -1,30 +1,31 @@
 use super::BlockEntity;
+use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
-use pumpkin_data::data_component_impl::{
-    ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
+use crate::world::loot::{
+    LootContextParameters, generate_loot_with_optional_seed, unpack_loot_into_slots,
 };
+use pumpkin_data::data_component_impl::{DataComponentImpl, PotDecorationsImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
-    pub item: Mutex<Option<ItemStack>>,
+    world: OnceLock<Weak<World>>,
+    items: RwLock<[ItemStack; 1]>,
+    pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: AtomicI64,
+    pub loot_table_seed: i64,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
 
-// TODO vanilla `getTheItem`/`setTheItem`/`splitTheItem` unpack the loot table on every slot access.
-// Hopper `get_container` unpacks once; other inventory reads still skip it.
 impl BlockEntity for DecoratedPotBlockEntity {
     fn resource_location(&self) -> &'static str {
         Self::ID
@@ -34,7 +35,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         self.position
     }
 
-    fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
     {
@@ -43,7 +44,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .and_then(PotDecorationsImpl::read_data)
             .unwrap_or(PotDecorationsImpl::EMPTY);
         let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
-        let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
+        let loot_table_seed = nbt.get_numeric_long("LootTableSeed").unwrap_or(0);
         let item = if loot_table.is_some() {
             None
         } else {
@@ -52,59 +53,38 @@ impl BlockEntity for DecoratedPotBlockEntity {
                 .filter(|s| !s.is_empty())
         };
         Self {
-            position,
             decorations: Mutex::new(decorations),
-            item: Mutex::new(item),
+            items: RwLock::new([item.unwrap_or_else(|| ItemStack::EMPTY.clone())]),
             loot_table: Mutex::new(loot_table),
-            loot_table_seed: AtomicI64::new(loot_table_seed),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            loot_table_seed,
+            ..Self::new(position)
         }
     }
 
+    fn set_world(&self, world: Weak<World>) {
+        let _ = self.world.set(world);
+    }
+
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(decorations) = self.decorations.lock()
-            && !decorations.is_empty()
-        {
+        let decorations = self.get_decorations();
+        if !decorations.is_empty() {
             nbt.put("sherds", decorations.write_data());
         }
-        let loot_key = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(key) = loot_key {
+        if let Some(key) = self.loot_table_key() {
             nbt.put_string("LootTable", key);
-            let seed = self.loot_table_seed.load(Ordering::Relaxed);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
+            if self.loot_table_seed != 0 {
+                nbt.put_long("LootTableSeed", self.loot_table_seed);
             }
-        } else if let Ok(item) = self.item.lock()
-            && let Some(it) = item.as_ref()
-            && let Some(it_nbt) = it.to_nbt()
+        } else if let Some(item) =
+            self.items.read().unwrap_or_else(PoisonError::into_inner)[0].to_nbt()
         {
-            nbt.put_compound("item", it_nbt);
+            nbt.put_compound("item", item);
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(decorations) = self.decorations.try_lock()
-            && !decorations.is_empty()
-        {
-            nbt.put("sherds", decorations.write_data());
-        }
-        let has_loot = self
-            .loot_table
-            .try_lock()
-            .map_or(true, |guard| guard.is_some());
-        if !has_loot
-            && let Ok(item) = self.item.try_lock()
-            && let Some(ref it) = *item
-            && let Some(it_nbt) = it.to_nbt()
-        {
-            nbt.put_compound("item", it_nbt);
-        }
+        self.write_nbt(&mut nbt);
         Some(nbt)
     }
 
@@ -128,60 +108,59 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
-        let decorations = self
-            .decorations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        stack.set_data_component(decorations);
+        stack.set_data_component(self.get_decorations());
+    }
+
+    fn collect_clone_item_components(&self, stack: &mut ItemStack) {
+        self.collect_item_components(stack);
+    }
+
+    fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+        self.collect_item_components(stack);
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        stack.set_data_component(super::container_contents(&*items));
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags.remove("sherds");
+        nbt.child_tags.remove("item");
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let decorations = stack
-            .get_data_component::<PotDecorationsImpl>()
-            .cloned()
-            .unwrap_or(PotDecorationsImpl::EMPTY);
         *self
             .decorations
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
+            .unwrap_or_else(PoisonError::into_inner) = stack
+            .get_data_component::<PotDecorationsImpl>()
+            .cloned()
+            .unwrap_or(PotDecorationsImpl::EMPTY);
+        let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        items[0] = ItemStack::EMPTY.clone();
+        super::apply_container_items_to_slice(stack, &mut *items);
+    }
 
-        if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
-            *self
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot.loot_table.clone());
-            self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
-        }
-        if let Some(container) = stack.get_data_component::<ContainerImpl>()
-            && let Some((_, it)) = container.items.first()
-            && !it.is_empty()
-        {
-            *self
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(it.clone());
+    fn set_changed(&self, world: &Arc<World>) {
+        if let Some(entity) = world.get_block_entity(&self.position) {
+            world.update_block_entity(&entity);
+            world.update_neighbour_for_output_signal(
+                &self.position,
+                &pumpkin_data::Block::DECORATED_POT,
+            );
         }
     }
 
     fn loot_table_key(&self) -> Option<String> {
         self.loot_table
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn has_loot_table(&self) -> bool {
         self.loot_table
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .is_some()
-    }
-
-    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        Self::unpack_loot_table(&self, world);
-        let inventory: Arc<dyn Inventory> = self;
-        world.scatter_inventory(position, &inventory);
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
@@ -213,149 +192,59 @@ impl DecoratedPotBlockEntity {
     pub const ID: &'static str = "minecraft:decorated_pot";
 
     #[must_use]
-    pub const fn new(position: BlockPos) -> Self {
+    pub fn new(position: BlockPos) -> Self {
         Self {
             position,
             decorations: Mutex::new(PotDecorationsImpl::EMPTY),
-            item: Mutex::new(None),
+            items: RwLock::new([ItemStack::EMPTY.clone()]),
+            world: OnceLock::new(),
+            last_wobble: Mutex::new(None),
             loot_table: Mutex::new(None),
-            loot_table_seed: AtomicI64::new(0),
+            loot_table_seed: 0,
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
     }
 
-    /// Takes the pending loot-table key and seed.
-    fn take_loot_table(&self) -> Option<(String, i64)> {
-        let mut guard = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .take()
-            .map(|key| (key, self.loot_table_seed.swap(0, Ordering::Relaxed)))
-    }
-
-    pub fn unpack_loot_table(this: &Arc<Self>, world: &Arc<World>) {
-        if let Some((loot_key, seed)) = this.take_loot_table()
-            && let Some(handle) = world.get_loot_table(&loot_key)
-        {
-            // Generate without the item lock, then check the slot and place under one lock so a
-            // concurrently inserted item is kept. Like vanilla `LootTable.fill` with no empty
-            // slot, the loot is dropped with a warning.
-            let generated = generate_loot_from_handle(
-                &handle,
-                seed,
-                &LootContextParameters {
-                    world: Some(world),
-                    // TODO vanilla `RandomizableContainer.unpackLootTable` ORIGIN is `Vec3.atCenterOf`.
-                    position: Some(this.position.to_f64()),
-                    ..Default::default()
-                },
-            );
-            let mut item = this
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut slots = [item.take().unwrap_or_else(|| ItemStack::EMPTY.clone())];
-            place_items_in_slots(&mut slots, generated, seed);
-            let [slot] = slots;
-            *item = (!slot.is_empty()).then_some(slot);
-            drop(item);
-            this.mark_dirty();
+    pub(crate) fn unpack_loot_table(&self) -> bool {
+        if !self.has_loot_table() {
+            return false;
         }
+        let Some(world) = self.world.get().and_then(Weak::upgrade) else {
+            return false;
+        };
+        if unpack_loot_into_slots(
+            &self.loot_table,
+            self.loot_table_seed,
+            &self.items,
+            |key, seed| {
+                if world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone())) {
+                    return Vec::new();
+                }
+                let Some(table) = world.get_loot_table(&key) else {
+                    return Vec::new();
+                };
+                let params = LootContextParameters {
+                    world: Some(&world),
+                    position: Some(self.position.to_centered_f64()),
+                    ..Default::default()
+                };
+                generate_loot_with_optional_seed(&world, &key, &table, seed, &params, true)
+            },
+        )
+        .is_some()
+        {
+            self.mark_dirty();
+            return true;
+        }
+        false
     }
 
     pub fn get_decorations(&self) -> PotDecorationsImpl {
         self.decorations
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    pub fn get_item(&self) -> Option<ItemStack> {
-        self.item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    pub fn take_item(&self) -> Option<ItemStack> {
-        let taken = self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if taken.is_some() {
-            self.mark_dirty();
-        }
-        taken
-    }
-
-    /// Inserts up to `count` items from `stack`, returning `Some((new_count, max_stack_size))` on success.
-    pub fn try_insert_item(&self, stack: &mut ItemStack, count: u8) -> Option<(u8, u8)> {
-        if stack.is_empty() || count == 0 {
-            return None;
-        }
-        let mut item_guard = self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = item_guard.as_mut() {
-            if existing.is_empty() {
-                let max_stack = stack.get_max_stack_size();
-                let insert_count = count.min(stack.item_count).min(max_stack);
-                let mut inserted = stack.clone();
-                inserted.item_count = insert_count;
-                *item_guard = Some(inserted);
-                stack.item_count -= insert_count;
-                drop(item_guard);
-                self.mark_dirty();
-                return Some((insert_count, max_stack));
-            }
-            if existing.are_items_and_components_equal(stack) {
-                let max_stack = existing.get_max_stack_size();
-                let space = max_stack.saturating_sub(existing.item_count);
-                let add = count.min(space).min(stack.item_count);
-                if add > 0 {
-                    existing.item_count += add;
-                    stack.item_count -= add;
-                    let new_count = existing.item_count;
-                    drop(item_guard);
-                    self.mark_dirty();
-                    return Some((new_count, max_stack));
-                }
-            }
-            None
-        } else {
-            let max_stack = stack.get_max_stack_size();
-            let insert_count = count.min(stack.item_count).min(max_stack);
-            let mut inserted = stack.clone();
-            inserted.item_count = insert_count;
-            *item_guard = Some(inserted);
-            stack.item_count -= insert_count;
-            drop(item_guard);
-            self.mark_dirty();
-            Some((insert_count, max_stack))
-        }
-    }
-
-    pub fn get_comparator_output(&self) -> u8 {
-        self.item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map_or(0, |item| {
-                if item.item_count == 0 {
-                    0
-                } else {
-                    // Vanilla scales by the item's own stack size, not a fixed 64.
-                    // `try_insert_item` may hold more than one stack, so cap the ratio if full.
-                    let max_count = f32::from(item.get_max_stack_size());
-                    let filled = (f32::from(item.item_count) / max_count).min(1.0);
-                    1 + (filled * 14.0).floor() as u8
-                }
-            })
     }
 }
 
@@ -365,83 +254,66 @@ impl Inventory for DecoratedPotBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
-        self.item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(ItemStack::is_empty)
+        self.get_stack(0).is_empty()
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
         if slot != 0 {
             return ItemStack::EMPTY.clone();
         }
-        self.item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+        self.unpack_loot_table();
+        self.items.read().unwrap_or_else(PoisonError::into_inner)[0].clone()
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        if slot != 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .unwrap_or_else(|| ItemStack::EMPTY.clone());
-        self.mark_dirty();
-        removed
+        self.remove_stack_specific(slot, self.get_max_count_per_stack())
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        if slot != 0 || amount == 0 {
+        if slot != 0 {
             return ItemStack::EMPTY.clone();
         }
-        let mut guard = self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(existing) = guard.as_mut() else {
-            return ItemStack::EMPTY.clone();
-        };
-        let split = existing.split(amount);
-        if existing.is_empty() {
-            *guard = None;
+        // Removal also drains a detached pot when scattering its contents.
+        self.unpack_loot_table();
+        let mut removed = ItemStack::EMPTY.clone();
+        if pumpkin_inventory::update_locked_stack(&self.items, slot, &mut |stack| {
+            removed = stack.split(amount);
+            if stack.is_empty() {
+                *stack = ItemStack::EMPTY.clone();
+            }
+            !removed.is_empty()
+        }) {
+            self.mark_dirty();
         }
-        drop(guard);
-        self.mark_dirty();
-        split
+        removed
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        if slot != 0 {
-            return;
+        if slot == 0 {
+            self.unpack_loot_table();
+            self.items.write().unwrap_or_else(PoisonError::into_inner)[0] = stack;
+            self.mark_dirty();
         }
-        *self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (!stack.is_empty()).then_some(stack);
-        self.mark_dirty();
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot != 0 {
             return false;
         }
-        // One lock for read and write, a parallel insert can't be overwritten.
-        let mut guard = self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stack = guard.take().unwrap_or_else(|| ItemStack::EMPTY.clone());
-        let changed = update(&mut stack);
-        *guard = (!stack.is_empty()).then_some(stack);
-        changed
+        self.unpack_loot_table();
+        // A hopper may still hold this inventory after a loot handler replaced the pot.
+        if let Some(world) = self.world.get().and_then(Weak::upgrade)
+            && !world
+                .get_live_block_entity(&self.position)
+                .is_some_and(|live| {
+                    live.as_any()
+                        .downcast_ref::<Self>()
+                        .is_some_and(|pot| std::ptr::eq(pot, self))
+                })
+        {
+            return false;
+        }
+        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
     fn mark_dirty(&self) {
@@ -456,11 +328,7 @@ impl Inventory for DecoratedPotBlockEntity {
 
 impl Clearable for DecoratedPotBlockEntity {
     fn clear(&self) {
-        *self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.mark_dirty();
+        self.remove_stack(0);
     }
 }
 
@@ -550,6 +418,7 @@ mod tests {
             Some("minecraft:pots/trial_chambers/corridor")
         );
         assert_eq!(written.get_long("LootTableSeed"), Some(42));
+        assert_eq!(pot.update_packet_nbt(), Some(written.clone()));
         let written_sherds = written
             .get_compound("sherds")
             .expect("26.3 sherds compound");
@@ -559,6 +428,8 @@ mod tests {
         assert!(written_sherds.get_compound("front").is_some());
 
         // Stored items must not be copied into ContainerImpl on block drop.
+        written.child_tags.remove("LootTable");
+        let pot = DecoratedPotBlockEntity::from_nbt(&written, pos);
         pot.set_stack(0, ItemStack::new(5, &Item::EMERALD));
         let mut dropped = ItemStack::new(1, &Item::DECORATED_POT);
         pot.collect_item_components(&mut dropped);
@@ -571,6 +442,11 @@ mod tests {
                 .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
                 .is_none_or(|c| c.items.is_empty())
         );
+
+        pot.collect_pick_item_components(&mut dropped);
+        let picked = DecoratedPotBlockEntity::new(pos);
+        picked.apply_item_components(&dropped);
+        assert_eq!(picked.get_stack(0).item_count, 5);
 
         // Legacy 4-string List fallback.
         let mut legacy_nbt = NbtCompound::new();

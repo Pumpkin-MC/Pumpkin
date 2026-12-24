@@ -705,3 +705,77 @@ pub(super) async fn test_chiseled_bookshelf_contents(test: GameTestContext) -> G
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_decorated_pot_contents(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::data_component_impl::ContainerImpl;
+    use pumpkin_util::Hand;
+
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let placer = Placer::spawn(&test).await?;
+    let player = &placer.simulated;
+    let pot = BlockPos::new(2, 1, 2);
+    let pos = test.absolute_pos(&pot);
+    let mut stack = ItemStack::new(1, &Item::DECORATED_POT);
+    // copyOne reads slot zero even if a later slot contains an item.
+    stack.set_data_component(ContainerImpl {
+        items: vec![(1, ItemStack::new(1, &Item::DIAMOND))],
+    });
+    player.set_held_item(Hand::Right, stack)?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_container_empty(&pot).await?;
+
+    player.set_held_item(Hand::Right, ItemStack::new(2, &Item::EMERALD))?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(
+        player.held_item(Hand::Right).item_count == 2,
+        "Creative insertion consumed an item",
+    )?;
+    player.set_gamemode(GameMode::Survival)?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_true(
+        player.held_item(Hand::Right).item_count == 1,
+        "Survival insertion must consume one item",
+    )?;
+    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::DIAMOND))?;
+    player.use_block(&pos, Hand::Right)?;
+    test.assert_container_contains_count(&pot, "minecraft:emerald", 2)
+        .await?;
+    test.assert_true(
+        player.held_item(Hand::Right).item_count == 1,
+        "Rejected item was consumed",
+    )?;
+
+    let world = server_world(&test)?;
+    let mut pick = ItemStack::new(1, &Item::IRON_PICKAXE);
+    player.set_held_item(Hand::Right, pick.clone())?;
+    test.assert_true(placer.player.break_block(&world, &pos), "Pot mining failed")?;
+    test.assert_item_entity_count("minecraft:brick", &pot, 1.0, 4)
+        .await?;
+    test.assert_item_entity_count("minecraft:emerald", &pot, 1.0, 2)
+        .await?;
+    test.assert_item_entity_count("minecraft:decorated_pot", &pot, 1.0, 0)
+        .await?;
+
+    pick.add_enchantment(&pumpkin_data::Enchantment::SILK_TOUCH, 1);
+    for (tool, count) in [(ItemStack::EMPTY.clone(), 1), (pick, 2)] {
+        test.set_block_default(&pot, &Block::DECORATED_POT).await?;
+        player.set_held_item(Hand::Right, tool)?;
+        test.assert_true(placer.player.break_block(&world, &pos), "Pot mining failed")?;
+        test.assert_item_entity_count("minecraft:decorated_pot", &pot, 1.0, count)
+            .await?;
+    }
+
+    let loot_pot = BlockPos::new(3, 1, 2);
+    let mut nbt = pumpkin_nbt::NbtCompound::new();
+    nbt.put_string("id", "minecraft:decorated_pot".into());
+    nbt.put_string("LootTable", "minecraft:pots/trial_chambers/corridor".into());
+    nbt.put_int("LootTableSeed", 123);
+    test.set_block_with_nbt(&loot_pot, Block::DECORATED_POT.default_state.id, &nbt)
+        .await?;
+    // The first slot read rolls three emeralds with this seed.
+    test.assert_container_contains_count(&loot_pot, "minecraft:emerald", 3)
+        .await?;
+    test.succeed();
+    Ok(())
+}
