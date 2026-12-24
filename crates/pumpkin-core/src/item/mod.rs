@@ -11,6 +11,7 @@ use crate::entity::player::Player;
 use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
+use pumpkin_data::BlockState;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::Hand;
@@ -26,6 +27,10 @@ pub(crate) fn record_item_use(player: &Player, item: &Item) {
             1,
         );
     }
+}
+
+fn is_damaged_by_mining(state: &BlockState) -> bool {
+    Block::from_state_id(state.id).hardness > 0.0
 }
 
 pub trait ItemMetadata {
@@ -118,6 +123,11 @@ pub trait ItemBehaviour: Send + Sync {
 
     fn can_mine(&self, _player: &Player) -> bool {
         true
+    }
+
+    /// Whether mining `state` costs the tool its per-block durability.
+    fn is_damaged_by_mining(&self, state: &BlockState) -> bool {
+        is_damaged_by_mining(state)
     }
 
     fn get_start_and_end_pos(&self, player: &Player) -> (Vector3<f64>, Vector3<f64>) {

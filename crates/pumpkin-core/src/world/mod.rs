@@ -5341,6 +5341,14 @@ impl World {
                 broken_block_state,
                 cause,
             );
+        let broken_block_state =
+            crate::block::blocks::redstone::tripwire::TripwireBlock::player_will_destroy(
+                self,
+                position,
+                broken_block,
+                broken_block_state,
+                cause,
+            );
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {

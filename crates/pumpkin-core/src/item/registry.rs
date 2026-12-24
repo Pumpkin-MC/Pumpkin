@@ -9,6 +9,7 @@ use crate::item::items::ink_sac::InkSacItem;
 use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
+use pumpkin_data::BlockState;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::Hand;
@@ -17,7 +18,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use super::{ItemBehaviour, ItemMetadata};
+use super::{ItemBehaviour, ItemMetadata, is_damaged_by_mining};
 
 pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bool {
     matches!(result, BlockActionResult::Pass)
@@ -268,6 +269,14 @@ impl ItemRegistry {
             return pumpkin_block.can_mine(player);
         }
         true
+    }
+
+    #[must_use]
+    pub fn is_damaged_by_mining(&self, item: &Item, state: &BlockState) -> bool {
+        self.get_pumpkin_item(item.id).map_or_else(
+            || is_damaged_by_mining(state),
+            |behaviour| behaviour.is_damaged_by_mining(state),
+        )
     }
 
     #[must_use]

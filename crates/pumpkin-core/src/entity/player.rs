@@ -2536,7 +2536,10 @@ impl Player {
             return;
         }
 
-        if Block::from_state_id(state.id).hardness <= 0.0 {
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        if !server.item_registry.is_damaged_by_mining(tool.item, state) {
             return;
         }
 

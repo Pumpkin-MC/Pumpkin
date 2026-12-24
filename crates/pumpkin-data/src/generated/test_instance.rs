@@ -759,6 +759,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
+        "pumpkin:shears_wear_on_instant_breaks" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shears_wear_on_instant_breaks.json"
+        )),
         "pumpkin:shelf_reconnects_on_waterlogging" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shelf_reconnects_on_waterlogging.json"
         )),
@@ -1278,6 +1281,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:scoreboard_automatic_criteria",
         "pumpkin:shearing_tool_loot_and_item_events",
+        "pumpkin:shears_wear_on_instant_breaks",
         "pumpkin:shelf_reconnects_on_waterlogging",
         "pumpkin:shelf_swaps_hotbar",
         "pumpkin:shrieker_preserves_placed_state",
