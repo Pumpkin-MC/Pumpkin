@@ -129,7 +129,8 @@ impl TeamSettings {
                 | (i8::from(self.see_friendly_invisibles) * SEE_FRIENDLY_INVISIBLES),
             nametag_visibility: self.nametag_visibility,
             collision_rule: self.collision_rule,
-            color: self.color,
+            color: Some(self.color),
+            death_message_visibility: NametagVisibility::Always,
             player_prefix: self.prefix,
             player_suffix: self.suffix,
         }
@@ -144,7 +145,7 @@ impl From<&Team> for TeamSettings {
             see_friendly_invisibles: team.can_see_friendly_invisibles(),
             nametag_visibility: team.nametag_visibility,
             collision_rule: team.collision_rule,
-            color: team.color,
+            color: team.color.unwrap_or(NamedColor::White),
             prefix: team.player_prefix.clone(),
             suffix: team.player_suffix.clone(),
         }
@@ -249,7 +250,7 @@ impl Scoreboard {
             display_name,
             render_type.into(),
             number_format.map(Into::into),
-            "dummy",
+            board::ObjectiveCriterion::Dummy,
         );
         self.ensure(|sb| sb.add_objective(&self.0, objective))
     }
@@ -257,19 +258,19 @@ impl Scoreboard {
     /// Updates an objective's display settings.
     pub fn update_objective(
         &self,
-        name: String,
+        name: &str,
         display_name: TextComponent,
         render_type: RenderType,
         number_format: Option<NumberFormat>,
     ) {
-        let objective = board::ScoreboardObjective::new(
-            name,
-            display_name,
-            render_type.into(),
-            number_format.map(Into::into),
-            "dummy",
-        );
-        self.existing(|sb| sb.update_objective(&self.0, objective));
+        self.existing(|sb| {
+            if let Some(mut objective) = sb.get_objective(name).cloned() {
+                objective.display_name = display_name;
+                objective.render_type = render_type.into();
+                objective.number_format = number_format.map(Into::into);
+                sb.update_objective(&self.0, objective);
+            }
+        });
     }
 
     /// Removes an objective and its scores.
@@ -382,8 +383,13 @@ impl Scoreboard {
 
     /// Updates a team's presentation and interaction settings.
     pub fn update_team(&self, name: String, settings: TeamSettings) {
-        let team = settings.into_team(name);
-        self.existing(|sb| sb.update_team(&self.0, team));
+        let mut team = settings.into_team(name);
+        self.existing(|sb| {
+            if let Some(existing) = sb.get_team(&team.name) {
+                team.death_message_visibility = existing.death_message_visibility;
+            }
+            sb.update_team(&self.0, team);
+        });
     }
 
     /// Adds a player by name to an existing team.
