@@ -1637,11 +1637,32 @@ impl ChunkData {
         position: Vector2<i32>,
     ) -> Result<Bytes, ChunkConversionError> {
         let mut names = std::collections::HashMap::new();
-        let chunk = Self::decode_pump(chunk_data, position, |id, name| {
+        let mut chunk = Self::decode_pump(chunk_data, position, |id, name| {
             names.insert(id, Box::<str>::from(name));
             Some(id)
         })
         .map_err(ChunkReadingError::ParsingError)?;
+
+        // An Anvil world is also read by servers that know only its sections, so the per-block
+        // biomes go there when they can. They can't when the chunk has IDs local to it, or when
+        // the tag names a biome no plugin has registered yet. Then the tag is carried along.
+        if names.is_empty() {
+            let preserved_tags = chunk
+                .preserved_tags
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let carried = preserved_tags.clone();
+            if chunk.restore_block_biomes().is_err() {
+                *chunk
+                    .preserved_tags
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = carried;
+            }
+            return chunk
+                .to_anvil_bytes(crate::biome::custom::name)
+                .map_err(Into::into);
+        }
+
         chunk
             .to_anvil_bytes(|id| names.get(&id).cloned())
             .map_err(Into::into)
@@ -2913,6 +2934,51 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A server that reads only the sections of an Anvil world, like vanilla, finds the per-block
+    /// biomes there after an export. The tag is left out, as it would say the same thing.
+    #[test]
+    fn anvil_export_writes_block_biomes_into_the_sections() {
+        let position = Vector2::new(0, 0);
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let exported = ChunkData::pump_to_anvil_bytes(&pump, position).expect("converts to Anvil");
+
+        let section = saved_section(&exported, -4);
+        let biomes = section.get_compound("biomes").expect("section has biomes");
+        assert_eq!(
+            biomes.get_long_array("data"),
+            Some(&per_block_biome_data()[..])
+        );
+        assert!(section.get_compound("noise_biomes").is_some());
+        let offline = ChunkData::from_bytes_offline(&exported, position).expect("offline read");
+        assert!(!offline.preserved_tags.lock().unwrap().has(BLOCK_BIOMES_TAG));
+    }
+
+    /// An export can't put a biome it has no name for into the sections, so it carries the tag.
+    #[test]
+    fn anvil_export_carries_a_block_biome_tag_it_cannot_resolve() {
+        let name = "pumpkin_test:not_registered";
+        let position = Vector2::new(0, 0);
+        let pump = per_block_chunk().to_pump_bytes().expect("chunk serializes");
+        let older = loaded_by_an_older_build(&pump);
+        let mut preserved = older.preserved_tags.lock().unwrap();
+        let tag = preserved.child_tags.get_mut(BLOCK_BIOMES_TAG).unwrap();
+        rename_string(tag, "minecraft:forest", name);
+        let renamed = tag.clone();
+        drop(preserved);
+        let pump = older.to_pump_bytes().expect("chunk serializes");
+
+        let exported = ChunkData::pump_to_anvil_bytes(&pump, position).expect("converts to Anvil");
+        let offline = ChunkData::from_bytes_offline(&exported, position).expect("offline read");
+        assert_eq!(
+            offline.preserved_tags.lock().unwrap().get(BLOCK_BIOMES_TAG),
+            Some(&renamed)
+        );
+        assert_eq!(
+            offline.section.get_block_biome(5, offline.section.min_y, 0),
+            None
+        );
     }
 
     /// Pumpkin's own chunks store one biome per 4x4x4 cell, 64 a section.

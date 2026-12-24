@@ -1531,12 +1531,14 @@ impl Level {
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        // A plugin's biome has no vanilla `Biome`, so such a block goes on to the noise lookup.
         if let Some(biome_id) = chunk.section.get_block_biome(
             (position.0.x & 15) as usize,
             position.0.y.clamp(min_y, max_y),
             (position.0.z & 15) as usize,
-        ) {
-            return Biome::from_id(biome_id);
+        ) && let Some(biome) = Biome::from_id(biome_id)
+        {
+            return Some(biome);
         }
         let quart = crate::generation::biome::get_biome_blend_unclamped(
             self.biome_zoom_seed,
