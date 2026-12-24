@@ -51,6 +51,7 @@ impl BedrockClient {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestServer;
     use std::sync::Arc;
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -81,25 +82,29 @@ mod tests {
         server::Server,
     };
 
+    #[expect(clippy::too_many_lines)]
     #[tokio::test]
     async fn bedrock_chat_spans_dimensions_with_chat_reports_enabled()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            BasicConfiguration {
-                default_level_name: folder.path().to_string_lossy().into_owned(),
-                allow_end: false,
-                allow_chat_reports: true,
-                ..Default::default()
-            },
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let level_name = folder.path().to_string_lossy().into_owned();
+        let server = TestServer::configured(
+            folder,
+            Server::new(
+                BasicConfiguration {
+                    default_level_name: level_name,
+                    allow_end: false,
+                    allow_chat_reports: true,
+                    ..Default::default()
+                },
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
 
         let mut players = Vec::new();
         for (name, dimension) in [

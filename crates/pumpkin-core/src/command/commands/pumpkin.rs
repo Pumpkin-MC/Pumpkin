@@ -21,6 +21,7 @@ use crate::telemetry::{
     HEADER_PUBLIC_KEY, HEADER_SIGNATURE, HEADER_TIMESTAMP, TelemetryClient,
     build_heartbeat_payload, resolve_identity_key, sign_telemetry_payload,
 };
+use crate::{GIT_HASH, GIT_HASH_FULL};
 
 const DESCRIPTION: &str = "Display information about Pumpkin.";
 const PERMISSION: &str = "pumpkin:command.pumpkin";
@@ -37,8 +38,6 @@ struct LinkExecutor;
 struct LinkNamedExecutor;
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-const GIT_HASH: &str = env!("GIT_HASH");
-const GIT_HASH_FULL: &str = env!("GIT_HASH_FULL");
 
 #[derive(Deserialize, Clone)]
 struct Contributor {

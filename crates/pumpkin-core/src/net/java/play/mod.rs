@@ -4,7 +4,7 @@ use rsa::signature::Verifier;
 use sha1::Sha1;
 use std::num::NonZero;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tracing::{Level, debug, error, info, trace, warn};
@@ -21,7 +21,6 @@ use crate::log_at_level;
 use crate::net::PlayerConfig;
 use crate::net::java::JavaClient;
 use crate::plugin::player::changed_main_hand::PlayerChangedMainHandEvent;
-use crate::plugin::player::fish::{PlayerFishEvent, PlayerFishState};
 use crate::plugin::player::player_chat::PlayerChatEvent;
 use crate::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
 use crate::plugin::player::player_interact_entity_event::PlayerInteractEntityEvent;
@@ -50,7 +49,7 @@ use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{
     CBlockUpdate, CCommandSuggestions, CPingResponse, CPlayerInfoUpdate, CSetCamera,
-    CSetSelectedSlot, InitChat, PlayerAction, PlayerInfoFlags,
+    CSetSelectedSlot, CommandSuggestion, InitChat, PlayerAction, PlayerInfoFlags,
 };
 use pumpkin_protocol::java::server::play::{
     Action, ActionType, CommandBlockMode, FLAG_HORIZONTAL_COLLISION, FLAG_ON_GROUND, SAttack,

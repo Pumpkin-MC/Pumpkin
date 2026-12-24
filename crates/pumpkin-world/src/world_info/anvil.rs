@@ -21,8 +21,8 @@ use crate::world_info::{
         find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
         read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
+        write_world_gen_settings,
     },
     default_data_packs,
 };
@@ -483,7 +483,7 @@ fn update_level_dat(
     replace_compound(&path, root, Some(&path_old))
 }
 
-fn replace_compound(
+pub(super) fn replace_compound(
     path: &Path,
     root: NbtCompound,
     backup: Option<&Path>,
@@ -491,8 +491,11 @@ fn replace_compound(
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let file = File::create_new(&temp)?;
     let result = (|| {
-        write_gzip_compound_tag(root, file)
+        let mut writer = std::io::BufWriter::new(file);
+        write_gzip_compound_tag(root, &mut writer)
             .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        std::io::Write::flush(&mut writer)?;
+        drop(writer);
         if let Some(backup) = backup
             && path.try_exists()?
         {
@@ -628,11 +631,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         // random_sequences.dat
         if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
             error!("Failed to write random_sequences.dat: {e}");
-        }
-
-        // scoreboard.dat
-        if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
-            error!("Failed to write scoreboard.dat: {e}");
         }
 
         // stopwatches.dat
@@ -1349,7 +1347,6 @@ mod test {
         let expected_files = [
             "game_rules.dat",
             "random_sequences.dat",
-            "scoreboard.dat",
             "stopwatches.dat",
             "wandering_trader.dat",
             "world_clocks.dat",

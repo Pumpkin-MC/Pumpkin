@@ -253,6 +253,9 @@ impl DataComponentImpl for WaxedImpl {
     fn write_data(&self) -> NbtTag {
         NbtTag::Compound(NbtCompound::new())
     }
+    fn get_hash(&self) -> i32 {
+        super::get_map_hash([]) as i32
+    }
     default_impl!(Waxed);
 }
 
@@ -1058,51 +1061,48 @@ pub struct ProfileImpl {
 }
 impl ProfileImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        match data {
-            NbtTag::String(name) => Some(Self {
-                name: Some(name.to_string()),
-                ..Default::default()
-            }),
-            NbtTag::Compound(compound) => {
-                let name = compound.get_string("name").map(String::from);
-                let id = compound.get_int_array("id").and_then(|arr| {
-                    if arr.len() == 4 {
-                        Some([arr[0], arr[1], arr[2], arr[3]])
-                    } else {
-                        None
-                    }
-                });
-                let mut properties = Vec::new();
-                if let Some(props_list) = compound.get_list("properties") {
-                    for prop_tag in props_list {
-                        if let Some(prop_comp) = prop_tag.extract_compound()
-                            && let (Some(prop_name), Some(prop_value)) =
-                                (prop_comp.get_string("name"), prop_comp.get_string("value"))
-                        {
-                            properties.push(ProfileProperty {
-                                name: prop_name.to_string(),
-                                value: prop_value.to_string(),
-                                signature: prop_comp.get_string("signature").map(String::from),
-                            });
-                        }
+        let profile = pumpkin_util::text::ProfileNbt::from_nbt(data)?.0;
+        let mut properties = Vec::new();
+        match profile.get("properties") {
+            Some(NbtTag::List(list)) => {
+                for value in list {
+                    let prop = value.extract_compound()?;
+                    properties.push(ProfileProperty {
+                        name: prop.get_string("name")?.to_owned(),
+                        value: prop.get_string("value")?.to_owned(),
+                        signature: prop.get_string("signature").map(String::from),
+                    });
+                }
+            }
+            Some(NbtTag::Compound(map)) => {
+                for (name, values) in &map.child_tags {
+                    for value in values.extract_list()? {
+                        properties.push(ProfileProperty {
+                            name: name.to_string(),
+                            value: value.extract_string()?.to_owned(),
+                            signature: None,
+                        });
                     }
                 }
-                let texture = compound.get_string("texture").map(String::from);
-                let cape = compound.get_string("cape").map(String::from);
-                let elytra = compound.get_string("elytra").map(String::from);
-                let model = compound.get_string("model").map(String::from);
-                Some(Self {
-                    name,
-                    id,
-                    properties,
-                    texture,
-                    cape,
-                    elytra,
-                    model,
-                })
             }
-            _ => None,
+            _ => {}
         }
+        let texture = |key| {
+            pumpkin_util::identifier::Identifier::parse(profile.get_string(key)?)
+                .ok()
+                .map(|id| id.to_string())
+        };
+        Some(Self {
+            name: profile.get_string("name").map(String::from),
+            id: profile
+                .get_int_array("id")
+                .and_then(|arr| arr.try_into().ok()),
+            properties,
+            texture: texture("texture"),
+            cape: texture("cape"),
+            elytra: texture("elytra"),
+            model: profile.get_string("model").map(String::from),
+        })
     }
 }
 impl DataComponentImpl for ProfileImpl {
@@ -1142,47 +1142,45 @@ impl DataComponentImpl for ProfileImpl {
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
-        let mut digest = Digest::new();
-        if let Some(name) = &self.name {
-            digest.update(&[1u8]);
-            digest.update(&get_str_hash(name).to_le_bytes());
-        }
-        if let Some(id) = &self.id {
-            digest.update(&[2u8]);
-            for val in id {
-                digest.update(&get_i32_hash(*val).to_le_bytes());
+        use super::{get_list_hash, get_map_hash};
+        // UUIDUtil.CODEC uses HashOps.createIntList, not a list of individual int hashes.
+        let id = self.id.map(|parts| {
+            let mut digest = Digest::new();
+            digest.update(&[16]);
+            for part in parts {
+                digest.update(&part.to_le_bytes());
             }
-        }
-        if !self.properties.is_empty() {
-            digest.update(&[3u8]);
-            for prop in &self.properties {
-                digest.update(&get_str_hash(&prop.name).to_le_bytes());
-                digest.update(&get_str_hash(&prop.value).to_le_bytes());
-                if let Some(sig) = &prop.signature {
-                    digest.update(&[1u8]);
-                    digest.update(&get_str_hash(sig).to_le_bytes());
-                } else {
-                    digest.update(&[0u8]);
-                }
-            }
-        }
-        if let Some(texture) = &self.texture {
-            digest.update(&[4u8]);
-            digest.update(&get_str_hash(texture).to_le_bytes());
-        }
-        if let Some(cape) = &self.cape {
-            digest.update(&[5u8]);
-            digest.update(&get_str_hash(cape).to_le_bytes());
-        }
-        if let Some(elytra) = &self.elytra {
-            digest.update(&[6u8]);
-            digest.update(&get_str_hash(elytra).to_le_bytes());
-        }
-        if let Some(model) = &self.model {
-            digest.update(&[7u8]);
-            digest.update(&get_str_hash(model).to_le_bytes());
-        }
-        digest.finalize() as i32
+            digest.update(&[17]);
+            digest.finalize() as u32
+        });
+        let properties = (!self.properties.is_empty()).then(|| {
+            get_list_hash(self.properties.iter().map(|prop| {
+                let fields = [
+                    ("name", get_str_hash(&prop.name)),
+                    ("value", get_str_hash(&prop.value)),
+                ];
+                let signature = prop
+                    .signature
+                    .as_deref()
+                    .map(|s| ("signature", get_str_hash(s)));
+                get_map_hash(fields.into_iter().chain(signature))
+            }))
+        });
+        let fields = [
+            ("name", self.name.as_deref().map(get_str_hash)),
+            ("id", id),
+            ("properties", properties),
+            ("texture", self.texture.as_deref().map(get_str_hash)),
+            ("cape", self.cape.as_deref().map(get_str_hash)),
+            ("elytra", self.elytra.as_deref().map(get_str_hash)),
+            ("model", self.model.as_deref().map(get_str_hash)),
+        ];
+        get_map_hash(
+            fields
+                .into_iter()
+                .filter_map(|(key, hash)| Some((key, hash?))),
+        )
+        .cast_signed()
     }
     default_impl!(Profile);
 }
@@ -1265,6 +1263,31 @@ impl DataComponentImpl for RecipesImpl {
 mod tests {
     use super::BundleContentsImpl;
     use crate::{item::Item, item_stack::ItemStack};
+
+    #[test]
+    fn profile_hash_matches_vanilla_inventory_clicks() {
+        use super::{DataComponentImpl, ProfileImpl, ProfileProperty};
+
+        // ResolvableProfile.CODEC.encodeStart(HashOps.CRC32C_INSTANCE, profile) on 26.4.1.
+        let mut profile = ProfileImpl {
+            name: Some("Alex".into()),
+            id: Some([1, -2, 3, -4]),
+            properties: vec![ProfileProperty {
+                name: "textures".into(),
+                value: "abc".into(),
+                signature: None,
+            }],
+            model: Some("slim".into()),
+            ..Default::default()
+        };
+        assert_eq!(profile.get_hash(), 155_789_033);
+        profile.name = None;
+        profile.id = None;
+        profile.model = None;
+        profile.properties[0].value = "🍎".into();
+        profile.properties[0].signature = Some("sig".into());
+        assert_eq!(profile.get_hash(), 1_729_437_736);
+    }
 
     #[test]
     fn bundle_toggle_selected_item_and_extract() {
