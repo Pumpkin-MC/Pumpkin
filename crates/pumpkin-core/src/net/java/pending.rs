@@ -266,8 +266,9 @@ impl PendingConnection {
     }
 
     /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
-    pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
-        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+    /// Returns false when nothing was sent, because a plugin cancelled it or writing failed.
+    pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) -> bool {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await
     }
 
     /// [`Self::send_packet_now`] with the packet encoded as `layout`.
@@ -275,31 +276,35 @@ impl PendingConnection {
         &mut self,
         packet: &P,
         layout: JavaMinecraftVersion,
-    ) {
+    ) -> bool {
         let mut packet_buf = Vec::new();
         if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
-            return;
+            return false;
         }
         let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
+        // A plugin can replace a cancelled packet with extra ones.
+        let sent = payload.is_some() || !extras.is_empty();
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {
             warn!("Failed to send packet to client {}: {}", self.id, err);
             self.close();
-            return;
+            return false;
         }
         for extra in extras {
             if let Err(err) = self.network_writer.write_packet(extra).await {
                 warn!("Failed to send extra packet to client {}: {}", self.id, err);
                 self.close();
-                return;
+                return false;
             }
         }
         if let Err(err) = self.network_writer.flush().await {
             warn!("Failed to flush packet for client {}: {}", self.id, err);
             self.close();
+            return false;
         }
+        sent
     }
 
     fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {

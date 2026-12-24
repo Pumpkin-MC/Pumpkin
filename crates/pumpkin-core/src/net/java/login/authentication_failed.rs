@@ -45,12 +45,11 @@ impl PendingConnection {
             }
             LoginDecision::Query { channel, data } => {
                 let message_id: i32 = rand::random();
-                self.send_packet_now(&CLoginPluginRequest::new(
-                    message_id.into(),
-                    &channel,
-                    &data,
-                ))
-                .await;
+                let query = CLoginPluginRequest::new(message_id.into(), &channel, &data);
+                if !self.send_packet_now(&query).await {
+                    self.kick(event.kick_message).await;
+                    return Some(PacketHandlerResult::Stop);
+                }
                 self.pending_plugin_login = Some(PendingPluginLogin {
                     server_hash,
                     stream_keys,

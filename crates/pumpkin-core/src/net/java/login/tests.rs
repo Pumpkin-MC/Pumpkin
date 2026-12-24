@@ -5,7 +5,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket, VarInt,
     java::{
-        client::login::{CLoginPluginRequest, CSetCompression},
+        client::login::{CLoginDisconnect, CLoginPluginRequest, CSetCompression},
         packet_decoder::TCPNetworkDecoder,
         server::login::SOptionsApplied,
     },
@@ -25,8 +25,11 @@ use crate::{
     net::PacketRateLimiter,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
-        api::events::player::player_authentication_failed::{
-            LoginDecision, PlayerAuthenticationFailedEvent,
+        api::events::{
+            player::player_authentication_failed::{
+                LoginDecision, PlayerAuthenticationFailedEvent,
+            },
+            server::packet::JavaConnectionPacketSentEvent,
         },
     },
 };
@@ -395,6 +398,62 @@ async fn undecided_logins_cannot_be_finished_by_the_client() -> TestResult {
         Some(PacketHandlerResult::Stop)
     ));
     assert!(!connection.login_success_sent);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+struct CancelQueries;
+
+impl EventRwHandler<JavaConnectionPacketSentEvent> for CancelQueries {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaConnectionPacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled |= event.packet_id == CLoginPluginRequest::to_id(CURRENT_MC_VERSION);
+        })
+    }
+}
+
+/// The client never answers a query it did not get, so the login must not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_login_queries_kick_the_player() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    register_accept_echo(&server);
+    server
+        .plugin_manager
+        .register_blocking::<JavaConnectionPacketSentEvent, _>(
+            Arc::new(CancelQueries),
+            EventPriority::Normal,
+            None,
+        );
+    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    connection.gameprofile = Some(GameProfile {
+        id: Uuid::from_u128(1),
+        name: "Steve".to_string(),
+        properties: ArcSwap::new(Arc::new(Vec::new())),
+        profile_actions: None,
+    });
+
+    let result = connection
+        .handle_authentication_failed(
+            &server,
+            StreamKeys::from_shared_secret(SECRET),
+            "hash".to_string(),
+            None,
+        )
+        .await;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    assert!(connection.pending_plugin_login.is_none());
+    assert_eq!(
+        receive(&mut client).await?.id,
+        CLoginDisconnect::to_id(CURRENT_MC_VERSION)
+    );
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
