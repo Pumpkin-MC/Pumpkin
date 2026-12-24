@@ -3552,7 +3552,13 @@ impl Player {
                     break;
                 };
                 let (packet, extras) = Self::fire_packet_received(&player_arc, &server_arc, packet);
-                for packet in packets_to_handle(packet, extras) {
+                let Some(packets) = packets_to_handle(packet, extras) else {
+                    // Vanilla `onPacketError`
+                    let reason = TextComponent::translate("disconnect.packetError", vec![]);
+                    self.client.try_kick(DisconnectReason::BadPacket, &reason);
+                    break;
+                };
+                for packet in packets {
                     self.packets_after_event.push(packet);
                 }
             }

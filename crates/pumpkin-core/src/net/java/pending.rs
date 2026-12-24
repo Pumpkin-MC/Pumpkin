@@ -489,7 +489,13 @@ impl PendingConnection {
         packet: &RawPacket,
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
         let (packet, extras) = self.translate_incoming(packet).await;
-        for packet in packets_to_handle(packet, extras) {
+        let Some(packets) = packets_to_handle(packet, extras) else {
+            // Vanilla `onPacketError`
+            self.kick(TextComponent::translate("disconnect.packetError", vec![]))
+                .await;
+            return Ok(Some(PacketHandlerResult::Stop));
+        };
+        for packet in packets {
             if self.is_closed() {
                 break;
             }

@@ -93,6 +93,7 @@ use crate::{
 use arc_swap::ArcSwap;
 use pumpkin_protocol::{bedrock::server::login::ClientData, codec::var_uint::VarUInt};
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
@@ -1543,9 +1544,9 @@ impl BedrockClient {
         // Play starts after a single packet, so only the first one counts. Network settings
         // requests are ignored, as in `handle_login_sequence`.
         let (packet, extras) = self.translate_incoming_login(&server, packet).await;
-        let Some(packet) = packets_to_handle(packet, extras)
-            .find(|packet| packet.id != SRequestNetworkSettings::PACKET_ID)
-        else {
+        let Some(packet) = packets_to_handle(packet, extras).and_then(|mut packets| {
+            packets.find(|packet| packet.id != SRequestNetworkSettings::PACKET_ID)
+        }) else {
             self.close().await;
             self.await_tasks().await;
             return;
@@ -1728,9 +1729,16 @@ impl BedrockClient {
             }
 
             let (packet, extras) = self.translate_incoming_login(server, packet).await;
+            let Some(packets) = packets_to_handle(packet, extras) else {
+                // Vanilla `onPacketError`
+                let reason = TextComponent::translate("disconnect.packetError", vec![]);
+                self.kick(DisconnectReason::BadPacket, reason.get_text())
+                    .await;
+                return PacketHandlerResult::Stop;
+            };
             // Without `SRequestNetworkSettings`: protocol and compression are the client's own, and
             // negotiated before the first event.
-            for packet in packets_to_handle(packet, extras) {
+            for packet in packets {
                 if self.is_closed() {
                     return PacketHandlerResult::Stop;
                 }
@@ -2140,6 +2148,60 @@ mod tests {
             client.protocol_version.load(Ordering::Relaxed),
             OLDER_PROTOCOL
         );
+        assert!(sent.is_empty());
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    /// More extra packets than allowed refuse the received one before any is handled.
+    #[tokio::test]
+    async fn too_many_extra_login_packets_disconnect() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::server::packet::MAX_EXTRA_RECEIVED_PACKETS;
+
+        let folder = tempfile::tempdir()?;
+        // Ignored one by one. With the network settings request, one more than allowed
+        let unexpected = [SClientCacheStatus::PACKET_ID; MAX_EXTRA_RECEIVED_PACKETS];
+        let (server, client) = replaced_login(&folder, &unexpected).await?;
+        let received = RawPacket {
+            id: SLogin::PACKET_ID,
+            payload: Bytes::new(),
+        };
+        client.incoming_game_packet_send.send(received).await?;
+        let (result, sent) = run_login(&client, client.handle_login_sequence(&server)).await?;
+
+        assert!(matches!(result, PacketHandlerResult::Stop));
+        assert!(client.is_closed());
+        // The disconnect
+        assert_eq!(sent.len(), 1);
+
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn too_many_extra_sub_client_login_packets_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::server::packet::MAX_EXTRA_RECEIVED_PACKETS;
+
+        let folder = tempfile::tempdir()?;
+        let logins = [SSubClientLogin::PACKET_ID; MAX_EXTRA_RECEIVED_PACKETS];
+        let (server, client) = replaced_login(&folder, &logins).await?;
+        let received = RawPacket {
+            id: SSubClientLogin::PACKET_ID,
+            payload: Bytes::new(),
+        };
+        let login = client
+            .clone()
+            .run_sub_client_session(server.clone(), received);
+        let ((), sent) = run_login(&client, login).await?;
+
+        assert!(client.is_closed());
+        // No login was read, so it was not answered
         assert!(sent.is_empty());
 
         for world in server.worlds.load().iter() {

@@ -120,7 +120,8 @@ impl<E: ReceivedPacketEvent> EventRef<'_, E> {
     /// when the received one is cancelled, and [`set`](Self::set) keeps it.
     ///
     /// # Errors
-    /// Returns [`EventAccessError`] when this handler was registered as a notification
+    /// Returns [`EventAccessError`] when this handler was registered as a notification, or when
+    /// the packet would take the added packets past 64 or 8 MiB together
     pub fn add_received_packet(&self, packet: &RawPacket) -> Result<(), EventAccessError> {
         self.event
             .add_received_packet(packet)

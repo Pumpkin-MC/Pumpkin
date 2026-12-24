@@ -246,6 +246,37 @@ impl EventRwHandler<JavaConnectionPacketReceivedEvent> for Replace {
     }
 }
 
+/// More extra packets than allowed refuse the received packet with a disconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_many_extra_login_packets_disconnect() -> TestResult {
+    use crate::plugin::server::packet::MAX_EXTRA_RECEIVED_PACKETS;
+
+    let folder = tempfile::tempdir()?;
+    let server = offline_server(&folder, false).await?;
+    // Ignored one by one
+    let unknown = (i32::MAX, Bytes::new());
+    server.plugin_manager.register_blocking(
+        Arc::new(Replace(vec![unknown; MAX_EXTRA_RECEIVED_PACKETS + 1])),
+        EventPriority::Normal,
+        None,
+    );
+
+    let (mut connection, _client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+    let unknown = RawPacket {
+        id: i32::MAX,
+        payload: Bytes::new(),
+    };
+    let result = connection.handle_packet(&server, &unknown).await?;
+    assert!(matches!(result, Some(PacketHandlerResult::Stop)));
+    assert!(connection.is_closed());
+    assert_eq!(connection.connection_state.load(), ConnectionState::Login);
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 /// A plugin can answer for a client that does not know a part of the login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn extra_packets_continue_the_login() -> TestResult {

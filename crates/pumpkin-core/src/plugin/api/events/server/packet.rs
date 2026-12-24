@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_protocol::{ConnectionState, RawPacket};
+use pumpkin_protocol::{ConnectionState, MAX_PACKET_DATA_SIZE, RawPacket};
 use pumpkin_util::version::{BedrockMinecraftVersion, JavaMinecraftVersion};
 use std::sync::Arc;
 
@@ -14,6 +14,8 @@ pub struct PacketReceivedEvent {
     pub payload: Bytes,
     /// Handled right after this packet as if the client had sent them, even when it is cancelled.
     /// In the current format, as no event fires for them.
+    /// At most [`MAX_EXTRA_RECEIVED_PACKETS`] packets of [`MAX_EXTRA_RECEIVED_BYTES`] together;
+    /// more refuse the received packet and disconnect the client.
     pub extra_packets: Vec<(i32, Bytes)>,
 }
 
@@ -74,6 +76,8 @@ pub struct JavaConnectionPacketReceivedEvent {
     pub payload: Bytes,
     /// Handled right after this packet as if the client had sent them, even when it is cancelled.
     /// In the current format, as no event fires for them.
+    /// At most [`MAX_EXTRA_RECEIVED_PACKETS`] packets of [`MAX_EXTRA_RECEIVED_BYTES`] together;
+    /// more refuse the received packet and disconnect the client.
     /// Dropped once a packet ends the login.
     pub extra_packets: Vec<(i32, Bytes)>,
 }
@@ -142,6 +146,8 @@ pub struct BedrockConnectionPacketReceivedEvent {
     pub payload: Bytes,
     /// Handled right after this packet as if the client had sent them, even when it is cancelled.
     /// In the current format, as no event fires for them.
+    /// At most [`MAX_EXTRA_RECEIVED_PACKETS`] packets of [`MAX_EXTRA_RECEIVED_BYTES`] together;
+    /// more refuse the received packet and disconnect the client.
     /// Dropped once a packet ends the login.
     pub extra_packets: Vec<(i32, Bytes)>,
 }
@@ -198,14 +204,66 @@ impl BedrockConnectionPacketSentEvent {
     }
 }
 
+/// Most packets one received packet may add. Vanilla handles one packet per received one; this
+/// is what a player tick handles at most.
+pub const MAX_EXTRA_RECEIVED_PACKETS: usize = 64;
+/// Most bytes the packets added to one received packet may carry together: what one packet may
+/// carry (vanilla `CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH`).
+pub const MAX_EXTRA_RECEIVED_BYTES: usize = MAX_PACKET_DATA_SIZE;
+
+/// Whether a packet of `len` bytes can still be added next to `extra_packets`.
+#[must_use]
+pub fn fits_extra_received_packet(extra_packets: &[(i32, Bytes)], len: usize) -> bool {
+    let bytes: usize = extra_packets.iter().map(|(_, payload)| payload.len()).sum();
+    extra_packets.len() < MAX_EXTRA_RECEIVED_PACKETS
+        && bytes.saturating_add(len) <= MAX_EXTRA_RECEIVED_BYTES
+}
+
 /// What is left to handle of a received packet after its event: the packet itself unless it was
 /// cancelled, then the extra ones.
+/// `None` when the extra packets are over the limits: the received packet is refused as a whole,
+/// as handling a part of a translated batch would leave the connection out of step.
 pub(crate) fn packets_to_handle(
     packet: Option<RawPacket>,
     extra_packets: Vec<(i32, Bytes)>,
-) -> impl Iterator<Item = RawPacket> + Send {
+) -> Option<impl Iterator<Item = RawPacket> + Send> {
+    let bytes: usize = extra_packets.iter().map(|(_, payload)| payload.len()).sum();
+    if extra_packets.len() > MAX_EXTRA_RECEIVED_PACKETS || bytes > MAX_EXTRA_RECEIVED_BYTES {
+        tracing::warn!(
+            "Refused a received packet: plugins added {} packets of {bytes} bytes, more than {MAX_EXTRA_RECEIVED_PACKETS} packets or {MAX_EXTRA_RECEIVED_BYTES} bytes",
+            extra_packets.len()
+        );
+        return None;
+    }
     let extra_packets = extra_packets
         .into_iter()
         .map(|(id, payload)| RawPacket { id, payload });
-    packet.into_iter().chain(extra_packets)
+    Some(packet.into_iter().chain(extra_packets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_received_packets_are_limited_by_count_and_bytes() {
+        let packets = |count| vec![(0, Bytes::new()); count];
+        assert!(packets_to_handle(None, packets(MAX_EXTRA_RECEIVED_PACKETS)).is_some());
+        assert!(packets_to_handle(None, packets(MAX_EXTRA_RECEIVED_PACKETS + 1)).is_none());
+        assert!(fits_extra_received_packet(
+            &packets(MAX_EXTRA_RECEIVED_PACKETS - 1),
+            0
+        ));
+        assert!(!fits_extra_received_packet(
+            &packets(MAX_EXTRA_RECEIVED_PACKETS),
+            0
+        ));
+
+        let full = vec![(0, Bytes::from(vec![0; MAX_EXTRA_RECEIVED_BYTES]))];
+        assert!(packets_to_handle(None, full.clone()).is_some());
+        assert!(!fits_extra_received_packet(&full, 1));
+        assert!(fits_extra_received_packet(&[], MAX_EXTRA_RECEIVED_BYTES));
+        let over = vec![(0, Bytes::from(vec![0; MAX_EXTRA_RECEIVED_BYTES + 1]))];
+        assert!(packets_to_handle(None, over).is_none());
+    }
 }

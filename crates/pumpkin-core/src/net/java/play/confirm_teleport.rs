@@ -153,7 +153,7 @@ mod view_tests {
                     player_leave::PlayerLeaveEvent,
                 },
             },
-            server::packet::{PacketReceivedEvent, PacketSentEvent},
+            server::packet::{MAX_EXTRA_RECEIVED_PACKETS, PacketReceivedEvent, PacketSentEvent},
         },
         server::Server,
         world::{World, chunker},
@@ -1089,7 +1089,8 @@ mod view_tests {
                 let events = events.clone();
                 move |event: &mut PacketReceivedEvent| {
                     if events.fetch_add(1, Ordering::Relaxed) == 0 {
-                        event.extra_packets = vec![slot_packet(edition, EXTRA); 100];
+                        event.extra_packets =
+                            vec![slot_packet(edition, EXTRA); MAX_EXTRA_RECEIVED_PACKETS];
                     }
                 }
             });
@@ -1103,10 +1104,30 @@ mod view_tests {
             assert_eq!(events.load(Ordering::Relaxed), 1, "{edition:?}");
             player.process_inbound_packets();
             let mut expected = vec![FIRST];
-            expected.extend([EXTRA; 100]);
+            expected.extend([EXTRA; MAX_EXTRA_RECEIVED_PACKETS]);
             expected.push(SECOND);
             assert_eq!(*slots.lock().unwrap(), expected, "{edition:?}");
             assert_eq!(events.load(Ordering::Relaxed), 2, "{edition:?}");
+        }
+        Ok(())
+    }
+
+    /// More extra packets than allowed refuse the received packet, which vanilla answers with a
+    /// disconnect like any packet it can not handle.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn too_many_extra_packets_disconnect_without_handling_any() -> TestResult<()> {
+        for edition in EDITIONS {
+            let (server, player) = player_on(edition).await?;
+            listen(&server, move |event: &mut PacketReceivedEvent| {
+                event.extra_packets = vec![slot_packet(edition, 2); MAX_EXTRA_RECEIVED_PACKETS + 1];
+            });
+            let slots = held_slots(&server);
+            receive(&player, edition, 1);
+            receive(&player, edition, 3);
+
+            player.process_inbound_packets();
+            assert!(slots.lock().unwrap().is_empty(), "{edition:?}");
+            assert!(player.client.closed(), "{edition:?}");
         }
         Ok(())
     }

@@ -2524,6 +2524,8 @@ interface event {
         /// For packet-received, java-connection-packet-received and bedrock-connection-packet-received.
         /// The connection events drop the packets left once one ends the login, and Bedrock ignores
         /// network settings requests, as the client negotiated its own before.
+        /// Fails past 64 packets or 8 MiB together; a native plugin adding more refuses the received
+        /// packet and disconnects the client.
         @since(version = 0.2.1)
         add-received-packet: func(packet: raw-packet) -> result;
 

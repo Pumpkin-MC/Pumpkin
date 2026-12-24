@@ -18,7 +18,7 @@ use pumpkin_core::plugin::events::{
     player::PlayerTeleportEvent,
     server::{
         BedrockConnectionPacketReceivedEvent, JavaConnectionPacketReceivedEvent,
-        PacketReceivedEvent,
+        PacketReceivedEvent, fits_extra_received_packet,
     },
 };
 use pumpkin_core::{
@@ -468,6 +468,10 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         } else {
             return Ok(Err(()));
         };
+        // Host memory, outside the guest's limit
+        if !fits_extra_received_packet(extra_packets, packet.payload.len()) {
+            return Ok(Err(()));
+        }
         extra_packets.push((packet.packet_id, packet.payload.into()));
         Ok(Ok(()))
     }
@@ -1869,7 +1873,9 @@ mod tests {
     use super::*;
     use crate::pumpkin::plugin::event::HostEvent;
     use bytes::Bytes;
-    use pumpkin_core::plugin::events::server::JavaConnectionPacketSentEvent;
+    use pumpkin_core::plugin::events::server::{
+        JavaConnectionPacketSentEvent, MAX_EXTRA_RECEIVED_BYTES, MAX_EXTRA_RECEIVED_PACKETS,
+    };
     use pumpkin_protocol::ConnectionState;
     use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -1892,6 +1898,23 @@ mod tests {
                     .expect("live event");
                 assert_eq!(added.is_ok(), received);
                 if received {
+                    let oversized = RawPacket {
+                        packet_id: 3,
+                        payload: vec![0; MAX_EXTRA_RECEIVED_BYTES],
+                    };
+                    let added = state.add_received_packet(event(), oversized);
+                    assert!(added.expect("live event").is_err());
+                    let filler = || RawPacket {
+                        packet_id: 4,
+                        payload: Vec::new(),
+                    };
+                    for _ in 1..MAX_EXTRA_RECEIVED_PACKETS {
+                        let added = state.add_received_packet(event(), filler());
+                        assert!(added.expect("live event").is_ok());
+                    }
+                    let added = state.add_received_packet(event(), filler());
+                    assert!(added.expect("live event").is_err());
+
                     let data = state
                         .get_java_connection_packet_received(event())
                         .expect("live event")
@@ -1942,7 +1965,8 @@ mod tests {
         let (version, state) = (JavaMinecraftVersion::V_1_20_2, ConnectionState::Login);
         let received = JavaConnectionPacketReceivedEvent::new(1, version, state, 0, Bytes::new());
         let received = plugins.fire(&server, received).await;
-        assert_eq!(received.extra_packets, [(3, vec![60].into())]);
+        assert_eq!(received.extra_packets.len(), MAX_EXTRA_RECEIVED_PACKETS);
+        assert_eq!(received.extra_packets[0], (3, vec![60].into()));
 
         let sent = JavaConnectionPacketSentEvent::new(1, version, state, 0, Bytes::new());
         let sent = plugins.fire(&server, sent).await;
