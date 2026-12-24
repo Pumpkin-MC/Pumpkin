@@ -531,6 +531,12 @@ impl BedrockClient {
                                 );
                             }
                         }
+                        // Bedrock consumes the inputs before it takes the result, but the
+                        // smithing take consumes them itself.
+                        ItemStackRequestAction::CraftRecipe { .. }
+                        | ItemStackRequestAction::CraftRecipeAuto { .. }
+                        | ItemStackRequestAction::Consume { .. }
+                            if screen_handler.as_any().is::<SmithingTableScreenHandler>() => {}
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
                             if smithing_result_handler(&*screen_handler, &source).is_some() {
@@ -1094,7 +1100,25 @@ fn touches_unroutable_slot(
     if smithing {
         let is_result = |slot| get_output_screen_slot(screen_handler, slot).is_some();
         let invalid_result = match action {
-            A::Take { destination, .. } | A::Place { destination, .. } => is_result(destination),
+            A::Take {
+                source,
+                destination,
+                ..
+            }
+            | A::Place {
+                source,
+                destination,
+                ..
+            } => {
+                // The destination is read before the take consumes the inputs.
+                let into_input = map_bedrock_container_slot(
+                    screen_handler,
+                    destination.container_name.container_name,
+                    destination.slot_id,
+                )
+                .is_some_and(|index| index < 3);
+                is_result(destination) || (is_result(source) && into_input)
+            }
             A::Swap { slot1, slot2 } => is_result(slot1) || is_result(slot2),
             A::Destroy { source, .. } | A::Consume { source, .. } => is_result(source),
             _ => false,
@@ -2076,6 +2100,99 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn smithing_request_consumes_inputs_once() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+        };
+        use pumpkin_protocol::bedrock::server::item_stack_request::{
+            ItemStackRequest, ItemStackRequestAction as A, SItemStackRequest,
+        };
+        use pumpkin_protocol::codec::var_uint::VarUInt;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let client = test_client(&server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::from_u128(1),
+                name: "smithing".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        let handler = SmithingTableScreenHandler::new(
+            1,
+            player.inventory(),
+            Some(server.recipe_manager.clone()),
+        );
+        let inputs = handler.input_inventory.clone();
+        inputs.set_stack(
+            0,
+            ItemStack::new(1, &Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE),
+        );
+        inputs.set_stack(1, ItemStack::new(1, &Item::DIAMOND_SWORD));
+        inputs.set_stack(2, ItemStack::new(1, &Item::NETHERITE_INGOT));
+        handler.update_output();
+        let handler = Arc::new(std::sync::Mutex::new(handler));
+        *player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = handler.clone();
+
+        let consume = |name, slot_id| A::Consume {
+            count: 1,
+            source: make_slot(name, slot_id),
+        };
+        // The order a Bedrock client crafts in.
+        let actions = vec![
+            A::CraftRecipe {
+                recipe_id: VarUInt(1),
+                repetitions: 1,
+            },
+            consume(ContainerName::SmithingTableTemplate, 53),
+            consume(ContainerName::SmithingTableInput, 51),
+            consume(ContainerName::SmithingTableMaterial, 52),
+            A::Place {
+                count: 1,
+                source: make_slot(ContainerName::CreatedOutput, 50),
+                destination: make_slot(ContainerName::Cursor, 0),
+            },
+        ];
+        client.handle_item_stack_request(
+            &player,
+            SItemStackRequest {
+                requests: vec![ItemStackRequest {
+                    request_id: VarInt(1),
+                    actions,
+                    filter_strings: Vec::new(),
+                    filter_cause: 0,
+                }],
+            },
+        );
+
+        let cursor = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(inputs.is_empty());
+        assert_eq!(cursor.item, &Item::NETHERITE_SWORD);
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn smithing_result_aliases_and_invalid_destinations() {
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
@@ -2092,6 +2209,11 @@ mod tests {
             (ContainerName::Inventory, 255, true),
             (ContainerName::HotBar, 255, true),
             (ContainerName::LevelEntity, 3, true),
+            // Writing into an input would overwrite what taking the result consumed.
+            (ContainerName::SmithingTableTemplate, 0, true),
+            (ContainerName::SmithingTableInput, 1, true),
+            (ContainerName::SmithingTableMaterial, 2, true),
+            (ContainerName::LevelEntity, 1, true),
             (ContainerName::Cursor, 0, false),
             (ContainerName::Inventory, 9, false),
         ] {
@@ -2107,6 +2229,12 @@ mod tests {
             slot2: make_slot(ContainerName::Inventory, 9),
         };
         assert!(touches_unroutable_slot(&handler, &swap));
+        let refill = A::Place {
+            count: 1,
+            source: make_slot(ContainerName::Inventory, 9),
+            destination: make_slot(ContainerName::SmithingTableInput, 1),
+        };
+        assert!(!touches_unroutable_slot(&handler, &refill));
     }
 
     #[tokio::test]
