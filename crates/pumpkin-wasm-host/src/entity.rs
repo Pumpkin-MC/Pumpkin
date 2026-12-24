@@ -28,6 +28,7 @@ use crate::{
     world::to_wasm_block_direction,
 };
 use pumpkin_data::entity::EntityPose as InternalEntityPose;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 
 impl Host for PluginHostState {}
 impl entity_types::Host for PluginHostState {}
@@ -815,6 +816,13 @@ impl HostEntity for PluginHostState {
         Ok(base_entity.has_custom_data(&namespace, &key))
     }
 
+    fn get_nbt(&mut self, this: Resource<Entity>) -> wasmtime::Result<WitNbtTree> {
+        let entity = self.get(&this)?;
+        let mut nbt = NbtCompound::new();
+        entity.write_nbt(&mut nbt);
+        Ok(super::common::to_wit_nbt_tree(NbtTag::Compound(nbt)))
+    }
+
     fn as_living(
         &mut self,
         this: Resource<Entity>,
@@ -964,6 +972,35 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
             entity.get_entity().set_swimming(swimming);
         })
         .await
+    }
+
+    async fn merge_nbt(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+        nbt: WitNbtTree,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let entity = accessor.get_res(&entity)?;
+        if entity.get_player().is_some() {
+            return Ok(Err("Cannot change the data of a player".to_string()));
+        }
+        let nbt = match super::common::from_wit_nbt_tree(&nbt) {
+            Ok(NbtTag::Compound(nbt)) => nbt,
+            Ok(_) => return Ok(Err("Expected a compound".to_string())),
+            Err(error) => return Ok(Err(error)),
+        };
+        run_blocking(accessor, move || {
+            // Reading resets the keys that are missing, so start from the full data.
+            let mut merged = NbtCompound::new();
+            entity.write_nbt(&mut merged);
+            // The entity may move meanwhile, so only place it when asked to.
+            for key in ["Pos", "Motion", "Rotation"] {
+                merged.child_tags.remove(key);
+            }
+            merged.merge(&nbt);
+            entity.read_nbt_non_mut(&merged);
+        })
+        .await?;
+        Ok(Ok(()))
     }
 
     async fn set_vehicle(
