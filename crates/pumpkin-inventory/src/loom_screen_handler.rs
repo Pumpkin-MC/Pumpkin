@@ -226,6 +226,8 @@ impl LoomScreenHandler {
         self.setup_result_slot(clean_pattern);
     }
 
+    // TODO: a pattern a data pack adds gives no result: `BannerPatternHolder::Reference` only knows
+    // the built-in ones. Keep it selectable, the client's button ids count it.
     fn setup_result_slot(&self, pattern: &str) {
         let mut banner_stack = self.input_inventory.get_stack(0);
         let dye_stack = self.input_inventory.get_stack(1);

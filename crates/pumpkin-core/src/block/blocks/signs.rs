@@ -12,9 +12,12 @@ use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::BlockId;
 use pumpkin_data::BlockStateId;
+use pumpkin_data::FacingExt;
 use pumpkin_data::HorizontalFacingExt;
+use pumpkin_data::Property;
+use pumpkin_data::PropertyKey;
 use pumpkin_data::block_properties::{
-    HangingSignProperties, HorizontalFacing, OakWallSignProperties, SignProperties,
+    Axis, HangingSignProperties, HorizontalFacing, OakWallSignProperties, SignProperties,
 };
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::{self, Taggable};
@@ -52,6 +55,12 @@ use pumpkin_protocol::java::client::play::CPlayShowDialog;
 #[pumpkin_block_from_tag("minecraft:all_signs")]
 pub struct SignBlock;
 
+/// Whether `block` is of the sign class that `kind` lists. Vanilla goes by the block's class
+/// here, which no data pack changes.
+fn is_sign_kind(block: &Block, kind: &tag::Tag) -> bool {
+    kind.built_in_ids().contains(&block.id.as_u16())
+}
+
 fn wall_facing(state: BlockStateId) -> BlockDirection {
     OakWallSignProperties::from_state_id(state)
         .facing
@@ -59,11 +68,11 @@ fn wall_facing(state: BlockStateId) -> BlockDirection {
 }
 
 fn support_direction(block: &Block, state: BlockStateId) -> Option<BlockDirection> {
-    if block.has_tag(&tag::Block::MINECRAFT_STANDING_SIGNS) {
+    if is_sign_kind(block, &tag::Block::MINECRAFT_STANDING_SIGNS) {
         Some(BlockDirection::Down)
-    } else if block.has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS) {
+    } else if is_sign_kind(block, &tag::Block::MINECRAFT_CEILING_HANGING_SIGNS) {
         Some(BlockDirection::Up)
-    } else if block.has_tag(&tag::Block::MINECRAFT_WALL_SIGNS) {
+    } else if is_sign_kind(block, &tag::Block::MINECRAFT_WALL_SIGNS) {
         Some(wall_facing(state).opposite())
     } else {
         // Wall hanging signs only require support during placement.
@@ -86,6 +95,19 @@ fn supports_sign(state: &BlockState, direction: BlockDirection) -> bool {
     }
 }
 
+/// The axis `state` faces along; none for a block without a facing, which a data pack can add to
+/// the sign tags.
+fn facing_axis(state: &BlockState) -> Option<Axis> {
+    match state
+        .id
+        .to_block()
+        .get_property(state.id, PropertyKey::Facing)?
+    {
+        Property::Facing(facing) => Some(facing.to_block_direction().to_axis()),
+        _ => None,
+    }
+}
+
 fn can_attach_wall_hanging(
     world: &dyn BlockAccessor,
     pos: &BlockPos,
@@ -96,7 +118,7 @@ fn can_attach_wall_hanging(
         .any(|side| {
             let (block, state) = world.get_block_and_state(&pos.offset(side.to_offset()));
             if block.has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS) {
-                wall_facing(state.id).to_axis() == facing.to_axis()
+                facing_axis(state) == Some(facing.to_axis())
             } else {
                 state.is_side_solid(side.opposite())
             }
@@ -121,13 +143,21 @@ fn ceiling_state(
     let entity = player.get_entity();
     let cardinal = (facing_segment(entity.get_horizontal_facing()) + 8) & 15;
     let block = above.id.to_block();
-    let aligned = if block.has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS) {
-        let facing = OakWallSignProperties::from_state_id(above.id).facing;
-        facing_segment(facing) % 8 == cardinal % 8
-    } else {
-        block.has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS)
-            && HangingSignProperties::from_state_id(above.id).rotation % 8 == cardinal % 8
-    };
+    let aligned = block.has_tag(&tag::Block::MINECRAFT_ALL_HANGING_SIGNS)
+        && facing_axis(above).map_or_else(
+            || {
+                matches!(
+                    block.get_property(above.id, PropertyKey::Rotation),
+                    Some(Property::Rotation(rotation)) if rotation % 8 == cardinal % 8
+                )
+            },
+            |axis| {
+                axis == entity
+                    .get_horizontal_facing()
+                    .to_block_direction()
+                    .to_axis()
+            },
+        );
     let attached =
         entity.is_sneaking() || (!aligned && !above.is_collision_face_full(BlockDirection::Down));
     HangingSignProperties {
@@ -145,7 +175,7 @@ fn placement(
     context: &BlockPlaceContext,
     waterlogged: bool,
 ) -> Option<BlockStateId> {
-    let hanging = block.has_tag(&tag::Block::MINECRAFT_ALL_HANGING_SIGNS);
+    let hanging = is_sign_kind(block, &tag::Block::MINECRAFT_ALL_HANGING_SIGNS);
     let attachment = if hanging {
         BlockDirection::Up
     } else {
@@ -267,14 +297,13 @@ impl BlockBehaviour for SignBlock {
     }
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
-        !state
-            .id
-            .to_block()
-            .has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS)
-            && match computation_type {
-                PathComputationType::Water => state.id.is_waterlogged(),
-                PathComputationType::Air | PathComputationType::Land => true,
-            }
+        !is_sign_kind(
+            state.id.to_block(),
+            &tag::Block::MINECRAFT_WALL_HANGING_SIGNS,
+        ) && match computation_type {
+            PathComputationType::Water => state.id.is_waterlogged(),
+            PathComputationType::Air | PathComputationType::Land => true,
+        }
     }
 
     fn get_state_for_neighbor_update(
@@ -318,7 +347,7 @@ impl BlockBehaviour for SignBlock {
         );
 
         if sign_entity.is_waxed() {
-            let is_hanging = args.block.has_tag(&tag::Block::MINECRAFT_ALL_HANGING_SIGNS);
+            let is_hanging = is_sign_kind(args.block, &tag::Block::MINECRAFT_ALL_HANGING_SIGNS);
             let sound = if is_hanging {
                 pumpkin_data::sound::Sound::BlockHangingSignWaxedInteractFail
             } else {
@@ -352,17 +381,12 @@ impl BlockBehaviour for SignBlock {
             return BlockActionResult::Pass;
         };
 
-        if args
-            .item_stack
-            .item
-            .has_tag(&tag::Item::MINECRAFT_HANGING_SIGNS)
-            && ((args
-                .block
-                .has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS)
+        if tag::Item::MINECRAFT_HANGING_SIGNS
+            .built_in_ids()
+            .contains(&args.item_stack.item.id)
+            && ((is_sign_kind(args.block, &tag::Block::MINECRAFT_CEILING_HANGING_SIGNS)
                 && *args.hit.face == BlockDirection::Down)
-                || (args
-                    .block
-                    .has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS)
+                || (is_sign_kind(args.block, &tag::Block::MINECRAFT_WALL_HANGING_SIGNS)
                     && args.hit.face.to_axis()
                         != wall_facing(args.world.get_block_state_id(args.position)).to_axis()))
         {
@@ -584,14 +608,14 @@ fn is_facing_front_text(
 }
 
 fn facing_front(state: BlockStateId, block: &Block, relative: Vector3<f64>) -> bool {
-    let segment = if block.has_tag(&tag::Block::MINECRAFT_STANDING_SIGNS) {
+    let segment = if is_sign_kind(block, &tag::Block::MINECRAFT_STANDING_SIGNS) {
         SignProperties::from_state_id(state).rotation
-    } else if block.has_tag(&tag::Block::MINECRAFT_CEILING_HANGING_SIGNS) {
+    } else if is_sign_kind(block, &tag::Block::MINECRAFT_CEILING_HANGING_SIGNS) {
         HangingSignProperties::from_state_id(state).rotation
     } else {
         facing_segment(OakWallSignProperties::from_state_id(state).facing)
     };
-    let center = if block.has_tag(&tag::Block::MINECRAFT_WALL_SIGNS)
+    let center = if is_sign_kind(block, &tag::Block::MINECRAFT_WALL_SIGNS)
         && let Some(shape) = state.to_state().get_block_outline_shapes().next()
     {
         shape.get_center()
@@ -610,9 +634,45 @@ mod tests {
     use crate::test_support::TestServer;
     use pumpkin_data::{
         data_component_impl::BlockEntityDataImpl, dimension::Dimension, item::Item,
-        item_stack::ItemStack,
+        item_stack::ItemStack, loaded_tags::ResolvedTag,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::collections::{BTreeMap, HashMap};
+
+    /// The built-in block tags, with those that list sign classes emptied.
+    fn sign_tags_emptied() -> HashMap<tag::RegistryKey, BTreeMap<String, ResolvedTag>> {
+        let emptied = [
+            tag::Block::MINECRAFT_ALL_HANGING_SIGNS.name(),
+            tag::Block::MINECRAFT_CEILING_HANGING_SIGNS.name(),
+            tag::Block::MINECRAFT_STANDING_SIGNS.name(),
+            tag::Block::MINECRAFT_WALL_SIGNS.name(),
+        ];
+        let tags = tag::get_latest_map(tag::RegistryKey::Block)
+            .values()
+            .map(|block_tag| {
+                let resolved = if emptied.contains(&block_tag.name()) {
+                    ResolvedTag::default()
+                } else {
+                    ResolvedTag {
+                        values: block_tag.values().iter().map(str::to_owned).collect(),
+                        ids: block_tag.built_in_ids().to_vec(),
+                    }
+                };
+                (block_tag.name().to_owned(), resolved)
+            })
+            .collect();
+        HashMap::from([(tag::RegistryKey::Block, tags)])
+    }
+
+    /// Where a standing, a ceiling hanging and a wall sign hold on.
+    fn support_directions() -> [Option<BlockDirection>; 3] {
+        [
+            &Block::OAK_SIGN,
+            &Block::OAK_HANGING_SIGN,
+            &Block::OAK_WALL_SIGN,
+        ]
+        .map(|sign| support_direction(sign, sign.default_state.id))
+    }
 
     #[tokio::test]
     async fn hanging_sign_placement_and_support() -> Result<(), Box<dyn std::error::Error>> {
@@ -692,6 +752,30 @@ mod tests {
         player.get_entity().set_rotation(180.0, 0.0);
         let state = place(north, BlockDirection::South).ok_or("cardinal wall sign")?;
         assert_eq!(wall_facing(state), BlockDirection::East);
+
+        // Emptying the sign tags changes no sign's class: it still hangs from its support.
+        set(&north, &Block::AIR);
+        set(&pos, &Block::AIR);
+        set(&pos.up(), &Block::STONE);
+        pumpkin_data::loaded_tags::load(sign_tags_emptied());
+        let placed = place(pos.up(), BlockDirection::Down);
+        set(&pos.up(), &Block::AIR);
+        let left = world.get_block(&pos);
+        let supports = support_directions();
+        pumpkin_data::loaded_tags::load(HashMap::new());
+        assert_eq!(
+            placed.map(BlockStateId::to_block),
+            Some(&Block::BAMBOO_HANGING_SIGN)
+        );
+        assert_ne!(left, &Block::BAMBOO_HANGING_SIGN);
+        assert_eq!(
+            supports,
+            [
+                Some(BlockDirection::Down),
+                Some(BlockDirection::Up),
+                Some(BlockDirection::South),
+            ]
+        );
         Ok(())
     }
 

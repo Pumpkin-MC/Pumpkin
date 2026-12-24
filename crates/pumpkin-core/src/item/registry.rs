@@ -66,8 +66,10 @@ impl ItemRegistry {
         item: &Item,
         target: impl FnOnce() -> &'static Block,
     ) -> bool {
-        use pumpkin_data::tag::{self, Taggable};
-        self.sign_applicator(item).is_none() || !target().has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+        self.sign_applicator(item).is_none()
+            || !pumpkin_data::tag::Block::MINECRAFT_ALL_SIGNS
+                .built_in_ids()
+                .contains(&target().id.as_u16())
     }
 
     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {

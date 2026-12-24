@@ -371,7 +371,10 @@ fn remove_fluid_pickup(
                 BlockFlags::NOTIFY_ALL,
                 |state_id| state_id == target_state_id,
             )?;
-            if block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS) {
+            if tag::Block::MINECRAFT_ALL_SIGNS
+                .built_in_ids()
+                .contains(&block.id.as_u16())
+            {
                 // SimpleWaterloggedBlock checks survival after the water is gone.
                 if !world.block_registry.can_place_at(
                     None,

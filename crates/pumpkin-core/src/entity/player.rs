@@ -2703,12 +2703,16 @@ impl Player {
         } else if respawn_point.force
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
+                // Vanilla `SignBlock` and `AbstractBannerBlock` override
+                // `isPossibleToRespawnInThis`.
+                let block_id = state.id.to_block().id.as_u16();
                 (!state.is_solid() && !state.is_liquid())
-                    || state
-                        .id
-                        .to_block()
-                        .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
-                    || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
+                    || tag::Block::MINECRAFT_ALL_SIGNS
+                        .built_in_ids()
+                        .contains(&block_id)
+                    || tag::Block::MINECRAFT_BANNERS
+                        .built_in_ids()
+                        .contains(&block_id)
             })
         {
             (
