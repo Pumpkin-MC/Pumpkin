@@ -346,6 +346,9 @@ struct Plain {
     /// The instance methods hosted classes declare, which compile: a call naming the class
     /// that declares one runs it, as no other hosted class overrides it.
     hosted_methods: BTreeSet<Key>,
+    /// Those a hosted class declares again over another's: the server, which knows an object's
+    /// class, runs its own.
+    redefined: BTreeSet<Key>,
     /// The superclass of each hosted class, and the JAR's interfaces it implements.
     hosted_supers: HashMap<String, String>,
     hosted_implements: HashMap<String, BTreeSet<String>>,
@@ -1651,6 +1654,28 @@ fn plain_classes(
                         method.descriptor.to_string(),
                     )
                 })
+        })
+        .collect();
+    let declared: BTreeSet<Key> = parsed
+        .iter()
+        .filter(|class| plain.hosted.contains(&*class.this_class))
+        .flat_map(|class| {
+            let instance = class.methods.iter().filter(|method| {
+                !method.name.starts_with('<')
+                    && !method.access_flags.intersects(MethodAccessFlags::STATIC | MethodAccessFlags::PRIVATE)
+            });
+            instance.map(|method| (class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()))
+        })
+        .collect();
+    plain.redefined = declared
+        .iter()
+        .flat_map(|(class, name, descriptor)| {
+            let above = std::iter::successors(plain.hosted_supers.get(class), |parent| plain.hosted_supers.get(*parent));
+            above
+                .map(|parent| (parent.clone(), name.clone(), descriptor.clone()))
+                .filter(|over| declared.contains(over))
+                .flat_map(|over| [over, (class.clone(), name.clone(), descriptor.clone())])
+                .collect::<Vec<_>>()
         })
         .collect();
     // The server's classes a mod names by literal (`CompoundTag.class`): `Class` objects of the
@@ -3356,6 +3381,11 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                     .collect()
             })
             .contains(&(key(candidate), !is_static));
+    // What a mod's code calls on its own object and the server hands to the class it is of
+    // (`createMultiBlockEntity`): the words cross untouched.
+    let redefined = host::against_minecraft(&plain.host_classes)
+        && (!plain.server_mixins.is_empty() || plain.neoforge || plain.installed)
+        && plain.redefined.contains(&key(candidate));
     // A NeoForge listener the server calls by its annotation, on its object if not static.
     let subscriber = plain.subscribers.contains(&key(candidate));
     // A JAR enum the server reads as `StringRepresentable` (the values of a block's
@@ -3367,6 +3397,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         && (is_static || hosted || lambda_body || subscriber || representable)
         && (handler
             || lambda_body
+            || redefined
             || representable
             || subscriber
             || host::exportable(
@@ -3384,6 +3415,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                 })))
         && (candidate.result != Kind::Ref
             || lambda_body
+            || redefined
             || representable
             || subscriber
             // A redirect's handler returns what the call it replaces did, for the server.

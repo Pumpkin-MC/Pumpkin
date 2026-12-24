@@ -650,6 +650,8 @@ enum Object {
     ChunkStatusFull,
     Chunk(Arc<World>, i32, i32),
     Section(Arc<World>, i32, i32, i32),
+    /// The advancements' `BlockPredicate`, its builder, and the `StatePropertiesPredicate` it takes.
+    BlockCheck(Rc<RefCell<blocks::Check>>),
     /// `RedstoneWireBlock.POWER`.
     Power,
     /// A `BlockStateProperties` property by its key, read and set on Pumpkin's states.
@@ -2677,7 +2679,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         class
     };
     let name = slot.name.as_str();
-    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block"))
+    if (slot.class == "java/lang/Object" || matches!(class, "Identifier" | "Block" | "BlockState"))
         && matches!(name, "equals" | "hashCode")
     {
         return identity(name, receiver?, &this?, arguments);
@@ -2685,6 +2687,26 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     // A JDK interface (`Comparable`) is no hosted class: the server's own objects answer it.
     if name == "instanceof.hosted" && !slot.class.starts_with("java/") {
         return items::hosted_instance(&slot.class, &this?);
+    }
+    // What the mod calls on its own block or item and more than one of its classes declares.
+    if let Some(module) = MODULE.get()
+        && let Some(own) = match &this {
+            Some(Object::ModBlock(index)) => deferred::block_class(*index),
+            Some(Object::ModItem(index)) => items::item_class(*index),
+            _ => None,
+        }
+        && module.is_hosted(&slot.class)
+        && let Some(class) = std::iter::successors(Some(own.as_str()), |class| module.hosted_super(class))
+            .find(|class| module.has(class, name, &slot.descriptor))
+    {
+        let words: Vec<i64> = receiver.map(wrap).into_iter().chain(arguments.iter().copied()).collect();
+        return match module.call(class, name, &slot.descriptor, &words) {
+            Ok((0, result)) => Some(result),
+            other => {
+                warn(&format!("{class}.{name} falló: {:?}", other.map(|(status, _)| status)));
+                None
+            }
+        };
     }
     // No entity of the server's is a `Collection`.
     if name == "instanceof.hosted" && slot.class.starts_with("java/util/") && matches!(this, Some(Object::Entity(_) | Object::Player(_))) {
@@ -4908,7 +4930,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("ServerLevel" | "Level", "getSeaLevel") => i64::from(world(this)?.sea_level),
         ("ServerLevel" | "Level", "getSeed") => world(this)?.level.seed.0 as i64,
-        ("ServerLevel" | "Level", "hasChunk") if slot.descriptor == "(II)Z" => {
+        ("ServerLevel" | "Level" | "ChunkSource", "hasChunk") if slot.descriptor == "(II)Z" => {
             let world = world(this)?;
             let (x, z) = (arguments[0] as i32, arguments[1] as i32);
             world.has_chunks_at(x << 4, z << 4, x << 4, z << 4).into()

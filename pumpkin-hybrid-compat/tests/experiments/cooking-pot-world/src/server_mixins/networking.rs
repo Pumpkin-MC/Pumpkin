@@ -222,11 +222,17 @@ impl EventRwHandler<PlayerCustomPayloadEvent> for Receiver {
                         &[codec, byte_array(&event.data), registries()],
                     )?;
                     let context = add(Object::Connection(event.player.clone()));
-                    matches!(module.run_lambda(receiver, &[payload, context]), Some(Ok((0, _)))).then_some(())
+                    module.run_lambda(receiver, &[payload, context])
                 })
             });
-            if !matches!(ran, Ok(Some(()))) {
-                warn(&format!("Red del mod: el receptor de {} falló", event.channel));
+            if !matches!(ran, Ok(Some(Ok((0, _))))) {
+                let detail = match ran {
+                    Ok(Some(Ok((status, thrown)))) => {
+                        format!(" con el estado {status} ({})", module.class_of(thrown).map_or("?", |(class, _)| class))
+                    }
+                    _ => String::new(),
+                };
+                warn(&format!("Red del mod: el receptor de {} falló{detail}", event.channel));
             }
         })
     }

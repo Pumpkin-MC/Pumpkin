@@ -942,8 +942,11 @@ pub(super) fn serve(
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:item")))
                 && (name != "get" || descriptor == "(Lnet/minecraft/resources/Identifier;)Ljava/lang/Object;") =>
         {
-            let Some(Object::Identifier(id)) = first() else { return Some(None) };
-            let found = pumpkin_data::item::Item::from_registry_key(&id);
+            let found = match first() {
+                Some(Object::Identifier(id)) => pumpkin_data::item::Item::from_registry_key(&id),
+                None if arguments.first() == Some(&0) => None,
+                _ => return Some(None),
+            };
             if name == "get" && !gets_values() {
                 return Some(Some(found.map_or(0, |found| add(Object::ItemHolder(item_object(found))))));
             }

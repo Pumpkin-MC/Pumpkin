@@ -18,7 +18,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, fluid::Fluid, item_stack::ItemStack};
 use pumpkin_hybrid_compat::aot::general_runtime::retain;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{Hand, math::{position::BlockPos, vector3::Vector3}};
 use std::{
     cell::RefCell,
@@ -589,6 +589,89 @@ pub(super) fn block_entity(world: &Arc<World>, pos: &BlockPos) -> Option<i64> {
     Some(entity.word(world).unwrap_or(0))
 }
 
+/// What the advancements' `BlockPredicate` asks of a place: each part it was built with.
+#[derive(Clone, Default)]
+pub(super) struct Check {
+    blocks: Option<Vec<BlockId>>,
+    values: Vec<(String, String)>,
+    nbt: Option<NbtCompound>,
+}
+
+impl Check {
+    fn matches(&self, world: &Arc<World>, pos: &BlockPos) -> bool {
+        if !world.is_loaded(pos) {
+            return false;
+        }
+        let id = world.get_block_state_id(pos);
+        self.blocks.as_ref().is_none_or(|blocks| blocks.contains(&id.to_block_id()))
+            && self.values.iter().all(|(key, value)| super::state_property(id, key) == Some(value))
+            && self.nbt.as_ref().is_none_or(|expected| {
+                // Made if its block should have one, as `Level.getBlockEntity` does.
+                block_entity(world, pos);
+                world.get_block_entity(pos).is_some_and(|entity| {
+                    let mut held = NbtCompound::new();
+                    entity.write_nbt(&mut held);
+                    holds(&held, expected)
+                })
+            })
+    }
+}
+
+/// `NbtUtils.compareNbt`: whether `held` has all of `expected`, whatever else it has.
+fn holds(held: &NbtCompound, expected: &NbtCompound) -> bool {
+    fn tag(held: &NbtTag, expected: &NbtTag) -> bool {
+        match (held, expected) {
+            (NbtTag::Compound(held), NbtTag::Compound(expected)) => holds(held, expected),
+            (NbtTag::List(held), NbtTag::List(expected)) => {
+                expected.is_empty() == held.is_empty()
+                    && expected.iter().all(|one| held.iter().any(|other| tag(other, one)))
+            }
+            _ => held == expected,
+        }
+    }
+    expected.child_tags.iter().all(|(key, value)| held.get(key).is_some_and(|held| tag(held, value)))
+}
+
+fn check((class, name, descriptor): (&str, &str, &str), this: Option<&Object>, arguments: &[i64]) -> Option<i64> {
+    let new = |check| add(Object::BlockCheck(Rc::new(RefCell::new(check))));
+    if matches!((class, name), ("BlockPredicate$Builder", "block") | ("StatePropertiesPredicate$Builder", "properties")) {
+        return Some(new(Check::default()));
+    }
+    let Some(Object::BlockCheck(check)) = this else { return None };
+    match name {
+        "of" if descriptor.starts_with("([Lnet/minecraft/world/level/block/Block;)") => {
+            let blocks = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[0])?;
+            let blocks = blocks.into_iter().map(|word| Some(deferred::block_of(&argument(word)?)?.id));
+            check.borrow_mut().blocks = Some(blocks.collect::<Option<_>>()?);
+        }
+        "hasNbt" => {
+            let Some(Object::Compound(nbt)) = argument(arguments[0]) else { return None };
+            check.borrow_mut().nbt = Some(nbt.borrow().clone());
+        }
+        "hasProperty" => {
+            let Some(Object::ModProperty(key, ..)) = argument(arguments[0]) else { return None };
+            let value = deferred::state_value(arguments[1])?;
+            check.borrow_mut().values.push((key, value));
+        }
+        "setProperties" => {
+            let Some(Object::BlockCheck(properties)) = argument(arguments[0]) else { return None };
+            let values = properties.borrow().values.clone();
+            check.borrow_mut().values = values;
+        }
+        // The mods keep it in a static.
+        "build" if class == "BlockPredicate$Builder" => {
+            let built = Rc::new(RefCell::new(check.borrow().clone()));
+            return Some(constant(Object::BlockCheck(built), |_| false));
+        }
+        "matches" if descriptor.starts_with("(Lnet/minecraft/server/level/ServerLevel;") => {
+            let (world, pos) = (world(argument(arguments[0]))?, position(argument(arguments[1]))?);
+            return Some(check.borrow().matches(&world, &pos).into());
+        }
+        _ => return None,
+    }
+    Some(add(Object::BlockCheck(check.clone())))
+}
+
 /// What Minecraft's own block classes answer when a mod's calls `super`, and the statics and
 /// level calls of its blocks.
 pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<&Object>, arguments: &[i64]) -> Option<Option<i64>> {
@@ -613,6 +696,11 @@ pub(super) fn serve((class, name, descriptor): (&str, &str, &str), this: Option<
         }));
     }
     Some(match (class, name) {
+        ("BlockPredicate" | "BlockPredicate$Builder" | "StatePropertiesPredicate$Builder", _)
+            if name != "instanceof" && (class != "BlockPredicate" || matches!(this, Some(Object::BlockCheck(_)))) =>
+        {
+            return Some(check((class, name, descriptor), this, arguments));
+        }
         (_, "createTickerHelper") => {
             let kind = |word| match argument(word) {
                 Some(Object::ModBlockEntityType(index)) => Some(index),
