@@ -6429,6 +6429,13 @@ pub fn serialize_bedrock_packet(packet: &bedrock_packets::ClientboundPacket) -> 
             };
             BedrockClient::write_raw_packet(&packet, &mut buf).ok()?;
         }
+        bedrock_packets::ClientboundPacket::CTrimData(data) => {
+            let packet = bedrock::client::CTrimData {
+                patterns: FromWit::from_wit(&data.patterns)?,
+                materials: FromWit::from_wit(&data.materials)?,
+            };
+            BedrockClient::write_raw_packet(&packet, &mut buf).ok()?;
+        }
         bedrock_packets::ClientboundPacket::CUpdateAbilities(data) => {
             let packet = bedrock::client::CUpdateAbilities {
                 data: FromWit::from_wit(&data.data)?,
@@ -6955,6 +6962,9 @@ pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<bedrock_packets::
     }
     if let Some(packet) = any.downcast_ref::<bedrock::client::CTransfer>() {
         return ToWit::to_wit(packet).map(bedrock_packets::ClientboundPacket::CTransfer);
+    }
+    if let Some(packet) = any.downcast_ref::<bedrock::client::CTrimData>() {
+        return ToWit::to_wit(packet).map(bedrock_packets::ClientboundPacket::CTrimData);
     }
     if let Some(packet) = any.downcast_ref::<bedrock::client::CUpdateAbilities>() {
         return ToWit::to_wit(packet).map(bedrock_packets::ClientboundPacket::CUpdateAbilities);
@@ -11342,6 +11352,48 @@ impl<'a> FromWit<'a, bedrock_packets::TransferUiOptions>
             cancel_button_text: FromWit::from_wit(&value.cancel_button_text)?,
             cancel_button_visible: FromWit::from_wit(&value.cancel_button_visible)?,
             cancel_button_delay_seconds: FromWit::from_wit(&value.cancel_button_delay_seconds)?,
+        })
+    }
+}
+impl ToWit<bedrock_packets::TrimPattern> for bedrock::client::trim_data::TrimPattern {
+    fn to_wit(&self) -> Option<bedrock_packets::TrimPattern> {
+        Some(bedrock_packets::TrimPattern {
+            item_name: ToWit::to_wit(&self.item_name)?,
+            pattern_id: ToWit::to_wit(&self.pattern_id)?,
+        })
+    }
+}
+impl<'a> FromWit<'a, bedrock_packets::TrimPattern> for bedrock::client::trim_data::TrimPattern {
+    fn from_wit(value: &'a bedrock_packets::TrimPattern) -> Option<Self> {
+        Some(Self {
+            item_name: FromWit::from_wit(&value.item_name)?,
+            pattern_id: FromWit::from_wit(&value.pattern_id)?,
+        })
+    }
+}
+impl ToWit<bedrock_packets::TrimMaterial> for bedrock::client::trim_data::TrimMaterial {
+    fn to_wit(&self) -> Option<bedrock_packets::TrimMaterial> {
+        Some(bedrock_packets::TrimMaterial {
+            material_id: ToWit::to_wit(&self.material_id)?,
+            color: ToWit::to_wit(&self.color)?,
+            item_name: ToWit::to_wit(&self.item_name)?,
+        })
+    }
+}
+impl<'a> FromWit<'a, bedrock_packets::TrimMaterial> for bedrock::client::trim_data::TrimMaterial {
+    fn from_wit(value: &'a bedrock_packets::TrimMaterial) -> Option<Self> {
+        Some(Self {
+            material_id: FromWit::from_wit(&value.material_id)?,
+            color: FromWit::from_wit(&value.color)?,
+            item_name: FromWit::from_wit(&value.item_name)?,
+        })
+    }
+}
+impl ToWit<bedrock_packets::CTrimData> for bedrock::client::CTrimData {
+    fn to_wit(&self) -> Option<bedrock_packets::CTrimData> {
+        Some(bedrock_packets::CTrimData {
+            patterns: ToWit::to_wit(&self.patterns)?,
+            materials: ToWit::to_wit(&self.materials)?,
         })
     }
 }

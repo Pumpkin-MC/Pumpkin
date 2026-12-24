@@ -4,6 +4,7 @@ use crate::Generator;
 
 pub mod biome;
 pub mod creative;
+pub mod item_names;
 pub mod jigsaw;
 pub mod recipe;
 pub mod voxel_shape;

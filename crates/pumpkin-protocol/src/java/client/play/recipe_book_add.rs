@@ -104,7 +104,10 @@ fn write_any_fuel_slot_display(
     Ok(())
 }
 
-fn resolve_item_tag(tag: &str, version: JavaMinecraftVersion) -> Option<Vec<&'static Item>> {
+pub(super) fn resolve_item_tag(
+    tag: &str,
+    version: JavaMinecraftVersion,
+) -> Option<Vec<&'static Item>> {
     let tag = tag.strip_prefix('#').unwrap_or(tag);
     let full_tag = if tag.contains(':') {
         Cow::Borrowed(tag)
@@ -191,7 +194,7 @@ fn write_ingredient_slot_display(
 /// Vanilla wire format for `ByteBufCodecs.holderSet(Registries.ITEM)`:
 ///   VarInt(0)     -> named tag reference (followed by `ResourceLocation`)
 ///   VarInt(n + 1) -> direct list of n item IDs
-fn write_ingredient_holderset(
+pub(super) fn write_ingredient_holderset(
     write: &mut impl Write,
     ingredient: &RecipeIngredientTypes,
     version: JavaMinecraftVersion,
@@ -261,7 +264,7 @@ fn write_crafting_requirements(
     Ok(())
 }
 
-fn write_result_slot_display(
+pub(super) fn write_result_slot_display(
     write: &mut impl Write,
     result: &RecipeResultStruct,
     version: JavaMinecraftVersion,
@@ -769,7 +772,7 @@ fn write_dynamic_ingredient_slot_display(
     Ok(())
 }
 
-fn write_dynamic_ingredient_holderset(
+pub(super) fn write_dynamic_ingredient_holderset(
     write: &mut impl Write,
     ingredient: &crate::codec::recipe::OwnedRecipeIngredient,
     version: JavaMinecraftVersion,
@@ -823,7 +826,7 @@ fn write_dynamic_ingredient_holderset(
     Ok(())
 }
 
-fn write_dynamic_result_slot_display(
+pub(super) fn write_dynamic_result_slot_display(
     write: &mut impl Write,
     result: &crate::codec::recipe::OwnedRecipeResult,
     version: JavaMinecraftVersion,

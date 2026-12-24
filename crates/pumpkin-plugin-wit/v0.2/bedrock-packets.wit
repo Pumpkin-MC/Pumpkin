@@ -2414,6 +2414,29 @@ interface bedrock-packets {
     cancel-button-visible: option<bool>,
     cancel-button-delay-seconds: option<f32>,
   }
+  /// An armor trim pattern and the smithing template that applies it.
+  record trim-pattern {
+    /// Identifier of the smithing template item.
+    item-name: string,
+    /// Pattern name without a namespace.
+    pattern-id: string,
+  }
+  /// An armor trim material and the item that applies it.
+  record trim-material {
+    /// Material name without a namespace.
+    material-id: string,
+    /// Text format code of the tooltip color.
+    color: string,
+    /// Identifier of the material item.
+    item-name: string,
+  }
+  /// Sent by the server before the recipes so the smithing table can show armor trims.
+  record c-trim-data {
+    /// Every known trim pattern.
+    patterns: list<trim-pattern>,
+    /// Every known trim material.
+    materials: list<trim-material>,
+  }
   /// Updates player movement and interaction abilities such as flight and build permissions.
   record c-update-abilities {
     /// Serialized ability layers and permission parameters.
@@ -2899,6 +2922,8 @@ interface bedrock-packets {
     c-take-item-actor(c-take-item-actor),
     /// Instructs the client to disconnect and reconnect to another server address and port.
     c-transfer(c-transfer),
+    /// Sent by the server before the recipes so the smithing table can show armor trims.
+    c-trim-data(c-trim-data),
     /// Updates player movement and interaction abilities such as flight and build permissions.
     c-update-abilities(c-update-abilities),
     /// Sent by the server to update an entity's attribute values (e.g. health, absorption, movement speed, hunger).

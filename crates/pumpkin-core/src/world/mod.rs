@@ -2880,6 +2880,11 @@ impl World {
             client.send_game_packet(data).await;
         }
 
+        // The client needs the trims before the recipes that use them.
+        if let Ok(data) = client.serialize_packet(&crate::net::bedrock::recipe::trim_data()) {
+            client.send_game_packet(data).await;
+        }
+
         let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
             recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
             clean_recipes: true,
@@ -3408,6 +3413,9 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
+        if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+            java_client.send_recipe_data(&server.recipe_manager.get_dynamic_recipes());
+        }
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2

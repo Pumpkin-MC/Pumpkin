@@ -1,4 +1,5 @@
-use crate::assets::{read_gzip, read_json};
+use super::item_names::bedrock_identifier;
+use crate::assets::{read_data_dir, read_gzip, read_json};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -556,6 +557,65 @@ fn load_block_runtime_ids() -> HashMap<String, i32> {
     map
 }
 
+#[derive(Deserialize)]
+struct JavaStonecuttingJson {
+    ingredient: String,
+    result: JavaResultJson,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JavaResultJson {
+    id: String,
+    #[serde(default = "default_count")]
+    count: u16,
+}
+
+/// The stonecutter recipes of the Java datapack. Bedrock has its own list with shortcuts such
+/// as cobblestone to stone bricks, but the server only crafts what Java allows.
+fn java_stonecutter_recipes(runtime_items: &HashMap<String, i16>) -> Vec<ShapelessRecipeJson> {
+    let bedrock_item = |java_id: &str| {
+        let name = java_id
+            .strip_prefix("minecraft:")
+            .unwrap_or_else(|| panic!("Stonecutter recipe with a tag or foreign item {java_id}"));
+        let id = bedrock_identifier(name, |id| runtime_items.contains_key(id));
+        assert_ne!(id, "minecraft:unknown", "No Bedrock item for {java_id}");
+        let runtime_id = runtime_items[&id];
+        (id, runtime_id)
+    };
+
+    read_data_dir::<serde_json::Value>("recipe")
+        .into_iter()
+        .filter(|(_, recipe)| recipe["type"] == "minecraft:stonecutting")
+        .map(|(name, recipe)| {
+            let recipe: JavaStonecuttingJson = serde_json::from_value(recipe)
+                .unwrap_or_else(|error| panic!("Invalid stonecutter recipe {name}: {error}"));
+            let (input, input_id) = bedrock_item(&recipe.ingredient);
+            let (output, output_id) = bedrock_item(&recipe.result.id);
+            ShapelessRecipeJson {
+                _recipe_type: 0,
+                id: format!("minecraft:{name}"),
+                input: vec![IngredientJson::Default {
+                    count: 1,
+                    id: input,
+                    _item_id: input_id,
+                    aux_value: 32767,
+                }],
+                output: vec![OutputItemJson {
+                    legacy_id: output_id,
+                    id: output,
+                    count: recipe.result.count,
+                    damage: 0,
+                    nbt_b64: None,
+                }],
+                block: "stonecutter".to_owned(),
+                priority: 0,
+                unlock_context: None,
+            }
+        })
+        .collect()
+}
+
 pub fn build() -> TokenStream {
     let runtime_items = load_runtime_items();
     let block_runtime_ids = load_block_runtime_ids();
@@ -607,6 +667,10 @@ pub fn build() -> TokenStream {
             other => panic!("Unsupported Bedrock recipe type {other} in recipes.json.gz"),
         }
     }
+
+    // TODO: Crafting tables still get the Bedrock list, whose recipes can differ from Java too.
+    shapeless_entries.retain(|recipe: &ShapelessRecipeJson| recipe.block != "stonecutter");
+    shapeless_entries.extend(java_stonecutter_recipes(&runtime_items));
 
     let mut next_net_id = 1u32;
 

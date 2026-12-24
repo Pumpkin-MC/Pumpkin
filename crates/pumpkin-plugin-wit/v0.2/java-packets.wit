@@ -2284,6 +2284,7 @@ interface java-packets {
     integer,
     hearts,
   }
+  /// Tells the client which items the crafting stations accept and what the stonecutter offers.
   record c-update-recipes {
     raw-data: list<u8>,
   }
@@ -3009,6 +3010,7 @@ interface java-packets {
     c-update-entity-rot(c-update-entity-rot),
     c-update-mob-effect(c-update-mob-effect),
     c-update-objectives(c-update-objectives),
+    /// Tells the client which items the crafting stations accept and what the stonecutter offers.
     c-update-recipes(c-update-recipes),
     /// Sent by the server to create or update a score for an entity on a specific objective.
     /// 

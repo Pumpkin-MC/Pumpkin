@@ -479,14 +479,54 @@ pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 /// must apply the same gating.
 pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
 
-const fn bedrock_container_slot(
+/// Bedrock keeps the slots of these screens in one shared UI container.
+const BEDROCK_UI_CONTAINER: u32 = 124;
+/// The created output slot of the UI container. Only item stack responses may change it.
+const BEDROCK_RESULT_SLOT: u8 = 50;
+
+/// Whether the slots of a screen live in the shared UI container.
+pub(crate) const fn is_bedrock_ui_screen(window_type: Option<WindowType>) -> bool {
+    matches!(
+        window_type,
+        Some(
+            WindowType::Crafting
+                | WindowType::Enchantment
+                | WindowType::Beacon
+                | WindowType::Anvil
+                | WindowType::Grindstone
+                | WindowType::Stonecutter
+                | WindowType::CartographyTable
+                | WindowType::Loom
+                | WindowType::Smithing
+                | WindowType::Merchant
+        )
+    )
+}
+
+/// The container id for slot updates, or `None` for slots the client fills itself.
+const fn bedrock_slot_update_id(
+    window_type: Option<WindowType>,
+    window_id: u32,
+    slot_id: u8,
+) -> Option<u32> {
+    if !is_bedrock_ui_screen(window_type) {
+        Some(window_id)
+    } else if slot_id == BEDROCK_RESULT_SLOT {
+        None
+    } else {
+        Some(BEDROCK_UI_CONTAINER)
+    }
+}
+
+/// The Bedrock container and slot id of a Java container slot.
+pub(crate) const fn bedrock_container_slot(
     window_type: Option<WindowType>,
     slot_idx: usize,
 ) -> Option<(pumpkin_protocol::bedrock::network_item::ContainerName, u8)> {
     use pumpkin_protocol::bedrock::network_item::ContainerName;
     match window_type {
         Some(WindowType::Crafting) => match slot_idx {
-            0 => Some((ContainerName::CreatedOutput, 0)),
+            0 => Some((ContainerName::CreatedOutput, BEDROCK_RESULT_SLOT)),
             1..=9 => Some((ContainerName::CraftingInput, (32 + slot_idx - 1) as u8)),
             _ => None,
         },
@@ -515,55 +555,58 @@ const fn bedrock_container_slot(
             _ => None,
         },
         Some(WindowType::Enchantment) => match slot_idx {
-            0 => Some((ContainerName::EnchantingInput, 0)),
-            1 => Some((ContainerName::EnchantingMaterial, 1)),
+            0 => Some((ContainerName::EnchantingInput, 14)),
+            1 => Some((ContainerName::EnchantingMaterial, 15)),
             _ => None,
         },
         Some(WindowType::Beacon) => match slot_idx {
-            0 => Some((ContainerName::BeaconPayment, 0)),
+            0 => Some((ContainerName::BeaconPayment, 27)),
             _ => None,
         },
         Some(WindowType::Anvil) => match slot_idx {
-            0 => Some((ContainerName::AnvilInput, 0)),
-            1 => Some((ContainerName::AnvilMaterial, 1)),
-            2 => Some((ContainerName::AnvilResultPreview, 2)),
+            0 => Some((ContainerName::AnvilInput, 1)),
+            1 => Some((ContainerName::AnvilMaterial, 2)),
+            2 => Some((ContainerName::AnvilResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Grindstone) => match slot_idx {
-            0 => Some((ContainerName::GrindstoneInput, 0)),
-            1 => Some((ContainerName::GrindstoneAdditional, 1)),
-            2 => Some((ContainerName::GrindstoneResultPreview, 2)),
+            0 => Some((ContainerName::GrindstoneInput, 16)),
+            1 => Some((ContainerName::GrindstoneAdditional, 17)),
+            2 => Some((ContainerName::GrindstoneResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Stonecutter) => match slot_idx {
-            0 => Some((ContainerName::StonecutterInput, 0)),
-            1 => Some((ContainerName::StonecutterResultPreview, 1)),
+            0 => Some((ContainerName::StonecutterInput, 3)),
+            1 => Some((ContainerName::StonecutterResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::CartographyTable) => match slot_idx {
-            0 => Some((ContainerName::CartographyInput, 0)),
-            1 => Some((ContainerName::CartographyAdditional, 1)),
-            2 => Some((ContainerName::CartographyResultPreview, 2)),
+            0 => Some((ContainerName::CartographyInput, 12)),
+            1 => Some((ContainerName::CartographyAdditional, 13)),
+            2 => Some((ContainerName::CartographyResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Loom) => match slot_idx {
-            0 => Some((ContainerName::LoomInput, 0)),
-            1 => Some((ContainerName::LoomDye, 1)),
-            2 => Some((ContainerName::LoomMaterial, 2)),
-            3 => Some((ContainerName::LoomResultPreview, 3)),
+            0 => Some((ContainerName::LoomInput, 9)),
+            1 => Some((ContainerName::LoomDye, 10)),
+            2 => Some((ContainerName::LoomMaterial, 11)),
+            3 => Some((ContainerName::LoomResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(WindowType::Smithing) => match slot_idx {
-            0 => Some((ContainerName::SmithingTableTemplate, 0)),
-            1 => Some((ContainerName::SmithingTableInput, 1)),
-            2 => Some((ContainerName::SmithingTableMaterial, 2)),
-            3 => Some((ContainerName::SmithingTableResultPreview, 3)),
+            0 => Some((ContainerName::SmithingTableTemplate, 53)),
+            1 => Some((ContainerName::SmithingTableInput, 51)),
+            2 => Some((ContainerName::SmithingTableMaterial, 52)),
+            3 => Some((
+                ContainerName::SmithingTableResultPreview,
+                BEDROCK_RESULT_SLOT,
+            )),
             _ => None,
         },
         Some(WindowType::Merchant) => match slot_idx {
             0 => Some((ContainerName::Trade2Ingredient1, 4)),
             1 => Some((ContainerName::Trade2Ingredient2, 5)),
-            2 => Some((ContainerName::Trade2ResultPreview, 50)),
+            2 => Some((ContainerName::Trade2ResultPreview, BEDROCK_RESULT_SLOT)),
             _ => None,
         },
         Some(
@@ -10757,9 +10800,12 @@ impl InventoryPlayer for Player {
                             || bedrock_container_slot(window_type, slot_idx),
                             |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                         );
-                        if let Some((container_name, slot_id)) = bedrock_slot {
+                        if let Some((container_name, slot_id)) = bedrock_slot
+                            && let Some(container_id) =
+                                bedrock_slot_update_id(window_type, window_id, slot_id)
+                        {
                             let bedrock_packet = CInventorySlot {
-                                container_id: VarUInt(window_id),
+                                container_id: VarUInt(container_id),
                                 slot: VarUInt(u32::from(slot_id)),
                                 full_container_name: Some(FullContainerName {
                                     container_name,
@@ -10821,8 +10867,13 @@ impl InventoryPlayer for Player {
                                     || bedrock_container_slot(window_type, slot_idx),
                                     |equip_slot| bedrock_mount_slot(equip_slot, slot_idx),
                                 )
-                                .map(|(container_name, slot_id)| {
-                                    (window_id as u32, container_name, slot_id)
+                                .and_then(|(container_name, slot_id)| {
+                                    let container_id = bedrock_slot_update_id(
+                                        window_type,
+                                        window_id as u32,
+                                        slot_id,
+                                    )?;
+                                    Some((container_id, container_name, slot_id))
                                 })
                         } else {
                             let inv_slot = slot_idx - container_slots;
@@ -11201,8 +11252,8 @@ impl InventoryPlayer for Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
-        read_root_vehicle, write_last_death_location, write_root_vehicle,
+        Player, bedrock_container_slot, bedrock_container_type, bedrock_slot_update_id,
+        read_last_death_location, read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
     use crate::test_support::TestServer;
     use crate::{
@@ -11428,6 +11479,29 @@ mod tests {
         assert_eq!(
             bedrock_container_slot(Some(WindowType::BrewingStand), 3),
             Some((ContainerName::BrewingStandInput, 3))
+        );
+        assert_eq!(
+            bedrock_slot_update_id(Some(WindowType::Furnace), 7, 0),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn bedrock_ui_screens_use_the_shared_container() {
+        for (window_type, slot_idx, slot_id) in [
+            (WindowType::Stonecutter, 0, 3),
+            (WindowType::Smithing, 0, 53),
+            (WindowType::Smithing, 1, 51),
+            (WindowType::Smithing, 2, 52),
+        ] {
+            let (_, id) = bedrock_container_slot(Some(window_type), slot_idx).unwrap();
+            assert_eq!(id, slot_id);
+            assert_eq!(bedrock_slot_update_id(Some(window_type), 7, id), Some(124));
+        }
+        let (_, result) = bedrock_container_slot(Some(WindowType::Smithing), 3).unwrap();
+        assert_eq!(
+            bedrock_slot_update_id(Some(WindowType::Smithing), 7, result),
+            None
         );
     }
 
