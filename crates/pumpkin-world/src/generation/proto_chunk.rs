@@ -92,6 +92,18 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    fn set_feature_block(&mut self, pos: BlockPos, state: &BlockState) {
+        if self.contains_feature_position(pos) {
+            GenerationCache::set_block_state(self, &pos.0, state);
+            if state.has_block_entity()
+                && let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
+                && chunk.get_block_state(&pos.0) == state.id
+            {
+                chunk.ensure_block_entity(pos, state);
+            }
+        }
+    }
+
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
@@ -785,7 +797,7 @@ impl ProtoChunk {
         self.pending_block_entities.push(nbt);
     }
 
-    pub(super) fn ensure_sculk_block_entity(&mut self, pos: BlockPos, state: &BlockState) {
+    pub(super) fn ensure_block_entity(&mut self, pos: BlockPos, state: &BlockState) {
         let Some(id) =
             crate::generation::structure::template::get_block_entity_id(state.id.to_block().name)
         else {
@@ -1244,12 +1256,15 @@ impl ProtoChunk {
         } else if self.flat_block_map[index] == block_state.id {
             return;
         }
-        // A later feature or template can replace a generated sculk growth.
+        // A later feature or template can replace a generated block entity.
         if !self.pending_block_entities.is_empty() {
             let previous = self.flat_block_map[index].to_block_id();
             if matches!(
                 previous,
-                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
+                BlockId::SCULK_SENSOR
+                    | BlockId::SCULK_SHRIEKER
+                    | BlockId::SCULK_CATALYST
+                    | BlockId::POTENT_SULFUR
             ) && previous != block_state.id.to_block_id()
             {
                 let pos = BlockPos::new((self.x << 4) + local_x, y, (self.z << 4) + local_z);
