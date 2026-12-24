@@ -3458,6 +3458,7 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     use crate::plugin::api::events::{EventPriority, block::block_destroy::BlockDestroyEvent};
     use pumpkin_nbt::tag::NbtTag;
     use pumpkin_world::{ProtoChunk, chunk::ChunkData, world::BlockFlags};
+    use rustc_hash::FxHashSet;
 
     struct Protect(BlockPos);
     impl EventRwHandler<BlockDestroyEvent> for Protect {
@@ -3521,7 +3522,7 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
         EventPriority::Normal,
         None,
     );
-    world.finish_generated_blocks(&[owner].into_iter().collect());
+    world.finish_generated_blocks(&FxHashSet::from_iter([owner]));
     assert_eq!(
         world.get_block_state_id(&protected),
         Block::TORCH.default_state.id
@@ -3539,7 +3540,7 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
             .get(ProtoChunk::POST_PROCESSING),
         Some(&NbtTag::LongArray(vec![replaced.as_long()]))
     );
-    world.finish_generated_blocks(&Default::default());
+    world.finish_generated_blocks(&FxHashSet::default());
     assert!(
         !chunk
             .custom_data
