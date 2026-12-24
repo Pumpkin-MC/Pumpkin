@@ -744,7 +744,7 @@ impl PluginManager {
             let started = retry_tasks.len();
             let mut blocked = Vec::new();
             for path in pending {
-                match self.start_loading_plugin(server, &path).await {
+                match self.start_loading_plugin(server, &path, None).await {
                     Ok((_, task)) => retry_tasks.push(task),
                     Err(ManagerError::DependencyError(_)) => blocked.push(path),
                     Err(_) => {}
@@ -988,6 +988,8 @@ impl PluginManager {
         instance: Arc<dyn Plugin>,
         metadata: PluginMetadata,
         path: PathBuf,
+        // As in `start_loading_plugin`, for a load that has to start over
+        expected: Option<&str>,
     ) -> Result<LoadStart, ManagerError> {
         let loader = Arc::clone(&library.loader);
         let context = Arc::new(Context::new(
@@ -1094,7 +1096,9 @@ impl PluginManager {
                     .insert(plugin_path.clone());
                 let usable = self.usable_loaders().await;
                 if usable.iter().any(|loader| loader.can_load(&plugin_path)) {
-                    return self.start_loading_boxed(&server, &plugin_path).await;
+                    return self
+                        .start_loading_boxed(&server, &plugin_path, expected)
+                        .await;
                 }
                 "lost its loader to an unload"
             } else {
@@ -1557,7 +1561,14 @@ impl PluginManager {
                 metadata.permissions = granted;
 
                 match self
-                    .spawn_plugin_initialization(server.clone(), library, instance, metadata, path)
+                    .spawn_plugin_initialization(
+                        server.clone(),
+                        library,
+                        instance,
+                        metadata,
+                        path,
+                        None,
+                    )
                     .await
                 {
                     // Its on_load waiting on this caller is refused instead of deadlocking. It
@@ -1731,16 +1742,20 @@ impl PluginManager {
         self: &'a Arc<Self>,
         server: &'a Arc<Server>,
         path: &'a Path,
+        expected: Option<&'a str>,
     ) -> BoxFuture<'a, Result<LoadStart, ManagerError>> {
-        Box::pin(self.start_loading_plugin(server, path))
+        Box::pin(self.start_loading_plugin(server, path, expected))
     }
 
     /// Start loading a plugin asynchronously
+    ///
+    /// With `expected`, a file declaring another name is refused before its `on_load` runs.
     #[allow(clippy::too_many_lines)]
     async fn start_loading_plugin(
         self: &Arc<Self>,
         server: &Arc<Server>,
         path: &Path,
+        expected: Option<&str>,
     ) -> Result<LoadStart, ManagerError> {
         if !server.advanced_config.plugins.enabled {
             return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
@@ -1777,6 +1792,15 @@ impl PluginManager {
                 let library = PendingLibrary::new(loader, loader_data);
                 // Declared after `library`, so a cancelled load drops it before its library
                 let instance = instance;
+
+                if expected.is_some_and(|expected| expected != metadata.name) {
+                    // Listed under the name it declares now, so it can be loaded by that
+                    self.mark_inactive(path, Some(&metadata), PluginStatus::Unloaded);
+                    library.discard(instance).await;
+                    return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                        format!("{} now declares {}", path.display(), metadata.name),
+                    )));
+                }
 
                 let plugin_override = server.advanced_config.plugins.overrides.get(&metadata.name);
 
@@ -1855,6 +1879,7 @@ impl PluginManager {
                         instance,
                         metadata,
                         path.to_path_buf(),
+                        expected,
                     )
                     .await;
             }
@@ -1874,7 +1899,27 @@ impl PluginManager {
         server: &Arc<Server>,
         path: &Path,
     ) -> Result<PluginId, ManagerError> {
-        let (id, task) = self.start_loading_plugin(server, path).await?;
+        self.try_load_expecting(server, path, None).await
+    }
+
+    /// `try_load_plugin` for a known plugin: fails without running any of the plugin's hooks when
+    /// the file declares another name than `name` by now.
+    pub(crate) async fn try_load_named(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        path: &Path,
+        name: &str,
+    ) -> Result<PluginId, ManagerError> {
+        self.try_load_expecting(server, path, Some(name)).await
+    }
+
+    async fn try_load_expecting(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        path: &Path,
+        expected: Option<&str>,
+    ) -> Result<PluginId, ManagerError> {
+        let (id, task) = self.start_loading_plugin(server, path, expected).await?;
         // Its on_load waiting on this caller is refused instead of deadlocking
         let _wait = self.enter_init_wait(&id.name)?;
         task.await

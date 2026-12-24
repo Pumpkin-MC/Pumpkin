@@ -1,5 +1,6 @@
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -220,6 +221,7 @@ impl CommandExecutor for LoadExecutor {
         server_arc.spawn_task(async move {
             // Takes a name like the other subcommands, a path is only needed for a file the
             // manager has never seen
+            // TODO: a bare file name in the working directory loses to a known file of that name
             let entry = server_clone.plugin_manager.plugin_entry(&argument).await;
             let (name, path) = entry.as_ref().map_or_else(
                 || (argument.clone(), PathBuf::from(&argument)),
@@ -246,28 +248,11 @@ impl CommandExecutor for LoadExecutor {
                 return;
             }
 
-            let loaded = server_clone
-                .plugin_manager
-                .try_load_plugin(&server_clone, &path)
-                .await;
-            let result = match loaded {
-                // Without metadata the entry is listed by its file name, not the declared one
-                Ok(loaded) if loaded.name == name || entry.is_none_or(|e| e.metadata.is_none()) => {
-                    Ok(())
-                }
-                // The file may declare another name now, the requested one is then not loaded
-                Ok(loaded) => Err(unload_mismatch(
-                    &server_clone,
-                    &loaded,
-                    format!(
-                        "Plugin {name} was not loaded: {} now declares {}",
-                        path.display(),
-                        loaded.name
-                    ),
-                )
-                .await),
-                Err(e) => Err(format!("Failed to load plugin {name}: {e}")),
-            };
+            // Without metadata the entry is listed by its file name, not the declared one
+            let declared = entry.is_some_and(|entry| entry.metadata.is_some());
+            let result = load_file(&server_clone, &path, declared.then_some(name.as_str()))
+                .await
+                .map_err(|e| format!("Failed to load plugin {name}: {e}"));
 
             send_result(
                 &source_clone,
@@ -391,13 +376,10 @@ impl CommandExecutor for ReloadExecutor {
                 None => (Vec::new(), entry.path.clone()),
             };
 
-            let loaded = server_clone
-                .plugin_manager
-                .try_load_plugin(&server_clone, &path)
-                .await;
-            let result = match loaded {
-                // Without metadata the entry is listed by its file name, not the declared one
-                Ok(loaded) if loaded.name == plugin_name || entry.metadata.is_none() => {
+            // Without metadata the entry is listed by its file name, not the declared one
+            let declared = entry.metadata.is_some().then_some(plugin_name.as_str());
+            let result = match load_file(&server_clone, &path, declared).await {
+                Ok(()) => {
                     let failed = server_clone
                         .plugin_manager
                         .restore_children(&server_clone, children)
@@ -420,17 +402,6 @@ impl CommandExecutor for ReloadExecutor {
                     }
                     Ok(())
                 }
-                // The file may declare another name now, the requested one is then not back
-                Ok(loaded) => Err(unload_mismatch(
-                    &server_clone,
-                    &loaded,
-                    format!(
-                        "Plugin {plugin_name} was not reloaded: {} now declares {}",
-                        path.display(),
-                        loaded.name
-                    ),
-                )
-                .await),
                 Err(e) if was_loaded => Err(format!(
                     "Plugin {plugin_name} was unloaded but could not be loaded again: {e}"
                 )),
@@ -494,12 +465,18 @@ async fn unload_for_reload(
     Some(children)
 }
 
-/// Unloads a plugin loaded under another name than asked for, returns the error to report.
-async fn unload_mismatch(server: &Server, loaded: &PluginId, mismatch: String) -> String {
-    match server.plugin_manager.unload_loaded(loaded).await {
-        Ok(()) => mismatch,
-        Err(e) => format!("{mismatch}, and unloading {} failed: {e}", loaded.name),
+/// Loads the plugin in the file `path`, refused when it declares another name than `declared`.
+async fn load_file(
+    server: &Arc<Server>,
+    path: &Path,
+    declared: Option<&str>,
+) -> Result<(), ManagerError> {
+    let manager = &server.plugin_manager;
+    match declared {
+        Some(name) => manager.try_load_named(server, path, name).await,
+        None => manager.try_load_plugin(server, path).await,
     }
+    .map(|_| ())
 }
 
 /// One gray detail line appended to a `/plugin info` message.

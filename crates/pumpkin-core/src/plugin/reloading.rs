@@ -62,6 +62,7 @@ impl PluginManager {
             if !unloaded.contains(name) || self.is_plugin_loaded(name) {
                 continue;
             }
+            // TODO: report a file that declares another name now, it loads in place of `name`
             if let Err(err) = self.try_load_plugin(server, path).await {
                 error!("Failed to restore plugin {name}: {err}");
             }
@@ -104,13 +105,43 @@ impl PluginManager {
         }
         // The rescan only finds files directly in the plugin directory. One loaded from
         // elsewhere comes back on its own, unless its file is gone
-        let elsewhere: HashSet<String> = unloading
-            .iter()
-            .filter(|(name, path)| unloaded.contains(name) && path.exists() && !in_plugin_dir(path))
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.restore_plugins(server, &unloading, &elsewhere).await;
+        self.restore_after_rescan(server, &unloading, &unloaded, |path| {
+            path.exists() && !in_plugin_dir(path)
+        })
+        .await;
         Ok(())
+    }
+
+    /// Loads the `unloaded` plugins of `order` the rescan could not: those whose file it `missed`,
+    /// and those it refused because they depend on one of these.
+    pub(super) async fn restore_after_rescan(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        order: &[(String, PathBuf)],
+        unloaded: &HashSet<String>,
+        missed: impl Fn(&Path) -> bool,
+    ) {
+        let mut again = HashSet::new();
+        // Dependencies first, so a dependent sees that its dependency is in `again`
+        for (name, path) in order.iter().rev() {
+            if unloaded.contains(name)
+                && !self.is_plugin_loaded(name)
+                && (missed(path) || self.inactive_depends_on(path, &again))
+            {
+                again.insert(name.clone());
+            }
+        }
+        self.restore_plugins(server, order, &again).await;
+    }
+
+    /// Whether the plugin last seen in the file `path`, not running now, depends on one of `names`.
+    fn inactive_depends_on(&self, path: &Path, names: &HashSet<String>) -> bool {
+        self.inactive
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .and_then(|entry| entry.metadata.as_ref())
+            .is_some_and(|metadata| metadata.dependencies.iter().any(|dep| names.contains(dep)))
     }
 
     pub(super) async fn resident_plugins(&self) -> HashSet<String> {
@@ -252,7 +283,7 @@ impl PluginManager {
         if unload_failed {
             return;
         }
-        match self.start_loading_plugin(server, path).await {
+        match self.start_loading_plugin(server, path, None).await {
             Err(e) => error!("Failed to hot-reload plugin {:?}: {}", path, e),
             Ok((_, task)) if !children.is_empty() => {
                 if !matches!(task.await, Ok(Ok(()))) {
@@ -280,10 +311,11 @@ impl PluginManager {
             let mut loaded = false;
             let mut blocked = Vec::new();
             for (child, child_path) in pending {
+                // TODO: wait for one still initializing, it can fail after this
                 if self.is_plugin_loaded(&child) {
                     continue;
                 }
-                match self.try_load_plugin(server, &child_path).await {
+                match self.try_load_named(server, &child_path, &child).await {
                     Ok(_) => loaded = true,
                     Err(e @ ManagerError::DependencyError(_)) => {
                         blocked.push((child, child_path, e));

@@ -35,6 +35,8 @@ impl Plugin for TestPlugin {
 struct TestLoader {
     plugins: SyncMutex<HashMap<PathBuf, Arc<Hooks>>>,
     dependencies: SyncMutex<HashMap<PathBuf, Vec<String>>>,
+    /// Declared instead of the file name
+    names: SyncMutex<HashMap<PathBuf, String>>,
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
@@ -57,6 +59,14 @@ impl TestLoader {
             .insert(path.to_path_buf(), vec![on.to_string()]);
     }
 
+    /// The file at `path` declares `name` from now on.
+    fn rename(&self, path: &Path, name: &str) {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf(), name.to_string());
+    }
+
     fn unloaded(&self) -> u64 {
         self.unloaded.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -73,9 +83,16 @@ impl PluginLoader for TestLoader {
                 .cloned()
                 .ok_or(LoaderError::InvalidLoaderData)?;
             let plugin: Arc<dyn Plugin> = Arc::new(TestPlugin(hooks));
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = self
+                .names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| file_name.into_owned());
             let metadata = PluginMetadata {
-                name: name.into_owned(),
+                name,
                 version: "1".to_string(),
                 authors: Vec::new(),
                 description: String::new(),
@@ -609,6 +626,7 @@ fn child_of_an_unloading_owner_goes_to_another_loader() {
                 instance,
                 metadata,
                 child.clone(),
+                None,
             )
             .await;
         // The caller gets the load through the other loader
@@ -727,6 +745,91 @@ fn restore_children_reports_a_child_without_its_loader() {
         let failed: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(failed, ["c"]);
         assert!(!manager.is_plugin_active("c"));
+    });
+}
+
+/// The other plugin in the child's file must not pass for the child, or run at all.
+#[test]
+fn restore_children_reports_a_child_whose_file_declares_another_name() {
+    let loader = Arc::new(TestLoader::default());
+    let child = loader.add("c", ok(), ok());
+    loader.rename(&child, "other");
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        let children = vec![("c".to_string(), child)];
+        let failed = manager.restore_children(&server, children).await;
+        let failed: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(failed, ["c"]);
+        assert!(!manager.is_plugin_loaded("other"));
+    });
+}
+
+/// Loading by name refuses a file that declares another one before its `on_load` runs.
+#[test]
+fn named_load_does_not_start_another_plugin() {
+    let loader = Arc::new(TestLoader::default());
+    let started = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&started);
+    let path = loader.add(
+        "p",
+        hook(move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Ok(()) }
+        }),
+        ok(),
+    );
+    loader.rename(&path, "other");
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_named(&server, &path, "p").await.is_err());
+        assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!manager.is_plugin_loaded("other"));
+        // Its library is released, and it can be loaded by the name it declares
+        assert_eq!(loader.unloaded(), 1);
+        let entry = manager.plugin_entry("other").await.expect("listed");
+        assert!(
+            manager
+                .try_load_named(&server, &entry.path, "other")
+                .await
+                .is_ok()
+        );
+    });
+}
+
+/// The rescan refuses `c` while its dependency from outside the plugin directory is not back yet.
+#[test]
+fn reload_all_restores_dependents_of_a_plugin_from_elsewhere() {
+    let loader = Arc::new(TestLoader::default());
+    let outside = loader.add("d", ok(), ok());
+    let dependent = loader.add("c", ok(), ok());
+    let transitive = loader.add("e", ok(), ok());
+    let broken = loader.add("x", ok(), ok());
+    loader.depend(&dependent, "d");
+    loader.depend(&transitive, "c");
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        for path in [&outside, &dependent, &transitive, &broken] {
+            assert!(manager.try_load_plugin(&server, path).await.is_ok());
+        }
+        let order = manager.unload_order(|_| true);
+        let (unloaded, result) = manager.unload_active_plugins(true, |_| true).await;
+        assert!(result.is_ok());
+
+        // As the rescan leaves them
+        for path in [&dependent, &transitive] {
+            assert!(manager.try_load_plugin(&server, path).await.is_err());
+        }
+        manager
+            .restore_after_rescan(&server, &order, &unloaded, |path| path == outside)
+            .await;
+        for name in ["d", "c", "e"] {
+            assert!(manager.is_plugin_active(name), "{name} is not back");
+        }
+        // Not running for a reason of its own, the rescan had its try
+        assert!(!manager.is_plugin_loaded("x"));
     });
 }
 
@@ -970,7 +1073,10 @@ fn unloading_an_old_load_does_not_wait_on_a_new_one() {
         let manager = &server.plugin_manager;
         let old = manager.try_load_plugin(&server, &path).await.unwrap();
         manager.unload_plugin("a").await.unwrap();
-        let (_, task) = manager.start_loading_plugin(&server, &path).await.unwrap();
+        let (_, task) = manager
+            .start_loading_plugin(&server, &path, None)
+            .await
+            .unwrap();
 
         let unload =
             tokio::time::timeout(Duration::from_secs(1), manager.unload_loaded(&old)).await;
