@@ -27,9 +27,9 @@ impl JavaClient {
 
         let response = CCommandSuggestions::new(
             packet.id,
-            // The client counts the leading slash, which the dispatcher never sees.
-            (range.start as i32 + 1).into(),
-            ((range.end - range.start) as i32).into(),
+            // The client counts UTF-16 units and the leading slash, which the dispatcher never sees.
+            (cmd[..range.start].encode_utf16().count() as i32 + 1).into(),
+            (cmd[range.start..range.end].encode_utf16().count() as i32).into(),
             matches,
         );
 

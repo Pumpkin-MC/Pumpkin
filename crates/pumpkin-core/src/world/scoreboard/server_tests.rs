@@ -1158,6 +1158,7 @@ async fn a_client_completes_score_holders_and_their_objectives() -> TestResult {
         ("pla", "player1", "player1"),
         ("@s ", "bonus", "@s bonus"),
         ("player1 bo", "bonus", "player1 bonus"),
+        ("Café😀 bo", "bonus", "Café😀 bonus"),
     ] {
         let prefix = "/scoreboard players enable ";
         let command = format!("{prefix}{typed}");
@@ -1190,10 +1191,10 @@ async fn a_client_completes_score_holders_and_their_objectives() -> TestResult {
             matches.iter().any(|text| text == completion),
             "{typed}: {matches:?}"
         );
-        // The client replaces exactly the given range with the chosen completion.
-        let mut result = command.clone();
-        result.replace_range(start..start + length, completion);
-        assert_eq!(result, format!("{prefix}{completed}"));
+        // The client replaces exactly the given range, in UTF-16 units, with the chosen completion.
+        let mut result: Vec<u16> = command.encode_utf16().collect();
+        result.splice(start..start + length, completion.encode_utf16());
+        assert_eq!(String::from_utf16(&result)?, format!("{prefix}{completed}"));
     }
     shutdown(&server).await;
     Ok(())
