@@ -141,6 +141,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:world_block_use_and_break", world_interaction::test_world_block_use_and_break);
         register_test_function("pumpkin:spawner_egg_and_mining", world_interaction::test_spawner_egg_and_mining);
         register_test_function("pumpkin:mining_snow_layers_drops_loot", world_interaction::test_mining_snow_layers_drops_loot);
+        register_test_function("pumpkin:shears_wear_on_instant_breaks", world_interaction::test_shears_wear_on_instant_breaks);
         register_test_function("pumpkin:mining_infested_stone_releases_silverfish", world_interaction::test_mining_infested_stone_releases_silverfish);
         register_test_function("pumpkin:silverfish_merges_with_deepslate", silverfish::test_silverfish_merges_with_deepslate);
         register_test_function("pumpkin:silverfish_wakes_friends", |test| silverfish::test_silverfish_wakes_friends(test, true));

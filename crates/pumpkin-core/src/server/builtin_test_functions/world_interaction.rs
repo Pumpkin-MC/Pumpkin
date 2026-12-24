@@ -163,6 +163,45 @@ pub(super) async fn test_mining_snow_layers_drops_loot(
     Ok(())
 }
 
+pub(super) async fn test_shears_wear_on_instant_breaks(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let target = BlockPos::new(2, 1, 2);
+    let miner = test
+        .spawn_simulated_player("Shearer", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    miner.set_permission_level(PermissionLvl::Four)?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(miner.entity_id())
+        .ok_or_else(|| test.fail("Shearer is missing"))?;
+    let position = test.absolute_pos(&target);
+
+    for (gamemode, tool, block, expected_damage) in [
+        (GameMode::Survival, &Item::SHEARS, &Block::TRIPWIRE, 1),
+        (GameMode::Survival, &Item::SHEARS, &Block::FIRE, 0),
+        (GameMode::Survival, &Item::IRON_PICKAXE, &Block::TRIPWIRE, 0),
+        (GameMode::Creative, &Item::SHEARS, &Block::TRIPWIRE, 0),
+    ] {
+        miner.set_gamemode(gamemode)?;
+        miner.set_held_item(Hand::Right, ItemStack::new(1, tool))?;
+        test.set_block_default(&target, block).await?;
+        let broken = player.break_block(&world, &position);
+        let damage = miner.held_item(Hand::Right).get_damage();
+        test.assert_true(
+            broken && damage == expected_damage,
+            format!(
+                "Breaking {} with {} in {gamemode:?}: broken={broken}, damage={damage} (expected {expected_damage})",
+                block.name, tool.registry_key
+            ),
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_mining_infested_stone_releases_silverfish(
     test: GameTestContext,
 ) -> GameTestResult<()> {

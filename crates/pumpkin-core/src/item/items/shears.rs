@@ -11,7 +11,8 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::{Block, BlockDirection, BlockStateId};
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -43,6 +44,11 @@ impl ItemBehaviour for ShearsItem {
         } else {
             BlockActionResult::Pass
         }
+    }
+
+    // Unlike other tools, shears also wear out on instantly broken blocks.
+    fn is_damaged_by_mining(&self, state: &BlockState) -> bool {
+        !Block::from_state_id(state.id).has_tag(&tag::Block::MINECRAFT_FIRE)
     }
 
     fn as_any(&self) -> &dyn Any {
