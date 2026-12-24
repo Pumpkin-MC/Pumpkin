@@ -4,6 +4,7 @@ use crate::RequireServer;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
+use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::{BlockDirection as InternalBlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::chunk::ChunkHeightmapType;
@@ -1758,6 +1759,30 @@ async fn spawn_entity_with_rotation(
 }
 
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn is_in_structure(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        pos: WitBlockPos,
+        structures: Vec<String>,
+    ) -> wasmtime::Result<bool> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let wanted: Vec<_> = structures
+            .iter()
+            .filter_map(|name| StructureKeys::from_name(name))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        run_blocking(accessor, move || {
+            world
+                .level
+                .world_gen
+                .load()
+                .has_structure_piece_at(BlockPos::new(pos.x, pos.y, pos.z), &wanted)
+        })
+        .await
+    }
+
     async fn set_worldgen_worker(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,

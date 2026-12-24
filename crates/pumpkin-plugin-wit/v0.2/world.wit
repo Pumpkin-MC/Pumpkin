@@ -1154,6 +1154,12 @@ interface %world {
         /// Performs a raycast from start position to end position to hit blocks.
         ray-trace-blocks: func(start: position, end: position) -> option<position>;
 
+        /// Whether a piece of one of the `structures`, such as `minecraft:village_plains`, covers `pos`.
+        /// Unknown names are ignored. It is always false in worlds without vanilla structures, and
+        /// structures placed by a command or a plugin don't count.
+        @since(version = 0.2.1)
+        is-in-structure: async func(pos: block-pos, structures: list<string>) -> bool;
+
         /// Performs a raycast from start position to end position to hit blocks, with optional fluid handling.
         ray-trace-block: func(start: position, end: position, include-fluids: bool) -> option<ray-trace-block-result>;
 
