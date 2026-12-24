@@ -5437,9 +5437,8 @@ impl World {
             None
         };
         let committed = if expected.is_some() && removed.is_none() {
-            let expected = state.id;
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
+            let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
+            let previous = self.write_block_state_if(position, replacement, |id| id == state.id)?;
             Some((previous, replacement))
         } else {
             None
