@@ -216,7 +216,6 @@ impl ItemBehaviour for FishingRodItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::EntityBase;
     use crate::entity::ai::test_support::{java_sound_recipient, server};
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::{BoxFuture, EventRwHandler};
