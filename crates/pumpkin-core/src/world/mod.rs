@@ -7212,6 +7212,10 @@ impl World {
 }
 
 impl BlockAccessor for World {
+    fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        Self::moving_piston_collision_shapes(self, pos)
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state_id_if_loaded(position)
             .map_or(&Block::AIR, Block::from_state_id)
