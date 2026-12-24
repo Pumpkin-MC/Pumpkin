@@ -677,6 +677,17 @@ interface %world {
         look-at: func(pos: position);
         look-at-entity: func(target: entity);
 
+        /// Returns the entity holding this mob's leash, if any.
+        @since(version = 0.2.1)
+        get-leash-holder: func() -> option<entity>;
+        /// Leashes this mob to `holder`, or takes the leash off without dropping a lead with `none`.
+        /// Any mob can be leashed this way, also those players can't leash. Like any leash it snaps
+        /// when the holder is too far away.
+        /// Returns whether the leash changed: false if the holder is the mob itself, dead or in
+        /// another world, or if an event handler cancelled it.
+        @since(version = 0.2.1)
+        set-leash-holder: async func(holder: option<entity>) -> bool;
+
         /// Returns the specialized mob-specific data for this mob.
         get-mob-data: func() -> mob-data;
 

@@ -413,6 +413,14 @@ impl HostMob for PluginHostState {
         Ok(())
     }
 
+    fn get_leash_holder(
+        &mut self,
+        this: Resource<WitMob>,
+    ) -> wasmtime::Result<Option<Resource<Entity>>> {
+        let holder = self.get(&this)?.get_entity().get_leash_holder();
+        holder.map(|holder| self.add(holder)).transpose()
+    }
+
     fn is_ai_disabled(&mut self, this: Resource<WitMob>) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
         Ok(entity
@@ -907,6 +915,34 @@ impl HostMobWithStore<PluginHostState> for HasSelf<PluginHostState> {
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity().clear_ai_goals(mob);
             }
+        })
+        .await
+    }
+
+    async fn set_leash_holder(
+        accessor: &Accessor<PluginHostState, Self>,
+        this: Resource<WitMob>,
+        holder: Option<Resource<Entity>>,
+    ) -> wasmtime::Result<bool> {
+        let (mob, holder) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            let mob = state.get(&this)?.clone();
+            let holder = holder.map(|holder| state.take(holder)).transpose()?;
+            Ok((mob, holder))
+        })?;
+        run_blocking(accessor, move || {
+            let entity = mob.get_entity();
+            let Some(holder) = holder else {
+                return entity.unleash();
+            };
+            let holder_entity = holder.get_entity();
+            if holder_entity.entity_id == entity.entity_id
+                || !holder_entity.is_alive()
+                || !Arc::ptr_eq(&holder_entity.world.load(), &entity.world.load())
+            {
+                return false;
+            }
+            entity.leash_to(holder)
         })
         .await
     }
