@@ -7893,8 +7893,9 @@ impl Player {
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
                         let yaw = f64::from(self.living_entity.entity.yaw.load());
-                        let icon_direction =
-                            ((if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 } * 16.0 / 360.0) as i32).rem_euclid(16) as i8;
+                        let icon_direction = ((if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 } * 16.0
+                            / 360.0) as i32)
+                            .rem_euclid(16) as i8;
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
