@@ -5151,7 +5151,8 @@ interface event {
     variant login-decision {
         /// Kick the player.
         deny,
-        /// Send a login plugin request. The event fires again with the answer.
+        /// Send a login plugin request. The event fires again with the answer. Clients from 26.4
+        /// on are not encrypted yet at this point, so neither may contain secrets.
         query(login-query),
         /// Let the player in. Bans, the whitelist and the other join checks still apply.
         accept(login-identity),

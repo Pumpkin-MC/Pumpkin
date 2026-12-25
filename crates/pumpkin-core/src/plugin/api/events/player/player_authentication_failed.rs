@@ -55,7 +55,8 @@ pub struct LoginQueryAnswer {
 pub enum LoginDecision {
     /// Kick the player.
     Deny,
-    /// Send a login plugin request and wait for the answer.
+    /// Send a login plugin request and wait for the answer. Clients from 26.4 on are not
+    /// encrypted yet at this point, so neither may contain secrets.
     Query { channel: String, data: Bytes },
     /// Let the player in with this identity. Bans, the whitelist and the other join checks
     /// still apply.
