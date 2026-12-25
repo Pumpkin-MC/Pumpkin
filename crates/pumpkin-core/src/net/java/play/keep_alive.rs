@@ -127,6 +127,14 @@ mod tests {
         }
     }
 
+    fn spawn_reader(player: &Arc<Player>, server: &Arc<Server>) -> tokio::task::JoinHandle<()> {
+        let (player, server) = (player.clone(), server.clone());
+        tokio::spawn(async move {
+            let client = player.client.java().unwrap();
+            client.progress_player_packets(&player, &server).await;
+        })
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn keep_alive_does_not_drop_a_partly_read_packet()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -140,13 +148,7 @@ mod tests {
         let (peer_read, mut peer_write) = tokio::io::split(peer);
         let mut decoder = TCPNetworkDecoder::new(peer_read);
 
-        let reader = tokio::spawn({
-            let (player, server) = (player.clone(), server.clone());
-            async move {
-                let client = player.client.java().unwrap();
-                client.progress_player_packets(&player, &server).await;
-            }
-        });
+        let reader = spawn_reader(&player, &server);
 
         // Length, id and payload of two packets; the keep-alive arrives inside the first.
         peer_write.write_all(&[5, 1, 10, 11]).await?;
@@ -195,13 +197,7 @@ mod tests {
                 .checked_sub(Duration::from_secs(60))
                 .ok_or("Expected an earlier instant")?,
         );
-        let reader = tokio::spawn({
-            let (player, server) = (player.clone(), server.clone());
-            async move {
-                let client = player.client.java().unwrap();
-                client.progress_player_packets(&player, &server).await;
-            }
-        });
+        let reader = spawn_reader(&player, &server);
 
         let deadline = Duration::from_secs(5);
         timeout(deadline, handler.entered.notified()).await?;
@@ -212,6 +208,47 @@ mod tests {
 
         handler.resume.notify_one();
         timeout(deadline, reader).await??;
+        assert!(client.close_token.is_cancelled());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_timeout_does_not_replace_a_running_kick() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server_with(&folder, |config| {
+            config.networking.java.keep_alive_time = 1;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "KickedOnce")?;
+        let (peer_read, mut peer_write) = tokio::io::split(peer);
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.last_packet_time.store(
+            Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .ok_or("Expected an earlier instant")?,
+        );
+        // More than the pipe holds, so the writer stalls until the peer reads.
+        assert!(client.try_enqueue_raw_packet_direct(KEEP_ALIVE.0, &vec![0; 1 << 17]));
+        let reader = spawn_reader(&player, &server);
+
+        // A length that is no valid VarInt kicks at once. The keep-alive tick that would time
+        // the client out passes during that kick.
+        peer_write.write_all(&[0xff; 5]).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!client.close_token.is_cancelled());
+
+        let mut decoder = TCPNetworkDecoder::new(peer_read);
+        let mut disconnects = 0;
+        while let Ok(Ok(packet)) =
+            timeout(Duration::from_millis(500), decoder.get_raw_packet()).await
+        {
+            disconnects += usize::from(packet.id == DISCONNECT.0);
+        }
+        assert_eq!(disconnects, 1);
+
+        timeout(Duration::from_secs(1), reader).await??;
         assert!(client.close_token.is_cancelled());
         server.shutdown().await;
         Ok(())

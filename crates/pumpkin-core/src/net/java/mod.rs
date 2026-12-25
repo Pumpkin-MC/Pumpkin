@@ -343,30 +343,39 @@ impl JavaClient {
 
         // Separate loops: a keep-alive tick must not cancel a partly read packet.
         let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
-        let timed_out = tokio::select! {
-            () = self.read_packets(&mut network_reader, player, server) => false,
-            () = self.send_keep_alives(keep_alive_time) => true,
-            () = self.close_token.cancelled() => false,
-        };
-        // Reading has stopped by now, like vanilla's `setReadOnly` in `disconnect`. The kick can
-        // wait seconds for a stalled writer.
-        if timed_out {
-            self.kick(pumpkin_macros::translate_cross!(
+        let kick_reason = tokio::select! {
+            reason = self.read_packets(&mut network_reader, player, server) => reason,
+            () = self.send_keep_alives(keep_alive_time) => Some(pumpkin_macros::translate_cross!(
                 translation::java::DISCONNECT_TIMEOUT,
                 translation::bedrock::DISCONNECT_TIMEOUT
-            ))
-            .await;
+            )),
+            () = self.close_token.cancelled() => None,
+        };
+        // Both loops have stopped, like after vanilla's `setReadOnly`: a kick waiting for a stalled
+        // writer lets no more packets in and is not replaced by another one.
+        if let Some(reason) = kick_reason {
+            self.kick(reason).await;
         }
     }
 
-    /// Queues incoming packets for the player until the connection ends.
+    /// Queues incoming packets for the player until the connection ends. Returns the reason if
+    /// the client has to be kicked.
     async fn read_packets(
         &self,
         network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
         player: &Player,
         server: &Server,
-    ) {
-        while let Some(packet) = self.get_packet_with_reader(network_reader).await {
+    ) -> Option<TextComponent> {
+        loop {
+            let packet = match network_reader.get_raw_packet().await {
+                Ok(packet) => packet,
+                Err(PacketDecodeError::ConnectionClosed) => return None,
+                Err(err) => {
+                    debug!("Failed to decode packet from client {}: {}", self.id, err);
+                    let text = format!("Error while reading incoming packet {err}");
+                    return Some(TextComponent::text(text));
+                }
+            };
             self.last_packet_time.store(Instant::now());
 
             if !self.packet_limiter.check_packet() {
@@ -376,7 +385,7 @@ impl JavaClient {
                     self.gameprofile.name,
                     self.packet_limiter.max_rate()
                 );
-                self.kick(TextComponent::text(
+                return Some(TextComponent::text(
                     server
                         .advanced_config
                         .networking
@@ -384,9 +393,7 @@ impl JavaClient {
                         .packet_limiter
                         .kick_message
                         .clone(),
-                ))
-                .await;
-                return;
+                ));
             }
 
             player.inbound_packets.push(packet);
@@ -880,32 +887,6 @@ impl JavaClient {
 
     pub async fn await_close_interrupt(&self) {
         self.close_token.cancelled().await;
-    }
-
-    /// Not cancel safe, see [`TCPNetworkDecoder::get_raw_packet`].
-    pub async fn get_packet_with_reader(
-        &self,
-        network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
-    ) -> Option<RawPacket> {
-        tokio::select! {
-            () = self.await_close_interrupt() => {
-                debug!("Canceling player packet processing");
-                None
-            },
-            packet_result = network_reader.get_raw_packet() => {
-                match packet_result {
-                    Ok(packet) => Some(packet),
-                    Err(err) => {
-                        if !matches!(err, PacketDecodeError::ConnectionClosed) {
-                            debug!("Failed to decode packet from client {}: {}", self.id, err);
-                            let text = format!("Error while reading incoming packet {err}");
-                            self.kick(TextComponent::text(text)).await;
-                        }
-                        None
-                    }
-                }
-            }
-        }
     }
 
     /// Disconnect packet for the current state. `None` in handshake/status.
